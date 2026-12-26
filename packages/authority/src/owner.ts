@@ -572,7 +572,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   let rosterCurrent = true
   const policyCurrent = () => rosterCurrent && (!options.policyCurrent || options.policyCurrent())
   // Barrier ownership uses an Owner-generated identity, not the wire label.
-  const registrations = new Map<Id, { connection: ConnectionState; version: U64; channel: Id }>()
+  const registrations = new Map<Id, { connection: ConnectionState; record: HostRunRecord; channel: Id }>()
+  const stampVersion = (run: HostRunRecord, key: Key) =>
+    run.domains.find(domain => workspaceKeyEquals(domain.key, key))?.version ?? run.version
   const registered = (connection: ConnectionState) =>
     !connection.closed && registrations.get(connection.hostRun)?.connection === connection
   const registrationLost = () => fail<never>('registration-changed', 'the registration belongs to another connection')
@@ -604,7 +606,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (prior?.connection !== connection) return
     registrations.delete(run)
     o.runtimes.delete(run)
-    void runQueued('all', () => markLost(run, prior.version)).then(result => {
+    const keys = prior.record.domains.map(domain => domain.key)
+    void runQueued({ hostRun: run, keys }, () => markLost(run, prior.record.version)).then(result => {
       if (!result.ok) rosterCurrent = false
     })
   }
@@ -839,7 +842,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       composition: runtime.composition,
       compositionEpoch: runtime.compositionEpoch,
       capabilityEpoch: runtime.capabilityEpoch,
-      registration: hostRun.version,
+      registration: storeWide(change) ? hostRun.version : stampVersion(hostRun, key),
       gen: meta.gen,
       rev: meta.rev,
       incarnations,
@@ -1352,7 +1355,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         composition: runtime?.composition ?? ZERO_HASH,
         compositionEpoch: runtime?.compositionEpoch ?? ZERO_U64,
         capabilityEpoch: runtime?.capabilityEpoch ?? ZERO_U64,
-        registration: hostRun?.version ?? ZERO_U64,
+        registration: hostRun ? stampVersion(hostRun, key) : ZERO_U64,
         gen: meta.gen,
         rev: meta.rev,
         incarnations: keyAggregates.map(aggregate => aggregate.aggregate.grant.incarnation),
@@ -1723,7 +1726,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     // The registration roster has its own version, independent of Store rev.
     // Read it under the same write transaction as the grant and receipt.
     const actor = tx.readHostRun(record.origin.hostRun)
-    if (!actor || actor.version !== record.version.registration || actor.lastGen !== tx.meta.gen ||
+    const acknowledged = registrations.get(record.origin.hostRun)?.record
+    if (!actor || !acknowledged || acknowledged.version !== actor.version || acknowledged.bindingDigest !== actor.bindingDigest ||
+      (storeWide(record.change) ? actor.version : stampVersion(actor, key)) !== record.version.registration ||
+      actor.lastGen !== tx.meta.gen ||
       actor.bindingEpoch !== tx.meta.bindingEpoch || (actor.phase !== 'held' && actor.phase !== 'admitted')) {
       return fail('stale-registration', 'the submitting Host changed during validation')
     }
@@ -2181,10 +2187,18 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (registration.runtime.bindingEpoch !== o.profile.bindingEpoch) {
       return fail('binding-stale', 'the registration binding epoch does not match the Profile binding epoch')
     }
-    const keys = registration.domains.map(domain => domain.key)
-    // The same run can be presented on another channel with disjoint keys.
+    registration = structuredClone(registration)
+    const prior = registrations.get(connection.hostRun)
+    const runtime = o.runtimes.get(connection.hostRun)
+    const unchangedBinding = prior?.connection === connection && prior.record.version === registration.version &&
+      prior.record.bindingDigest === registration.binding && runtime && canonicalJson(runtime) === canonicalJson(registration.runtime)
+    // Reserve only changed keys when the same authenticated runtime keeps
+    // its other domains. A pure renewal still touches its full declaration.
+    const changed = unchangedBinding ? registration.domains.filter(domain => !prior.record.domains.some(old =>
+      workspaceKeyEquals(old.key, domain.key) && canonicalJson(old) === canonicalJson(domain))) : registration.domains
+    const keys = (changed.length ? changed : registration.domains).map(domain => domain.key)
     const available = () => !connection.closed && (!registrations.has(connection.hostRun) || registered(connection))
-    return runQueued('all', async () => {
+    return runQueued({ hostRun: connection.hostRun, keys }, async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
       if (!available()) return registrationLost()
@@ -2217,17 +2231,21 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           existing,
         })
         if (!planned.ok) return planned
+        if (unchangedBinding && prior !== registrations.get(connection.hostRun)) return registrationLost()
+        if (planned.value.domains.some(domain => domain.version === planned.value.record.version &&
+          !keys.some(key => workspaceKeyEquals(key, domain.key)))) return registrationLost()
         tx.putHostRun(planned.value.record)
-        return ok(planned.value.record.version)
+        return ok(planned.value.record)
       }, b)
       if (!result.ok) return result
       if (!available()) {
-        await markLost(connection.hostRun, result.value)
+        await markLost(connection.hostRun, result.value.version)
         return registrationLost()
       }
-      registrations.set(connection.hostRun, { connection, version: result.value, channel: randomUUID() as Id })
+      registrations.set(connection.hostRun, { connection, record: result.value,
+        channel: unchangedBinding ? prior.channel : randomUUID() as Id })
       o.runtimes.set(registration.runtime.run, cloneRuntime(registration.runtime))
-      return ok(result.value)
+      return ok(result.value.version)
     })
   }
 
@@ -2243,13 +2261,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const store = o.store
     const lease = o.lease
     if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
-    const preview = store.snapshot(lease)
-    if (!preview.ok) return preview
-    const existingPreview = preview.value.hostRuns.find(run => run.run === connection.hostRun) ?? null
-    if (existingPreview === null) return fail('registration-required', 'the host run is not registered and cannot be retired')
+    const existingPreview = registrations.get(connection.hostRun)?.record
+    if (!existingPreview) return fail('registration-required', 'the host run is not registered and cannot be retired')
     if (!registered(connection)) return registrationLost()
-    const keys = existingPreview.domains.map(domain => domain.key)
-    const scope: QueueScope = keys.length > 0 ? keys : 'all'
+    retirement = structuredClone(retirement)
+    const keys = retirement.keys ?? existingPreview.domains.map(domain => domain.key)
+    const scope: QueueScope = { hostRun: connection.hostRun, keys }
     return runQueued(scope, async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
@@ -2276,7 +2293,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         registrations.delete(connection.hostRun)
         o.runtimes.delete(connection.hostRun)
       } else if (registered(connection)) {
-        registrations.get(connection.hostRun)!.version = result.value.version
+        registrations.get(connection.hostRun)!.record = result.value
       } else {
         await markLost(connection.hostRun, result.value.version)
         return registrationLost()
@@ -2478,10 +2495,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
             return fail('authority-changed', 'the Store header is no longer live for this Authority term')
           }
           const current = tx.readHostRun(hostRun.run)
-          if (current === null || current.version !== hostRun.version || current.phase !== 'held' || current.bindingDigest === null) {
+          if (current === null || current.version !== registrations.get(hostRun.run)?.record.version ||
+            current.bindingDigest === null || current.bindingDigest !== hostRun.bindingDigest ||
+            current.lastGen !== hostRun.lastGen || stampVersion(current, key) !== stampVersion(hostRun, key) ||
+            (current.phase !== 'held' && current.phase !== 'admitted')) {
             return fail('registration-changed', 'the host run registration changed during admission; retry the invocation')
           }
-          tx.putHostRun(admittedHostRun(current))
+          if (current.phase === 'held') tx.putHostRun(admittedHostRun(current))
           return ok(true)
         }, b)
         if (!flipped.ok) return flipped

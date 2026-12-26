@@ -19,7 +19,7 @@ function keyId(key: Key): string {
 }
 
 /** Workspace keys reserved by one queued task; `all` reserves the whole Store. */
-export type QueueScope = readonly Key[] | 'all'
+export type QueueScope = readonly Key[] | 'all' | { hostRun: string; keys: readonly Key[] }
 
 /** One task body executed while holding the requested queue scope. */
 export type QueuedTask<T> = () => Promise<T>
@@ -102,7 +102,8 @@ type NormalizedScope = { readonly all: boolean; readonly keys: ReadonlySet<strin
 function normalizeScope(keys: QueueScope): NormalizedScope {
   if (keys === 'all') return { all: true, keys: new Set<string>(), scopeLabel: 'all' }
   const ids = new Set<string>()
-  for (const key of keys) ids.add(keyId(key))
+  if ('hostRun' in keys) ids.add('run:' + keys.hostRun)
+  for (const key of 'hostRun' in keys ? keys.keys : keys) ids.add('key:' + keyId(key))
   if (ids.size === 0) return { all: true, keys: new Set<string>(), scopeLabel: 'all' }
   return { all: false, keys: ids, scopeLabel: [...ids].join(',') }
 }

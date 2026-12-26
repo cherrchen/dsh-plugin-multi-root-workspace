@@ -215,7 +215,9 @@ export function planRegistration(input: {
       !domain.routes.some(route => route.id === old.id && route.class === old.class))) {
       narrowed.push(prior.key)
     }
-    const unchanged = domain.use === prior.use && routeSetEqual(domain.routes, prior.routes)
+    const unchanged = existing?.bindingDigest === registration.binding && existing.lastGen === meta.gen &&
+      existing.phase !== 'uncertain' &&
+      domain.use === prior.use && routeSetEqual(domain.routes, prior.routes)
     computed.push({ ...domain, version: unchanged ? prior.version : rowVersion })
   }
   for (const prior of priorByKey.values()) {

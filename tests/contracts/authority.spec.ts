@@ -321,6 +321,20 @@ describe('S6-2 Authority shared logic', () => {
       expect(order).toEqual(['a1-start', 'b1', 'a1-end', 'a2'])
     })
 
+    it('serializes a HostRun CAS across keys without blocking unrelated registrations', async () => {
+      const queue = createStoreQueue()
+      const gate = Promise.withResolvers<void>()
+      const order: string[] = []
+      const first = queue.run({ hostRun: 'one', keys: [keyOf('/a')] }, () => gate.promise)
+      const second = queue.run({ hostRun: 'one', keys: [keyOf('/b')] }, async () => order.push('b'))
+      const reader = queue.read([keyOf('/b')], async () => order.push('read'))
+      await queue.run({ hostRun: 'two', keys: [keyOf('/c')] }, async () => order.push('c'))
+      expect(order).toEqual(['c'])
+      gate.resolve()
+      await Promise.all([first, second, reader])
+      expect(order).toEqual(['c', 'b', 'read'])
+    })
+
     it('reserves all keys of a multi-key task before later overlapping tasks', async () => {
       const queue = createStoreQueue()
       const order: string[] = []
@@ -2055,6 +2069,18 @@ describe('S6-2 Authority shared logic', () => {
         sealed: [{ scope, version: asU64('1'), routes: [asId('route-local')], binding, entryClosed: fakeHash('e'), copiesInvalidated: fakeHash('c'), queueDisposition: fakeHash('q') }],
       }, harness.budget())
       expect(blocked.ok).toBe(true)
+      const other = { ...domain, key: { ...domain.key, primarySpelling: '/unrelated' }, scope: fakeHash('other') }
+      const expanded = [...normalizedDomains, other]
+      const changed = { ...registrationOf(harness.profile, expanded, asU64('1')), binding: fakeHash('changed') }
+      expect(await harness.owner.facade.register(changed, harness.budget())).toMatchObject({ error: { code: 'closing-required' } })
+      expect(await registerHost(harness, expanded, asU64('1'))).toEqual(ok(asU64('2')))
+      expect(requireValue(await harness.owner.facade.management(harness.origin, harness.budget())).version.registration).toBe('1')
+      expect(await harness.owner.facade.retire({
+        version: asU64('2'), keys: [other.key], retirement: fakeHash('other-retired'),
+        sealed: [{ scope: other.scope, version: asU64('2'), routes: [asId('route-local')], binding,
+          entryClosed: fakeHash('other-closed'), copiesInvalidated: fakeHash('other-copies'), queueDisposition: fakeHash('other-queue') }],
+      }, harness.budget())).toEqual(ok(asU64('3')))
+      expect(requireValue(await harness.owner.facade.list(harness.origin, harness.budget())).version.registration).toBe('1')
       const committed = await harness.owner.facade.submit(plan.value.id, token.value, request, harness.budget())
       expect(committed.ok).toBe(true)
       if (!committed.ok) throw new Error(committed.error.message)
@@ -2197,6 +2223,7 @@ describe('Follower over the Owner request dispatcher', () => {
       expect(h.store.hostRuns.get(profile.run)?.domains).toEqual(fresh.domains)
       expect(await api.register(fresh, b)).toMatchObject({ error: { code: 'stale-registration' } })
       expect(await api.register({ ...fresh, version: asU64('2') }, b)).toEqual(ok(asU64('3')))
+      expect(h.store.hostRuns.get(profile.run)?.domains[0]?.version).toBe('3')
       expect((await api.propose(change, b)).ok).toBe(true)
       expect(h.store.commits).toHaveLength(0)
     } finally { await follower.dispose(); await h.owner.dispose() }
