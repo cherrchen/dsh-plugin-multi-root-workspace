@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-22
-source_sha256: 1725f2316fe89ef7f9d5bd35ec3974d10289cf6f64649ace61dfa49aa01e5de7
+source_sha256: 8030e13656e163a467fe27e8f215e6fdd004c93e08dadfcbd007c541e71fab97
 ---
 
 # Architecture
@@ -20,7 +20,8 @@ This directory describes the responsibilities, components, data flow, lifecycle,
 
 - [Local multi-root workspace](./local-workspace.md): provider replacement, scope, registry, consumers, and failure boundaries.
 - [Domain and application core (S6-1)](./domain-application-core.md): pure domain identity/geometry/access/capability rules, application ports, root-management use cases, and view projection.
-- [Authority and storage (S6-2)](./authority-storage.md): SQLite transactions/receipts/recovery, platform lease and physical identity, authenticated IPC, Owner/Follower, and migration/Profile foundations in private packages; not yet wired into production entry points.
+- [Authority and storage (S6-2)](./authority-storage.md): SQLite transactions/receipts/recovery, platform lease and physical identity, authenticated IPC, Owner/Follower, and migration/Profile foundations in private packages.
+- [Managed installation and cold startup](./managed-installation.md) covers private package inspection, reservations, recovery, legacy claims and supervised launches.
 - [Execution adapter (S6-3)](./execution-adapter.md): Native Plan A, Enhanced dual providers and kernel dialects, X03–X08 file effects, X09–X13 process/Agent PTY/PTC fences, and `withOperation`/CD-A09 timing in a private package.
 - [Lifecycle, composition health and Host assembly (S6-4)](./lifecycle-composition.md): private-package composition health, run binding, capability gates, activation coordination, real Host wiring, per-entry refusal and LC-1 to LC-4 retirement/recovery; root production entries partially delegate per [production wiring architecture](./distribution-production-wiring.md), and formal certification remains NOT_RUN.
 - [Root production entries and distribution composition wiring (S6-6A)](./distribution-production-wiring.md): root `src/production/` shared runtime, real Registry admission translation, package-backed production seams for the remaining entries, and retained compatibility adapters; local entry convergence is complete while S6-6 remains BLOCKED.

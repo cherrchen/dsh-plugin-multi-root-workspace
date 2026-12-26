@@ -1,4 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { manageInstalledProfile, verifyInstalledDistribution } from '../../scripts/lib/managed-installation.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -299,4 +301,48 @@ describe('packed lifecycle isolation guard', () => {
       homeDir: join(root, 'home'),
     })).toBe(join(root, 'tmp', 'scratch'))
   })
+})
+
+describe('trusted installed distribution', () => {
+  it.each(['@dsh-electron/dsh-plugin-multi-root-workspace', 'dsh-plugin-multi-root-workspace'])(
+    'pins every installed member before loading %s and rejects drift', async packageName => {
+      const base = realpathSync.native(scratchRoot())
+      const tarball = join(base, 'approved.tgz')
+      const directory = join(base, 'package')
+      const version = '1.2.3'
+      const evidencePin = { packageName, version }
+      const manifest = JSON.stringify({ name: packageName, version, type: 'module' })
+      const program = "throw new Error('unverified import')"
+      const chunk = join(directory, 'lib', 'dep.js')
+      const entries = [
+        { name: 'package/package.json', content: manifest },
+        { name: 'package/lib/authority-launcher.js', content: program },
+        { name: 'package/lib/dep.js', content: 'export default 1' },
+      ]
+      writeTarGz(tarball, entries)
+      await (await openTarGz(tarball)).extractTo(base)
+      const artifact = createHash('sha256').update(readFileSync(tarball)).digest('hex')
+      const input = { tarball, directory, artifact, evidencePin }
+      const denied = 'installation-continuity-unknown'
+      for (const change of [{ artifact: '0'.repeat(64) }, { evidencePin: { packageName, version: 'other' } },
+        { evidencePin: { packageName: 'foreign', version } }]) {
+        await expect(verifyInstalledDistribution({ ...input, ...change })).rejects.toThrow(denied)
+      }
+      const pinned = await verifyInstalledDistribution(input)
+      expect(pinned.current()).toBe(true)
+      renameSync(chunk, join(base, 'original'))
+      writeFileSync(chunk, 'export default 1')
+      expect(pinned.current()).toBe(false)
+      writeFileSync(chunk, 'export default 2')
+      await expect(verifyInstalledDistribution(input)).rejects.toThrow(denied)
+      writeFileSync(chunk, 'export default 1')
+      writeFileSync(join(directory, 'lib', 'other.js'), 'export default 3')
+      await expect(verifyInstalledDistribution(input)).rejects.toThrow(denied)
+      const budget = { signal: AbortSignal.timeout(3000), deadlineMonoMs: performance.now() + 3000 }
+      const inspect = () => ({ ...input, install: artifact, exclusion: artifact, coreDigest: artifact,
+        overlayDigest: artifact, program: artifact })
+      await expect(manageInstalledProfile({ inspect }, { kind: 'open' }, budget)).rejects.toThrow(denied)
+      await expect(manageInstalledProfile({ inspect: () => undefined }, { kind: 'install' }, budget)).rejects.toThrow(denied)
+    },
+  )
 })

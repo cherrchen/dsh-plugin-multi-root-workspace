@@ -44,21 +44,7 @@ date: 2026-12-16
 
 Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定位、锚点、Store 和绑定代次。相同来源的重复绑定保留原对象和版本，来源变化仍使在途观察失效。Follower 的解绑与远端登记读取只发送 session、epoch 与 hostRun。首次连接前可在本地准备候选，断连围栏生效后拒绝新候选、编辑和选择引用。同一连接的 Session 在同一 epoch 内不得更换 WorkspaceKey。换代后保留旧 epoch 墓碑，解绑只撤销该来源的计划。Owner 在异步重验返回后检查绑定、预算与计划，避免失效请求发布视图、签发批准或写入 Store。已经准入的操作仍遵循原撤权时点。见[会话与工作区隔离回归](../../tests/integration/authority-workspace.spec.ts)。
 
-**受控安装。** [安装计划](../../packages/distribution/src/internal/profile-authority.ts)按平台与 Profile 目录原拼写计算 locator 和物理锚，随机分配 Profile、Store、操作和运行标识。安装器核实旧域归属后调用[建库入口](../../packages/distribution/src/internal/provision.ts)。先预留 Index 行，退出索引事务，再取 Store 租约。仅原预留操作可建库。高水位建立后比较预留行并发布 active，保留操作摘要用于首个答复丢失时的重试。空 Index 和空 Store 均须原安装证明才能建表，已预留也不能补建。
-
-**受管安装预留。** 私有入口 [installProfile](../../src/production/installer.ts) 从安装进程的 Profile 取得目录。首次操作要求未占用的目标、独立安装检查及对应的显式批准。在原介质排他锁内先解码认领，再将随机预留、安装检查、认领、地址及介质摘要写入 [受保护安装记录](../../packages/distribution/src/internal/installation-plan.ts)，再进入 Index 预留。安装记录用独立密钥校验内容与介质身份，包含安装时排他创建的激活库及密钥文件身份，不存放授权。受管冷启只打开原激活库；丢失、替换或缺表均拒绝，不能重建空库绕过卸载。只要原介质存在该目录，普通 Registry 在争锁前和持锁打开 JSON 前均拒绝，残缺记录同样拒绝。该检查只约束本版本，不能替代对其他旧写入方的停写与未来排除证明。
-
-旧域安装在原会话和双品牌服务下完成登记，再交互确认。取消后可在新进程提供原操作及相同认领，重新取得旧锁。已发布的相同迁移绑定直接进入严格附着，不重写初始高水位。原批准不继承。预留后首次创建目标须有安装记录目录内的原操作一次性证明。目标已持自身空库证明后、首次建表前消费前者，此后缺库不重建。封存提交前在私有安装记录内一次性追加受认证的查询信息，绑定预留、主根摘要、计划、请求及预期修订。重开时只查原回执和当前管理视图。未查到回执时保留原请求号和未知结果，不再确认或重放。冷启动 [openInstalledSupervisor](../../src/production/installer.ts) 从原记录恢复 Profile 与 Store，重验目录锚、介质、受信检查及当前 Host 能力证据。管理方还须提供已核验的程序摘要。父进程在派生前核对实际入口路径、内容、执行程序路径及两组参数，子进程按实际参数复核。运行期间固定安装记录及密钥的文件身份，失证后停止准入。安装来源、停写证明及用户交互仍依赖可信管理方。验证见[迁移](../../tests/integration/migration.spec.ts)和[受管启动](../../tests/integration/lifecycle-activation.integration.spec.ts)。
-
-**首次建库中断。** 仅独占创建根目录的安装器可写入[私有恢复记录](../../packages/adapters/src/platform/installation-recovery.ts) `.installation-v1`。安装密钥认证原预留操作、介质摘要、目录及文件身份，空库还核对两库变更时间。恢复时不补造缺失介质。首次建表前复核两库仍为空且变更时间一致，打开 Index 后再验介质。建表、预留与消费前均重读安装密钥核对认证值。Store 建表并核实元数据后移除记录。证明缺失、损坏、介质被替换或操作不符时不得认领空库。已预留的重试仍须匹配 Index。
-
-**安装与运行分离。** 受控 Registry 持有显式安装操作时核对配置介质。新装需安装器持续证明无旧域，并实查本地及远端 JSON 均不存在。旧装核对介质、安装摘要与认领后持同一把旧锁，导入、Owner 附着与封存共用只读源，直到 Host 关闭后释放。缺少安装操作时只可附着已绑定 Store。
-
-新装在旧介质上持有排他租约直到 Host 关闭，租约文件保留稳定 inode。绑定介质的安装必须先核验停写证明及原目录、锁和文档。建库前失败时不创建 Store，在预留、租约交接、迁移事务、首次高水位与发布边界复查。预留之后、发布之前失效时不激活绑定。旧装在 Index 的操作标识内绑定迁移操作与源摘要，复用和接管前必须找到对应的合法导入或封存游标。相同代次与修订不能替代此检查。
-
-**旧域。** [只读源](../../src/production/legacy-source.ts)逐次调用安装侧核验，要求同一介质、旧锁、非空显式认领和摘要。POSIX 旧锁不截断文件，拒绝符号链接与多链接。迁移先导入，再发布绑定。未 sealed 时禁止使用附加授权。安装者须持续排除旧写入方，持锁本身不能证明未来启动已受控。
-
-**受控重开。** [安装桥接](../../src/production/installed-authority.ts)将原介质目录、文档内容和文件身份的摘要纳入已有 Identity Index 操作标识，Profile 迁移保留该约束。POSIX 还绑定旧锁文件身份，Windows 延用原命名内核对象。旧开发检出中不含此约束的测试库不能自动认领。已安装的 Owner 先取得 Store 租约，再非阻塞取得原域锁，失败时不推进任期。Follower 不竞争旧锁，握手绑定同一介质摘要。运行中复核文件身份、旧锁和目录，SQLite 恢复、计划提交及内部变更在 COMMIT 前重验租约，失效则回滚。离线期间的旧程序排除仍需可信安装器保证。
+[受管安装与冷启动](managed-installation.md)负责首次预留、旧域认领、建库中断恢复、停写核验和受控重开。
 
 **启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
 

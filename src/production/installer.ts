@@ -64,7 +64,7 @@ function inspect(input: Management, plan: ProfileReservation) {
 export async function installProfile(ctx: Context, options: Management & {
   budget: Budget
   recover?: Id
-  authorize(plan: ProfileReservation): Installation | undefined
+  authorize(plan: ProfileReservation): Installation | undefined | Promise<Installation | undefined>
   sessionId?: string
 }) {
   const input = Object.freeze({ ...options })
@@ -72,6 +72,7 @@ export async function installProfile(ctx: Context, options: Management & {
   requireLive(budget)
   const dir = profileDirectory(ctx)
   if (!dir || installedAuthority(ctx) || ctx.get('multiRootRegistry')) reject()
+  const session = input.sessionId && ctx.get('sessions')?.get(input.sessionId as never)
   const address = coordinates(input)
   const journal = installerDirectory(legacyRoot)
   const previous = recover === undefined ? undefined : readInstallationPlan(journal)
@@ -84,12 +85,15 @@ export async function installProfile(ctx: Context, options: Management & {
   const { profile, locator, operation } = plan
   const { digest, value } = inspect(input, plan)
   if (previous && previous.inspection !== digest) reject()
-  const approval = input.authorize(structuredClone(plan))
+  const approval = await input.authorize(structuredClone(plan))
+  requireLive(budget)
+  if (profileDirectory(ctx) !== dir || installedAuthority(ctx) || ctx.get('multiRootRegistry') ||
+    coordinates(input) !== address || inspect(input, plan).digest !== digest ||
+    (input.sessionId && ctx.get('sessions')?.get(input.sessionId as never) !== session)) reject()
   if (!approval || (approval.kind === 'fresh' ? approval.operation : approval.claim.op) !== operation) reject()
   const authorization = sha256Hex(canonicalJson(approval.kind === 'fresh'
     ? { kind: approval.kind, operation } : { kind: approval.kind, claim: approval.claim }))
   if (previous && authorization !== previous.authorization) reject()
-  const session = input.sessionId && ctx.get('sessions')?.get(input.sessionId as never)
   const branded = () => !!ctx.get('multiRootCompat') && !!ctx.get('multiRootProviders') &&
     isMultiRootProvider(ctx.get('fs'), 'fs') && isMultiRootProvider(ctx.get('sandbox'), 'sandbox')
   if (approval.kind === 'legacy' && (!session || !approval.confirm || !branded())) reject()

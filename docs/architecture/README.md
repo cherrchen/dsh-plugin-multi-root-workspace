@@ -20,7 +20,8 @@ date: 2026-12-22
 - [本地多根工作区](./local-workspace.md)：provider 替换、scope、registry、消费方与失败边界。
 - [Agent 上下文](./agent-context.md)：拓扑快照、附加根指令、Skills 与 LSP 路由。
 - [领域与应用核心（S6-1）](./domain-application-core.md)：纯领域身份/几何/访问/能力规则、应用端口、根管理用例与视图投影。
-- [Authority 与存储（S6-2）](./authority-storage.md)：私有包中的 SQLite 事务/回执/恢复、平台 Lease 与物理身份、认证 IPC、Owner/Follower 与迁移/Profile 基础；尚未接入生产入口。
+- [Authority 与存储（S6-2）](./authority-storage.md)：私有包中的 SQLite 事务/回执/恢复、平台 Lease 与物理身份、认证 IPC、Owner/Follower 与迁移/Profile 基础。
+- [受管安装与冷启动](./managed-installation.md)涵盖私有发行包检查、预留与恢复、旧域认领及受管监督器。
 - [执行适配（S6-3）](./execution-adapter.md)：私有包中的 Native 方案 A、Enhanced 双 Provider 与内核方言、X03–X08 文件效果、X09–X13 进程/Agent PTY/PTC 围栏及 `withOperation`/CD-A09 时序。
 - [生命周期、组合健康与 Host 装配（S6-4）](./lifecycle-composition.md)：私有包组合健康、运行绑定、能力六关、激活协调、真实 Host 接线、逐入口拒绝及 LC-1 至 LC-4 退役/恢复；根包生产入口按 [生产接线架构](./distribution-production-wiring.md) 部分委托，正式认证保持 NOT_RUN。
 - [根包生产入口与发行组合根接线（S6-6A）](./distribution-production-wiring.md)：根包 `src/production/` 共享运行时、真实 Registry 授权翻译、剩余入口的 package 生产 seam 与兼容适配器边界；本地入口收敛完成，S6-6 仍 BLOCKED。

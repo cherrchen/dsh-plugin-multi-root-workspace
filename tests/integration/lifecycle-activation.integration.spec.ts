@@ -189,6 +189,16 @@ describe('S6-4 real activation and migration', () => {
       expect(readdirSync(legacy)).toEqual([])
       let recover: ReturnType<typeof asId> | undefined
       if (interrupt) {
+        const cancelled = new AbortController()
+        await expect(installProfile(ctx, { ...options, budget: { ...options.budget, signal: cancelled.signal },
+          async authorize(plan) {
+            await Promise.resolve()
+            cancelled.abort()
+            return options.authorize(plan)
+          },
+        })).rejects.toThrow('cancelled')
+        expect(existsSync(root)).toBe(false)
+        expect(readdirSync(legacy)).toEqual([])
         const interrupted = new Context()
         interrupted.provide('profileContext', { dir } as never)
         const directory = installerDirectory(legacy)
