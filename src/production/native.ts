@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { symbols, type Context } from '@deepseek-ai/cordis'
 import { createRequire } from 'node:module'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
+import * as dshFs from '@deepseek-ai/dsh-fs'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -66,7 +67,7 @@ function exact(ctx: Context, release: string, expectedWrite: unknown = originals
 // Capture the existing directory prefix and the missing suffix at dispatch.
 // Reject a newly substituted parent, a redirected root or a volume crossing
 // before handing the original spelling to either provider.
-function parentProof(root: string, path: string): string | undefined {
+function parentProof(root: string, path: string, existingParents = false): string | undefined {
   if (!isAbsolute(path) || resolve(path) !== path || path.includes('\0')) return
   const rel = relative(root, path)
   if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return
@@ -80,7 +81,7 @@ function parentProof(root: string, path: string): string | undefined {
     for (let i = 0; i <= parts.length; i++) {
       const info = lstatSync(current, { bigint: true, throwIfNoEntry: false })
       if (!info) {
-        if (!i) return
+        if (!i || (existingParents && i < parts.length)) return
         break
       }
       volume ??= info.dev
@@ -103,7 +104,7 @@ type Patch = { kind: 'add'; path: string; content: string } | { kind: 'update'; 
 
 // Use the parser resolved from the installed tool. The whole operation must
 // fit one admission before the Host performs even its patch preflight.
-function singlePatch(args: Record<string, unknown>, release: string): Patch | undefined {
+function patchPlan(args: Record<string, unknown>, release: string): Patch[] | undefined {
   if (typeof args.input !== 'string' || Object.keys(args).length !== 1 || release !== '0.2.3-alpha.4') return
   try {
     if (installedVersion('@deepseek-ai/dsh-tool-fs') !== release) return
@@ -111,10 +112,14 @@ function singlePatch(args: Record<string, unknown>, release: string): Patch | un
     const pkg = fromTool('@deepseek-ai/dsh-fs-patch/package.json')
     if (pkg.name !== '@deepseek-ai/dsh-fs-patch' || pkg.version !== release) return
     const operations: Patch[] = fromTool('@deepseek-ai/dsh-fs-patch').parsePatch(args.input)
-    if (operations.length !== 1) return
-    const op = operations[0]!
-    if (op.kind === 'delete' || (op.kind === 'add' && typeof op.content === 'string') ||
-      (op.kind === 'update' && op.moveTo === undefined && Array.isArray(op.hunks))) return op
+    if (!operations.length || !operations.every(op => typeof op.path === 'string' && isAbsolute(op.path) &&
+      resolve(op.path) === op.path && (op.kind === 'delete' || (op.kind === 'add' && typeof op.content === 'string') ||
+      (op.kind === 'update' && op.moveTo === undefined && Array.isArray(op.hunks))))) return
+    if (operations.length > 1) {
+      const keys = operations.map(op => op.path.normalize('NFC').toLowerCase())
+      if (new Set(keys).size !== keys.length) return
+    }
+    return operations
   } catch { return }
 }
 
@@ -163,6 +168,7 @@ function writeDispatch(ctx: Context, release: string) {
   if (!Object.values(installation().versions).every(version => version === release)) throw new Error('mixed-installation')
   type Frame = {
     live: RootLiveSession; invocation: Invocation; path: string; content: string | LiteralEdit | Patch; budget: Budget
+    remaining: { path: string; content: Patch; parents: string }[]; multi: boolean
     target?: object; root: string; parents: string; used: boolean; ended: boolean; request?: object; mutation?: Invocation
   }
   const prepared = new WeakMap<DispatchExecution, Frame>()
@@ -184,26 +190,40 @@ function writeDispatch(ctx: Context, release: string) {
       async prepare(exec) {
         const input = inspect(exec)
         if (!input.ok) throw new Error(input.error.code)
-        const { live, path, content, invocation, budget } = input.value
+        const { live, path, content, invocation, budget, patches } = input.value
+        const multi = (patches?.length ?? 0) > 1
         let root = live.primaryRoot
-        let parents = parentProof(root, path)
+        let parents = parentProof(root, path, multi)
         if (!parents) {
           const view = await readInstalledRoots(ctx, live.origin, budget, 'management')
           if (!view.ok) throw new Error(view.error.code)
           const candidates = view.value.rows.filter(row => row.member.state === 'available' &&
-            row.member.access === 'read-write' && parentProof(row.path, path))
+            row.member.access === 'read-write' && parentProof(row.path, path, multi))
           if (candidates.length !== 1) throw new Error('admission-denied')
           const row = candidates[0]!
           root = row.path
-          parents = parentProof(root, path)
+          parents = parentProof(root, path, multi)
           if (!parents) throw new Error('stale-authorization')
           invocation.targets = [{ member: row.member.id, components: relative(root, path).split(sep) }]
         }
-        prepared.set(exec, { live, invocation, root, parents, path, content, budget, used: false, ended: false })
+        const remaining = (patches ?? []).slice(1).map(op => {
+          const proof = parentProof(root, op.path, true)
+          if (!proof) throw new Error('admission-denied')
+          return { path: op.path, content: op, parents: proof }
+        })
+        const member = invocation.targets[0]?.member
+        if (member && remaining.length) {
+          invocation.targets = [invocation.targets[0]!, ...remaining.map(step => ({
+            member, components: relative(root, step.path).split(sep),
+          }))]
+        }
+        prepared.set(exec, { live, invocation, root, parents, path, content, budget, remaining,
+          multi, used: false, ended: false })
       },
       async around(exec, body) {
         const frame = prepared.get(exec)
-        if (!frame || !check(frame) || frame.used) throw new Error('stale-authorization')
+        if (!frame || !check(frame) || frame.used ||
+          frame.remaining.some(step => parentProof(frame.root, step.path) !== step.parents)) throw new Error('stale-authorization')
         try { return await active.run(frame, body) }
         finally { frame.ended = true; prepared.delete(exec) }
       },
@@ -230,8 +250,12 @@ function writeDispatch(ctx: Context, release: string) {
       const args = exec.arguments as Record<string, unknown> | undefined
       if (!exec.callId || !agent?.session?.id || !signal || signal.aborted ||
         parentCallId || (rootCallId && rootCallId !== exec.callId) || !args) return unavailable()
-      const patch = exec.name === 'apply_patch' ? singlePatch(args, release) : undefined
-      if (patch && !patchAllowed(host, patch)) return fail<never>('capability-condition-unavailable', 'unverified patch effect')
+      const patches = exec.name === 'apply_patch' ? patchPlan(args, release) : undefined
+      const patch = patches?.[0]
+      if (patches?.some(op => !patchAllowed(host, op) ||
+        (patches.length > 1 && op.kind === 'add' && !host.canOffer('write.exclusive', writeFacts)))) {
+        return fail<never>('capability-condition-unavailable', 'unverified patch effect')
+      }
       const content = patch ?? filePayload(exec.name, args)
       const path = patch ? patch.path : args.file_path
       if (content === undefined || typeof path !== 'string') return unavailable()
@@ -252,7 +276,7 @@ function writeDispatch(ctx: Context, release: string) {
         args: sha256Hex(canonicalJson(args)), policy: sha256Hex(canonicalJson(live.policy)),
         limits: sha256Hex(canonicalJson([exec.name, live.effectiveCwd, limits.dshHomeConfig])), targets: [],
       }
-      return ok({ invocation, live, path, content,
+      return ok({ invocation, live, path, content, patches,
         budget: { signal, deadlineMonoMs: performance.now() + 30_000 } })
     }
   }
@@ -301,6 +325,17 @@ export function nativeBinding(ctx: Context, release: string) {
   async function invoke(receiver: object, method: 'write' | 'edit' | 'patch' | 'delete', args: unknown[]) {
     const frame = active.getStore()
     if (!frame) return Reflect.apply(originals[method] as (...values: unknown[]) => unknown, receiver, args)
+    try {
+      return await commitStep(frame, receiver, method, args)
+    } catch (error) {
+      if (!frame.multi || error instanceof dshFs.FsError) throw error
+      // A refused later step must preserve DSH's completed and skipped records.
+      frame.used = true
+      throw new dshFs.FsError('managed patch admission failed', 'FS_SANDBOX_DENIED')
+    }
+  }
+  async function commitStep(frame: NonNullable<ReturnType<typeof active.getStore>>, receiver: object,
+    method: 'write' | 'edit' | 'patch' | 'delete', args: unknown[]) {
     const patch = typeof frame.content === 'object' && 'kind' in frame.content ? frame.content : undefined
     const [target, content, intent, signal, policy] = method === 'delete' ? [args[0], undefined, ...args.slice(1)] : args
     const payload = patch?.kind === 'update' ? patch.hunks : patch?.kind === 'add' ? patch.content : patch ? undefined : frame.content
@@ -313,7 +348,9 @@ export function nativeBinding(ctx: Context, release: string) {
     const expected = method === 'write' ? verifiedCreateIntent(bound, intent) : editVersion(intent)
     frame.used = true
     const call = randomUUID() as Id
-    frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call }
+    const member = frame.invocation.targets[0]?.member
+    frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call,
+      targets: member ? [{ member, components: relative(frame.root, frame.path).split(sep) }] : [] }
     frame.target = target
     const common = { target: Object.freeze({ displayPath: frame.path, targetKey: frame.path }), targetPath: frame.path, expected,
       signal: frame.budget.signal, budget: frame.budget, tool, callId: call, parentCallId: frame.invocation.call }
@@ -323,7 +360,23 @@ export function nativeBinding(ctx: Context, release: string) {
       : { ...common, method: 'editText' as const, edit: payload }
     frame.request = request
     const result = await bound.nativePlanA.mutate(request)
-    if (!result.ok) throw new Error(result.error.code)
+    if (!result.ok) {
+      if (frame.multi) {
+        const code = result.error.code
+        // Older DSH versions do not export a code list and never enter this path.
+        const codes: unknown = Reflect.get(dshFs, 'FS_ERROR_CODES')
+        throw new dshFs.FsError(code, Array.isArray(codes) && codes.includes(code) ? code as dshFs.FsErrorCode : 'FS_IO_ERROR')
+      }
+      throw new Error(result.error.code)
+    }
+    // DSH commits in patch order. Never advance past a failed or in-flight mutation.
+    const next = frame.remaining.shift()
+    if (next) {
+      delete frame.request
+      delete frame.mutation
+      delete frame.target
+      Object.assign(frame, next, { used: false })
+    }
     return result.value
   }
   const native: ManagedNativeOptions = {

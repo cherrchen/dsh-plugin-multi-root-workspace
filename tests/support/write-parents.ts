@@ -104,9 +104,38 @@ export async function checkNativePatch(ctx: Context, extra: string, session: unk
     if ((await patch(add)).isError || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch add')
     if (!(await patch([add[0]!, '+replaced'])).isError || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch overwrite')
   } finally { exclusive() }
-  checkpoint('patch-multi')
-  if (!(await patch([...remove, '*** Add File: ' + other, '+late'])).isError || existsSync(other) ||
+  checkpoint('patch-multi-preflight')
+  const addOther = ['*** Add File: ' + other, '+late']
+  const deleteOther = ['*** Delete File: ' + other]
+  if (!(await patch([...addOther, update[0]!, '@@', '-missing', '+replaced'])).isError || existsSync(other) ||
     readFileSync(path, 'utf8') !== 'copper\n') throw new Error('partial patch')
+  const outside = join(extra, '..', 'unrelated.txt')
+  for (const denied of [[...remove, ...add], [...remove, '*** Add File: relative.txt', '+late'],
+    [...remove, '*** Add File: ' + outside, '+late'],
+    [...remove, '*** Add File: ' + join(extra, 'missing-parent', 'child'), '+late']]) {
+    if (!(await patch(denied)).isError || existsSync(outside) || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('unchecked plan')
+  }
+  checkpoint('patch-multi')
+  if ((await patch([...remove, ...addOther])).isError || existsSync(path) || readFileSync(other, 'utf8') !== 'late\n') {
+    throw new Error('multi operation commit')
+  }
+  if ((await patch([...add, ...deleteOther])).isError || existsSync(other) || readFileSync(path, 'utf8') !== 'copper\n') {
+    throw new Error('multi operation restore')
+  }
+  checkpoint('patch-multi-partial')
+  const skipped = join(extra, 'skipped.txt')
+  let intents = 0
+  const conflict = ctx.on('fs/delete-intent', () => ++intents === 2 ? { version: FsVersion('late') } : undefined)
+  try {
+    const result = await patch([...addOther, ...remove, '*** Add File: ' + skipped, '+skipped'])
+    const report = JSON.stringify(result)
+    const { value } = result as { value?: { operations: { status: string; code?: string }[] } }
+    if (result.isError || intents !== 2 || value?.operations.map(op => op.status).join() !== 'completed,failed,skipped' ||
+      value.operations[1]?.code !== 'FS_STALE_VERSION' || !report.includes('Patch stopped after 1 of 3 operations') ||
+      !report.includes('Not executed:') || existsSync(skipped) || readFileSync(path, 'utf8') !== 'copper\n' ||
+      readFileSync(other, 'utf8') !== 'late\n') throw new Error('lost partial commit status')
+  } finally { conflict() }
+  if ((await patch(deleteOther)).isError || existsSync(other)) throw new Error('partial result cleanup')
   checkpoint('patch-move')
   if (!(await patch([update[0]!, '*** Move to: ' + other, ...update.slice(1)])).isError ||
     existsSync(other) || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch move')
@@ -121,5 +150,8 @@ export async function checkNativePatch(ctx: Context, extra: string, session: unk
   } finally { stale() }
   checkpoint('patch-delete')
   if ((await patch(remove)).isError || existsSync(path)) throw new Error('patch delete')
-  return absent
+  return async () => {
+    await absent()
+    if (!(await patch([...add, ...addOther])).isError || existsSync(path) || existsSync(other)) throw new Error('revoked multi write')
+  }
 }
