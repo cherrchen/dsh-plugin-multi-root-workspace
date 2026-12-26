@@ -635,21 +635,24 @@ class NativeTransport implements AuthorityTransport {
         disposed = true
         runtime.disposed = true
         clearInterval(timer)
+        let incomplete = false
         try {
           args.native.closeFd(args.listenerFd)
         } catch {
-          /* the listener descriptor is already closed */
+          incomplete = true
         }
         try {
           if (args.identity) unlinkOwnEndpoint(args.endpoint, args.identity)
         } catch {
-          /* a replaced endpoint is never unlinked */
+          incomplete = true
         }
-        for (const abort of [...runtime.handshakeAborters]) abort()
+        for (const abort of [...runtime.handshakeAborters]) {
+          try { abort() } catch { incomplete = true }
+        }
         runtime.handshakeAborters.clear()
         const channels = [...runtime.channels]
-        const closed = await Promise.allSettled(channels.map(channel => channel.dispose()))
-        if (closed.some(result => result.status === 'rejected')) throw new Error('Authority channel cleanup incomplete')
+        const closed = await Promise.allSettled(channels.map(async channel => channel.dispose()))
+        if (incomplete || closed.some(result => result.status === 'rejected')) throw new Error('Authority listener cleanup incomplete')
       })()
       return disposePromise
     }

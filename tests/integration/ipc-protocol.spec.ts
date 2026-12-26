@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Hash, Id, U64 } from '@dsh-plugin-multi-root-workspace/domain'
@@ -635,6 +635,27 @@ describe.skipIf(!availability.available)('mrw-authority/2 strict framing and cha
     expect(await firstWithId).toMatchObject({ ok: false, error: { code: 'cancelled' } })
     await client.dispose()
     expect(await client.closed).toBe('drained')
+  })
+
+  it.skipIf(process.platform === 'win32')('reports endpoint inspection failure on every disposal and still closes peers', async () => {
+    const fixture = makeFixture()
+    const listener = await startListener(fixture)
+    const client = await attachClient(fixture)
+    const path = fixture.endpointDirectory
+    const saved = path + '-held'
+    renameSync(path, saved)
+    try {
+      symlinkSync(path, path)
+      const closing = listener.owned.dispose()
+      expect(listener.owned.dispose()).toBe(closing)
+      await expect(closing).rejects.toThrow('Authority listener cleanup incomplete')
+      expect(await client.closed).toBe('lost')
+    } finally {
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(path)
+      renameSync(saved, path)
+    }
+    expect(lstatSync(listener.endpoint).isSocket()).toBe(true)
+    await expect(listener.owned.dispose()).rejects.toThrow('Authority listener cleanup incomplete')
   })
 
   it.skipIf(process.platform === 'win32')('removes its endpoint on dispose and unlinks only the inode it bound', async () => {
