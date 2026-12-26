@@ -270,7 +270,7 @@ export function installedRunCurrent(root: string, profile: Profile, host: HostKi
       // short SQLite lock handoff, never reuse an earlier policy decision.
       db.exec('PRAGMA busy_timeout=100; PRAGMA trusted_schema=OFF')
       const row = db.prepare(`SELECT installation FROM runs
-        WHERE run=? AND owner=? AND host=? AND phase IN ('starting','active')
+        WHERE run=? AND owner=? AND host=? AND phase IN ('starting','active','serving')
         AND NOT EXISTS (SELECT 1 FROM removal WHERE owner=runs.owner AND phase!='confirmed')`)
         .get(profile.run, JSON.stringify([profile.id, profile.store]), host)
       if (typeof row?.installation !== 'string') return false
@@ -359,7 +359,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   const followers = new Set<Id>()
   let closing: Promise<void> | undefined
   const activePeer = (run: Id) => db.prepare(`SELECT run FROM runs WHERE owner=? AND run!=?
-    AND phase IN ('starting','active','stopping') LIMIT 1`).get(owner, run)
+    AND phase IN ('starting','active','serving','stopping') LIMIT 1`).get(owner, run)
   const requireDesired = (version: U64) => {
     if (!parseCanonicalU64(version).ok || options.desiredEnhancedVersion?.() !== version) throw new Error('desired-version-changed')
   }
@@ -404,7 +404,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       }
       // Authority attachment precedes approval. Do not let another child
       // depend on an Owner which can still fail its startup handshake.
-      if (address?.journalDigest && db.prepare("SELECT run FROM runs WHERE owner=? AND phase='starting'").get(owner)) {
+      if (address?.journalDigest && db.prepare("SELECT run FROM runs WHERE owner=? AND phase IN ('starting','active')").get(owner)) {
         throw new Error('activation-in-progress')
       }
       db.prepare("INSERT INTO runs(run,owner,host,installation,phase) VALUES(?,?,?,?,'starting')")
@@ -438,7 +438,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
           if (address?.journalDigest && serving && !followers.has(run)) {
             const reserved = transaction(() => {
               if (activePeer(run)) return false
-              return db.prepare("UPDATE runs SET phase='stopping' WHERE run=? AND owner=? AND phase='active'")
+              return db.prepare("UPDATE runs SET phase='stopping' WHERE run=? AND owner=? AND phase IN ('active','serving')")
                 .run(run, owner).changes === 1
             })
             if (!reserved) return Promise.resolve(false)
@@ -492,8 +492,14 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       if (message.phase === 'opening' && active && !approved && !failed && !stopping && installation.evidencePin) {
         try {
           if (JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes) throw new Error('installation-changed')
-          checkActive(snapshot)
-          if (intent) requireDesired(intent.version)
+          transaction(() => {
+            checkActive(snapshot)
+            if (intent) requireDesired(intent.version)
+            if (address?.journalDigest && db.prepare(`UPDATE runs SET phase='active'
+              WHERE run=? AND owner=? AND installation=? AND phase='starting'`).run(run, owner, snapshot).changes !== 1) {
+              throw new Error('activation-state-lost')
+            }
+          })
           approved = true
           child.send({ approved: run, phase: 'opening' }, error => {
             if (error) { failed = true; ready.resolve(false); void session.stop() }
@@ -507,10 +513,22 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       if (message.phase === 'started' && active && approved && !failed && !stopping && installation.evidencePin) {
         if (serving) return
         try {
-          if (address?.journalDigest && db.prepare("UPDATE runs SET phase='active' WHERE run=? AND phase='starting'")
-            .run(run).changes !== 1) throw new Error('activation-state-lost')
           if (message.follower === true) followers.add(run)
           serving = true
+          if (address?.journalDigest) {
+            // This only releases the attachment barrier for later processes.
+            // A failed release cannot undo an already committed activation.
+            try {
+              if (db.prepare(`UPDATE runs SET phase='serving'
+                WHERE run=? AND owner=? AND installation=? AND phase='active'`).run(run, owner, snapshot).changes !== 1) {
+                throw new Error('activation-state-lost')
+              }
+            } catch {
+              checkActive(snapshot)
+              if (!db.prepare(`SELECT run FROM runs WHERE run=? AND owner=? AND installation=? AND phase='active'`)
+                .get(run, owner, snapshot)) throw new Error('activation-state-lost')
+            }
+          }
           ready.resolve(true)
         } catch {
           failed = true
@@ -610,8 +628,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         requireDesired(version)
         if (JSON.stringify(inspect()) !== snapshot) throw new Error('installation-continuity-unknown')
         checkActive(snapshot)
-        const row = db.prepare("SELECT run FROM runs WHERE run=? AND owner=? AND host=? AND phase='active' AND installation=?")
-          .get(run, owner, host, snapshot)
+        const row = db.prepare("SELECT run FROM runs WHERE run=? AND owner=? AND host=? AND phase=? AND installation=?")
+          .get(run, owner, host, address?.journalDigest ? 'serving' : 'active', snapshot)
         if (!row || !sessions.has(run) || expires <= Date.now()) throw new Error('invalid-intent')
         if (address?.journalDigest && !followers.has(run) && activePeer(run)) throw new Error('retirement-incomplete')
         db.prepare("UPDATE intents SET state='cancelled' WHERE predecessor=? AND state='pending'").run(run)
@@ -674,7 +692,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       const snapshot = JSON.stringify(inspect())
       if (prior?.phase !== 'closing' || prior.plan !== plan || prior.installation !== snapshot ||
         (!address?.journalDigest && sessions.size) ||
-        db.prepare("SELECT run FROM runs WHERE owner=? AND phase NOT IN ('clean','active')").get(owner)) {
+        db.prepare("SELECT run FROM runs WHERE owner=? AND phase NOT IN ('clean','active','serving')").get(owner)) {
         throw new Error('retirement-incomplete')
       }
       if (await options.confirm('uninstall', plan) !== true) throw new Error('confirmation-required')

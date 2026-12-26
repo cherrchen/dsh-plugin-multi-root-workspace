@@ -48,8 +48,16 @@ export async function checkEdits(ctx: Context, extra: string, session: unknown,
     args: { file_path: path, old_string, new_string, replace_all },
   }) as { isError?: boolean }
   if (readInstalledVersion('@deepseek-ai/dsh-fs-sandbox') !== '0.2.3-alpha.4') {
-    if (!(await edit('amber', 'red', true)).isError || readFileSync(path, 'utf8') !== original) throw new Error('unsupported edit')
-    return
+    const unsupported = async () => {
+      let entered = false
+      const remove = ctx.on('fs/edit-intent', () => { entered = true; return undefined })
+      try {
+        const denied = await edit('amber', 'red', true)
+        if (!denied.isError || entered || readFileSync(path, 'utf8') !== original) throw new Error('unsupported edit')
+      } finally { remove() }
+    }
+    await unsupported()
+    return unsupported
   }
   if (!(await edit('amber', 'red')).isError || readFileSync(path, 'utf8') !== original) throw new Error('ambiguous edit')
   const stat = statSync(path, { bigint: true })

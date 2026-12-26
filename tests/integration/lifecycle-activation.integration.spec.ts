@@ -266,8 +266,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -401,6 +401,15 @@ describe('S6-4 real activation and migration', () => {
       bytes = valid
       evidencePin = pin
       changeOnApproval = changeAt !== 0
+      const activationPath = authorityStorePaths(join(installerDirectory(legacy), 'activation-v1'), plan.profile.store).database
+      if (cold && (variant === 'activation-write-loss' || variant === 'peer-release-loss')) {
+        const db = new DatabaseSync(activationPath)
+        const target = variant === 'activation-write-loss' ? 'active' : 'serving'
+        try {
+          db.exec(`CREATE TRIGGER refuse_activation BEFORE UPDATE OF phase ON runs WHEN NEW.phase='${target}'
+            BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`)
+        } finally { db.close() }
+      }
       const child = supervisor.start()
       if (cold && variant === 'shared-owner-first') {
         const concurrent = await openInstalledSupervisor(cold)
@@ -415,6 +424,19 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (cold && (variant === 'activation-write-loss' || variant === 'peer-release-loss')) {
+        const approved = variant === 'peer-release-loss'
+        expect(await child.ready).toBe(approved)
+        if (approved) {
+          expect(() => supervisor.start()).toThrow('activation-in-progress')
+          expect(await child.stop()).toBe(true)
+        }
+        expect(await child.exited).toBe(approved)
+        expect(existsSync(join(base, 'primary', 'dispatch.txt'))).toBe(approved)
+        expect(existsSync(join(fixture.outside, 'once.txt'))).toBe(approved)
+        expect(observe().counts).toEqual({ rev: approved ? 3 : 0, grants: 0, receipts: approved ? 3 : 0 })
+        return
       }
       if (['no-staging', 'no-residue', 'no-exclusive'].includes(variant)) {
         expect(await child.ready).toBe(true)
