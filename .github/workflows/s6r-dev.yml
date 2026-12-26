@@ -1,0 +1,108 @@
+name: Stage 6-R development tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    if: github.ref == 'refs/heads/develop' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[s6r-test]'))
+    name: S6-R / ${{ matrix.lane }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: authority
+            os: ubuntu-latest
+            files: >-
+              tests/contracts/authority.spec.ts
+              tests/integration/ipc-protocol.spec.ts
+              tests/integration/sqlite-recovery.spec.ts
+          - lane: migration
+            os: ubuntu-latest
+            files: >-
+              tests/integration/migration.spec.ts
+              tests/integration/profile-identity.spec.ts
+          - lane: native-linux
+            os: ubuntu-latest
+            files: >-
+              tests/integration/lifecycle-activation.integration.spec.ts
+              tests/integration/lifecycle-composition.integration.spec.ts
+          - lane: native-macos
+            os: macos-latest
+            files: >-
+              tests/integration/lifecycle-activation.integration.spec.ts
+              tests/integration/production-identity.spec.ts
+          - lane: management
+            os: ubuntu-latest
+            files: >-
+              tests/managed-command.spec.ts
+              tests/command.spec.ts
+              tests/client-panel.spec.tsx
+              tests/client-error-toast.spec.tsx
+              tests/locale-parity.spec.ts
+          - lane: drivers
+            os: ubuntu-latest
+            files: >-
+              tests/engineering/certification-desktop-tui.spec.ts
+              tests/engineering/certification-tui-cases.spec.ts
+              tests/engineering/certification-tui-cleanup.spec.ts
+              tests/engineering/process-lifecycle.spec.ts
+              tests/workflows.spec.ts
+    env:
+      CI: 'true'
+      FORCE_COLOR: '0'
+      TERM: dumb
+      DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+      DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
+      LANE: ${{ matrix.lane }}
+      FILES: ${{ matrix.files }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: node scripts/ci/install-runtime.mjs
+      - name: Run selected tests on an isolated runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux && "$LANE" != management && "$LANE" != drivers ]]; then
+            source scripts/ci/authority-volume.sh
+          fi
+          read -r -a files <<< "$FILES"
+          pnpm exec vitest run --maxWorkers=1 "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results.json"
+      - name: Verify file coverage and summarize without absolute paths
+        if: always()
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { readFileSync, appendFileSync } from 'node:fs'
+          import { join, relative } from 'node:path'
+          const { GITHUB_SHA, GITHUB_STEP_SUMMARY, RUNNER_TEMP, FILES, LANE } = process.env
+          const result = JSON.parse(readFileSync(join(RUNNER_TEMP, 'results.json')))
+          const rows = result.testResults.map(r => ({
+            file: relative(process.cwd(), r.name),
+            passed: r.assertionResults.filter(t => t.status === 'passed').length,
+            total: r.assertionResults.length,
+          }))
+          appendFileSync(GITHUB_STEP_SUMMARY, [
+            '### ' + LANE + ' · ' + GITHUB_SHA, '',
+            '| File | Passed | Total |', '| --- | ---: | ---: |',
+            ...rows.map(r => '| ' + r.file + ' | ' + r.passed + ' | ' + r.total + ' |'), '',
+          ].join('\n'))
+          assert.deepEqual(rows.map(r => r.file).sort(), FILES.trim().split(/\s+/).sort())
+          assert.ok(result.success && rows.every(r => r.passed > 0))
+          NODE
