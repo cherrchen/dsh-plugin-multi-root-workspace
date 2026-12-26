@@ -48,7 +48,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **受管安装预留。** 私有入口 [installProfile](../../src/production/installer.ts) 从安装进程的 Profile 取得目录。首次操作要求未占用的目标、独立安装检查及对应的显式批准。在原介质排他锁内，先将随机预留、安装检查、认领、地址及介质摘要写入 [受保护安装记录](../../packages/distribution/src/internal/installation-plan.ts)，再进入 Index 预留。安装记录使用独立私有布局和密钥校验文件身份及内容，不存放授权。只要原介质存在该目录，普通 Registry 在争锁前和持锁打开 JSON 前均拒绝，残缺记录同样拒绝。该检查只约束本版本，不能替代对其他旧写入方的停写与未来排除证明。
 
-旧域安装在原会话和双品牌服务下完成登记，再交互确认。取消后可在新进程提供原操作及相同认领，重新取得旧锁。已发布的相同迁移绑定直接进入严格附着，不重写初始高水位。原批准不继承，缺库不重建。冷启动 [openInstalledSupervisor](../../src/production/installer.ts) 从原记录恢复 Profile 与 Store，重验目录锚、介质、受信检查及当前 Host 能力证据。独立检查、停写证明、Host 程序及用户交互仍由可信管理方提供。验证见[迁移](../../tests/integration/migration.spec.ts)和[受管启动](../../tests/integration/lifecycle-activation.integration.spec.ts)。
+旧域安装在原会话和双品牌服务下完成登记，再交互确认。取消后可在新进程提供原操作及相同认领，重新取得旧锁。已发布的相同迁移绑定直接进入严格附着，不重写初始高水位。原批准不继承，缺库不重建。封存提交前在私有安装记录内一次性追加受认证的查询信息，绑定预留、主根摘要、计划、请求及预期修订。重开时只查原回执和当前管理视图。未查到回执时保留原请求号和未知结果，不再确认或重放。冷启动 [openInstalledSupervisor](../../src/production/installer.ts) 从原记录恢复 Profile 与 Store，重验目录锚、介质、受信检查及当前 Host 能力证据。独立检查、停写证明、Host 程序及用户交互仍由可信管理方提供。验证见[迁移](../../tests/integration/migration.spec.ts)和[受管启动](../../tests/integration/lifecycle-activation.integration.spec.ts)。
 
 **首次建库中断。** 仅独占创建根目录的安装器可写入[私有恢复记录](../../packages/adapters/src/platform/installation-recovery.ts) `.installation-v1`。安装密钥认证原预留操作、介质摘要、目录及文件身份，空库还核对两库变更时间。恢复时不补造缺失介质。首次建表前复核两库仍为空且变更时间一致，打开 Index 后再验介质。建表、预留与消费前均重读安装密钥核对认证值。预留持久化后移除记录。证明缺失、损坏、介质被替换或操作不符时不得认领空库。已预留的重试仍须匹配 Index。
 

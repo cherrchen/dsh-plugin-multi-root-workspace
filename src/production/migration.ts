@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { fail, type Budget, type Id, type Receipt, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { installedAuthority } from './installed-authority.ts'
 import { managedSessionOrigin, recheckLiveSession, resolveRootLiveSession, rootOriginOf } from './root-gate.ts'
 import { productionRootContext } from './root-context.ts'
@@ -51,6 +52,22 @@ export async function confirmInstalledMigration(ctx: Context, sessionId: string,
   try {
     const bound = await api.bindOrigin(origin, budget)
     if (!bound.ok) return bound
+    const journal = startup.launch.reservation
+    const primary = sha256Hex(origin.key.primarySpelling)
+    const lookup = journal?.lookup()
+    if (lookup) {
+      if (lookup.primary !== primary || !valid()) return fail('legacy-conflict', 'the original migration workspace is required')
+      const uncertain = () => fail<never>('outcome-unknown', 'the original seal is unconfirmed', { correlation: lookup.request })
+      try {
+        const saved = await api.receipt(origin, lookup.request, budget)
+        if (!saved.ok || !saved.value || saved.value.request !== lookup.request || saved.value.digest !== lookup.digest ||
+          saved.value.rev !== lookup.expectedRevision || !valid()) return uncertain()
+        const view = await api.management(origin, budget)
+        if (!view.ok || view.value.version.gen !== host.generation ||
+          BigInt(view.value.version.rev) < BigInt(saved.value.rev) || !valid()) return uncertain()
+        return { ok: true, value: saved.value }
+      } catch { return uncertain() }
+    }
     const selection = await api.bindSelection({ kind: 'migrate', op, sourceDigest }, budget)
     if (!selection.ok) return selection
     if (!valid()) return fail('legacy-conflict', 'installation changed before proposal')
@@ -76,6 +93,8 @@ export async function confirmInstalledMigration(ctx: Context, sessionId: string,
     const approved = await api.approve(plan, interaction.value, budget)
     if (!approved.ok) return approved
     if (!valid()) return fail('legacy-conflict', 'installation changed before seal')
+    journal?.remember({ primary, plan, digest, request, expectedRevision: String(BigInt(proposed.value.version.rev) + 1n) })
+    if (!valid()) return fail('outcome-unknown', 'seal interrupted after reservation', { correlation: request })
     let submitted: Result<Receipt>
     try { submitted = await api.submit(plan, approved.value, request, budget) }
     catch { submitted = fail('outcome-unknown', 'installer submission interrupted') }

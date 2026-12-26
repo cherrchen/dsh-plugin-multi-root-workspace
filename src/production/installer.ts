@@ -6,7 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { canonicalJson, parseRootLimit, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Budget, Hash, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { inspectProfileDirectory, planProfileInstallation, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, verifyLaunchEvidence,
+import { openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyLaunchEvidence,
   type SupervisorOptions } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 import { existingStoreIdentity } from '../authority/native.ts'
 import { isMultiRootProvider } from '../providers.ts'
@@ -91,6 +91,8 @@ export async function installProfile(ctx: Context, options: Management & {
   const branded = () => !!ctx.get('multiRootCompat') && !!ctx.get('multiRootProviders') &&
     isMultiRootProvider(ctx.get('fs'), 'fs') && isMultiRootProvider(ctx.get('sandbox'), 'sandbox')
   if (approval.kind === 'legacy' && (!session || !approval.confirm || !branded())) reject()
+  let lookup: SealRequest | undefined
+  let remember: ((request: SealRequest) => void) | undefined
   let stored: (() => boolean) | undefined
   const current = () => {
     if (stored && !stored()) return false
@@ -107,6 +109,11 @@ export async function installProfile(ctx: Context, options: Management & {
     connection: sha256Hex(randomUUID()), installation,
     reservation: {
       recover: !!previous,
+      lookup: () => lookup,
+      remember(request) {
+        if (!remember || lookup) reject()
+        remember(request)
+      },
       async locked(medium, held) {
         const record = { reservation: plan, coordinates: address, medium, inspection: digest, authorization }
         if (!previous) {
@@ -114,7 +121,14 @@ export async function installProfile(ctx: Context, options: Management & {
           await persistInstallationPlan(journal, record, held)
         }
         stored = pinInstallationPlan(journal, record)
+        lookup = sealRequest(journal, record)
         if (!held()) reject()
+        remember = request => {
+          if (!held()) reject()
+          lookup = sealRequest(journal, record, request, held)
+          stored = pinInstallationPlan(journal, record)
+          if (!lookup || !held()) reject()
+        }
       },
     },
   })

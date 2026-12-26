@@ -43,6 +43,8 @@ type Launch = InstalledAuthority & {
   installation?: Installation
   reservation?: {
     recover: boolean
+    lookup(): import('@dsh-plugin-multi-root-workspace/distribution/launcher').SealRequest | undefined
+    remember(request: import('@dsh-plugin-multi-root-workspace/distribution/launcher').SealRequest): void
     locked(digest: Hash, current: () => boolean): Promise<void>
   }
   config: Hash

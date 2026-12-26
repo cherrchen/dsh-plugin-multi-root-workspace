@@ -2,7 +2,7 @@
 import { createHmac } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import type { Hash, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
+import type { Hash, Id, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { prepareProtectedStore, protectedStorePaths, readInstallKey, verifyProtectedStore,
   type ProtectedStorePaths } from '@dsh-plugin-multi-root-workspace/adapters/platform'
@@ -14,6 +14,14 @@ export type InstallationPlan = Readonly<{
   inspection: Hash
   authorization: Hash
   coordinates: Hash
+}>
+
+export type SealRequest = Readonly<{
+  primary: Hash
+  request: Id
+  plan: Id
+  digest: Hash
+  expectedRevision: string
 }>
 
 // The supervisor's private journal has a fixed address so two competing
@@ -94,4 +102,35 @@ export function pinInstallationPlan(root: string, expected: InstallationPlan): (
   return () => {
     try { return identity() === initial } catch { return false }
   }
+}
+
+/** Append once while the original installer owns both leases. There is no
+ * authority to submit in this row, only a locator for a read-only lookup. */
+export function sealRequest(root: string, plan: InstallationPlan, append?: SealRequest, held?: () => boolean): SealRequest | undefined {
+  const paths = protectedStorePaths({ root, store })
+  if (canonicalJson(readInstallationPlan(root)) !== canonicalJson(plan)) invalid()
+  const db = new DatabaseSync(paths.database, { readOnly: !append })
+  try {
+    db.exec('PRAGMA trusted_schema=OFF')
+    if (append) {
+      if (!held?.()) invalid()
+      db.exec(`PRAGMA synchronous=FULL;
+        BEGIN IMMEDIATE;
+        CREATE TABLE seal_request (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, seal TEXT NOT NULL) STRICT`)
+      const body = canonicalJson({ plan, lookup: append })
+      db.prepare('INSERT INTO seal_request VALUES(1,?,?)').run(body, authenticate(paths, body))
+      if (!held()) invalid()
+      db.exec('COMMIT')
+    }
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='seal_request' AND type='table'").get()) {
+      if (append) invalid()
+      return undefined
+    }
+    const row = db.prepare('SELECT body, seal FROM seal_request WHERE id=1 AND length(CAST(body AS BLOB))<=8192 AND length(seal)=64').get()
+    if (!row || typeof row.body !== 'string' || authenticate(paths, row.body) !== row.seal) invalid()
+    const { lookup } = JSON.parse(row.body) as { lookup: SealRequest }
+    if (!lookup || canonicalJson({ plan, lookup }) !== row.body ||
+      (append && canonicalJson(lookup) !== canonicalJson(append))) invalid()
+    return lookup
+  } finally { db.close() }
 }

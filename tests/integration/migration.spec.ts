@@ -20,12 +20,15 @@ import { Context } from '@deepseek-ai/cordis'
 import { confirmInstalledMigration, installProfile } from '../../src/production/launcher.ts'
 import { managedSessionOrigin, resolveRootLiveSession, readInstalledRoots, rootOriginOf } from '../../src/production/root-gate.ts'
 import { existingStoreIdentity } from '../../src/authority/native.ts'
-import { lockLegacySource } from '../../src/production/legacy-source.ts'
+import { lockLegacySource, installerDirectory } from '../../src/production/legacy-source.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { mountRegistryStack } from '../support/registry-stack.ts'
 import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
 import { startAuthorityHost, provisionAuthorityStore, authorityStorePaths, planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { mkdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { NODE_CHILD_WARNING_ARGS, SOURCE_LOADER_PATH } from '../support/node-ts.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { prepareWindowsDatabases } from '../support/sqlite-fixture.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
@@ -353,7 +356,7 @@ describe('legacy JSON migration on real SQLite', () => {
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
   })
 
-  it('recovers the installer reservation after cancellation without reclaiming the old domain', async () => {
+  it.each(['acknowledged', 'lost receipt', 'before send'])('recovers the installer reservation after cancellation without reclaiming the old domain (%s)', async variant => {
     const dir = join(base, 'profile')
     const root = join(base, 'store')
     const endpointDirectory = join(base, 'ipc')
@@ -364,6 +367,8 @@ describe('legacy JSON migration on real SQLite', () => {
     const file = join(legacyRoot, 'multi_root_workspace.json')
     writeFileSync(file, local)
     const proposals: Id[] = []
+    const requests: Id[] = []
+    let submissions = 0
     async function attempt(recover?: Id) {
       const ctx = new Context()
       await ctx.plugin(MultiRootScopeService)
@@ -394,7 +399,19 @@ describe('legacy JSON migration on real SQLite', () => {
               },
               async confirm({ plan, digest, request }) {
                 proposals.push(plan)
-                return recover ? { plan, digest, request } : null
+                if (!recover) return null
+                requests.push(request)
+                const api = installedAuthority(ctx)!.host!.facade
+                const submit = api.submit.bind(api)
+                vi.spyOn(api, 'submit').mockImplementation(async (...args) => {
+                  submissions++
+                  if (variant === 'before send') throw new Error('interrupted before send')
+                  const result = await submit(...args)
+                  if (variant === 'lost receipt') throw new Error('reply lost')
+                  return result
+                })
+                if (variant === 'lost receipt') vi.spyOn(api, 'receipt').mockRejectedValueOnce(new Error('lookup lost'))
+                return { plan, digest, request }
               },
             }
           },
@@ -406,13 +423,38 @@ describe('legacy JSON migration on real SQLite', () => {
     await expect(attempt()).rejects.toThrow('installation-continuity-unknown')
     const second = await attempt(first.reservation.operation)
     expect(second.reservation).toEqual(first.reservation)
-    expect(second.receipt).toMatchObject({ ok: true, value: { rev: '1' } })
+    const unknown = { error: { code: 'outcome-unknown', correlation: requests[0] } }
+    const committed = { ok: true, value: { request: requests[0], rev: '1' } }
+    expect(second.receipt).toMatchObject(variant === 'acknowledged' ? committed : unknown)
+    if (variant === 'lost receipt') {
+      const child = spawnSync(process.execPath, [
+        ...NODE_CHILD_WARNING_ARGS, '--import', 'tsx/esm', '--import', pathToFileURL(SOURCE_LOADER_PATH).href,
+        fileURLToPath(new URL('../support/installer-recovery-child.ts', import.meta.url)),
+      ], {
+        input: JSON.stringify({ dir, root, endpointDirectory, isolation, recover: first.reservation.operation }),
+        timeout: 40_000, encoding: 'utf8', maxBuffer: 65536,
+      })
+      expect(child.status, child.stderr.split('\n').find(line => line.startsWith('Error:'))).toBe(0)
+      expect(JSON.parse(child.stdout)).toMatchObject({ prompted: false, receipt: committed })
+    }
+    const cold = await attempt(first.reservation.operation)
+    expect(cold.receipt).toMatchObject(variant === 'before send' ? unknown : committed)
+    if (variant === 'acknowledged') expect(cold.receipt).toEqual(second.receipt)
+    expect(requests).toHaveLength(1)
+    expect(submissions).toBe(1)
+    expect(proposals).toHaveLength(2)
     expect(new Set(proposals).size).toBe(2)
     expect(readFileSync(file, 'utf8')).toBe(local)
     const db = new DatabaseSync(authorityStorePaths(root, first.reservation.profile.store).database, { readOnly: true })
     try {
-      expect(db.prepare('SELECT count(*) AS n FROM receipt').get()).toEqual({ n: 1 })
+      expect(db.prepare('SELECT count(*) AS n FROM receipt').get()).toEqual({ n: variant === 'before send' ? 0 : 1 })
     } finally { db.close() }
+    const journal = new DatabaseSync(authorityStorePaths(installerDirectory(legacyRoot), 'profile-reservation-v1' as StoreId).database)
+    try {
+      expect(journal.prepare("UPDATE seal_request SET seal=replace(seal,substr(seal,1,1),'z')").run().changes).toBe(1)
+    } finally { journal.close() }
+    await expect(attempt(first.reservation.operation)).rejects.toThrow('installation-continuity-unknown')
+    expect(submissions).toBe(1)
   }, 60_000)
 
   it.each([
