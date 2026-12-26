@@ -142,6 +142,8 @@ export type RegistrationPlan = {
  */
 export function planRegistration(input: {
   registration: HostRegistration
+  /** Owner-only selection of closed domains that completed resume. */
+  renew?: readonly Hash[]
   connectionHostRun: Id
   profile: Profile
   meta: StoreMeta
@@ -218,7 +220,7 @@ export function planRegistration(input: {
       return fail('retirement-required', 'narrowing requires prior retirement of the affected domain')
     }
     const unchanged = existing?.bindingDigest === registration.binding && existing.lastGen === meta.gen &&
-      existing.phase !== 'uncertain' &&
+      existing.phase !== 'uncertain' && !input.renew?.includes(domain.scope) &&
       domain.use === prior.use && routeSetEqual(domain.routes, prior.routes)
     computed.push({ ...domain, version: unchanged ? prior.version : rowVersion })
   }
@@ -283,6 +285,25 @@ export type ClosurePeer = Readonly<{
   install: Hash
 }>
 
+/** Affirmative cancellation of a local close that never started. Silence is ambiguous. */
+export type UnstartedClose = Readonly<{
+  peer: ClosurePeer
+  domain: AdmissionDomain
+  barrier: Barrier
+  unchanged: true
+  noPendingClose: true
+}>
+
+/** A second observation after resume, before a new domain version may be allocated. */
+export type ClosureRecheck = Readonly<{
+  decision: ResumeRequest['decision']
+  revision: U64
+  currentRev: U64
+  version: U64
+  capabilities: Hash
+  capabilityEpoch: U64
+}>
+
 /** Independent Adapter observation. The three seal digests only correlate it. */
 export type ClosureRecord = Readonly<{
   peer: ClosurePeer
@@ -292,19 +313,71 @@ export type ClosureRecord = Readonly<{
   copiesInvalidated: true
   pendingWithdrawn: true
   issuanceStopped: true
+  recheck?: ClosureRecheck
   proof: Readonly<
     | { kind: 'blocked'; barrier: Barrier }
     | { kind: 'retire'; version: U64; retirement: Hash; protection: 'ended' | 'handed-off'; nativeClean: true }
   >
 }>
 
+/** A new connection cannot inherit the former channel's seals. This
+ * inventory is read independently on the authenticated replacement and
+ * describes the whole held set, including any outstanding old decisions. */
+export type RecoveryInventory = Readonly<{
+  peer: ClosurePeer
+  previous: HostRunRecord
+  currentRev: U64
+  runtime: HostRuntime
+  settled: readonly Readonly<{ scope: Hash; barrier: Barrier; decision: ResumeRequest['decision']; revision: U64; request?: Id }>[]
+  previousEntriesClosed: true
+  copiesInvalidated: true
+  pendingWithdrawn: true
+  issuanceStopped: true
+  outcomesChecked: true
+  noOutstandingChanges: true
+}>
+
 /** Synchronous, read-only lookup. No caller-provided proof is given to the reader. */
-export type ClosureLookup = (key: Readonly<{ scope: Hash; version: U64; change?: Id }>) => ClosureRecord | undefined
+export type ClosureLookup = {
+  (key: Readonly<{ scope: Hash; version: U64; change?: Id }>): ClosureRecord | UnstartedClose | undefined
+  inventory?(): RecoveryInventory | undefined
+}
+
+export function matchesRecovery(peer: ClosurePeer, lookup: ClosureLookup | undefined, previous: HostRunRecord,
+  registration: HostRegistration, currentRev: U64, settled: RecoveryInventory['settled']): boolean {
+  try {
+    const row = structuredClone(lookup?.inventory?.())
+    if (!row || !previous.bindingDigest || previous.bindingDigest === peer.binding || previous.phase !== 'uncertain' ||
+      previous.lastGen !== peer.gen || previous.retirementProof !== null ||
+      canonicalJson(row.peer) !== canonicalJson(peer) || canonicalJson(row.previous) !== canonicalJson(previous) ||
+      row.currentRev !== currentRev || canonicalJson(row.runtime) !== canonicalJson(registration.runtime) ||
+      row.previousEntriesClosed !== true || row.copiesInvalidated !== true || row.pendingWithdrawn !== true ||
+      row.issuanceStopped !== true || row.outcomesChecked !== true || row.noOutstandingChanges !== true) return false
+    if (!Array.isArray(row.settled) || row.settled.length !== settled.length || !settled.every(entry =>
+      row.settled.some(other => canonicalJson(other) === canonicalJson(entry)))) return false
+    return registration.domains.length === previous.domains.length &&
+      previous.domains.every(domain => registration.domains.some(item => sameRegisteredDomain(item, domain)))
+  } catch { return false }
+}
 
 type ClosureClaim = Pick<Extract<ClosureRecord['proof'], { kind: 'retire' }>, 'kind' | 'version' | 'retirement'>
-  | Extract<ClosureRecord['proof'], { kind: 'blocked' }>
+  | { kind: 'blocked'; barrier: Barrier; recheck?: ClosureRecheck }
 
 export type VerifyClosure = (run: HostRunRecord, domain: AdmissionDomain, seal: Seal, claim: ClosureClaim) => boolean
+
+function sameRegisteredDomain(observed: AdmissionDomain, domain: AdmissionDomain): boolean {
+  return Array.isArray(observed.routes) && keyEquals(observed.key, domain.key) && observed.use === domain.use &&
+    observed.version === domain.version && observed.scope === domain.scope && routeSetEqual(observed.routes, domain.routes)
+}
+
+export function confirmsUnstartedClose(peer: ClosurePeer, lookup: ClosureLookup, domain: AdmissionDomain, barrier: Barrier): boolean {
+  try {
+    const row = structuredClone(lookup(Object.freeze({ scope: domain.scope, version: domain.version, change: barrier.change })))
+    return !!row && !('seal' in row) && row.unchanged === true && row.noPendingClose === true &&
+      canonicalJson(row.peer) === canonicalJson(peer) && sameRegisteredDomain(row.domain, domain) &&
+      barrierFieldsEqual(row.barrier, barrier)
+  } catch { return false }
+}
 
 /** Snapshot before comparison. Missing, ambiguous or stale facts never count as closure. */
 export function matchesClosure(peer: ClosurePeer, lookup: ClosureLookup, domain: AdmissionDomain, seal: Seal, claim: ClosureClaim): boolean {
@@ -312,18 +385,20 @@ export function matchesClosure(peer: ClosurePeer, lookup: ClosureLookup, domain:
     const row = structuredClone(lookup(Object.freeze({
       scope: domain.scope, version: domain.version, ...(claim.kind === 'blocked' ? { change: claim.barrier.change } : {}),
     })))
-    if (!row || row.entryClosed !== true || row.copiesInvalidated !== true || row.pendingWithdrawn !== true ||
+    if (!row || !('seal' in row) || 'unchanged' in row || row.entryClosed !== true ||
+      row.copiesInvalidated !== true || row.pendingWithdrawn !== true ||
       row.issuanceStopped !== true || canonicalJson(row.peer) !== canonicalJson(peer)) return false
     const hashes = [row.seal.entryClosed, row.seal.copiesInvalidated, row.seal.queueDisposition]
     if (claim.kind === 'retire') hashes.push(claim.retirement)
     if (hashes.some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/u.test(value))) return false
-    if (!Array.isArray(row.seal.routes) || !Array.isArray(row.domain.routes) ||
-      !keyEquals(row.domain.key, domain.key) || row.domain.use !== domain.use || row.domain.version !== domain.version ||
-      row.domain.scope !== domain.scope || !routeSetEqual(row.domain.routes, domain.routes) ||
+    if (!Array.isArray(row.seal.routes) || !sameRegisteredDomain(row.domain, domain) ||
       !sealCoversDomain(row.seal, domain, peer.binding) || row.seal.entryClosed !== seal.entryClosed ||
       row.seal.copiesInvalidated !== seal.copiesInvalidated || row.seal.queueDisposition !== seal.queueDisposition) return false
     const proof = row.proof
-    if (claim.kind === 'blocked') return proof.kind === 'blocked' && barrierFieldsEqual(proof.barrier, claim.barrier)
+    if (claim.kind === 'blocked') {
+      if (proof.kind !== 'blocked' || !barrierFieldsEqual(proof.barrier, claim.barrier)) return false
+      return claim.recheck ? !!row.recheck && canonicalJson(row.recheck) === canonicalJson(claim.recheck) : !row.recheck
+    }
     return proof.kind === 'retire' && proof.version === claim.version && proof.retirement === claim.retirement &&
       (proof.protection === 'ended' || proof.protection === 'handed-off') && proof.nativeClean === true
   } catch { return false }
@@ -614,6 +689,7 @@ export function resumeBarrier(registry: BarrierRegistry, input: {
   hostRuns: readonly HostRunRecord[]
   channelId: Id
   commitRecord: (request: Id) => Result<CommitRecord | null>
+  beforeRelease: (state: BarrierState, revision: U64) => Result<true>
 }): Result<U64> {
   const { request } = input
   if (request.epoch !== input.gen) {
@@ -635,6 +711,12 @@ export function resumeBarrier(registry: BarrierRegistry, input: {
   if (request.roster !== roster) {
     return fail('roster-mismatch', 'the resume roster does not match the current registration versions')
   }
+  const release = (revision: U64): Result<U64> => {
+    const checked = input.beforeRelease(state, revision)
+    if (!checked.ok) return checked
+    registry.states.splice(index, 1)
+    return ok(revision)
+  }
   if (request.decision === 'committed') {
     if (state.status !== 'committed' || state.committedRequest === null || state.committedRev === null) {
       return fail('commit-missing', 'the barrier cannot be resumed as committed before its commit exists')
@@ -647,8 +729,7 @@ export function resumeBarrier(registry: BarrierRegistry, input: {
     if (commit.value === null || commit.value.rev !== state.committedRev) {
       return fail('commit-missing', 'the recorded commit could not be verified for this barrier')
     }
-    registry.states.splice(index, 1)
-    return ok(state.committedRev)
+    return release(state.committedRev)
   }
   if (state.status === 'committed') {
     return fail('already-committed', 'the barrier change already committed; it cannot be resumed as aborted')
@@ -656,8 +737,7 @@ export function resumeBarrier(registry: BarrierRegistry, input: {
   if (request.revision !== state.barrier.base) {
     return fail('revision-mismatch', 'the aborted resume revision must equal the barrier base revision')
   }
-  registry.states.splice(index, 1)
-  return ok(input.meta.rev)
+  return release(input.meta.rev)
 }
 
 /**

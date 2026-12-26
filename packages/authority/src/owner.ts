@@ -30,6 +30,8 @@ import {
 } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Access,
+  AdmissionDomain,
+  Barrier,
   ExecutionProjection,
   AuthorityControlFacade,
   AuthorityLease,
@@ -73,6 +75,7 @@ import type {
   Root,
   RootAggregate,
   RootEdit,
+  Seal,
   Stamp,
   StoreMeta,
   Task,
@@ -163,11 +166,13 @@ import {
   acceptBarrier,
   activeBarriersFor,
   admittedHostRun,
+  confirmsUnstartedClose,
   createBarrierRegistry,
   evaluateExecution,
   incrementVersion,
   markBarrierCommitted,
   matchesClosure,
+  matchesRecovery,
   planRegistration,
   planRetirement,
   recordBlocked,
@@ -201,7 +206,7 @@ export type AuthorityOwnerOptions = {
   readonly locator?: Hash
   readonly policyCurrent?: () => boolean
   readonly mediumCurrent?: () => boolean
-  /** Private Adapter read port, bound after authenticated registration. */
+  /** Private Adapter read port for an authenticated registration or recovery. */
   readonly bindClosureLookup?: (peer: ClosurePeer) => ClosureLookup | undefined
   profileOperation?: (selection: Opaque) => ProfileOperation | undefined
   migrationSource?: (op: Id) => MigrationSource | undefined
@@ -587,6 +592,25 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     lookup: ClosureLookup | undefined
   }
   const registrations = new Map<Id, LiveRegistration>()
+  // A verified resume settles the old change. It cannot reopen a sealed
+  // version. Preserve that risk even if its authenticated connection is lost.
+  type PendingRenewal = {
+    run: Id
+    channel: Id
+    domain: AdmissionDomain
+    seal: Seal
+    barrier: Barrier
+    decision: ResumeRequest['decision']
+    revision: U64
+    request: Id | null
+  }
+  const pending = new Set<PendingRenewal>()
+  const pendingFor = (keys: readonly Key[]) => [...pending].filter(entry =>
+    keys.some(key => workspaceKeyEquals(key, entry.domain.key)))
+  const unresolvedLocal = (hostRuns: readonly HostRunRecord[], key: Key) =>
+    hostRuns.some(row => row.phase === 'uncertain' && row.domains.some(domain =>
+      workspaceKeyEquals(domain.key, key) && domain.routes.some(route => route.class === 'local')))
+  const renewalRequired = () => fail<never>('closing-required', 'a sealed local domain still requires fresh registration')
   const authenticatedPeers = new WeakMap<ConnectionState, NonNullable<ClosurePeer['transport']>>()
   const bindClosureLookup = options.bindClosureLookup
   function bindRegistration(connection: ConnectionState, record: HostRunRecord): LiveRegistration {
@@ -1729,6 +1753,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   }
 
   function checkClosing(record: PlanRecord, key: Key, keyAggregates: readonly RootAggregate[], hostRuns: readonly HostRunRecord[]): Result<true> {
+    if (pendingFor([key]).length || unresolvedLocal(hostRuns, key)) return renewalRequired()
     const barriers = activeBarriersFor(o.barriers, [key])
     const conflicting = barriers.filter(state => state.barrier.change !== record.plan.id)
     if (conflicting.length > 0) {
@@ -2244,7 +2269,14 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const changed = unchangedBinding ? registration.domains.filter(domain => !prior.record.domains.some(old =>
       workspaceKeyEquals(old.key, domain.key) && old.scope === domain.scope && old.version === domain.version &&
       old.use === domain.use && routeSetEqual(old.routes, domain.routes))) : registration.domains
-    const keys = (changed.length ? changed : registration.domains).map(domain => domain.key)
+    // Only an explicit, unchanged full renewal can acknowledge a resume.
+    // Capture its selection before queueing so delayed requests cannot adopt
+    // a later resume or reopen a key as part of an unrelated extension.
+    const renewing = unchangedBinding && !changed.length
+      ? [...pending].filter(entry => entry.channel === prior.channel) : []
+    const replacing = prior ? [] : [...pending].filter(entry => entry.run === connection.hostRun)
+    const keys = renewing.length ? renewing.map(entry => entry.domain.key)
+      : (changed.length ? changed : registration.domains).map(domain => domain.key)
     const available = () => !connection.closed && (!registrations.has(connection.hostRun) || registered(connection))
     return runQueued({ hostRun: connection.hostRun, keys }, async () => {
       const running = checkBudget(b)
@@ -2253,6 +2285,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!policyCurrent()) return policyChanged()
       // The receipt channel remains live for lookup and retirement only.
       if (unanchored) return pendingAnchor()
+      const held = pendingFor(keys)
+      if ((prior && held.some(entry => !renewing.some(next => workspaceKeyEquals(next.domain.key, entry.domain.key)))) ||
+        [...renewing, ...replacing].some(entry => !pending.has(entry))) return renewalRequired()
       const barrier = activeBarriersFor(o.barriers, keys)
       if (barrier.length > 0) {
         return fail('closing-required', 'a closing barrier holds an affected workspace key; registration cannot proceed', {
@@ -2262,6 +2297,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const store = o.store
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+      let recovered: LiveRegistration | undefined
       const result = await store.mutate(lease, o.generation, tx => {
         if (!available()) return registrationLost()
         if (!policyCurrent()) return policyChanged()
@@ -2273,6 +2309,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         const existing = tx.readHostRun(registration.runtime.run)
         const planned = planRegistration({
           registration,
+          renew: renewing.map(entry => entry.domain.scope),
           connectionHostRun: connection.hostRun,
           profile: connection.profile,
           meta: tx.meta,
@@ -2286,11 +2323,34 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         if (prior !== registrations.get(connection.hostRun) || liveVersion !== acknowledgedVersion) return registrationLost()
         if (planned.value.domains.some(domain => domain.version === planned.value.record.version &&
           !keys.some(key => workspaceKeyEquals(key, domain.key)))) return registrationLost()
+        // A new channel has no authority over the former channel's pending
+        // seals. It needs an independent inventory and a fresh binding before
+        // *any* previously local domain can acquire a new version.
+        if (!prior && existing?.phase === 'uncertain' && existing.domains.some(domain =>
+          domain.routes.some(route => route.class === 'local'))) {
+          const attempt = bindRegistration(connection, planned.value.record)
+          const settled = replacing.map(entry => ({ scope: entry.domain.scope, barrier: entry.barrier,
+            decision: entry.decision, revision: entry.revision, ...(entry.request && { request: entry.request }) }))
+          if (!matchesRecovery(attempt.peer, attempt.lookup, existing, registration, tx.meta.rev, settled) ||
+            !available() || !policyCurrent()) return renewalRequired()
+          recovered = attempt
+        } else if (replacing.length || (!prior && held.length)) return renewalRequired()
+        for (const entry of renewing) {
+          const domain = existing?.domains.find(item => item.scope === entry.domain.scope)
+          if (!runtime || !existing || !domain || domain.version !== entry.seal.version ||
+            !verifyClosure(existing, domain, entry.seal, { kind: 'blocked', barrier: entry.barrier, recheck: {
+              decision: entry.decision, revision: entry.revision, currentRev: tx.meta.rev, version: existing.version,
+              capabilities: runtime.capabilities, capabilityEpoch: runtime.capabilityEpoch,
+            } })) return renewalRequired()
+        }
         tx.putHostRun(planned.value.record)
         return ok(planned.value.record)
       }, b)
       if (!result.ok) return result
-      const live = unchangedBinding ? { ...prior, record: result.value } : bindRegistration(connection, result.value)
+      // Advance only the obligations covered by this durable replacement.
+      // A lost reply will mark the new row uncertain and require a new check.
+      for (const entry of [...renewing, ...replacing]) pending.delete(entry)
+      const live = recovered ?? (unchangedBinding ? { ...prior, record: result.value } : bindRegistration(connection, result.value))
       if (!available()) {
         await markLost(connection.hostRun, result.value.version)
         return registrationLost()
@@ -2349,6 +2409,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return ok(planned.value)
       }, b)
       if (!result.ok) return result
+      for (const entry of pendingFor(keys)) {
+        if (entry.channel === registrations.get(connection.hostRun)?.channel) pending.delete(entry)
+      }
       if (result.value.phase === 'retired') {
         registrations.delete(connection.hostRun)
         o.runtimes.delete(connection.hostRun)
@@ -2379,6 +2442,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const snapshot = fetchSnapshot()
       if (!snapshot.ok) return snapshot
       if (!registered(connection)) return registrationLost()
+      if (pendingFor(request.keys).length || request.keys.some(key => unresolvedLocal(snapshot.value.hostRuns, key))) {
+        return renewalRequired()
+      }
       return acceptBarrier(o.barriers, {
         request,
         gen: o.generation,
@@ -2429,9 +2495,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!started.ok) return started
     const within = checkBudget(b)
     if (!within.ok) return within
+    request = structuredClone(request)
     const existing = o.barriers.states.find(state =>
       state.barrier.change === request.change && state.barrier.binding === request.binding)
-    const scope: QueueScope = existing !== undefined && existing.keys.length > 0 ? existing.keys : 'all'
+    const scope: QueueScope = existing ? { hostRun: connection.hostRun, keys: existing.keys } : 'all'
     return runQueued(scope, async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
@@ -2441,13 +2508,38 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
       if (!registered(connection)) return registrationLost()
+      const live = registrations.get(connection.hostRun)!
       return resumeBarrier(o.barriers, {
         request,
         gen: o.generation,
         meta: snapshot.value.meta,
         hostRuns: snapshot.value.hostRuns,
-        channelId: registrations.get(connection.hostRun)!.channel,
+        channelId: live.channel,
         commitRecord: (requestId: Id) => store.commitRecord(lease, requestId),
+        beforeRelease(state, revision) {
+          const run = snapshot.value.hostRuns.find(row => row.run === connection.hostRun)
+          if (!run || run.version !== live.record.version || run.lastGen !== o.generation ||
+            run.bindingDigest !== live.peer.binding || run.phase === 'uncertain' || run.phase === 'retired') return registrationLost()
+          const closed: PendingRenewal[] = []
+          for (const domain of run.domains) {
+            if (!state.keys.some(key => workspaceKeyEquals(key, domain.key)) ||
+              !domain.routes.some(route => route.class === 'local')) continue
+            const seal = state.seals.find(item => item.scope === domain.scope)
+            if (!seal) {
+              // A lost blocked frame is not proof that closure never started.
+              if (state.status !== 'accepted' || !live.lookup ||
+                !confirmsUnstartedClose(live.peer, live.lookup, domain, state.barrier)) return renewalRequired()
+              continue
+            }
+            if (seal.version !== domain.version ||
+              !verifyClosure(run, domain, seal, { kind: 'blocked', barrier: state.barrier })) return renewalRequired()
+            closed.push({ run: run.run, channel: live.channel, domain, seal, barrier: state.barrier,
+              decision: request.decision, revision, request: state.committedRequest })
+          }
+          if (!registered(connection)) return registrationLost()
+          for (const entry of closed) pending.add(entry)
+          return ok(true)
+        },
       })
     })
   }
@@ -2528,6 +2620,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (hostRun === undefined || runtime === undefined) {
         return fail('registration-required', 'the host run must be registered in the current Authority generation before admission')
       }
+      if (pendingFor([key]).length || unresolvedLocal(hostRuns, key)) return renewalRequired()
       const barriers = activeBarriersFor(o.barriers, [key])
       const admission = evaluateExecution({
         remoteGrants: snapshot.value.remoteGrants,
@@ -3048,6 +3141,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       o.barriers = createBarrierRegistry()
       o.runtimes = new Map<Id, HostRuntime>()
       registrations.clear()
+      pending.clear()
       o.started = true
       try {
         options.onGeneration?.(gen)
@@ -3131,6 +3225,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       o.reconstruction = null
       o.committedPlans.clear()
       registrations.clear()
+      pending.clear()
       o.runtimes = new Map<Id, HostRuntime>()
       o.barriers = createBarrierRegistry()
       if (failures.length) throw new AggregateError(failures, 'Authority cleanup incomplete')

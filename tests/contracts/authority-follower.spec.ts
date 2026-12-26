@@ -240,6 +240,7 @@ describe('Follower connection lifetime and error contracts', () => {
     expect(await api.bindOrigin(origin, b)).toMatchObject({ error: { code } })
     expect(await api.cancel(plan.id, b)).toMatchObject({ error: { code: 'authority-changed' } })
     expect(channels[0]!.c.sent).toHaveLength(1)
+    await expect.poll(() => channels[0]!.c.disposed).toBe(true)
     await follower.dispose()
   })
 

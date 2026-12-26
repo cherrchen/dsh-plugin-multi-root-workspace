@@ -86,6 +86,7 @@ import {
 } from '../support/authority-owner-fakes.ts'
 
 import { AdapterClosures } from '../support/authority-closures.ts'
+import type { RecoveryInventory } from '../../packages/authority/src/admission.ts'
 
 const STORE = 'store-contract' as Key['store']
 
@@ -1138,7 +1139,8 @@ describe('S6-2 Authority shared logic', () => {
       const block = (patch: Partial<Barrier> = {}, sealed = [seal]) =>
         recordBlocked(gates, { ...input, verifyClosure, request: { ...barrier, sealed, ...patch } })
       const resume = (decision: 'aborted' | 'committed', revision = meta.rev, patch: Partial<Barrier> = {}) =>
-        resumeBarrier(gates, { ...input, request: { ...barrier, revision, decision, ...patch }, commitRecord: () => ok(null) })
+        resumeBarrier(gates, { ...input, request: { ...barrier, revision, decision, ...patch },
+          commitRecord: () => ok(null), beforeRelease: () => ok(true) })
       expect(block().ok).toBe(false)
       expect(resume('aborted').ok).toBe(false)
       expect(accept({}).ok).toBe(true)
@@ -2234,6 +2236,17 @@ describe('S6-2 Authority shared logic', () => {
       expect(stillBlocked.ok ? '' : stillBlocked.error.code).toBe('closing-required')
       const resumed = await harness.owner.facade.resume({ ...barrier, revision: committed.value.rev, decision: 'committed' }, harness.budget())
       expect(resumed).toEqual(ok(committed.value.rev))
+      expect(await registerHost(harness, normalizedDomains, asU64('3'))).toMatchObject({ error: { code: 'closing-required' } })
+      const recheck = { decision: 'committed' as const, revision: committed.value.rev, currentRev: committed.value.rev,
+        version: asU64('3'), capabilities: fakeHash('capabilities'), capabilityEpoch: asU64('1') }
+      const original = harness.closures.records[0]!.seal
+      for (const field of Object.keys(recheck)) {
+        harness.closures.recheck(original, { ...recheck, [field]: 'stale' })
+        expect(await registerHost(harness, normalizedDomains, asU64('3'))).toMatchObject({ error: { code: 'closing-required' } })
+        expect(harness.store.hostRuns.get(harness.profile.run)).toMatchObject({ version: '3', domains: [{ version: '1' }] })
+      }
+      harness.closures.recheck(original, recheck)
+      expect(await registerHost(harness, normalizedDomains, asU64('3'))).toEqual(ok(asU64('4')))
       const afterResume = await harness.owner.facade.admit({
         call: asId(randomUUID()),
         origin: originRef(harness.origin),
@@ -2246,6 +2259,69 @@ describe('S6-2 Authority shared logic', () => {
         targets: [],
       }, harness.budget())
       expect(afterResume.ok).toBe(true)
+      expect(requireValue(afterResume).stamps[0]?.registration).toBe('4')
+    })
+
+    it.each(['before', 'after'])('keeps a local domain closed when its connection is lost %s aborted resume', async moment => {
+      const h = await startHarness({ prepare: false })
+      try {
+        const api = h.owner.facade
+        const domain: AdmissionDomain = { key: h.key, scope: fakeHash('local'), version: ZERO_U64,
+          use: 'grant', routes: [{ id: asId('local'), class: 'local' }] }
+        requireValue(await api.bindOrigin(h.origin, h.budget()))
+        const version = requireValue(await registerHost(h, [domain]))
+        const registered = { ...domain, version }
+        const current = requireValue(await api.list(h.origin, h.budget()))
+        const barrier = { change: asId(randomUUID()), epoch: h.owner.generation, scope: fakeHash('scope'),
+          base: current.version.rev, roster: computeRoster([...h.store.hostRuns.values()], [h.key]),
+          binding: registrationOf(h.profile, [domain]).binding }
+        requireValue(await api.barrier({ ...barrier, keys: [h.key] }, h.budget()))
+        const seal = h.closures.close(h.profile.run, registered, { kind: 'blocked', barrier })
+        const report = () => api.blocked({ ...barrier, sealed: [seal] }, h.budget())
+        const resume = () => api.resume({ ...barrier, revision: barrier.base, decision: 'aborted' }, h.budget())
+        requireValue(await report())
+        if (moment === 'after') requireValue(await resume())
+        await api.disconnect()
+        await expect.poll(() => h.store.hostRuns.get(h.profile.run)?.phase).toBe('uncertain')
+        const lost = structuredClone(h.store.hostRuns.get(h.profile.run)!)
+        expect(await registerHost(h, [registered], lost.version)).toMatchObject({ error: { code: 'closing-required' } })
+        expect(await resume()).toMatchObject({ error: { code: 'registration-changed' } })
+        expect(await report()).toMatchObject({ error: { code: 'registration-changed' } })
+        expect(h.store.hostRuns.get(h.profile.run)).toEqual(lost)
+        const fresh = { ...registrationOf(h.profile, [registered], lost.version), binding: fakeHash('replacement') }
+        const extend = () => api.register(fresh, h.budget())
+        expect(await extend()).toMatchObject({ error: { code: 'closing-required' } })
+        h.closures.recover(fresh.binding, lost, fresh.runtime, barrier.base, [
+          { scope: registered.scope, barrier, decision: 'aborted', revision: barrier.base },
+        ])
+        if (moment === 'before') {
+          // No resume decision was verified. Inventory alone cannot release a live barrier.
+          expect(await extend()).toMatchObject({ error: { code: 'closing-required' } })
+          expect(h.store.hostRuns.get(h.profile.run)).toEqual(lost)
+          return
+        }
+        for (const inspect of [
+          () => undefined, () => { throw new Error('unavailable') },
+          (row: RecoveryInventory) => ({ ...row, peer: { ...row.peer, channel: asId('former') } }),
+          (row: RecoveryInventory) => ({ ...row, previous: { ...row.previous, domains: [] } }),
+          (row: RecoveryInventory) => ({ ...row, currentRev: asU64('888') }),
+          (row: RecoveryInventory) => ({ ...row, runtime: { ...row.runtime, capabilities: fakeHash('stale') } }),
+          (row: RecoveryInventory) => ({ ...row, settled: [] }),
+          (row: RecoveryInventory) => ({ ...row, settled: row.settled.map(item => ({ ...item, decision: 'committed' as const })) }),
+          ...['previousEntriesClosed', 'copiesInvalidated', 'pendingWithdrawn', 'issuanceStopped',
+            'outcomesChecked', 'noOutstandingChanges'].map(key => (row: RecoveryInventory) => ({ ...row, [key]: false })),
+        ]) {
+          h.closures.inspect = inspect
+          expect(await extend()).toMatchObject({ error: { code: 'closing-required' } })
+          expect(h.store.hostRuns.get(h.profile.run)).toEqual(lost)
+        }
+        h.closures.inspect = row => row
+        expect(await extend()).toEqual(ok(asU64('3')))
+        expect(h.store.hostRuns.get(h.profile.run)).toMatchObject({ phase: 'held', version: '3',
+          bindingDigest: fresh.binding, domains: [{ version: '3' }] })
+        expect(await resume()).toMatchObject({ error: { code: 'barrier-not-found' } })
+        expect(await report()).toMatchObject({ error: { code: 'barrier-mismatch' } })
+      } finally { await h.owner.dispose() }
     })
   })
 })

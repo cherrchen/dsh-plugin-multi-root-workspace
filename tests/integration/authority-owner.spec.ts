@@ -428,10 +428,10 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     expectOk(await owner.addRoot(rootB, 'read-write'))
     const memberB = expectOk(await owner.list()).rows[1]!.id
     const binding = sha256Hex('binding:' + owner.profile.run)
-    const roster = computeRoster([{
+    const rosterFor = (version: typeof domain.version) => computeRoster([{
       run: owner.profile.run,
       bindingDigest: binding,
-      domains: [{ ...domain, version: '1' as never }],
+      domains: [{ ...domain, version }],
       phase: 'admitted',
     }], [owner.key])
     const barrierBase = (plan: { id: Id; digest: string; version: { rev: string } }, change: Id, epoch: string, base: string) => ({
@@ -439,7 +439,7 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
       epoch: epoch as never,
       scope: plan.digest as never,
       base: base as never,
-      roster,
+      roster: rosterFor(expectOk(registration)),
       binding,
       keys: [owner.key],
     })
@@ -489,20 +489,109 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     owner.closures.read = row => row
     const committed = expectOk(await owner.facade.submit(plan.id, token, request, owner.budget))
     expect((await owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget)).ok).toBe(false)
-    expect(await owner.facade.resume({ ...barrier, revision: committed.rev, decision: 'committed' }, owner.budget)).toEqual({ ok: true, value: committed.rev })
-    expect((await owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget)).ok).toBe(true)
+    const resume = () => owner.facade.resume({ ...barrier, revision: committed.rev, decision: 'committed' }, owner.budget)
+    const read = () => owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget)
+    owner.closures.read = () => undefined
+    expect(await resume()).toMatchObject({ error: { code: 'closing-required' } })
+    owner.closures.read = row => row
+    const old = { ...domain, version: claimed.version }
+    const [settled, delayed] = await Promise.all([resume(), owner.register([old])])
+    expect(settled).toEqual({ ok: true, value: committed.rev })
+    expect(delayed).toMatchObject({ error: { code: 'closing-required' } })
+    expect(await resume()).toMatchObject({ error: { code: 'barrier-not-found' } })
+    expect(await owner.facade.blocked({ ...barrier, sealed: [seal] }, owner.budget))
+      .toMatchObject({ error: { code: 'barrier-mismatch' } })
+    expect(await read()).toMatchObject({ error: { code: 'closing-required' } })
+    expect(await owner.register([old])).toMatchObject({ error: { code: 'closing-required' } })
+    expect(readRegistration(database, owner.profile.run).version).toBe(old.version)
+    owner.closures.recheck(seal, { decision: 'committed', revision: committed.rev, currentRev: committed.rev,
+      version: old.version, capabilities: sha256Hex('capabilities'), capabilityEpoch: asU64('1') })
+    const next = expectOk(await owner.register([old]))
+    expect(BigInt(next)).toBe(BigInt(old.version) + 1n)
+    expect(expectOk(await read()).stamps[0]?.registration).toBe(next)
+    expect(await owner.register([old])).toMatchObject({ error: { code: 'domain-version-mismatch' } })
 
     // An aborted barrier releases the keys without committing the plan.
     const plan2 = expectOk(await owner.facade.propose({ kind: 'remove', member: memberB, origin: originRef(owner) }, owner.budget))
     const interaction2 = expectOk(await owner.facade.bindInteraction(plan2.id, owner.budget))
     const token2 = expectOk(await owner.facade.approve(plan2.id, interaction2, owner.budget))
-    const barrier2 = barrierBase(plan2, plan2.id, owner.authorityHost.generation, plan2.version.rev)
+    const barrier2 = { ...barrierBase(plan2, plan2.id, owner.authorityHost.generation, plan2.version.rev), roster: rosterFor(next) }
     expectOk(await owner.facade.barrier(barrier2, owner.budget))
-    const aborted = expectOk(await owner.facade.resume({ ...barrier2, revision: plan2.version.rev, decision: 'aborted' }, owner.budget))
+    const abort = () => owner.facade.resume({ ...barrier2, revision: plan2.version.rev, decision: 'aborted' }, owner.budget)
+    expect(await abort()).toMatchObject({ error: { code: 'closing-required' } })
+    expect(await read()).toMatchObject({ error: { code: 'closing-required' } })
+    owner.closures.cancelBeforeClose(owner.profile.run, { ...domain, version: next }, barrier2)
+    const aborted = expectOk(await abort())
     expect(aborted).toBe(plan2.version.rev)
+    expect(expectOk(await read()).stamps[0]?.registration).toBe(next)
     const afterAbort = await owner.facade.submit(plan2.id, token2, asId(randomUUID()), owner.budget)
     expect(afterAbort.ok ? '' : afterAbort.error.code).toBe('closing-required')
     expectOk(await owner.facade.cancel(plan2.id, owner.budget))
+  })
+
+  it('requires all affected peers to renew closed versions after abort and preserves unrelated domains', async () => {
+    const primary = directory('primary')
+    const owner = await ownerHost(primary)
+    const follower = await followerHost(owner, primary)
+    const peers = [owner, follower]
+    const key = owner.key
+    const local: AdmissionDomain = { key, version: asU64('0'), scope: sha256Hex('local'),
+      use: 'grant', routes: [{ id: asId('local'), class: 'local' }] }
+    const other = { ...local, key: { ...key, primarySpelling: directory('other') }, scope: sha256Hex('other') }
+    const roster = []
+    for (const host of peers) {
+      expectOk(await host.bindOrigin())
+      const version = expectOk(await host.register([local, other]))
+      roster.push({ run: host.profile.run, bindingDigest: sha256Hex('binding:' + host.profile.run),
+        domains: [local, other].map(input => ({ ...input, version })), phase: 'held' as const })
+    }
+    expectOk(await owner.addRoot(directory('extra'), 'read-write'))
+    const member = expectOk(await owner.list()).rows[0]!.id
+    const plan = expectOk(await owner.facade.propose({ kind: 'remove', member, origin: originRef(owner) }, owner.budget))
+    const database = authorityStorePaths(hostRoot(owner), owner.profile.store).database
+    const before = readRows(database)
+    const controllers = []
+    for (const [index, host] of peers.entries()) {
+      const { run, domains, bindingDigest: binding } = roster[index]!
+      const barrier = { change: plan.id, epoch: owner.authorityHost.generation, base: plan.version.rev,
+        scope: plan.digest, binding, roster: computeRoster(roster, [key]) }
+      expectOk(await host.facade.barrier({ ...barrier, keys: [key] }, host.budget))
+      const seal = owner.closures.close(run, domains[0]!, { kind: 'blocked', barrier })
+      controllers.push({
+        run,
+        blocked: () => host.facade.blocked({ ...barrier, sealed: [seal] }, host.budget),
+        abort: () => host.facade.resume({ ...barrier, revision: plan.version.rev, decision: 'aborted' }, host.budget),
+        renew: () => host.register(domains),
+        check: () => owner.closures.recheck(seal, { decision: 'aborted', revision: plan.version.rev, currentRev: plan.version.rev,
+          version: domains[0]!.version, capabilities: sha256Hex('capabilities'), capabilityEpoch: asU64('1') }),
+      })
+    }
+    const read = (host: AuthorityTestHost) =>
+      host.facade.admit({ ...host.invocation([{ member, components: [] }]), kind: 'read' }, host.budget)
+    const first = controllers[0]!
+    const second = controllers[1]!
+    // Closure happened, but the second blocked frame has not arrived.
+    expect(await second.abort()).toMatchObject({ error: { code: 'closing-required' } })
+    expectOk(await first.blocked())
+    expectOk(await first.abort())
+    first.check()
+    expect(await first.renew()).toMatchObject({ error: { code: 'closing-required' } })
+    expectOk(await second.blocked())
+    expectOk(await second.abort())
+    const next = expectOk(await first.renew())
+    expect(await read(owner)).toMatchObject({ error: { code: 'closing-required' } })
+    expect(await read(follower)).toMatchObject({ error: { code: 'closing-required' } })
+    second.check()
+    expect(expectOk(await second.renew())).toBe(next)
+    expect(next).toBe('2')
+    for (const host of peers) {
+      const versions = readRegistration(database, host.profile.run).versions
+      expect(versions).toEqual({ [local.scope]: next, [other.scope]: '1' })
+      const admitted = expectOk(await read(host))
+      expect(admitted.stamps.map(entry => entry.registration)).toEqual([next, next])
+    }
+    expect(readRows(database)).toEqual(before)
+    expectOk(await owner.facade.cancel(plan.id, owner.budget))
   })
 
   it('keeps surviving domain versions and refuses retired keys until fresh registration', async () => {
@@ -578,6 +667,128 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     expect(expectOk(await admit('write')).stamps).toMatchObject([{ registration: renewed, gen: generation, rev: restored.rev }])
   })
 
+  it.each(['reconnect', 'committed', 'takeover'] as const)('requires fresh local inventory after %s before admitting the affected key', async loss => {
+    const primary = directory('primary')
+    const owner = await ownerHost(primary)
+    const peer = await followerHost(owner, primary)
+    const { store, id: profileId, anchor } = owner.profile
+    const { run, bindingEpoch } = peer.profile
+    const database = authorityStorePaths(hostRoot(owner), store).database
+    const row = () => readRegistration(database, run)
+    const key = owner.key
+    const ordered: AdmissionDomain = { key, scope: sha256Hex('ordered'), version: asU64('0'),
+      use: 'grant', routes: [{ id: asId('ordered'), class: 'ordered' }] }
+    const local: AdmissionDomain = { key, scope: sha256Hex('local'), version: asU64('0'),
+      use: 'grant', routes: [{ id: asId('local'), class: 'local' }] }
+    expectOk(await owner.bindOrigin())
+    expectOk(await peer.bindOrigin())
+    const ownerVersion = expectOk(await owner.register([ordered]))
+    const original = { ...local, version: expectOk(await peer.register([local])) }
+    expectOk(await owner.addRoot(directory('extra'), 'read-write'))
+    const member = expectOk(await owner.list()).rows[0]!.id
+    const binding = sha256Hex('binding:' + run)
+    const plan = expectOk(await owner.facade.propose({ kind: 'access', access: 'read-only', member, origin: originRef(owner) }, owner.budget))
+    const barrier = { change: plan.id, epoch: owner.authorityHost.generation, scope: plan.digest, base: plan.version.rev, binding,
+      roster: computeRoster([
+        { run, bindingDigest: binding, domains: [original], phase: 'held' },
+        { run: owner.profile.run, bindingDigest: sha256Hex('binding:' + owner.profile.run),
+          domains: [{ ...ordered, version: ownerVersion }], phase: 'held' },
+      ], [key]) }
+    expectOk(await peer.facade.barrier({ ...barrier, keys: [key] }, peer.budget))
+    const seal = owner.closures.close(run, original, { kind: 'blocked', barrier })
+    expectOk(await peer.facade.blocked({ ...barrier, sealed: [seal] }, peer.budget))
+    const request = asId(randomUUID())
+    let active = owner
+    let revision = barrier.base
+    if (loss === 'committed') {
+      const interaction = expectOk(await owner.facade.bindInteraction(plan.id, owner.budget))
+      const token = expectOk(await owner.facade.approve(plan.id, interaction, owner.budget))
+      const committed = expectOk(await owner.facade.submit(plan.id, token, request, owner.budget))
+      expect(expectOk(await owner.facade.receipt(owner.origin, request, owner.budget))).toEqual(committed)
+      revision = committed.rev
+    }
+    const decision = loss === 'committed' ? 'committed' as const : 'aborted' as const
+    const resume = { ...barrier, revision, decision }
+    if (loss !== 'takeover') {
+      expectOk(await peer.facade.resume(resume, peer.budget))
+      if (loss !== 'committed') expectOk(await owner.facade.cancel(plan.id, owner.budget))
+      await peer.dispose()
+      hosts.splice(hosts.indexOf(peer), 1)
+      await expect.poll(() => row().phase).toBe('uncertain')
+    } else {
+      await owner.dispose()
+      hosts.splice(hosts.indexOf(owner), 1)
+      await peer.dispose()
+      hosts.splice(hosts.indexOf(peer), 1)
+      active = await ownerHost(primary, { store, profileId, anchor })
+      expectOk(await active.bindOrigin())
+      expectOk(await active.register([ordered]))
+      expect(BigInt(active.authorityHost.generation)).toBe(BigInt(barrier.epoch) + 1n)
+    }
+    const lost = row()
+    expect(lost).toMatchObject({ phase: 'uncertain', generation: active.authorityHost.generation,
+      versions: { [local.scope]: original.version } })
+    const admit = (host: AuthorityTestHost, kind: 'read' | 'write') =>
+      host.facade.admit({ ...host.invocation([{ member, components: [] }]), kind }, host.budget)
+    expect(await admit(active, 'read')).toMatchObject({ error: { code: 'closing-required' } })
+    const unrelated = await followerHost(active, directory('unrelated'))
+    expectOk(await unrelated.bindOrigin())
+    expectOk(await unrelated.register())
+    expectOk(await unrelated.addRoot(directory('separate'), 'read-only'))
+    const separate = expectOk(await unrelated.list()).rows[0]!.id
+    expectOk(await unrelated.facade.admit({ ...unrelated.invocation([{ member: separate, components: [] }]), kind: 'read' }, unrelated.budget))
+    const next = await followerHost(active, primary, { run })
+    expectOk(await next.bindOrigin())
+    const runtime = {
+      run, processInstance: sha256Hex('process:' + run), install: sha256Hex('install'), bindingEpoch,
+      composition: sha256Hex('updated'), compositionEpoch: asU64('2'), capabilityEpoch: asU64('2'),
+      mode: 'native' as const, capabilities: sha256Hex('updated-capabilities'),
+    }
+    const version = asU64(lost.version)
+    const fresh = sha256Hex('new-binding')
+    const attempt = (digest = fresh) => next.facade.register({ binding: digest, runtime, version, domains: [original] }, next.budget)
+    expect(await attempt(binding)).toMatchObject({ error: { code: 'closing-required' } })
+    expect(await attempt()).toMatchObject({ error: { code: 'closing-required' } })
+    expect(row()).toEqual(lost)
+    const before = readRows(database)
+    const currentRev = asU64(String(before.meta.rev))
+    active.closures.recover(fresh, {
+      run, processInstance: runtime.processInstance, install: runtime.install, bindingEpoch, lastGen: active.authorityHost.generation,
+      domains: [original], version, bindingDigest: binding, phase: 'uncertain', retirementProof: null,
+    }, runtime, currentRev, loss === 'takeover' ? [] : [
+      { scope: original.scope, barrier, decision, revision, ...(loss === 'committed' && { request }) },
+    ])
+    const prior = owner.closures.records[0]!.peer
+    active.closures.inspect = inventory => ({ ...inventory, peer: prior })
+    expect(await attempt()).toMatchObject({ error: { code: 'closing-required' } })
+    expect(row()).toEqual(lost)
+    active.closures.inspect = inventory => inventory
+    const rebound = expectOk(await attempt())
+    expect(BigInt(rebound)).toBe(BigInt(version) + 1n)
+    expect(row()).toMatchObject({ phase: 'held', version: rebound, versions: { [local.scope]: rebound } })
+    const read = expectOk(await admit(active, 'read'))
+    expect(read.stamps.find(stamp => stamp.hostRun === run)).toMatchObject({ registration: rebound, gen: active.authorityHost.generation })
+    expectOk(await admit(next, 'read'))
+    if (loss === 'committed') {
+      expect(await admit(next, 'write')).toMatchObject({ error: { code: 'admission-denied' } })
+    }
+    if (loss === 'takeover') {
+      expect(await admit(next, 'write')).toMatchObject({ error: { code: 'restore-required' } })
+      expect(await admit(active, 'write')).toMatchObject({ error: { code: 'restore-required' } })
+    }
+    // A stale generation fences the connection itself. Verify the new
+    // admission first, then prove a late resume cannot open another route.
+    const late = await next.facade.resume(resume, next.budget)
+    expect(late).toMatchObject({ error: { code: loss === 'takeover' ? 'authority-changed' : 'barrier-not-found' } })
+    expect((await next.facade.blocked({ ...barrier, sealed: [seal] }, next.budget)).ok).toBe(false)
+    if (loss === 'takeover') {
+      expect(await admit(next, 'read')).toMatchObject({ error: { code: 'authority-changed' } })
+      await expect.poll(() => row().phase).toBe('uncertain')
+      expect(await admit(active, 'read')).toMatchObject({ error: { code: 'closing-required' } })
+    }
+    expect(readRows(database)).toEqual(before)
+  })
+
   it('rejects a queued runtime change and pre-disconnect seals without narrowing the SQLite risk record', async () => {
     const owner = await ownerHost(directory('primary'))
     const { profile, facade, budget } = owner
@@ -591,7 +802,7 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
       bindingEpoch: profile.bindingEpoch, composition: sha256Hex('composition'), compositionEpoch: asU64('1'),
       capabilityEpoch: asU64('1'), mode: 'native' as const, capabilities: sha256Hex('capabilities'),
     }
-    const binding = sha256Hex('channel')
+    let binding = sha256Hex('channel')
     const other: AdmissionDomain = {
       key: { ...domain.key, primarySpelling: directory('survivor') }, scope: sha256Hex('other'),
       version: asU64('0'), use: 'grant', routes: [{ id: asId('ordered'), class: 'ordered' }],
@@ -624,6 +835,15 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     }, budget)
     expect(await narrow(asU64(lost.version), first)).toMatchObject({ error: { code: 'retirement-required' } })
     expect(row()).toEqual(lost)
+    const originalBinding = binding
+    expect(await register(asU64(lost.version), previous)).toMatchObject({ error: { code: 'closing-required' } })
+    binding = sha256Hex('replacement')
+    expect(await register(asU64(lost.version), previous)).toMatchObject({ error: { code: 'closing-required' } })
+    owner.closures.recover(binding, {
+      run: profile.run, processInstance: runtime.processInstance, install: runtime.install, bindingEpoch: profile.bindingEpoch,
+      lastGen: owner.authorityHost.generation, domains: previous, version: asU64(lost.version),
+      bindingDigest: originalBinding, phase: 'uncertain', retirementProof: null,
+    }, runtime, asU64('0'))
     const rebound = expectOk(await register(asU64(lost.version), previous))
     const held = row()
     expect(held.versions).toEqual({ [domain.scope]: rebound, [other.scope]: rebound })

@@ -242,14 +242,10 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     if (index !== -1) f.planOrder.splice(index, 1)
   }
 
+  // An unusable channel must also withdraw the Owner's live registration.
+  // Detach synchronously so a late reply cannot outlive the fence. Reconnect
+  // and dispose already wait for the single outstanding release.
   function onChannelFenced(channel: Channel): void {
-    if (f.channel !== channel) return
-    f.fenced = true
-    f.connected = false
-    clearOwnerSide()
-  }
-
-  function onChannelClosed(channel: Channel): void {
     if (f.channel !== channel) return
     f.channel = null
     f.connected = false
@@ -347,9 +343,9 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     }
     if (!decoded.value.ok) {
       const error = decoded.value.error
+      if (decoded.value.outcome === 'unknown' && f.channel === channel) uncertainGeneration = f.generation
       if (error.code === 'authority-changed' || error.code === 'binding-stale') onChannelFenced(channel)
       if (decoded.value.outcome === 'unknown') {
-        if (f.channel === channel) uncertainGeneration = f.generation
         return fail('outcome-unknown', error.message)
       }
       return { ok: false, error }
@@ -753,14 +749,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     f.ownerCandidateRefs.clear()
     f.ownerEditRefs.clear()
     f.ownerSelectionRefs.clear()
-    void channel.closed.then(
-      () => {
-        onChannelClosed(channel)
-      },
-      () => {
-        onChannelClosed(channel)
-      },
-    )
+    void channel.closed.then(() => onChannelFenced(channel), () => onChannelFenced(channel))
     return ok({ gen: attested })
   }
 
