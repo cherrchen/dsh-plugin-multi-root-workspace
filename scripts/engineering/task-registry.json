@@ -2421,6 +2421,31 @@
       ]
     },
     {
+      "id": "ci:s6r-media",
+      "entry": ".github/workflows/s6r-media.yml",
+      "class": "ci",
+      "level": "exclusive",
+      "dependsOn": [
+        "ci:shared-pair",
+        "check:artifact-parity",
+        "check:production-isolation",
+        "smoke:packed:dual"
+      ],
+      "outputs": [
+        "one Linux development pair and per-attempt platform media and step summaries"
+      ],
+      "sideEffects": [
+        "isolated Actions checkouts, temporary packed consumers and CI artifacts"
+      ],
+      "measurement": "ci-platform-evidence",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "ci:install-runtime",
       "script": "ci/install-runtime.mjs",
       "class": "ci",

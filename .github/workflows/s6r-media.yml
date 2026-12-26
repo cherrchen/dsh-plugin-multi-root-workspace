@@ -1,0 +1,183 @@
+name: Stage 6-R development package checks
+on:
+  push:
+    branches: [develop]
+    paths:
+      - .github/workflows/s6r-media.yml
+      - scripts/check-stage6-product.mjs
+      - scripts/lib/artifact-parity.mjs
+      - scripts/lib/certification*.mjs
+      - scripts/ci/shared-pair.mjs
+      - scripts/ci/verify-s66-evidence.mjs
+
+permissions:
+  contents: read
+
+env:
+  FORCE_COLOR: '0'
+  DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+  DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-media]')
+    name: S6-R package build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm licenses:check
+      - name: Retain the clean Linux build and its original records
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/pair"
+          node scripts/build-artifacts.mjs --fresh --json > "$RUNNER_TEMP/packed.json"
+          dir=$(node -p "require(process.env.RUNNER_TEMP + '/packed.json').directory")
+          test -z "$(git status --porcelain)"
+          cp "$dir"/{manifest.json,scoped.tgz,alias.tgz} "$RUNNER_TEMP/pair/"
+          cp .engineering/build.json "$RUNNER_TEMP/pair/builder.json"
+          cp -R .engineering/metafile "$RUNNER_TEMP/pair/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s6r-pair-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pair
+          if-no-files-found: error
+          retention-days: 7
+
+  # The selector is deliberately scoped to the same job ID as the final consumer.
+  s66:
+    needs: build
+    name: S6-R package check / ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux, os: ubuntu-latest }
+          - { platform: darwin, os: macos-latest }
+          - { platform: win32, os: windows-2025 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: s6r-pair-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pair
+      - name: Verify the same package bytes and the independent runner identity
+        id: inspect
+        shell: bash
+        env:
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          cp .engineering/build.json "$RUNNER_TEMP/local-build.json"
+          cp -R "$RUNNER_TEMP/pair/metafile/." .engineering/metafile/
+          node scripts/ci/shared-pair.mjs "$RUNNER_TEMP/pair" > "$RUNNER_TEMP/staged.json"
+          node scripts/check-artifact-parity.mjs --json > "$RUNNER_TEMP/parity.json"
+          node scripts/check-production-isolation.mjs --json > "$RUNNER_TEMP/isolation.json"
+          node scripts/smoke-packed-dual.mjs --json > "$RUNNER_TEMP/consumer.json"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { type, release } from 'node:os'
+          import { readBounded } from './scripts/lib/acceptance-evidence.mjs'
+          import { activeManifestIssue, gitIdentity, manifestProvenanceIssue, readDualArtifactManifest } from './scripts/lib/certification.mjs'
+          import { artifactFlagsDigest, currentDualManifest, verifyArchiveFingerprints } from './scripts/lib/certification-artifact.mjs'
+          const { RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, EXPECTED_PLATFORM } = process.env
+          const read = name => JSON.parse(readBounded(join(RUNNER_TEMP, name)))
+          const local = read('local-build.json')
+          assert.deepEqual(readFileSync('.engineering/build.json'), readFileSync(join(RUNNER_TEMP, 'local-build.json')))
+          assert.equal(process.platform, EXPECTED_PLATFORM)
+          assert.equal(local.platform, process.platform)
+          assert.equal(local.arch, process.arch)
+          const identity = gitIdentity('.')
+          assert.equal(identity.testedCommit, GITHUB_SHA)
+          assert.equal(identity.dirty, false)
+          const pair = readDualArtifactManifest('.')
+          const selected = currentDualManifest(process.cwd())
+          const builder = read('pair/builder.json')
+          for (const key of ['key', 'inputDigest', 'libDigest', 'platform', 'arch', 'node']) {
+            assert.equal(selected.manifest.build[key], builder[key], key)
+          }
+          assert.equal(selected.manifest.build.platform, 'linux')
+          assert.equal(selected.manifest.build.key, read('pair/manifest.json').build.key)
+          assert.equal(pair.buildKey, selected.manifest.build.key)
+          assert.equal(manifestProvenanceIssue(pair, identity), undefined)
+          assert.equal(activeManifestIssue('.', pair), undefined)
+          await verifyArchiveFingerprints(pair)
+          for (const file of ['parity.json', 'isolation.json', 'consumer.json']) {
+            const check = read(file)
+            assert.equal(check.ok, true, file)
+            assert.equal(check.source, 'latest', file)
+            assert.equal(check.directory, selected.dir, file)
+          }
+          assert.deepEqual(read('parity.json').types, { scoped: 'pass', alias: 'pass' })
+          const runner = { platform: process.platform, arch: process.arch, node: process.versions.node, abi: process.versions.modules }
+          const packages = pair.artifacts.map(({ name, version, bytes, coreDigest, packageDigest, tarballSha256 }) =>
+            ({ name, version, bytes, coreDigest, packageDigest, tarballSha256 }))
+          const report = {
+            certification: false, commit: GITHUB_SHA, tree: identity.testedTree, runId: GITHUB_RUN_ID,
+            attempt: Number(GITHUB_RUN_ATTEMPT), ...runner, osBuild: type() + ' ' + release(),
+            runnerFlags: artifactFlagsDigest(pair.buildKey, runner), builderFlags: pair.provenance.toolchain.flagsDigest,
+            localBuildKey: local.key, buildKey: pair.buildKey, packages, members: pair.provenance.normalized.memberCount,
+          }
+          writeFileSync(join(RUNNER_TEMP, 'media.json'), JSON.stringify(report) + '\n', { flag: 'wx' })
+          NODE
+      - name: Retain the check outcomes without machine paths
+        if: always()
+        shell: bash
+        env:
+          INSPECT_RESULT: ${{ steps.inspect.outcome }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto'
+          import { existsSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { readBounded } from './scripts/lib/acceptance-evidence.mjs'
+          const { RUNNER_TEMP, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, INSPECT_RESULT } = process.env
+          const checks = ['staged', 'parity', 'isolation', 'consumer'].map(check => {
+            const file = join(RUNNER_TEMP, check + '.json')
+            if (!existsSync(file)) return { check, status: 'NOT_RUN' }
+            const bytes = readBounded(file)
+            const sha256 = createHash('sha256').update(bytes).digest('hex')
+            let record
+            try { record = JSON.parse(bytes) } catch { return { check, sha256, status: 'INCOMPLETE' } }
+            return { check, sha256, status: record?.ok === true ? 'PASS' : 'FAIL',
+              ...(typeof record?.source === 'string' && { retained: record.source === 'latest' }) }
+          })
+          const report = { commit: GITHUB_SHA, runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
+            platform: process.platform, outcome: INSPECT_RESULT, checks, certification: false }
+          writeFileSync(join(RUNNER_TEMP, 'media-steps.json'), JSON.stringify(report) + '\n', { flag: 'wx' })
+          console.log(JSON.stringify(report))
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s6r-media-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/media.json
+            ${{ runner.temp }}/media-steps.json
+          if-no-files-found: error
+          retention-days: 7
