@@ -6,7 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { canonicalJson, parseRootLimit, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Budget, Hash, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { inspectProfileDirectory, planProfileInstallation, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { inspectHostProgram, openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyLaunchEvidence,
+import { pendingCreation, inspectHostProgram, openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyLaunchEvidence,
   type SupervisorOptions } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 import { existingStoreIdentity } from '../authority/native.ts'
 import { isMultiRootProvider } from '../providers.ts'
@@ -131,6 +131,7 @@ export async function installProfile(ctx: Context, options: Management & {
           stored = pinInstallationPlan(journal, record)
           if (!lookup || !held()) reject()
         }
+        return journal
       },
     },
   })
@@ -170,6 +171,7 @@ export async function openInstalledSupervisor(options: Management &
   const record = readInstallationPlan(journal)
   const journalDigest = sha256Hex(canonicalJson(record))
   const pinned = pinInstallationPlan(journal, record)
+  if (pendingCreation(journal, record)) reject()
   const { reservation } = record
   const { locator, profile } = reservation
   const actual = await inspectProfileDirectory(dir, budget)

@@ -46,7 +46,7 @@ type Launch = InstalledAuthority & {
     recover: boolean
     lookup(): import('@dsh-plugin-multi-root-workspace/distribution/launcher').SealRequest | undefined
     remember(request: import('@dsh-plugin-multi-root-workspace/distribution/launcher').SealRequest): void
-    locked(digest: Hash, current: () => boolean): Promise<void>
+    locked(digest: Hash, current: () => boolean): Promise<string>
   }
   config: Hash
   connection: Hash
@@ -201,13 +201,11 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
         return !startup.retired && boundaries.current() && observed.current() && (legacy?.current() ?? freshLease?.isCurrent() ?? false)
       } catch { return false }
     }
-    if (reservation) {
-      if (!proof || !proof.verify() || !current()) return 'legacy-writer-not-isolated'
-      await reservation.locked(observed.digest, () => current() && proof.verify())
-      if (!current() || !proof.verify()) return 'legacy-writer-not-isolated'
-    }
     const result = await attachInstalledAuthority(dir, startup.launch,
-      proof && reservation ? { ...proof, recover: reservation.recover } : proof, {
+      proof && reservation ? {
+        ...proof, recover: reservation.recover,
+        reserve: () => reservation.locked(observed.digest, () => current() && proof.verify()),
+      } : proof, {
       digest: observed.digest, current,
       async acquire() {
         if (!freshLease && !legacy) {

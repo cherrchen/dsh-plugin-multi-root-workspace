@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { createInstalledActivation } from './supervisor.ts'
 import type { Hash, Id, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
-import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { prepareProtectedStore, protectedStorePaths, readInstallKey, verifyProtectedStore,
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { installationRecovery, prepareProtectedStore, protectedStorePaths, readInstallKey, verifyProtectedStore,
   type ProtectedStorePaths } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import type { ProfileReservation } from './profile-authority.ts'
 
@@ -64,6 +64,10 @@ export async function persistInstallationPlan(root: string, plan: InstallationPl
   await createInstalledActivation(root, plan.reservation.profile.store)
   if (!current()) invalid()
   const body = canonicalJson(plan)
+  // This one-shot, file-bound marker exists only until the target owns
+  // its own pristine recovery proof. A lost target can never mint another.
+  const initial = installationRecovery(paths, 'reservation-v1:' + sha256Hex(body))
+  if (!initial.ok || !initial.value.pristine()) invalid()
   const seal = authenticate(paths, body, root, plan)
   const db = new DatabaseSync(paths.database)
   try {
@@ -75,6 +79,14 @@ export async function persistInstallationPlan(root: string, plan: InstallationPl
     db.exec('COMMIT')
   } finally { db.close() }
   if (canonicalJson(readInstallationPlan(root)) !== body) invalid()
+}
+
+export function pendingCreation(root: string, record: InstallationPlan) {
+  if (!lstatSync(join(root, '.installation-v1'), { throwIfNoEntry: false })) return undefined
+  const paths = protectedStorePaths({ root, store })
+  const pending = installationRecovery(paths, 'reservation-v1:' + sha256Hex(canonicalJson(record)))
+  if (!pending.ok || !pending.value.current()) invalid()
+  return { current: pending.value.current, consume: pending.value.consume }
 }
 
 export function readInstallationPlan(root: string): InstallationPlan {

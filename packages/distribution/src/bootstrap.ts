@@ -267,6 +267,7 @@ export type InstalledAuthority = Required<Pick<AuthorityHostOptions,
 export async function attachInstalledAuthority(dir: string, launch: InstalledAuthority, installation?: {
   operation: Id
   recover?: boolean
+  reserve?: Parameters<typeof provisionAuthorityStore>[0]['reserve']
   legacy?: Parameters<typeof provisionAuthorityStore>[0]['legacy']
   verify(): boolean
 }, mediumGuard?: AuthorityHostOptions['mediumGuard'],
@@ -300,6 +301,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
     if (!verified()) return fail('legacy-writer-not-isolated', 'installation proof unavailable')
     const prepared = await provisionAuthorityStore({
       profile, root, locator, budget, operation: installation.operation, verifyInstallation: verified,
+      ...(installation.reserve && { reserve: installation.reserve }),
       ...(installation.recover !== undefined ? { recover: installation.recover } : {}),
       ...(mediumGuard ? { medium: mediumGuard.digest } : {}), ...(legacy ? { legacy } : {}),
       onPublished(binding) { published = binding },

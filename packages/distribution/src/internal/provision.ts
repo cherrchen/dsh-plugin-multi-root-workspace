@@ -1,6 +1,7 @@
 /** Installer-only creation of a fresh Store. Attachment never enters this path. */
 import { importLegacyRegistry, migrationOperation, verifyInstalledMigration, verifyHighWater, type MigrationSource } from '@dsh-plugin-multi-root-workspace/authority/owner'
 import { join } from 'node:path'
+import { pendingCreation, readInstallationPlan } from './installation-plan.ts'
 import { lstatSync } from 'node:fs'
 import type { Budget, Hash, Id, IdentityBinding, Platform, Profile, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -24,6 +25,7 @@ export async function provisionAuthorityStore(input: {
   verifyInstallation?: () => boolean
   medium?: Hash
   recover?: boolean
+  reserve?(): Promise<string>
   onPublished?(binding: IdentityBinding): void
   legacy?: Readonly<{
     profile: Id
@@ -68,12 +70,28 @@ export async function provisionAuthorityStore(input: {
     if (result.ok) input.onPublished?.(result.value)
     return result
   }
+  // Decode the claim before persisting a reservation. The management
+  // callback supplies an address, never a verdict authorizing new media.
+  let pending: ReturnType<typeof pendingCreation>
+  if (input.reserve) {
+    const journal = await input.reserve()
+    if (!proofCurrent()) return fail('legacy-writer-not-isolated', 'reservation proof expired')
+    const record = readInstallationPlan(journal)
+    const expected = record.reservation
+    if (!input.medium || input.medium !== record.medium || expected.operation !== input.operation ||
+      expected.locator !== locator || expected.profile.id !== profile.id || expected.profile.store !== store ||
+      expected.profile.anchor !== anchor || expected.profile.bindingEpoch !== epoch) {
+      return fail('profile-mismatch', 'the reservation belongs to another installation')
+    }
+    pending = pendingCreation(journal, record)
+    if (!input.recover && !pending) return fail('identity-missing', 'initial creation proof missing')
+  }
   let initial: boolean
   let existing: ReturnType<typeof protectedStorePaths> | undefined
   try {
     initial = !lstatSync(root, { throwIfNoEntry: false })
     if (input.recover === false && !initial) return fail('store-mismatch', 'installation target already exists')
-    if (input.recover && (initial || !input.medium || !proofCurrent())) {
+    if (input.recover && ((initial && !pending) || !input.medium || !proofCurrent())) {
       return fail('identity-missing', 'recovery cannot recreate an installation')
     }
     if (!initial) {
@@ -94,6 +112,13 @@ export async function provisionAuthorityStore(input: {
   const { directory, identityDirectory, database } = layout.value
   const recovery = installationRecovery(layout.value, bindMedium(operation))
   if (!recovery.ok) return recovery
+  if (pending) {
+    if (!recovery.value.pristine() || !pending.current() || !proofCurrent()) {
+      return fail('identity-missing', 'creation requires both original protected layouts')
+    }
+    pending.consume()
+    if (!recovery.value.pristine()) return fail('identity-missing', 'installation target changed')
+  }
   if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before reservation')
   const index = await openSqliteIdentityIndex({
     identityDirectory, createIfMissing: false, requireInitialized: !recovery.value.initialize,

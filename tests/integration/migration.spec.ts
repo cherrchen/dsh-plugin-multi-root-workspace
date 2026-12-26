@@ -369,7 +369,7 @@ describe('legacy JSON migration on real SQLite', () => {
     const proposals: Id[] = []
     const requests: Id[] = []
     let submissions = 0
-    async function attempt(recover?: Id) {
+    async function attempt(recover?: Id, source = isolation) {
       const ctx = new Context()
       await ctx.plugin(MultiRootScopeService)
       await mountCompat(ctx)
@@ -395,7 +395,7 @@ describe('legacy JSON migration on real SQLite', () => {
               claim: {
                 profile: profile.id, store: profile.store, epoch: profile.bindingEpoch, op: operation,
                 claims: [{ primarySpelling: dir }],
-                isolation: { ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
+                isolation: { ...source, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
               },
               async confirm({ plan, digest, request }) {
                 proposals.push(plan)
@@ -417,6 +417,13 @@ describe('legacy JSON migration on real SQLite', () => {
           },
         })
       } finally { exit(); await ctx.fiber.dispose() }
+    }
+    if (variant === 'acknowledged') {
+      writeFileSync(file, '{')
+      await expect(attempt(undefined, { ...isolation, sourceDigest: sha256('{') })).rejects.toThrow('migration-conflict')
+      expect(existsSync(installerDirectory(legacyRoot))).toBe(false)
+      expect(existsSync(root)).toBe(false)
+      writeFileSync(file, local)
     }
     const first = await attempt()
     expect(first.receipt).toMatchObject({ error: { code: 'confirmation-required' } })

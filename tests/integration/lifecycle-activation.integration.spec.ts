@@ -165,7 +165,7 @@ describe('S6-4 real activation and migration', () => {
     return { plan, root, endpointDirectory, oldLock, legacy }
   }
 
-  async function installCli() {
+  async function installCli(interrupt = false) {
     ensureWindowsUserOwner()
     const dir = join(base, 'primary')
     const endpointDirectory = join(base, 'ipc')
@@ -187,7 +187,35 @@ describe('S6-4 real activation and migration', () => {
       await expect(installProfile(ctx, { ...options, inspect: () => undefined })).rejects.toThrow('installation-continuity-unknown')
       expect(existsSync(root)).toBe(false)
       expect(readdirSync(legacy)).toEqual([])
-      const { reservation: plan } = await installProfile(ctx, options)
+      let recover: ReturnType<typeof asId> | undefined
+      if (interrupt) {
+        const interrupted = new Context()
+        interrupted.provide('profileContext', { dir } as never)
+        const directory = installerDirectory(legacy)
+        const journal = authorityStorePaths(directory, 'profile-reservation-v1' as Parameters<typeof authorityStorePaths>[1])
+        try {
+          await expect(installProfile(interrupted, {
+            ...options,
+            authorize(plan) {
+              recover = plan.operation
+              return { ...options.authorize(plan), verifyNoLegacy() {
+                if (!existsSync(journal.database)) return true
+                const probe = new DatabaseSync(journal.database, { readOnly: true })
+                try { return !probe.prepare("SELECT 1 FROM sqlite_schema WHERE name='reservation'").get() }
+                finally { probe.close() }
+              } }
+            },
+          })).rejects.toThrow()
+          expect(recover).toBeDefined()
+          expect(existsSync(join(directory, '.installation-v1'))).toBe(true)
+          expect(existsSync(root)).toBe(false)
+          await expect(installProfile(ctx, { ...options, recover: asId(randomUUID()) })).rejects.toThrow('installation-continuity-unknown')
+          expect(existsSync(root)).toBe(false)
+        } finally { await interrupted.fiber.dispose() }
+      }
+      const { reservation: plan } = await installProfile(ctx, { ...options, ...(recover && { recover }) })
+      expect(existsSync(join(installerDirectory(legacy), '.installation-v1'))).toBe(false)
+      if (interrupt) expect(plan.operation).toBe(recover)
       const ordinary = await mountRegistryStack(legacy)
       try {
         expect(ordinary.registry.available).toBe(false)
@@ -197,6 +225,17 @@ describe('S6-4 real activation and migration', () => {
       return { plan, root, legacy, endpointDirectory, options }
     } finally { await ctx.fiber.dispose() }
   }
+
+  it('resumes a durable reservation before target creation without authorizing a later rebuild', async () => {
+    const { options, plan, root } = await installCli(true)
+    const ctx = new Context()
+    ctx.provide('profileContext', { dir: options.dir } as never)
+    try {
+      rmSync(root, { recursive: true })
+      await expect(installProfile(ctx, { ...options, recover: plan.operation })).rejects.toThrow('identity-missing')
+      expect(existsSync(root)).toBe(false)
+    } finally { await ctx.fiber.dispose() }
+  }, 60_000)
 
   it('refuses a new reservation, wrong recovery and lost media after the installer exits', async () => {
     const { options, plan, root } = await installCli()
