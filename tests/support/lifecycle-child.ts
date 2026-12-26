@@ -1,3 +1,9 @@
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
+import { SessionStore } from './session.ts'
+import { MultiRootFileSystem } from '../../src/fs.ts'
+import { MultiRootSandboxProvider } from '../../src/sandbox.ts'
+import { getProductionRuntime } from '../../src/production/runtime.ts'
 import { Context, symbols } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -16,11 +22,24 @@ await serveManagedChild(async input => {
   if (input.authorityAddress) {
     ensureWindowsUserOwner()
     const stack = await mountRegistryStack(join(base, 'legacy'), {}, {
-      beforeGate: async ctx => { ctx.provide('profileContext', { dir: primary } as never) },
+      beforeGate: async ctx => {
+        await ctx.plugin(SessionProjectionRegistry)
+        await ctx.plugin(SessionStore)
+        await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: primary })
+        await ctx.plugin(MultiRootFileSystem, { cwd: primary })
+        await ctx.plugin(MultiRootSandboxProvider, {})
+        ctx.provide('profileContext', { dir: primary } as never)
+      },
     })
     const installed = installedAuthority(stack.ctx)
     const authority = installed?.host
     if (!authority || !installed.identity || existsSync(stack.storeFile)) throw new Error('inherited attachment failed')
+    // The inherited launch has no verified capability context. Check the actual
+    // Registry composition before exercising the standalone lifecycle fixture.
+    const runtime = await getProductionRuntime(stack.ctx)
+    if (!runtime.ok || runtime.value.identity !== installed.identity) throw new Error('wrong production identity')
+    const state = runtime.value.managedHost.currentState()
+    if (state.ready || state.refusal?.code !== 'capability-missing') throw new Error('unexpected production readiness')
     const world = await mountDshNativeWorld(primary)
     const result = createManagedHost({
       ...input, hostKind: input.host, budget: installed.launch.budget, authority: authority.facade,

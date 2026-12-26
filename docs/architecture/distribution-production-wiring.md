@@ -28,7 +28,7 @@ date: 2026-12-22
 
 [安装器确认](../../src/production/migration.ts)只由私有启动入口发起。受控旧域先保留 imported。原 Owner 核对显式认领、活会话和旧域隔离，由原安装器交互面确认本次操作、来源、计划摘要与请求。取消、回答错配或隔离失效不封存。封存后按请求读取回执，旧 JSON 不回写。缺少可信交互面时不得自动确认。
 
-两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`，与 Registry 共享启动记录。该文件不在公开 exports 或默认加载行中。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
+两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`，由 Registry 同步引用并共享启动记录。仅在安装器显式发起确认时加载迁移模块。该文件不在公开 exports 或默认加载行中。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
 
 [私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在 Native 子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，尚未接通 Enhanced 的品牌绑定时拒绝该切换。
 

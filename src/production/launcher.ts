@@ -19,4 +19,10 @@ export function stageInheritedAuthority(ctx: Context): void {
   })
 }
 
-export { confirmInstalledMigration } from './migration.ts'
+// Keep the Registry's synchronous startup path independent of the live-session
+// graph. Only an explicit installer request needs the confirmation machinery.
+export const confirmInstalledMigration: typeof import('./migration.ts').confirmInstalledMigration =
+  async (ctx, sessionId, budget) => {
+    const migration = await import('./migration.ts')
+    return migration.confirmInstalledMigration(ctx, sessionId, budget)
+  }
