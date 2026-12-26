@@ -47,7 +47,7 @@ date: 2026-12-26
 
 私有迁移确认在加载前固定会话实例，Owner 使用该会话的来源提案。多会话时不按连接中的会话数量猜测来源。提交成功、回包丢失或超时后均按原请求查证回执，核对计划摘要、原修订加一及返回的回执身份，不自动重放。无法查证时保留 outcome-unknown，私有调用者可凭 correlation 追查原请求。重复释放返回同一结果，失败不得登记退役。
 
-[私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在 Native 子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，尚未接通 Enhanced 的品牌绑定时拒绝该切换。
+[私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在受管子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，Enhanced 装配必须具备本次的双品牌绑定。
 
 ### 查询未确认的变更
 
@@ -61,7 +61,9 @@ date: 2026-12-26
 
 [受管入口](../../src/production/launcher.ts)的 `serveInheritedHost` 按继承通道指定的模式构造空闲宿主。Native 仍要求精确原生服务，单模式入口拒绝 Enhanced。Enhanced 要求两原生行均未挂载，组合根核对同一 boot、代次、激活标识、Core、overlay 及安装，在原 SQLite Authority 上以新 HostRun 和实际模式登记。双品牌服务须同时通过私有配对检查和插件品牌门。
 
-[文件调度](../../src/production/native.ts)仅接通本地 workspace-write 下已有父目录的普通绝对路径文本写入。Enhanced 对实际品牌实例适配 DSH 参数，要求同一工具调用、会话、策略、取消信号、一次性目标对象和内容，经受管执行投影进入文件引擎。直调、附加写意图、未接通的方法和进程调用拒绝。真实工具[切换测试](../../tests/support/inherited-enhanced.ts)覆盖授权前拒绝、确认后写入、撤销后拒绝。管理方认证和 Desired 读端仍为夹具，未证明完整部署或进程执行。
+[文件调度](../../src/production/native.ts)仅接通本地 workspace-write 下已有父目录的普通绝对路径文本写入。Enhanced 对实际品牌实例适配 DSH 参数，要求同一工具调用、会话、策略、取消信号、一次性目标对象和内容，经受管执行投影进入文件引擎。直调、未接通的方法和进程调用拒绝。真实工具[切换测试](../../tests/support/inherited-enhanced.ts)覆盖授权前拒绝、确认后写入、撤销后拒绝。管理方认证和 Desired 读端仍为夹具，未证明完整部署或进程执行。
+
+两种受管写入均按[逐效果要求](../target/architecture/operation-capabilities-v1.md)核对写入、暂存和清理能力。无暂存或清理证明时不显示可写，工具守卫在执行前拒绝。只有原工具给出精确的 `createIfAbsent` 且另有排他发布能力时才走排他分支。新建冲突不能改走覆盖，其他尚未接通的写意图拒绝。受控用例只覆盖真实工具委派与落盘结果，不能证明上游全部暂存和清理交错。
 
 ### 跨 Host 卸载
 

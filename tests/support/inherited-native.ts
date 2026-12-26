@@ -158,6 +158,16 @@ export async function inheritedNativeFixture(base: string) {
         callId: randomUUID(), name: 'write', agent: { session: world.session } as never,
         args: { file_path, content }, signal: AbortSignal.timeout(20_000),
       }) as { isError?: boolean }
+      if (['no-staging', 'no-residue', 'no-exclusive'].includes(fault!)) {
+        let entered = false
+        const remove = ctx.on('fs/write-intent', () => { entered = true; return { kind: 'createIfAbsent' as const } })
+        try {
+          const result = await write(targetPath, 'unverified')
+          if (!result.isError || !JSON.stringify(result).includes('capability-condition-unavailable') ||
+            entered !== (fault === 'no-exclusive') || existsSync(targetPath)) throw new Error('missing effect gate')
+        } finally { remove() }
+        return
+      }
       if (fault === 'cold-restore') {
         const extra = process.argv[4]!
         const first = join(extra, 'first')
@@ -337,7 +347,11 @@ export async function inheritedNativeFixture(base: string) {
         !addedRoot.text.includes('Native write available')) throw new Error('command and panel disagree')
       const member = view.value.roots[0].id
       phase = 'extra-write'
+      const exclusive = ctx.on('fs/write-intent', () => ({ kind: 'createIfAbsent' as const }))
       const added = await write(file, 'one-shot')
+      try {
+        if (!(await write(file, 'clobbered')).isError) throw new Error('exclusive publication was downgraded')
+      } finally { exclusive() }
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
       const retained = fs.writeText

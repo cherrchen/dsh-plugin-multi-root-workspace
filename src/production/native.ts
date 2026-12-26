@@ -140,6 +140,9 @@ function writeDispatch(ctx: Context, release: string) {
       },
     })
     function inspect(exec: DispatchExecution) {
+      if (exec.name === 'write' && !writeEffectsAvailable(host)) {
+        return fail<never>('capability-condition-unavailable', 'write staging or cleanup is unverified')
+      }
       const { signal, rootCallId, parentCallId } = exec as DispatchExecution & {
         signal?: AbortSignal; rootCallId?: string; parentCallId?: string
       }
@@ -188,11 +191,13 @@ export function nativeBinding(ctx: Context, release: string) {
   async function delegate(this: object, ...args: unknown[]) {
     const frame = active.getStore()
     if (!frame) return Reflect.apply(original, this, args)
-    const [target, content, expected, signal, policy] = args
+    const [target, content, intent, signal, policy] = args
     const file = target as { displayPath?: unknown; targetKey?: unknown }
     if (frame.used || !bound?.nativePlanA || unwrap(this) !== current().fs || !check(frame) ||
       signal !== frame.budget.signal || file?.displayPath !== frame.path || file.targetKey !== frame.path ||
       content !== frame.content || !isDeepStrictEqual(policy, frame.live.policy)) throw new Error('stale-authorization')
+    if (!writeEffectsAvailable(bound)) throw new Error('capability-condition-unavailable')
+    const expected = verifiedCreateIntent(bound, intent)
     frame.used = true
     const call = randomUUID() as Id
     frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call }
@@ -237,6 +242,22 @@ export function nativeBinding(ctx: Context, release: string) {
     return dispatch(host, current)
   }
   return { providers: initial, native, mount }
+}
+
+function writeEffectsAvailable(host: ManagedHost) {
+  return host.canOffer('write.staging', writeFacts) && host.canOffer('write.residue', writeFacts)
+}
+
+// Copy only the exact DSH guard. A forwarded mutable intent must not be
+// able to change an exclusive publication into a replacement after admission.
+function verifiedCreateIntent(host: ManagedHost, input: unknown) {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype ||
+    Reflect.ownKeys(input).length !== 1 || Object.getOwnPropertyDescriptor(input, 'kind')?.value !== 'createIfAbsent') {
+    throw new Error('native-contract-unsupported')
+  }
+  if (!host.canOffer('write.exclusive', writeFacts)) throw new Error('capability-condition-unavailable')
+  return Object.freeze({ kind: 'createIfAbsent' as const })
 }
 
 const writeFacts = { 'session.workspaceWrite': true, 'dispatch.known': true, 'target.unrestricted': false } as const
@@ -299,12 +320,17 @@ export function enhancedBinding(ctx: Context, release: string) {
     }
     async function delegate(this: object, target: object, content: string, expected: unknown, signal: AbortSignal, policy: unknown) {
       const frame = active.getStore()
-      if (!frame || frame.used || expected !== undefined || !target || target !== frame.target || unwrap(this) !== current().fs ||
+      if (!frame || frame.used || !target || target !== frame.target || unwrap(this) !== current().fs ||
         !check(frame) || frame.budget.signal !== signal || frame.content !== content ||
         !isDeepStrictEqual(policy, frame.live.policy) || !host.precheck().ok) throw new Error('stale-authorization')
+      if (!writeEffectsAvailable(host)) throw new Error('capability-condition-unavailable')
+      const guard = verifiedCreateIntent(host, expected)
       frame.used = true
       frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call: randomUUID() as Id }
-      const result = await write({ displayPath: frame.path, content }, { budget: frame.budget })
+      const anchor = sha256Hex(canonicalJson([frame.invocation, frame.root, frame.path, 'write']))
+      const intent = guard ? { unit: 'absent' as const, guard, anchor }
+        : { unit: 'path' as const, guard: { kind: 'unconditional' as const }, anchor }
+      const result = await write({ displayPath: frame.path, content, intent }, { budget: frame.budget })
       if (!result.ok) throw new Error(result.error.code)
       return { operation: result.value.operation, version: result.value.version, before: result.value.before, after: content }
     }
@@ -354,7 +380,7 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
         const scope = ctx.get('multiRootScope')
         return !!scope && !scope.toolAccessInvalid && !scope.capsTool('write') && scope.dshHomeConfig.kind !== 'invalid' &&
           policy.mode === 'workspace-write' && primaryRoot === policy.workspaceRoot && effectiveCwd === sessionCwd &&
-          !policy.additionalWritableRoots?.length && host.canOffer('write', writeFacts)
+          !policy.additionalWritableRoots?.length && host.canOffer('write', writeFacts) && writeEffectsAvailable(host)
       },
       originOf(sessionId: string) {
         if (!host.currentState().ready) return fail<never>('authority-unavailable', 'supervised Host is inactive')

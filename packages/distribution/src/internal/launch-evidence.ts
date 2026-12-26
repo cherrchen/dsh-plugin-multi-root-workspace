@@ -18,6 +18,13 @@ export type LaunchEvidence = Readonly<{
   requirements: readonly CapabilityNeed[]
   catalog: CapabilityCatalog
 }>
+// Canonical records in capability-catalog.defaultRequirements. Optional
+// effects must use their exact approved requirement if present.
+const writeEffects = new Map([
+  ['write.staging', '564233996af6c0fe393974a0abcf134b6ff752908712522a8e282212380a030b'],
+  ['write.residue', 'f2582d59fef3f1bc00ce9b83abdd59e21e5c058443283af73a3529d6f66895d2'],
+  ['write.exclusive', 'e680387ecffba60d4b8e20188e51cae3b2207f14466e0bda1f459ce2c949e2b9'],
+])
 const hash = (bytes: string) => createHash('sha256').update(bytes).digest('hex')
 const digest = /^[0-9a-f]{64}$/u
 const keys = (row: object, fields: string) => Object.keys(row).sort().join(' ') === fields
@@ -45,6 +52,8 @@ export function verifyLaunchEvidence(pin: EvidencePin, bytes: string | undefined
     const defined = new Set(raw.definitions.map(def => def.id))
     if (raw.requirements.length === 0 || new Set(raw.requirements.map(row => row.operation)).size !== raw.requirements.length) reject()
     for (const need of raw.requirements) {
+      const pinned = writeEffects.get(need.operation)
+      if (pinned && hash(canonicalJson(need)) !== pinned) reject()
       if (!keys(need, 'all contract denialScope extra operation') || !need.operation || !need.contract ||
         !['root', 'tool', 'session', 'operation', 'host'].includes(need.denialScope) ||
         !Array.isArray(need.all) || !Array.isArray(need.extra) || need.all.some(id => !defined.has(id)) ||

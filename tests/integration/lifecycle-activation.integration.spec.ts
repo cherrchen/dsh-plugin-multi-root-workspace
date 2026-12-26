@@ -264,7 +264,7 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
@@ -287,13 +287,17 @@ describe('S6-4 real activation and migration', () => {
       adapter: sha256Hex('adapter'), provider: sha256Hex('fixture'), runtime: sha256Hex('flags'),
     }
     const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
-    const requirement = defaultRequirements().find((r: { operation: string }) => r.operation === 'write')
+    const requirements = defaultRequirements().filter((r: { operation: string }) =>
+      ['write', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) &&
+      r.operation !== variant.replace('no-', 'write.'))
+    const requirement = requirements[0]
     const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||
-      requirement.all.includes(def.id) || requirement.extra.some((item: { require: string[] }) => item.require.includes(def.id)))
+      requirements.some((row: { all: string[] }) => row.all.includes(def.id)) ||
+      requirement.extra.some((item: { require: string[] }) => item.require.includes(def.id)))
     const caps = definitions.map((def: { id: string }) => def.id) as string[]
     const proof = { id: randomUUID(), report: sha256Hex('fixture'), revision: 'fixture', contexts: [context.id],
       caps, scope: 'native', cases: [randomUUID()], negative: [randomUUID()], result: 'pass' }
-    const catalog = { schema: 1, contexts: [context], evidence: [proof], requirements: [requirement],
+    const catalog = { schema: 1, contexts: [context], evidence: [proof], requirements,
       definitions,
       rules: caps.map(cap => ({ id: randomUUID(), cap, contexts: [context.id], verdict: { status: 'SUPPORTED', evidence: [proof.id] } })),
     }
@@ -384,7 +388,8 @@ describe('S6-4 real activation and migration', () => {
         evidencePin = { ...pin, catalog: sha256Hex(bytes), certification: sha256Hex(canonicalJson(wrong)) }
         expect(() => supervisor.start()).toThrow('capability-evidence-invalid')
       }
-      for (const invalid of [{ ...catalog, requirements: [] }, { ...catalog, requirements: [requirement, requirement] },
+      for (const invalid of [{ ...catalog, requirements: [{ ...requirement }, { ...requirement, operation: 'write.staging' }] },
+        { ...catalog, requirements: [] }, { ...catalog, requirements: [requirement, requirement] },
         { ...catalog, evidence: [] }, { ...catalog, evidence: [{ ...proof, scope: 'portable' }] },
         { ...catalog, enabled: caps }, { ...catalog, rules: catalog.rules.slice(1) }]) {
         bytes = stableJson(invalid)
@@ -403,6 +408,13 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (['no-staging', 'no-residue', 'no-exclusive'].includes(variant)) {
+        expect(await child.ready).toBe(true)
+        expect(await child.stop()).toBe(true)
+        expect(existsSync(join(base, 'primary', 'dispatch.txt'))).toBe(false)
+        expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
+        return
       }
       if (cold && switching) {
         expect(await child.ready).toBe(true)

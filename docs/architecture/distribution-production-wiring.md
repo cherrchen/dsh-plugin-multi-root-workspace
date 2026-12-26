@@ -28,7 +28,7 @@ date: 2026-12-22
 
 [受管安装与冷启动](managed-installation.md)说明两个包的私有入口、迁移确认、继承通道与程序核验。
 
-[受管 Native 入口](../../src/production/native.ts)遵循[本地授权合同](../contracts/local-authorization.md)中 INV-LOCAL-007 的有限例外。受管子进程经[私有启动模块](../../src/production/launcher.ts)的 `serveInheritedNative` 载入尚未接收请求的原生服务，沿用安装介质检查、运行时、会话登记和 Owner/Follower。保留 Provider 实例与原型，先安装真实工具守卫和实例级 writeText 委派，父进程复核安装与目录后才允许登记。装配完成后再次确认同一安装及激活意图，父进程最终接纳并回复 Ready 后，子进程才调用服务启动回调。任一确认超时、断连或失配均终止启动。私有启动回调仅按该 Host 的活会话 ID 获取来源引用，不能传入主根或 epoch。仅支持当前核实的本地普通 write，要求真实活会话、绝对路径、已有父目录和 workspace-write。拒绝未绑定的嵌套请求、未知方法与无关额外写根。管理视图只用于定位成员，实际权限仍来自 Owner。匹配的单次写入重新准入并使用私有策略副本，离开调度后旧引用不能获得增量。未证明编辑、复合补丁、进程或远程增量。
+[受管 Native 入口](../../src/production/native.ts)遵循[本地授权合同](../contracts/local-authorization.md)中 INV-LOCAL-007 的有限例外。受管子进程经[私有启动模块](../../src/production/launcher.ts)的 `serveInheritedNative` 载入尚未接收请求的原生服务，沿用安装介质检查、运行时、会话登记和 Owner/Follower。保留 Provider 实例与原型，先安装真实工具守卫和实例级 writeText 委派，父进程复核安装与目录后才允许登记。装配完成后再次确认同一安装及激活意图，父进程完成[最终审批](managed-installation.md#受管模式切换)后，子进程才调用服务启动回调。任一确认超时、断连或失配均终止启动。私有启动回调仅按该 Host 的活会话 ID 获取来源引用，不能传入主根或 epoch。当前文件效果和能力边界见[受管文件调度](managed-installation.md#受管模式切换)。拒绝未绑定的嵌套请求、未知方法与无关额外写根。管理视图只用于定位成员，实际权限仍来自 Owner。匹配的单次写入重新准入并使用私有策略副本，离开调度后旧引用不能获得增量。未证明编辑、复合补丁、进程或远程增量。
 
 [受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。普通兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。
 

@@ -63,7 +63,11 @@ export async function inheritedEnhancedFixture(base: string) {
       let refused = false
       try { await fs.writeText({ displayPath: path, targetKey: path }, 'direct') } catch { refused = true }
       if (!refused || existsSync(path)) throw new Error('direct')
-      if ((await write('enhanced')).isError || readFileSync(path, 'utf8') !== 'enhanced') throw new Error('write')
+      const exclusive = ctx.on('fs/write-intent', () => ({ kind: 'createIfAbsent' as const }))
+      try {
+        if ((await write('enhanced')).isError || !(await write('overwrite')).isError ||
+          readFileSync(path, 'utf8') !== 'enhanced') throw new Error('write')
+      } finally { exclusive() }
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
     }
