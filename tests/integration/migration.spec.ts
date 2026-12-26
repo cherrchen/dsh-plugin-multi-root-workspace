@@ -544,7 +544,9 @@ describe('legacy JSON migration on real SQLite', () => {
       }
       decision = 'changed'
       expect(await confirmInstalledMigration(active.ctx, 'installer', b)).toMatchObject({ error: { code: 'legacy-conflict' } })
+      expect(await view()).toMatchObject({ error: { code: 'authority-changed' } })
       retired = true
+      expect(await api.cancel(plans.at(-1)!, b)).toMatchObject({ error: { code: 'not-found' } })
       expect(await view()).toMatchObject({ error: { code: 'migration-pending' } })
       decision = 'confirmed'
       const submit = api.submit.bind(api)
@@ -584,7 +586,7 @@ describe('legacy JSON migration on real SQLite', () => {
       const uncertain = blockedIndex || variant === 'lost receipt' || variant.startsWith('wrong')
       const lookups = observed.mock.calls.length
       observed.mockRestore()
-      expect(attempts).toHaveBeenCalledTimes(1)
+      expect(attempts, result.ok ? undefined : result.error.code).toHaveBeenCalledTimes(1)
       if (uncertain) {
         expect(result).toMatchObject({ ok: false, error: { code: 'outcome-unknown', correlation: attempts.mock.calls[0]![2] } })
       }

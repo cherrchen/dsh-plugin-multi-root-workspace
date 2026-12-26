@@ -2374,7 +2374,18 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   async function doCancel(connection: ConnectionState, original: Id, b: Budget): Promise<Result<'cancelled'>> {
     const started = ready()
-    if (!started.ok) return started
+    if (!started.ok) {
+      // The installer may lose its writer exclusion while awaiting the
+      // decision. Discard only this unapproved, connection-local proposal.
+      // Never open the Store or infer a commit while the medium is lost.
+      const proposal = connection.plans.get(original)
+      if (started.error.code !== 'legacy-writer-not-isolated' || connection !== o.selfConnection ||
+        proposal?.change.kind !== 'migrate' || proposal.binding || proposal.token || proposal.committed) return started
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      dropPlan(connection, original)
+      return ok('cancelled')
+    }
     if (typeof original !== 'string' || original.length === 0) return fail('invalid-ref', 'cancel requires a plan id')
     const initial = connection.plans.get(original)
     if (initial === undefined) {
