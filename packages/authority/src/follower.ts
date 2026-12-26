@@ -126,19 +126,6 @@ type FollowerRuntime = {
   disposePromise: Promise<void> | null
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-async function safeDispose(owned: Owned | null): Promise<void> {
-  if (owned === null) return
-  try {
-    await owned.dispose()
-  } catch (error) {
-    void messageOf(error)
-  }
-}
-
 function originRefOf(origin: OriginRef): OriginRef {
   return { session: origin.session, epoch: origin.epoch, hostRun: origin.hostRun }
 }
@@ -268,6 +255,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     f.connected = false
     f.fenced = true
     clearOwnerSide()
+    void releaseChannel(channel)
   }
 
   function lossFailure(op: AuthorityOp, mutation: boolean): Result<never> {
@@ -703,6 +691,14 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
   }
 
   let connectionEpoch = Symbol()
+  let closeFailed = false
+  const releasing = new Set<Promise<void>>()
+  function releaseChannel(channel: Channel) {
+    const released = Promise.resolve().then(() => channel.dispose()).catch(() => { closeFailed = true })
+      .finally(() => { releasing.delete(released) })
+    releasing.add(released)
+    return released
+  }
   async function doConnect(b: Budget): Promise<Result<{ gen: U64 }>> {
     const within = checkBudget(b)
     if (!within.ok) return within
@@ -718,29 +714,31 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       f.channel = null
       f.connected = false
       clearOwnerSide()
-      await safeDispose(stale)
-      const valid = current()
-      if (!valid.ok) return valid
+      await releaseChannel(stale)
     }
+    if (releasing.size) await Promise.all(releasing)
+    const beforeAttach = current()
+    if (!beforeAttach.ok) return beforeAttach
+    if (closeFailed) return fail('authority-unavailable', 'previous Authority cleanup incomplete')
     clearOwnerSide()
     const attached = await f.transport.attach(f.profile, f.health, b)
     if (!attached.ok) return attached
     const channel = attached.value
     const valid = current()
     if (!valid.ok) {
-      await safeDispose(channel)
+      await releaseChannel(channel)
       return valid
     }
     const attested = channel.generation
     if (attested === undefined) {
-      await safeDispose(channel)
+      await releaseChannel(channel)
       return fail('peer-rejected', 'the channel handshake did not attest an Authority generation')
     }
     const peer = channel.peer
     if (peer !== undefined) {
       if (peer.profile.id !== f.profile.id || peer.profile.store !== f.profile.store
         || peer.profile.bindingEpoch !== f.profile.bindingEpoch || peer.profile.anchor !== f.profile.anchor) {
-        await safeDispose(channel)
+        await releaseChannel(channel)
         return fail('profile-mismatch', 'the attached Authority serves a different Profile')
       }
     }
@@ -778,7 +776,6 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     }
   }
 
-  let closeFailed = false
   async function disconnect(): Promise<void> {
     connectionEpoch = Symbol()
     const channel = f.channel
@@ -786,9 +783,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     f.connected = false
     f.fenced = true
     clearOwnerSide()
-    if (channel !== null) {
-      try { await channel.dispose() } catch { closeFailed = true }
-    }
+    if (channel !== null) await releaseChannel(channel)
+    if (releasing.size) await Promise.all(releasing)
   }
 
   function dispose(): Promise<void> {

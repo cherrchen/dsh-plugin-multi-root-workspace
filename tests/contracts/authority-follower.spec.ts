@@ -172,10 +172,10 @@ describe('Follower connection lifetime and error contracts', () => {
   })
 
   it('requires generation and matching profile even if closing an invalid peer fails', async () => {
-    const { follower, transport, b } = fixture()
-    transport.attach = async () => fail('authority-unavailable', 'no listener')
-    expect(await follower.connect(b)).toMatchObject({ error: { code: 'authority-unavailable' } })
     for (const change of [null, { id: asId('other') }, { store: 'other' as Profile['store'] }, { bindingEpoch: two }, { anchor: health }]) {
+      const { follower, transport, b } = fixture()
+      transport.attach = async () => fail('authority-unavailable', 'no listener')
+      expect(await follower.connect(b)).toMatchObject({ error: { code: 'authority-unavailable' } })
       const { c } = channel()
       if (!change) c.generation = undefined
       else c.peer = { ...c.peer!, profile: { ...profile, ...change } }
@@ -183,8 +183,31 @@ describe('Follower connection lifetime and error contracts', () => {
       transport.attach = async () => ok(c)
       expect(await follower.connect(b)).toMatchObject({ error: { code: change ? 'profile-mismatch' : 'peer-rejected' } })
       expect(c.disposed).toBe(true)
+      await expect(follower.dispose()).rejects.toThrow('Authority cleanup incomplete')
     }
-    await follower.dispose()
+  })
+
+  it.each(['replace', 'closed', 'late', 'disconnect'])('retains failed cleanup through %s and refuses further handshakes', async reason => {
+    const { follower, transport, b, channels, api } = fixture()
+    const pending = follower.connect(b)
+    const { c } = channels[0]!
+    let released = 0
+    c.dispose = async () => { released++; throw new Error('handle cleanup failed') }
+    if (reason === 'late') {
+      await api.disconnect()
+      expect(await pending).toMatchObject({ error: { code: 'authority-changed' } })
+    } else {
+      value(await pending)
+      if (reason === 'closed') {
+        c.close('lost')
+        await c.closed
+      } else if (reason === 'disconnect') void api.disconnect()
+    }
+    transport.attach = async () => { throw new Error('unexpected handshake') }
+    expect(await follower.connect(b)).toMatchObject({ error: { code: 'authority-unavailable' } })
+    expect(follower.connected).toBe(false)
+    await expect(follower.dispose()).rejects.toThrow('Authority cleanup incomplete')
+    expect(released).toBe(1)
   })
 
   it('round trips Host lifecycle fields and rejects unbound drift under the same session', async () => {

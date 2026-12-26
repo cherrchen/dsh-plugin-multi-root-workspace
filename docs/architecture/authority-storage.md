@@ -107,6 +107,8 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 [Follower 连接测试](../../tests/contracts/authority-follower.spec.ts)覆盖重连期间及握手失败后的引用拒绝。显式断开使在途握手失效，释放旧通道后和取得新通道后都要复查连接代次与预算。仅认证成功的当前通道可解除围栏，迟到的通道须释放。首次连接前仍可准备本地引用。
 
+Follower 在换连接或销毁前等待旧通道释放，包括对端先关闭、握手迟回和拒绝的通道。释放失败时保留本次握手原始拒绝原因，停止该实例后续连接，最终销毁报告清理未完成。
+
 - 端口：[`packages/application/src/ports.ts`](../../packages/application/src/ports.ts)。
 - 存储：[`packages/adapters/src/sqlite.ts`](../../packages/adapters/src/sqlite.ts)；测试 [`tests/integration/sqlite-storage.spec.ts`](../../tests/integration/sqlite-storage.spec.ts)与 [`sqlite-recovery.spec.ts`](../../tests/integration/sqlite-recovery.spec.ts)。
 - 平台：[`packages/adapters/src/platform.ts`](../../packages/adapters/src/platform.ts)；测试 [`platform-lease.spec.ts`](../../tests/integration/platform-lease.spec.ts)、[`platform-creation.spec.ts`](../../tests/integration/platform-creation.spec.ts)、[`physical-identity.spec.ts`](../../tests/integration/physical-identity.spec.ts)。
