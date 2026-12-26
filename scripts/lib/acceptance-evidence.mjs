@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { expandMatrix, readSupportVersions } from './acceptance-matrix.mjs'
 import { VERIFICATION_CLASSES } from './acceptance-migration.mjs'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export const EVIDENCE_SCHEMA = 1
@@ -35,12 +35,12 @@ export function readBounded(path, maxBytes = MAX_EVIDENCE_BYTES) {
     const opened = fstatSync(fd)
     if (!opened.isFile() || initial.ino !== opened.ino || initial.dev !== opened.dev) fail('evidence changed before reading')
     const size = opened.size
-    if (size > maxBytes) fail('evidence exceeds bounded read limit: ' + path)
+    if (size > maxBytes) fail('evidence exceeds bounded read limit')
     const buffer = Buffer.allocUnsafe(size)
     let offset = 0
     while (offset < size) {
       const count = readSync(fd, buffer, offset, size - offset, offset)
-      if (count === 0) fail('evidence changed while reading: ' + path)
+      if (count === 0) fail('evidence changed while reading')
       offset += count
     }
     const end = fstatSync(fd)
@@ -89,35 +89,89 @@ const partPath = (directory, digest) => join(directory, 'index-' + digest + '.js
 const flatIndex = data => object(data) && data.schema === EVIDENCE_SCHEMA &&
   Array.isArray(data.runs) && Object.keys(data).length === 2
 
-export function* indexRuns(directory, body, read = readBounded) {
+function* indexParts(directory, body, read) {
   const index = JSON.parse(body)
   if (flatIndex(index)) {
-    yield* index.runs
+    if (!index.runs.length) fail('invalid evidence index')
+    yield index.runs
     return
   }
   if (!object(index) || index.schema !== EVIDENCE_SCHEMA || Object.keys(index).length !== 2 ||
     !Array.isArray(index.parts) || index.parts.length < 2 || index.parts.length > MAX_PARTS ||
     !unique(index.parts)) fail('invalid evidence index')
-  for (const digest of index.parts) {
-    if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('invalid evidence part digest')
+  if (!index.parts.every(digest => typeof digest === 'string' && DIGEST.test(digest))) fail('invalid evidence part digest')
+  function readPart(digest) {
     const bytes = read(partPath(directory, digest), MAX_INDEX_BYTES)
     if (sha256(bytes) !== digest) fail('evidence part digest mismatch')
     const part = JSON.parse(bytes)
     if (!flatIndex(part) || !part.runs.length) fail('invalid evidence part')
-    yield* part.runs
+    return part.runs
+  }
+  // Only the tail may be superseded during append. Pin it before yielding
+  // the first row so a reader can finish its snapshot after publication.
+  const first = readPart(index.parts[0])
+  const tail = readPart(index.parts.at(-1))
+  yield first
+  for (const digest of index.parts.slice(1, -1)) yield readPart(digest)
+  yield tail
+}
+
+export function* indexRuns(directory, body, read = readBounded) {
+  for (const rows of indexParts(directory, body, read)) yield* rows
+}
+
+export function requireIndexedCopies(directory, indexed, resuming) {
+  const runs = join(directory, 'runs')
+  if (!existsSync(runs)) return
+  if (!lstatSync(runs).isDirectory()) fail('invalid evidence directory')
+  const suffix = '-run.json'
+  for (const name of readdirSync(runs)) {
+    if (!name.endsWith(suffix)) continue
+    const id = name.slice(0, -suffix.length)
+    if (ID.test(id) && !indexed.has(id) && id !== resuming) fail('unindexed immutable evidence copy: ' + id)
+  }
+}
+
+function registrySnapshot(root) {
+  const file = join(root, '.engineering/acceptance/index.json')
+  for (const path of [dirname(file), join(dirname(file), 'runs')]) {
+    if (existsSync(path) && !lstatSync(path).isDirectory()) fail('invalid evidence directory')
+  }
+  if (!existsSync(file)) return { file, runs: [] }
+  for (let attempt = 0; ; attempt++) {
+    let body
+    try {
+      body = readBounded(file, MAX_INDEX_BYTES)
+      const parts = indexParts(dirname(file), body, readBounded)
+      const snapshot = { file, body, tail: parts.next().value }
+      function* runs() {
+        yield* snapshot.tail
+        for (const rows of parts) {
+          snapshot.tail = rows
+          yield* rows
+        }
+      }
+      return Object.assign(snapshot, { runs: runs() })
+    } catch (error) {
+      // A concurrent rename may precede the initial open, or the old
+      // tail may disappear before we pin it. Never skip a corrupt part.
+      if (attempt >= 2 || (body !== undefined && body === readBounded(file, MAX_INDEX_BYTES))) throw error
+    }
   }
 }
 
 export function readEvidenceRegistry(root = process.cwd()) {
-  const file = join(root, '.engineering/acceptance/index.json')
-  if (!existsSync(file)) return { file, runs: [] }
-  return { file, runs: [...indexRuns(dirname(file), readBounded(file, MAX_INDEX_BYTES))] }
+  const { file, runs } = registrySnapshot(root)
+  return { file, runs: [...runs] }
 }
 
 // Keep at most one serialized part in the writer. Publish the ordered digest
 // list last. An interrupted write leaves the previous root index usable.
 export function evidenceIndexWriter(file) {
-  const parts = []
+  return indexWriter(file, [])
+}
+
+function indexWriter(file, parts) {
   const prefix = '{"schema":1,"runs":['
   const suffix = ']}\n'
   const overhead = Buffer.byteLength(prefix + suffix)
@@ -141,7 +195,12 @@ export function evidenceIndexWriter(file) {
       const row = JSON.stringify(run)
       const length = Buffer.byteLength(row)
       if (length + overhead > MAX_INDEX_BYTES) fail('evidence row exceeds index limit')
-      if (size + length + Number(rows.length > 0) > MAX_INDEX_BYTES) flush()
+      if (size + length + Number(rows.length > 0) > MAX_INDEX_BYTES) {
+        // Reserve space for the next tail *before* the caller persists the
+        // new immutable run. A 65th part cannot be resumed after publication.
+        if (parts.length + 1 >= MAX_PARTS) fail('evidence index part limit exceeded')
+        flush()
+      }
       size += length + Number(rows.length > 0)
       rows.push(row)
     },
@@ -162,13 +221,23 @@ export function evidenceIndexWriter(file) {
   }
 }
 
-export function historyDigest(runs) {
+function historyHasher() {
   const hash = createHash('sha256').update('[')
-  for (const [index, run] of runs.entries()) {
-    if (index) hash.update(',')
-    hash.update(JSON.stringify(run))
+  let first = true
+  return {
+    append(run) {
+      if (!first) hash.update(',')
+      hash.update(JSON.stringify(run))
+      first = false
+    },
+    digest: () => hash.update(']').digest('hex'),
   }
-  return hash.update(']').digest('hex')
+}
+
+export function historyDigest(runs) {
+  const hash = historyHasher()
+  for (const run of runs) hash.append(run)
+  return hash.digest()
 }
 
 function canonicalAxes(axes) {
@@ -238,6 +307,11 @@ function validateIdentity(run, item, root, batch) {
   if (STAGES.indexOf(run.stage) < STAGES.indexOf(requiredStage)) fail('run stage precedes the case implementation stage')
   const runtime = run.runtime
   if (!object(runtime) || ![runtime.hostRun, runtime.cpuArch, runtime.build, runtime.variant].every(text)) fail('missing runtime identity')
+  if (run.executor !== undefined || runtime.ciRunId !== undefined || runtime.ciAttempt !== undefined) {
+    if (!independent(run.executor, run.entry, runtime.hostRun) || typeof runtime.ciRunId !== 'string' ||
+      !/^[1-9][0-9]*$/u.test(runtime.ciRunId) || !Number.isSafeInteger(runtime.ciAttempt) ||
+      runtime.ciAttempt < 1 || run.specCommit !== run.testedCommit) fail('invalid CI identity or executor')
+  }
   const expectedTree = batch?.trees.get(run.testedCommit) ?? testedCommitTree(root, run.testedCommit)
   batch?.trees.set(run.testedCommit, expectedTree)
   if (!text(runtime.testedTree) || !SHA.test(runtime.testedTree)) fail('missing runtime tree identity: runtime.testedTree must be the tested commit tree')
@@ -254,8 +328,12 @@ function validateIdentity(run, item, root, batch) {
 }
 
 function sameIdentity(run, record) {
-  return ['runId', 'caseId', 'specCommit', 'testedCommit', 'stage', 'entry', 'targetId', 'runtime', 'axes']
-    .every(key => isDeepStrictEqual(run[key], record[key]))
+  const fields = ['runId', 'caseId', 'specCommit', 'testedCommit', 'stage', 'entry', 'targetId', 'runtime', 'axes', 'executor', 'correctionOf']
+  // Older unbound transcripts may omit the class. They cannot be used for
+  // a formal decision. Every new CI-bound record seals it in every event.
+  if (run.executor !== undefined) fields.push('retryOf')
+  if (run.executor !== undefined || record.verificationClass !== undefined) fields.push('verificationClass')
+  return fields.every(key => isDeepStrictEqual(run[key], record[key]))
 }
 
 function validateCombination(run, item, certification, model, root, exclusionCode) {
@@ -318,11 +396,19 @@ export function decisionAxesValidator(root) {
   }
 }
 
-function independent(name, entry) {
-  return text(name) && name === name.trim() && name !== entry.trim() && !['self', 'fixture'].includes(name.toLowerCase())
+export const identityKey = name => name.normalize('NFKC').toLowerCase()
+
+export function independent(name, ...others) {
+  return text(name) && name === name.trim() && !['self', 'fixture', ...others.filter(text).map(identityKey)].includes(identityKey(name))
 }
 
-function validateRun(run, registry, model, certification, caseById, root, { checkNewRunId = false, evidenceRoot = root, batch } = {}) {
+export function isGovernanceRun(run) {
+  return run.caseId === 'ACC-GOV-008' && run.verificationClass === 'shared-logic' &&
+    run.stage === 'stage-6' && run.targetId === null && isDeepStrictEqual(run.axes, {}) &&
+    run.entry === 'tests/check-acceptance.test.mjs' && !!run.executor && !run.runtime.artifactSha256
+}
+
+function validateRun(run, batch, model, certification, caseById, root, evidenceRoot) {
   if (!object(run) || run.schema !== EVIDENCE_SCHEMA) fail('run schema must be 1')
   for (const key of ['caseId', 'spec', 'specCommit', 'runtime', 'testedCommit', 'runId', 'retryOf', 'targetId', 'stage', 'verificationClass', 'time', 'entry', 'axes', 'assertions', 'observation', 'negativePathAbsence', 'evidencePath', 'evidenceSha256', 'envelopePath', 'envelopeSha256', 'reproduction', 'review']) {
     if (!Object.hasOwn(run, key)) fail('missing field ' + key)
@@ -335,21 +421,23 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   if (!text(run.spec) || run.spec !== item.id + ': ' + item.title) fail('spec must exactly match case id and title')
   if (!SHA.test(run.testedCommit)) fail('testedCommit must be a full lowercase commit SHA')
   if (!ID.test(run.runId)) fail('runId must be a UUID v4')
-  if (checkNewRunId && (batch ? batch.prior.has(run.runId) : registry.runs.some(other => other.runId === run.runId))) fail('immutable runId already exists: ' + run.runId)
   if (run.retryOf === run.runId) fail('retryOf cannot reference itself')
   if (run.retryOf !== null && !ID.test(run.retryOf)) fail('retryOf must be null or a UUID v4')
-  const prior = run.retryOf === null ? undefined : batch ? batch.prior.get(run.retryOf) : registry.runs.find(other => other.runId === run.retryOf)
   if (run.retryOf !== null) {
-    if (!prior) fail('retryOf must reference an existing retained run')
-    if (prior.review?.status === 'accepted') fail('accepted run cannot be retried')
-    if (prior.caseId !== run.caseId || prior.testedCommit !== run.testedCommit || prior.targetId !== run.targetId || combinationKey(prior) !== combinationKey(run)) fail('retry must retain exact target and axes combination')
+    const prior = batch.prior.get(run.retryOf)
+    if (!prior || prior.revokes) fail('retryOf must reference an existing retained run')
+    if (prior.review.status === 'accepted' && !batch.revoked.has(run.retryOf)) fail('accepted run cannot be retried')
+    if (combinationKey(prior) !== combinationKey(run)) fail('retry must retain exact target and axes combination')
+    if (run.executor && Date.parse(run.time) < Date.parse(prior.time)) fail('retry predates prior record')
   }
   if (!STAGES.includes(run.stage)) fail('invalid stage')
   if (typeof run.time !== 'string' || !Number.isFinite(Date.parse(run.time))) fail('time must be a recorded ISO timestamp')
   if (!text(run.entry)) fail('entry must identify the executed entry')
   if (run.stage === '5f') fail('5F design records are not runtime evidence')
   validateIdentity(run, item, root, batch)
-  validateAxes(run, item, certification, model, root)
+  if (item.id === 'ACC-GOV-008') {
+    if (item.evidence.level !== 'unit' || !isGovernanceRun(run)) fail('invalid GOV-008 governance scope')
+  } else validateAxes(run, item, certification, model, root)
   if (!strings(run.assertions) || !unique(run.assertions)) fail('assertions must be unique expected/actual strings')
   if (!Array.isArray(run.assertionObjects) || run.assertionObjects.length !== (item.verification?.assertions ?? []).length) fail('assertionObjects must cover every assertion')
   for (const [index, assertion] of (item.verification?.assertions ?? []).entries()) {
@@ -363,12 +451,12 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   if (!text(run.reproduction)) fail('reproduction is required')
   if (!text(run.evidencePath) || !DIGEST.test(run.evidenceSha256)) fail('evidence path and sha256 are required')
   const path = repoPath(evidenceRoot, run.evidencePath)
-  if (!path.startsWith(resolve(evidenceRoot, DEFAULT_RUNS) + sep)) fail('evidence must be inside ' + DEFAULT_RUNS)
+  if (dirname(path) !== resolve(evidenceRoot, DEFAULT_RUNS)) fail('evidence must be inside ' + DEFAULT_RUNS)
   if (!existsSync(path) || !statSync(path).isFile()) fail('missing evidence file')
   const evidenceText = readBounded(path)
   if (sha256(evidenceText) !== run.evidenceSha256) fail('evidence sha256 mismatch')
   const envelopePath = repoPath(evidenceRoot, run.envelopePath)
-  if (!envelopePath.startsWith(resolve(evidenceRoot, DEFAULT_RUNS) + sep)) fail('evidence envelope must be inside ' + DEFAULT_RUNS)
+  if (dirname(envelopePath) !== resolve(evidenceRoot, DEFAULT_RUNS)) fail('evidence envelope must be inside ' + DEFAULT_RUNS)
   if (!existsSync(envelopePath) || !statSync(envelopePath).isFile()) fail('missing evidence envelope')
   const envelopeText = readBounded(envelopePath)
   if (sha256(envelopeText) !== run.envelopeSha256) fail('mismatched evidence envelope sha256')
@@ -384,8 +472,12 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   for (const event of entries) {
     if (!object(event) || !sameIdentity(run, event)) fail('evidence event identity mismatch')
     if (event.fixture === true) fail('fixtures never count as certification evidence')
-    if (!independent(event.observer, run.entry)) fail('observation must be independent')
+    if (!independent(event.observer, run.entry, run.executor)) fail('observation must be independent')
     if (!text(event.time) || !Number.isFinite(Date.parse(event.time)) || !text(event.output)) fail('runtime event requires observer, time and output')
+    if (run.executor && (Date.parse(event.time) < Date.parse(run.time) ||
+      (run.review?.status === 'accepted' && Date.parse(event.time) > Date.parse(run.review.time)))) {
+      fail('evidence observation outside execution and review window')
+    }
   }
   for (const [index, assertion] of item.verification.assertions.entries()) {
     const actual = run.assertionObjects[index]
@@ -398,53 +490,134 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
   }
   const review = run.review
   if (!object(review) || !['pending', 'accepted', 'rejected'].includes(review.status)) fail('invalid review')
-  if (review.status === 'accepted' && (!independent(review.reviewer, run.entry) || review.reviewer === run.runtime.hostRun || !text(review.time) || !Number.isFinite(Date.parse(review.time)))) fail('accepted review requires independent reviewer and time')
+  if (run.executor && review.reviewer !== undefined && !independent(review.reviewer, run.entry, run.runtime.hostRun, run.executor)) {
+    fail('review requires independent reviewer')
+  }
+  if (review.status === 'accepted' && (!independent(review.reviewer, run.entry, run.runtime.hostRun, run.executor) ||
+    !text(review.time) || !Number.isFinite(Date.parse(review.time)) ||
+    (run.executor && Date.parse(review.time) < Date.parse(run.time)))) fail('accepted review requires independent reviewer and time')
+}
+
+function verificationState() {
+  return { specs: new Set(), trees: new Map(), prior: new Map(), accepted: new Map(),
+    revoked: new Map(), corrections: new Map(), lineage: new Map() }
+}
+
+function validateRevocation(event, batch, evidenceRoot) {
+  const { schema, runId, revokes, originalSha256, reason, executor, review, reportSha256 } = event
+  const prior = batch.prior.get(revokes)
+  if (schema !== EVIDENCE_SCHEMA || !isDeepStrictEqual(event, { schema, runId, revokes, originalSha256, reason, executor, review, reportSha256 }) ||
+    !prior || prior.review.status !== 'accepted' || batch.revoked.has(revokes) || !text(reason) ||
+    prior.recordSha256 !== originalSha256 || !DIGEST.test(reportSha256) || !text(executor) ||
+    executor !== prior.executor || review?.status !== 'revoked' ||
+    !independent(review.reviewer, prior.entry, prior.runtime.hostRun, executor) ||
+    !text(review.time) || !(Date.parse(review.time) >= Date.parse(prior.review.time))) fail('invalid revocation or prior identity')
+  const report = readBounded(join(evidenceRoot, DEFAULT_RUNS, runId + '-revocation.json'))
+  if (sha256(report) !== reportSha256) fail('revocation digest mismatch')
+  const { finding, ...statement } = JSON.parse(report)
+  if (!text(finding) || !isDeepStrictEqual({ ...statement, reportSha256 }, event)) fail('invalid revocation statement')
+  const key = combinationKey(prior)
+  batch.revoked.set(revokes, event)
+  batch.accepted.delete(key)
+  batch.corrections.set(key, runId)
+}
+
+function validateLineage(run, batch) {
+  const key = combinationKey(run)
+  const revoked = batch.revoked.get(run.retryOf)
+  const correction = batch.corrections.get(key)
+  const lineage = revoked?.runId ?? batch.lineage.get(run.retryOf)
+  if (run.correctionOf !== revoked?.runId || (revoked && !(Date.parse(run.time) > Date.parse(revoked.review.time))) ||
+    (correction && lineage !== correction)) fail('missing or mismatched correction and retry')
+  if (run.review.status === 'accepted') {
+    const existing = batch.accepted.get(key)
+    if (existing) fail('duplicate accepted run for combination (existing ' + existing + ')')
+    batch.accepted.set(key, run.runId)
+    batch.corrections.delete(key)
+  }
+  if (lineage) batch.lineage.set(run.runId, lineage)
+}
+
+// Large transcripts, summaries and reproduction notes need not survive the
+// current shard. Keep only identity, lineage and the verified assertion hashes.
+function projection(run) {
+  const recordSha256 = sha256(JSON.stringify(run))
+  if (run.revokes) return { ...run, recordSha256 }
+  const { caseId, runId, retryOf, correctionOf, executor, testedCommit, specCommit, stage, time, targetId,
+    runtime, entry, axes, verificationClass, evidenceSha256, envelopeSha256, review, assertionObjects } = run
+  return { caseId, runId, retryOf, correctionOf, executor, testedCommit, specCommit, stage, time, targetId,
+    runtime, entry, axes, verificationClass, evidenceSha256, envelopeSha256, review, recordSha256,
+    assertionObjects: assertionObjects.map(({ result, actual }) => ({ result, actualSha256: sha256(actual) })) }
+}
+
+function acceptRecord(row, state, root, evidenceRoot, { retained = false, verify = true } = {}) {
+  const { batch, model, caseById, certification } = state
+  if (!object(row) || !text(row.runId) || !ID.test(row.runId)) fail('runId must be a UUID v4')
+  if (batch.prior.has(row.runId)) fail('immutable runId already exists: ' + row.runId)
+  if (retained) {
+    const runPath = join(evidenceRoot, DEFAULT_RUNS, row.runId + '-run.json')
+    if (!existsSync(runPath)) fail('missing append-only run file')
+    if (!isDeepStrictEqual(JSON.parse(readBounded(runPath)), row)) fail('index and immutable run file differ')
+  }
+  if (Object.hasOwn(row, 'revokes')) validateRevocation(row, batch, evidenceRoot)
+  else {
+    if (verify) validateRun(row, batch, model, certification, caseById, root, evidenceRoot)
+    validateLineage(row, batch)
+  }
+  batch.prior.set(row.runId, projection(row))
 }
 
 export function recordEvidence({ root = process.cwd(), input }) {
   root = resolve(root)
   const directory = join(root, '.engineering/acceptance')
   mkdirSync(directory, { recursive: true, mode: 0o700 })
+  if (!lstatSync(directory).isDirectory() || !lstatSync(join(directory, 'runs')).isDirectory()) fail('invalid evidence directory')
   const lock = join(directory, '.record-lock')
   try { mkdirSync(lock, { mode: 0o700 }) } catch (error) {
     if (error.code === 'EEXIST') fail('evidence writer is busy or interrupted')
     throw error
   }
-  try { return appendEvidence(root, input) } finally { rmdirSync(lock) }
+  try { return appendEvidence(root, structuredClone(input)) } finally { rmdirSync(lock) }
 }
 
-function appendEvidence(root, input) {
-  const run = structuredClone(input)
-  if (input.axes && run.axes) run.axes = structuredClone(input.axes)
-  const registry = readEvidenceRegistry(root)
-  const { model, caseById } = loadModelAndCases(root)
-  const certification = loadCertification(root)
-  validateRun(run, registry, model, certification, caseById, root, { checkNewRunId: true })
-  // Retained records can span specifications. Only a retry depends on
-  // its predecessors' full validation against the current specification.
-  if (run.retryOf !== null) verifiedEvidenceRuns({ root })
-  else for (const prior of registry.runs) {
-    if (!ID.test(prior.runId)) fail('invalid retained run id')
-    const stored = JSON.parse(readBounded(join(root, DEFAULT_RUNS, prior.runId + '-run.json')))
-    if (!isDeepStrictEqual(stored, prior)) fail('index and immutable run file differ')
-  }
-  if (run.review.status === 'accepted') {
-    const key = combinationKey(run)
-    const conflict = registry.runs.find(other => other.review?.status === 'accepted' && combinationKey(other) === key)
-    if (conflict) fail('duplicate accepted run for combination (existing ' + conflict.runId + ')')
-  }
-  const runFile = join(root, DEFAULT_RUNS, run.runId + '-run.json')
-  const index = evidenceIndexWriter(registry.file)
-  for (const prior of registry.runs) index.append(prior)
-  index.append(run)
-  // An interrupted index publication may leave a complete immutable copy.
-  // Only that exact copy can be indexed, never overwrite or truncate it.
+function appendEvidence(root, run) {
   const body = JSON.stringify(run, null, 2) + '\n'
   if (Buffer.byteLength(body) > MAX_EVIDENCE_BYTES) fail('immutable evidence run would exceed limit')
+  const registry = registrySnapshot(root)
+  const state = { ...loadModelAndCases(root), certification: loadCertification(root), batch: verificationState() }
+  const previousParts = registry.body ? JSON.parse(registry.body).parts ?? [] : []
+  const index = indexWriter(registry.file, previousParts.slice(0, -1))
+  const history = historyHasher()
+  // An independent append can span older specifications. Retries and
+  // corrections require a fresh verification of all predecessors.
+  for (const prior of registry.runs) {
+    acceptRecord(prior, state, root, root, { retained: true, verify: run.retryOf !== null })
+    history.append(prior)
+  }
+  requireIndexedCopies(dirname(registry.file), state.batch.prior, run.runId)
+  acceptRecord(run, state, root, root)
+  // All predecessors have been re-read. Preserve verified prefix digests,
+  // rebuilding only the pinned tail, even for a sparsely partitioned import.
+  for (const prior of registry.tail ?? []) index.append(prior)
+  index.append(run)
+  history.append(run)
+  const runFile = join(root, DEFAULT_RUNS, run.runId + '-run.json')
+  // An interrupted index publication may leave a complete immutable copy.
+  // Only that exact copy can be indexed, never overwrite or truncate it.
   if (existsSync(runFile)) {
     if (!lstatSync(runFile).isFile() || readBounded(runFile) !== body) fail('immutable runId already exists: ' + run.runId)
   } else writeFileSync(runFile, body, { flag: 'wx', mode: 0o600 })
-  index.publish()
+  const published = index.publish()
+  const snapshot = registrySnapshot(root)
+  if (sha256(snapshot.body) !== published || historyDigest(snapshot.runs) !== history.digest()) fail('published history mismatch')
+  // Only reclaim the just-replaced derived tail. Never enumerate or delete
+  // other parts, immutable records, attachments or an independent archive.
+  const previous = previousParts.at(-1)
+  if (previous && !JSON.parse(snapshot.body).parts?.includes(previous)) {
+    const file = partPath(dirname(registry.file), previous)
+    const stat = lstatSync(file)
+    if (stat.isFile() && stat.nlink === 1 && sha256(readBounded(file, MAX_INDEX_BYTES)) === previous) unlinkSync(file)
+  }
   return run
 }
 
@@ -454,50 +627,51 @@ export function checkEvidence(options) {
 }
 
 export function verifiedEvidenceRuns(options) {
-  const { errors, runs } = inspectEvidence(options)
+  const { errors, runs } = inspectEvidence(options, true)
   if (errors.length) fail(errors[0].message)
   return runs
 }
 
-function inspectEvidence({ root = process.cwd(), evidenceRoot = root } = {}) {
+export function verifiedProductHistory(options) {
+  const { errors, runs, historySha256 } = inspectEvidence(options, false, true)
+  if (errors.length) fail(errors[0].message)
+  return { runs, historySha256 }
+}
+
+function inspectEvidence({ root = process.cwd(), evidenceRoot = root } = {}, full = false, formal = false) {
   root = resolve(root)
-  const registry = readEvidenceRegistry(evidenceRoot)
-  const { model, caseById } = loadModelAndCases(root)
-  const certification = loadCertification(root)
+  const directory = join(evidenceRoot, '.engineering/acceptance')
+  const locked = () => existsSync(join(directory, '.record-lock'))
+  if (formal && locked()) fail('locked evidence source')
+  const registry = registrySnapshot(evidenceRoot)
+  const state = { ...loadModelAndCases(root), certification: loadCertification(root), batch: verificationState() }
   const errors = []
   const runs = []
-  // Share only Git lookups inside this verification. Every record, including
-  // each immutable predecessor, still has to pass its own integrity checks.
-  const batch = { specs: new Set(), trees: new Map(), prior: new Map() }
+  const history = historyHasher()
   for (const run of registry.runs) {
     try {
-      validateRun(run, { runs }, model, certification, caseById, root, { checkNewRunId: true, evidenceRoot, batch })
-      const runPath = join(evidenceRoot, DEFAULT_RUNS, run.runId + '-run.json')
-      if (!existsSync(runPath)) fail('missing append-only run file')
-      const stored = JSON.parse(readBounded(runPath))
-      if (!isDeepStrictEqual(stored, run)) fail('index and immutable run file differ')
-      batch.prior.set(run.runId, run)
-      runs.push(run)
+      acceptRecord(run, state, root, evidenceRoot, { retained: true })
+      history.append(run)
+      runs.push(full ? run : state.batch.prior.get(run.runId))
     } catch (error) {
       errors.push({ runId: run?.runId, message: error.message })
     }
   }
-  for (const commit of batch.specs) validateSpecCommit(root, commit)
-  const acceptedKeys = new Map()
-  for (const run of runs) {
-    if (run.review?.status !== 'accepted') continue
-    const key = combinationKey(run)
-    const existing = acceptedKeys.get(key)
-    if (existing !== undefined) errors.push({ runId: run.runId, message: 'duplicate accepted run for combination (conflicts with ' + existing + ')' })
-    else acceptedKeys.set(key, run.runId)
+  for (const commit of state.batch.specs) validateSpecCommit(root, commit)
+  if (formal && !errors.length) {
+    requireIndexedCopies(directory, state.batch.prior)
+    const current = existsSync(registry.file) ? readBounded(registry.file, MAX_INDEX_BYTES) : undefined
+    if (current !== registry.body || locked()) fail('source changed during formal review')
   }
   const invalid = new Set(errors.map(error => error.runId))
-  return { runs, errors, summary: summarizeEvidence(runs.filter(run => !invalid.has(run.runId)), caseById) }
+  return { runs, errors, historySha256: history.digest(), summary: summarizeEvidence(runs.filter(run => !invalid.has(run.runId)), state.caseById) }
 }
 
 export function summarizeEvidence(runs, caseById) {
   const ids = caseById instanceof Map ? [...caseById.keys()] : []
-  const accepted = runs.filter(run => run.review?.status === 'accepted')
+  const revoked = new Map(runs.filter(run => run.revokes).map(row => [row.revokes, row]))
+  runs = runs.filter(run => !run.revokes)
+  const accepted = runs.filter(run => run.review?.status === 'accepted' && !revoked.has(run.runId))
   const coveringAccepted = accepted.filter(run => COVERING_CLASSES.includes(run.verificationClass))
   const acceptedByClass = Object.fromEntries(VERIFICATION_CLASSES.map(value => [value, accepted.filter(run => run.verificationClass === value).length]))
   const failedAssertions = runs.reduce((count, run) => count + (Array.isArray(run.assertionObjects) ? run.assertionObjects.filter(assertion => assertion?.result === 'fail').length : 0), 0)
@@ -517,8 +691,7 @@ export function summarizeEvidence(runs, caseById) {
       const ordered = [...group.runs].sort((left, right) => {
         const leftTime = typeof left.time === 'string' ? left.time : ''
         const rightTime = typeof right.time === 'string' ? right.time : ''
-        if (leftTime !== rightTime) return leftTime.localeCompare(rightTime)
-        return String(left.runId ?? '').localeCompare(String(right.runId ?? ''))
+        return leftTime.localeCompare(rightTime)
       })
       const history = ordered.map(run => ({
         runId: run.runId ?? null,
@@ -528,7 +701,9 @@ export function summarizeEvidence(runs, caseById) {
         stage: run.stage,
         verificationClass: run.verificationClass,
         entry: run.entry,
-        reviewStatus: run.review?.status ?? 'rejected',
+        reviewStatus: revoked.has(run.runId) ? 'revoked' : run.review?.status ?? 'rejected',
+        revokedBy: revoked.get(run.runId)?.runId,
+        correctionOf: run.correctionOf,
         assertionResult: assertionResultOf(run),
       }))
       const latest = history.at(-1)
@@ -547,6 +722,7 @@ export function summarizeEvidence(runs, caseById) {
     certification: false,
     total: runs.length,
     accepted: accepted.length,
+    revoked: revoked.size,
     pendingReview: runs.filter(run => run.review?.status === 'pending').length,
     rejected: runs.filter(run => run.review?.status === 'rejected').length,
     failedAssertions,

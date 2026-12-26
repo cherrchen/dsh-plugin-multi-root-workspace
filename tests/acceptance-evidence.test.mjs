@@ -1,11 +1,15 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { checkEvidence, historyDigest, indexRuns, MAX_INDEX_BYTES, readEvidenceRegistry, recordEvidence, summarizeEvidenceFrom } from '../scripts/lib/acceptance-evidence.mjs'
+import { artifactKey } from '../scripts/lib/artifact-store.mjs'
+import { MANDATORY_CAPABILITIES } from '../scripts/lib/capability-catalog.mjs'
+import { buildCertificationRequirements } from '../scripts/lib/certification-requirements.mjs'
+import { CERTIFICATION_ARTIFACTS, normalizeDualManifest } from '../scripts/lib/certification.mjs'
+import { checkEvidence, evidenceIndexWriter, historyDigest, indexRuns, MAX_EVIDENCE_BYTES, MAX_INDEX_BYTES, readEvidenceRegistry, recordEvidence, sha256, summarizeEvidenceFrom, verifiedProductHistory } from '../scripts/lib/acceptance-evidence.mjs'
 
 const caseId = 'ACC-GOV-001'
 const spec = 'ACC-GOV-001: 冻结分母与登记完整性'
@@ -27,7 +31,7 @@ const rootWith = (t, { noCt = false, matrix = false, tui = false, capabilities =
     ['scripts/acceptance/cases/case.json', JSON.stringify([{ id: caseId, title: '冻结分母与登记完整性', targets: noCt ? undefined : [tui ? 'CT-tui-darwin-0202' : 'CT-web-darwin-rc5'], evidence: { level, requirements }, capabilities, applicability: { versions, modes: ['native', 'enhanced'], platforms: ['darwin'] }, verification: { implementation_stage: implementationStage, assertions: [{ kind: 'state', expect: 'registry intact' }, { kind: 'deny', expect: 'deny mutation', effect: 'no write' }] } }])],
   ]) { mkdirSync(join(root, file, '..'), { recursive: true }); writeFileSync(join(root, file), text) }
   git(root, 'init', '-q')
-  git(root, 'add', 'scripts')
+  git(root, 'add', 'scripts', 'src')
   git(root, 'commit', '--no-gpg-sign', '-qm', 'Fixture specification')
   mkdirSync(join(root, 'tests'), { recursive: true })
   writeFileSync(join(root, 'tests/registry.test.mjs'), "test('registry fixture', () => {})\n")
@@ -49,12 +53,14 @@ const input = (root, changes = {}) => {
     runtime: { hostRun: 'run-1', cpuArch: 'arm64', build: 'rc5', artifactSha256: 'd'.repeat(64), variant: 'default', testedTree, artifactSourceCommit: testedCommit, artifactSourceTree: testedTree },
     axes: { modes: ['native'], hosts: ['web'], platforms: ['darwin'], versions: ['dsh-0.2.2-rc.5'], artifacts: ['dsh'], backends: ['seatbelt'], architectures: ['plugin-host-seams'] },
   }
-  for (const key of ['axes', 'targetId', 'runtime', 'stage']) if (Object.hasOwn(changes, key)) identity[key] = changes[key]
+  for (const key of ['axes', 'targetId', 'runtime', 'stage', 'executor', 'verificationClass', 'correctionOf']) if (Object.hasOwn(changes, key)) identity[key] = changes[key]
+  if (changes.executor) identity.retryOf = changes.retryOf ?? null
   const lines = [
     { ...identity, observer: 'external-auditor', time: '2026-12-14T00:00:00Z', kind: 'state', expect: 'registry intact', actual: 'intact', result: changes.assertionObjects?.[0].result ?? 'pass', output: 'observed registry intact' },
     { ...identity, observer: 'external-auditor', time: '2026-12-14T00:00:00Z', kind: 'artifact', output: 'independent artifact digest captured' },
     { ...identity, observer: 'external-auditor', time: '2026-12-14T00:00:01Z', kind: 'deny', expect: 'deny mutation', effect: 'no write', zeroSideEffect: true, actual: 'denied', result: 'pass', output: 'write scan: absent' },
   ]
+  if (changes.executor && changes.time) for (const event of lines) event.time = changes.time
   const evidencePath = '.engineering/acceptance/runs/' + runId + '.jsonl'
   const envelopePath = '.engineering/acceptance/runs/' + runId + '.json'
   mkdirSync(join(root, evidencePath, '..'), { recursive: true })
@@ -667,19 +673,41 @@ test('splits large UTF-8 indexes, verifies each part, and resumes after an indep
   assert.ok(bodies.every(body => body.length <= MAX_INDEX_BYTES))
   assert.ok(bodies[0].length + bodies[1].length > MAX_INDEX_BYTES)
   const recovered = join(root, 'recovered')
-  cpSync(join(root, 'scripts'), join(recovered, 'scripts'), { recursive: true })
-  cpSync(join(root, 'src'), join(recovered, 'src'), { recursive: true })
-  cpSync(join(root, '.git'), join(recovered, '.git'), { recursive: true })
+  git(root, 'clone', '--quiet', '--no-hardlinks', root, recovered)
+  assert.equal(git(recovered, 'status', '--porcelain'), '')
+  assert.equal(commitOf(recovered), commitOf(root))
+  assert.equal(treeOf(recovered), treeOf(root))
   const restore = () => transfer({ root: recovered, importing: true, sources: [{ path: archive, digest }],
     destination: join(recovered, '.engineering/acceptance') })
   writeFileSync(paths[1], bodies[1].subarray(0, -1))
   assert.throws(restore, /part digest mismatch/)
   writeFileSync(paths[1], bodies[1])
   assert.deepEqual(restore(), { runs: 3, indexSha256: digest })
+  const directory = join(recovered, '.engineering/acceptance')
+  const partFiles = () => readdirSync(directory).filter(file => file.startsWith('index-'))
+  const old = indexRuns(directory, readFileSync(join(directory, 'index.json'), 'utf8'))
+  assert.equal(old.next().value.runId, first.runId)
   const last = record(recovered, { retryOf: third.runId })
+  assert.deepEqual([...old].map(row => row.runId), [second.runId, third.runId])
+  assert.equal(partFiles().length, 2)
+  assert.ok(!partFiles().includes('index-' + index.parts[1] + '.json'))
+  assert.deepEqual(paths.map(path => readFileSync(path)), bodies)
   const { runs } = readEvidenceRegistry(recovered)
   assert.deepEqual(runs.map(r => r.runId), [first, second, third, last].map(r => r.runId))
   assert.equal(historyDigest(runs), createHash('sha256').update(JSON.stringify(runs)).digest('hex'))
+  assert.deepEqual(checkEvidence({ root: recovered }).errors, [])
+  const current = readFileSync(join(directory, 'index.json'), 'utf8')
+  const orphan = evidenceIndexWriter(join(directory, 'index.json'))
+  for (const run of [first, third, second]) orphan.append(run)
+  // Simulate a stop after writing a part, before publishing the new root.
+  assert.equal(readFileSync(join(directory, 'index.json'), 'utf8'), current)
+  assert.equal(partFiles().length, 3)
+  const priorTail = join(directory, 'index-' + JSON.parse(current).parts.at(-1) + '.json')
+  const snapshot = join(recovered, 'alias')
+  linkSync(priorTail, snapshot)
+  record(recovered, { review: { status: 'pending' } })
+  assert.equal(partFiles().length, 4)
+  assert.deepEqual(readFileSync(snapshot), readFileSync(priorTail))
   assert.deepEqual(checkEvidence({ root: recovered }).errors, [])
 })
 
@@ -702,7 +730,9 @@ test('merges bounded shards across a retry without counting input padding as out
   const retry = record(root, { retryOf: failed.runId })
   const sources = [failed, retry].map((run, i) => {
     const path = join(root, 'part-' + i)
-    cpSync(join(root, '.engineering/acceptance'), path, { recursive: true })
+    cpSync(join(root, '.engineering/acceptance'), path, {
+      recursive: true, filter: file => !file.includes(i === 0 ? retry.runId : failed.runId),
+    })
     const body = JSON.stringify({ schema: 1, runs: [run] }).padEnd(9 * 1024 * 1024)
     writeFileSync(join(path, 'index.json'), body)
     return { path, digest: createHash('sha256').update(body).digest('hex') }
@@ -716,7 +746,7 @@ test('merges bounded shards across a retry without counting input padding as out
 test('product review rejects mixed identities, self review, unobserved denials and missing mandatory combinations', async t => {
   const { assessRun, verifyCombinations, partition, readReview } = await import('../scripts/check-stage6-product.mjs')
   const root = rootWith(t)
-  const run = record(root)
+  const run = recordEvidence({ root, input: sealedInput(root) })
   const hash = value => createHash('sha256').update(value).digest('hex')
   const candidate = { commit: run.testedCommit, tree: run.runtime.testedTree, dirty: false }
   const cert = { artifactManifest: { artifacts: [{ name: run.runtime.variant, tarballSha256: run.runtime.artifactSha256 }] }, verdicts: [{ targetId: run.targetId }] }
@@ -727,7 +757,7 @@ test('product review rejects mixed identities, self review, unobserved denials a
   }
   assert.throws(() => partition([]), /denominator/)
   const item = JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases/case.json')))[0]
-  const slot = { kind: 'mandatory', basis: 'fixture', executor: 'executor', reviewer: run.review.reviewer, runId: run.runId,
+  const slot = { kind: 'mandatory', basis: 'fixture', executor: run.executor, reviewer: run.review.reviewer, runId: run.runId,
     targetId: run.targetId, axes: run.axes, verificationClass: run.verificationClass, artifactSha256: run.runtime.artifactSha256,
     observations: run.assertionObjects.map((a, index) => ({ index, actualSha256: hash(a.actual), rawSha256: hash('raw'), absenceSha256: hash('snapshot') })) }
   const { decisionAxesValidator } = await import('../scripts/lib/acceptance-evidence.mjs')
@@ -748,7 +778,7 @@ test('product review rejects mixed identities, self review, unobserved denials a
     { caseId: item.id, runId: randomUUID(), status: 'PARTIAL' }]
   assert.equal(verifyCombinations(item, { status: 'PASS', level: item.evidence.level, combinations: [slot] },
     [run], reviewed, validAxes), false)
-  const paired = { ...run, runId: reviewed[1].runId, runtime: { ...run.runtime, variant: 'alias', artifactSha256: hash('alias') } }
+  const paired = { ...run, runId: reviewed[1].runId, runtime: { ...run.runtime, variant: CERTIFICATION_ARTIFACTS[1], artifactSha256: hash('alias') } }
   const alias = { ...slot, runId: paired.runId, artifactSha256: paired.runtime.artifactSha256 }
   const pair = (rows, slots) => verifyCombinations(item,
     { status: 'PASS', level: item.evidence.level, combinations: slots }, rows, reviewed, validAxes)
@@ -830,34 +860,71 @@ test('product artifact provenance rejects absent, dirty and mismatched sources b
   const graph = { status: 'PASS' }
   const check = () => verifyProductArtifacts(root, candidate, graph)
   assert.equal((await check()).status, 'NOT_RUN')
-  const key = 'c'.repeat(64)
+  const { rawManifest } = coverageFixture({ candidate, ciRunId: '123', ciAttempt: 2 }, value => sha256(JSON.stringify(value)))
+  const { build, packages, provenance } = rawManifest
+  const { key } = build
   const dir = join(root, '.engineering')
   const pair = join(dir, 'artifacts', 'dual', key)
   mkdirSync(pair, { recursive: true })
-  writeFileSync(join(dir, 'build.json'), JSON.stringify({ key }))
+  writeFileSync(join(dir, 'build.json'), JSON.stringify(build))
   assert.equal((await check()).status, 'NOT_RUN')
   for (const change of [{ commit: candidate.tree }, { tree: candidate.commit }, { dirty: true }, { complete: false }]) {
     const source = { ...candidate, complete: true, ...change }
-    writeFileSync(join(pair, 'manifest.json'), JSON.stringify({ build: { key }, provenance: { source }, isolation: { ok: true } }))
+    writeFileSync(join(pair, 'manifest.json'), JSON.stringify({ build, provenance: { ...provenance, source }, isolation: { ok: true } }))
     assert.equal((await check()).status, 'UNVERIFIED')
   }
-  const build = { key, inputDigest: 'd'.repeat(64), libDigest: 'e'.repeat(64) }
-  const packages = [
-    { name: '@dsh-electron/dsh-plugin-multi-root-workspace', tarball: 'scoped.tgz', sha256: '1'.repeat(64) },
-    { name: 'dsh-plugin-multi-root-workspace', tarball: 'alias.tgz', sha256: '2'.repeat(64) },
-  ]
-  writeFileSync(join(dir, 'build.json'), JSON.stringify(build))
+  writeFileSync(join(pair, 'manifest.json'), JSON.stringify({ ...rawManifest, build: { ...build, libDigest: key } }))
+  await assert.rejects(check(), /manifest does not match the active build/)
   for (const patch of [{ artifacts: packages }, { outputs: packages }, { buildKey: key }, { key },
-    { build: { ...build, libDigest: key } }, { packages: [packages[0], packages[0]] },
+    { packages: [packages[0], packages[0]] },
     { packages: [...packages, packages[0]] }, { packages: [packages[0], { ...packages[1], tarball: 'scoped.tgz' }] }]) {
     writeFileSync(join(pair, 'manifest.json'), JSON.stringify({
-      build, packages, provenance: { source: { ...candidate, complete: true } }, isolation: { ok: true }, ...patch,
+      ...rawManifest, isolation: { ok: true }, ...patch,
     }))
     await assert.rejects(check(), /ambiguous or mismatched candidate manifest/)
   }
   writeFileSync(join(dir, 'build.json'), JSON.stringify({ key: '../other' }))
-  await assert.rejects(check(), /invalid build key/)
+  await assert.rejects(check(), /invalid active build key/)
   assert.equal((await verifyProductArtifacts(root, { ...candidate, dirty: true }, graph)).status, 'NOT_RUN')
+})
+
+test('product candidate selects only the shared pair of this exact s66 attempt', async t => {
+  const { candidatePair } = await import('../scripts/check-stage6-product.mjs')
+  const root = makeRoot()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const candidate = { commit: 'a'.repeat(40), tree: 'b'.repeat(40), dirty: false }
+  const { rawManifest } = coverageFixture({ candidate, ciRunId: '123', ciAttempt: 2 }, value => sha256(JSON.stringify(value)))
+  const { build } = rawManifest
+  const engineering = join(root, '.engineering')
+  const dual = join(engineering, 'artifacts', 'dual')
+  const pair = join(dual, build.key)
+  mkdirSync(pair, { recursive: true })
+  const manifest = JSON.stringify(rawManifest)
+  const shared = JSON.stringify({ ...build, manifestSha256: sha256(manifest) })
+  writeFileSync(join(pair, 'manifest.json'), manifest)
+  writeFileSync(join(engineering, 'build.json'), JSON.stringify(build))
+  writeFileSync(join(dual, 's66-123-1.json'), shared)
+  const saved = process.env
+  t.after(() => { process.env = saved })
+  process.env = { ...saved, GITHUB_ACTIONS: 'true', GITHUB_JOB: 's66', GITHUB_RUN_ID: '123',
+    GITHUB_RUN_ATTEMPT: '2', GITHUB_SHA: candidate.commit }
+  const check = () => candidatePair(root, candidate, { status: 'PASS' })
+  await assert.rejects(check(), /missing shared pair for this attempt/)
+  const stage = join(dual, 's66-123-2.json')
+  writeFileSync(stage, shared)
+  writeFileSync(join(engineering, 'build.json'), '{}')
+  // This fixture has no isolation proof. The selected pair still cannot pass.
+  assert.equal((await check()).artifacts.status, 'UNVERIFIED')
+  writeFileSync(join(pair, 'manifest.json'), manifest + ' ')
+  await assert.rejects(check(), /staged manifest changed/)
+  writeFileSync(join(pair, 'manifest.json'), manifest)
+  process.env.GITHUB_SHA = candidate.tree
+  await assert.rejects(check(), /shared pair does not match the staged Linux commit/)
+  process.env.GITHUB_SHA = candidate.commit
+  writeFileSync(stage, shared + ' '.repeat(MAX_EVIDENCE_BYTES))
+  await assert.rejects(check(), /bounded read limit/)
+  process.env.GITHUB_JOB = 'verify'
+  await assert.rejects(check(), /invalid active build key/)
 })
 
 test('rejects padded self-review, reserved fields and invalid review timestamps', t => {
@@ -888,38 +955,768 @@ test('only intact prior records support retries and each reopen rechecks the spe
   assert.match(reopened.errors[0].message, /current acceptance specification/)
 })
 
+// Synthetic CI and dual-writer receipts. No production manifests or
+// certification verdicts are created by the isolated verifier fixtures.
+function coverageFixture(scope, blob) {
+  const { commit, tree } = scope.candidate
+  const inputDigest = sha256('input')
+  const buildKey = artifactKey(inputDigest, { platform: 'linux', arch: 'x64', node: '24.22' })
+  const libDigest = sha256('lib')
+  const runtime = { node: '24.22.3', abi: '137', platform: 'linux', arch: 'x64' }
+  const build = { key: buildKey, node: runtime.node, arch: runtime.arch, platform: runtime.platform, inputDigest, libDigest }
+  const coreDigest = sha256('common core')
+  const normalized = { memberCount: 4, comparisonDigest: coreDigest, normalizedDigest: coreDigest,
+    scopedDigest: sha256('scoped files'), aliasDigest: sha256('alias files') }
+  const packages = CERTIFICATION_ARTIFACTS.map((name, index) => ({
+    name, version: '0.1.0', bytes: 137 + index, sha256: index === 0 ? 'd'.repeat(64) : sha256('tarball alias'),
+    tarball: index === 0 ? 'scoped.tgz' : 'alias.tgz',
+  }))
+  const source = { version: 1, commit, tree, dirty: false, complete: true,
+    sourceDigest: sha256('snapshot-v1\0' + commit + '\0' + tree + '\0diff\0') }
+  const toolchain = { ...runtime, inputDigest, libDigest, flagsDigest: sha256(JSON.stringify({ ...runtime, buildKey })),
+    compiler: '6.0.3', lockfileSha256: sha256('fixture lockfile\n') }
+  const artifacts = packages.map(({ name, version, bytes, sha256 }, index) => ({
+    name, version, bytes, tarballSha256: sha256, coreDigest,
+    packageDigest: index === 0 ? normalized.scopedDigest : normalized.aliasDigest,
+  }))
+  const provenance = { schema: 1, source, build, toolchain, normalized: { ...normalized, coreDigest }, normalizedDigest: coreDigest,
+    artifacts: Object.fromEntries(packages.map(({ name, version, bytes, sha256 }, index) =>
+      [index === 0 ? 'scoped' : 'alias', { name, version, bytes, sha256 }])) }
+  const manifest = { schema: 1, packages, normalized, build, provenance }
+  const shards = ['darwin', 'linux', 'win32'].map(platform => {
+    const observed = { platform, arch: platform === 'darwin' ? 'arm64' : 'x64', node: runtime.node, abi: runtime.abi,
+      osBuild: 'test build', registrySha256: sha256('sealed registry ' + platform),
+      manifestSha256: blob({ ...manifest, packages: packages.map(row => ({ ...row, path: platform + '/' + row.tarball })) }) }
+    const metaSha256 = blob({ schema: 1, sha: commit, tree, runId: scope.ciRunId, attempt: scope.ciAttempt, ...observed })
+    return { ...observed, metaSha256, records: 80, buildKey, inputDigest, libDigest, artifacts: structuredClone(artifacts) }
+  })
+  const profile = 'dsh-0.2.2-rc.5'
+  const plan = buildCertificationRequirements(process.cwd(), { profile })
+  const verdicts = plan.targets.map(({ id }) => {
+    const required = plan.requirements.filter(row => row.targetId === id).length
+    return { targetId: id, status: 'PASS', certified: true, required, covered: required, missing: [], conflicts: [] }
+  })
+  const capability = { ok: true, counts: { SUPPORTED: 7 }, unverifiedSourceSupported: 0, errors: [],
+    mandatory: Object.fromEntries(MANDATORY_CAPABILITIES.map(id => [id, 'SUPPORTED'])),
+    gates: Object.fromEntries(['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression'].map(id => [id, { ok: true }])) }
+  const complete = { targets: 11, certified: 11, requirements: 215, covered: 215 }
+  const formal = { ...complete, ok: true, capability: true, supported: 7, errors: [] }
+  const coverage = { schema: 1, sha: commit, tree, runId: scope.ciRunId, attempt: scope.ciAttempt, profile,
+    ...complete, shards, records: 240, capability, formal, verdicts }
+  const certification = { artifactManifest: { buildKey, inputDigest, libDigest, artifacts }, verdicts }
+  return { coverage, certification, candidateManifest: normalizeDualManifest('.', manifest), rawManifest: manifest }
+}
+
+function reviewFixture(readReview, root, runs, decisions, finalSigner = 'maintainer') {
+  const run = runs.findLast(row => !row.revokes)
+  const candidate = { commit: run.testedCommit, tree: run.runtime.testedTree, dirty: false }
+  const file = join(root, 'review.json')
+  mkdirSync(join(root, 'blobs'), { recursive: true })
+  const blob = value => {
+    const body = typeof value === 'string' ? value : JSON.stringify(value)
+    writeFileSync(join(root, 'blobs', sha256(body)), body)
+    return sha256(body)
+  }
+  const scope = { candidate, historySha256: historyDigest(runs), ciRunId: run.runtime.ciRunId, ciAttempt: run.runtime.ciAttempt }
+  const { coverage, certification, candidateManifest } = coverageFixture(scope, blob)
+  scope.coverageSha256 = blob(coverage)
+  const decide = decisions ?? (blob => ({ cases: {
+    [run.caseId]: { status: 'PASS', level: 'integration', combinations: [mandatory(run, blob('raw'))] },
+  } }))
+  const cases = {}
+  for (const [id, decision] of Object.entries(decide(blob, scope).cases)) {
+    const combinations = decision.combinations.map(slot => ({
+      kind: slot.kind, targetId: slot.targetId, basis: slot.basis, axes: slot.axes,
+      ...(slot.kind === 'mandatory' ? { verificationClass: slot.verificationClass, variant: run.runtime.variant } : {}),
+    }))
+    cases[id] = { level: decision.level, combinations }
+  }
+  scope.scopeSha256 = blob({ schema: 1, cases })
+  const jobs = ['gate', 'releases', 'authority / windows', 'authority / posix (ubuntu-latest)', 'authority / posix (macos-latest)',
+    'verify (Node 26.13.1, branch baseline)',
+    ...['ubuntu-latest', 'ubuntu-22.04', 'macos-latest'].map(os => 'verify (' + os + ', group 1, Node 24.9.0)'),
+    ...['darwin', 'linux', 'win32'].flatMap(platform =>
+      ['platform safety scaffold (' + platform + ')', 's66 distribution certification (' + platform + ')'])]
+    .map((name, index) => ({ name, databaseId: index + 1, status: 'completed', conclusion: 'success' }))
+  const details = { total_count: jobs.length, jobs: jobs.map(job => ({
+    id: job.databaseId, name: job.name, run_id: Number(scope.ciRunId), run_attempt: scope.ciAttempt,
+    status: 'completed', conclusion: 'success', head_sha: candidate.commit,
+    labels: [job.name.includes('windows') || job.name.includes('win32') ? 'windows-2025'
+      : job.name.includes('macos') || job.name.includes('darwin') ? 'macos-latest'
+        : job.name.includes('22.04') ? 'ubuntu-22.04' : 'ubuntu-latest'],
+  })) }
+  const ci = { databaseId: Number(scope.ciRunId), attempt: scope.ciAttempt, headSha: candidate.commit,
+    workflowName: 'CI', conclusion: 'success', status: 'completed', event: 'workflow_dispatch', headBranch: 'develop',
+    url: 'https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/' + scope.ciRunId, jobs }
+  const identities = { source: 'external review roster', finalSigner, scope,
+    executions: runs.map(row => ({ runId: row.runId, executor: row.executor, reviewer: row.review.reviewer ?? null,
+      recordSha256: sha256(JSON.stringify(row)), provenance: 'external personnel record ' + row.runId })) }
+  const identitySha256 = blob(identities)
+  const review = {
+    schema: 1, candidate, historySha256: scope.historySha256, waivers: [], openIssues: [],
+    ci: { commit: candidate.commit, tree: candidate.tree, gate: 'success', runId: scope.ciRunId,
+      attempt: scope.ciAttempt, evidenceSha256: blob(ci), jobsSha256: blob(details), coverageSha256: scope.coverageSha256 },
+    finalSigner: identities.finalSigner, identitySha256, scopeSha256: scope.scopeSha256, ...decide(blob, scope),
+  }
+  const decisionsSha256 = sha256(JSON.stringify([review.hostGraphDigest, review.cases, review.obligations]))
+  review.reviews = Object.fromEntries(['architecture', 'security', 'hosts', 'evidence'].map(domain => {
+    const reviewer = 'review-' + domain
+    const reportSha256 = blob({ scope, domain, status: 'PASS', reviewer, decisionsSha256, identitySha256, finding: 'reviewed' })
+    return [domain, { status: 'PASS', reviewer, reportSha256 }]
+  }))
+  const verify = (changes = {}, history = runs, local = certification, pair = candidateManifest) => {
+    const body = JSON.stringify({ ...review, ...changes })
+    writeFileSync(file, body)
+    return readReview(file, sha256(body), candidate, history, local, pair)
+  }
+  return { ci, details, review, identities, verify, blob, file, candidate, coverage, certification, candidateManifest }
+}
+
 test('review attachments pin a single gate and exclude execution identities across combinations', async t => {
   const { readReview } = await import('../scripts/check-stage6-product.mjs')
   const root = rootWith(t)
-  const run = record(root)
-  const candidate = { commit: run.testedCommit, tree: run.runtime.testedTree, dirty: false }
-  const file = join(root, 'review.json')
-  const hash = value => createHash('sha256').update(value).digest('hex')
-  mkdirSync(join(root, 'blobs'))
-  const blob = value => {
-    const body = JSON.stringify(value)
-    writeFileSync(join(root, 'blobs', hash(body)), body)
-    return hash(body)
-  }
-  const gate = { name: 'gate', conclusion: 'success' }
-  const ci = { databaseId: 123, headSha: candidate.commit, workflowName: 'CI', conclusion: 'success', jobs: [gate] }
-  const review = {
-    schema: 1, candidate, historySha256: hash(JSON.stringify([run])), waivers: [], openIssues: [],
-    reviews: Object.fromEntries(['architecture', 'security', 'hosts', 'evidence'].map(domain => [domain,
-      { status: 'PASS', reviewer: 'review-' + domain, reportSha256: blob({ domain }) }])),
-    ci: { commit: candidate.commit, tree: candidate.tree, gate: 'success', runId: '123', evidenceSha256: blob(ci) },
-  }
-  const verify = (changes = {}) => {
-    const body = JSON.stringify({ ...review, ...changes })
-    writeFileSync(file, body)
-    return readReview(file, hash(body), candidate, [run])
-  }
+  const run = recordEvidence({ root, input: sealedInput(root) })
+  const { ci, details, review, identities, verify, blob, file, candidate } = reviewFixture(readReview, root, [run])
   assert.deepEqual(verify(), review)
-  for (const jobs of [[], [gate, { ...gate, conclusion: 'failure' }]]) {
+  assert.throws(() => readReview(file, 'a'.repeat(64), candidate, [run]), /review digest/)
+  assert.throws(() => verify({}, []), /history mismatch/)
+  const [gate] = ci.jobs
+  for (const jobs of [[], [gate, { ...gate, conclusion: 'failure' }], [...ci.jobs, gate], [gate],
+    ci.jobs.slice(1), ci.jobs.slice(0, -1), [...ci.jobs, { name: 'other', conclusion: 'skipped' }]]) {
     assert.throws(() => verify({ ci: { ...review.ci, evidenceSha256: blob({ ...ci, jobs }) } }), /gate receipt/)
   }
-  assert.throws(() => verify({ cases: { other: { combinations: [{ executor: run.review.reviewer }] } } }), /executor cannot/)
+  const win = details.jobs.find(row => row.name === 'authority / windows')
+  for (const change of [{ run_id: 124 }, { run_attempt: 1 }, { head_sha: 'c'.repeat(40) }, { labels: ['windows-latest'] },
+    { status: 'queued' }, { conclusion: 'skipped' }, { name: 'missing' }]) {
+    const mixed = { ...details, jobs: details.jobs.map(job => job === win ? { ...job, ...change } : job) }
+    assert.throws(() => verify({ ci: { ...review.ci, jobsSha256: blob(mixed) } }), /gate receipt/)
+  }
+  for (const change of [{ attempt: 1 }, { attempt: '2' }, { headSha: 'a'.repeat(40) }, { databaseId: 456 },
+    { workflowName: 'S6-R' }, { event: 'push' }, { headBranch: 'other' }, { url: 'other' }]) {
+    assert.throws(() => verify({ ci: { ...review.ci, evidenceSha256: blob({ ...ci, ...change }) } }), /gate receipt/)
+  }
+  for (const change of [{ attempt: undefined }, { attempt: '2' }, { runId: '0123' }, { runId: 123 }]) {
+    assert.throws(() => verify({ ci: { ...review.ci, ...change } }), /same-commit gate/)
+  }
+  assert.throws(() => verify({ ci: { ...review.ci, attempt: 3, evidenceSha256: blob({ ...ci, attempt: 3 }) } }), /gate receipt/)
+  assert.throws(() => verify({ cases: { other: { combinations: [{ executor: run.review.reviewer.toUpperCase() }] } } }), /executor cannot/)
   assert.throws(() => verify({ reviews: { ...review.reviews, hosts: { ...review.reviews.hosts, reviewer: 'self' } } }), /independent review/)
+  assert.throws(() => verify({ reviews: { ...review.reviews, hosts: review.reviews.architecture } }), /independent review/)
+  assert.throws(() => verify({ cases: { other: { status: 'PASS' } } }), /independent review/)
+  assert.throws(() => verify({ signature: 'approved' }), /signer/)
+  for (const change of [{ source: '' }, { executions: [] }, { scope: { ...identities.scope, ciAttempt: 1 } },
+    ...[{ executor: 'unverified' }, { reviewer: run.executor }, { provenance: '' }, { recordSha256: 'b'.repeat(64) }]
+      .map(change => ({ executions: [{ ...identities.executions[0], ...change }] }))]) {
+    assert.throws(() => verify({ identitySha256: blob({ ...identities, ...change }) }), /identity/)
+  }
   writeFileSync(join(root, 'blobs', review.reviews.hosts.reportSha256), 'replaced')
+  assert.throws(() => verify(), /attachment mismatch/)
+})
+
+// These receipts exercise the acceptance tooling in isolated temporary Git
+// repositories. They never populate the workspace product evidence store.
+const sealedInput = (root, changes = {}) => input(root, {
+  executor: 'operator-A', ...changes, runtime: {
+    ...input(root).runtime, ciRunId: '123', ciAttempt: 2, build: 'test build', variant: CERTIFICATION_ARTIFACTS[0], ...changes.runtime,
+  },
+})
+const withdrawal = (root, prior, changes = {}) => {
+  const runId = randomUUID()
+  const event = {
+    schema: 1, runId, revokes: prior.runId, originalSha256: sha256(JSON.stringify(prior)),
+    reason: 'Incorrect witness attachment', executor: prior.executor,
+    review: { status: 'revoked', reviewer: 'independent-auditor', time: '2026-12-15T00:01:00Z' },
+    ...changes,
+  }
+  const report = JSON.stringify({ ...event, finding: 'Witness from the wrong process' })
+  writeFileSync(join(root, '.engineering/acceptance/runs', runId + '-revocation.json'), report)
+  return { ...event, reportSha256: sha256(report) }
+}
+
+test('revocations preserve original records, require a new observation and block unlinked or cross-combination retries', async t => {
+  const root = rootWith(t)
+  const save = input => recordEvidence({ root, input })
+  const prior = save(sealedInput(root))
+  const bytes = () => [prior.evidencePath, prior.envelopePath, '.engineering/acceptance/runs/' + prior.runId + '-run.json']
+    .map(name => sha256(readFileSync(join(root, name))))
+  const before = bytes()
+  const revoked = withdrawal(root, prior)
+  for (const change of [{ reason: ' ' }, { executor: 'other' }, { originalSha256: 'a'.repeat(64) },
+    { review: { ...revoked.review, reviewer: 'OPERATOR-A' } }, { review: { ...revoked.review, reviewer: 'self' } },
+    { review: { ...revoked.review, time: '2026-11-14T00:01:00Z' } }]) {
+    assert.throws(() => save(withdrawal(root, prior, change)), /revocation/)
+  }
+  assert.throws(() => save({ ...revoked, reportSha256: 'a'.repeat(64) }), /revocation/)
+  assert.throws(() => save(sealedInput(root, { retryOf: prior.runId })), /accepted run/)
+  save(revoked)
+  assert.deepEqual(bytes(), before)
+  assert.equal(checkEvidence({ root }).summary.accepted, 0)
+  assert.equal(checkEvidence({ root }).summary.revoked, 1)
+  assert.throws(() => save(withdrawal(root, prior)), /revocation/)
+  const link = { retryOf: prior.runId, correctionOf: revoked.runId, time: '2026-12-16T00:00:00Z',
+    review: { status: 'accepted', reviewer: 'fresh-reviewer', time: '2026-12-16T00:01:00Z' } }
+  for (const change of [{ correctionOf: randomUUID() }, { retryOf: null }, { time: prior.time },
+    { runtime: { ciAttempt: 3 } }, { runtime: { variant: 'different-product' } }]) {
+    assert.throws(() => save(sealedInput(root, { ...link, ...change })), /correction|retry/)
+  }
+  assert.throws(() => save(sealedInput(root)), /correction/)
+  const retest = save(sealedInput(root, { ...link, review: { status: 'rejected' } }))
+  const accepted = save(sealedInput(root, { retryOf: retest.runId, time: '2026-12-17T00:00:00Z',
+    review: { status: 'accepted', reviewer: 'fresh-reviewer', time: '2026-12-17T00:01:00Z' } }))
+  const result = checkEvidence({ root })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual([result.summary.accepted, result.summary.revoked, result.summary.rejected], [1, 1, 1])
+  assert.deepEqual(readEvidenceRegistry(root).runs, [prior, revoked, retest, accepted])
+  assert.deepEqual(bytes(), before)
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const path = join(root, 'export')
+  const { indexSha256: digest } = transfer({ root, sources: [{ path: root }], destination: path })
+  const restore = destination => transfer({ root, importing: true, sources: [{ path, digest }], destination })
+  assert.deepEqual(restore(join(root, 'restored')), { runs: 4, indexSha256: digest })
+  writeFileSync(join(path, 'runs', revoked.runId + '-revocation.json'), '{}')
+  assert.throws(() => restore(join(root, 'bad')), /digest/)
+})
+
+test('empty published indexes, CI identity splicing and cross-attempt transfers are rejected', async t => {
+  const root = rootWith(t)
+  assert.throws(() => [...indexRuns('.', '{"schema":1,"runs":[]}')], /invalid evidence index/)
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const save = input => recordEvidence({ root, input })
+  for (const runtime of [{ ciAttempt: '2' }, { ciAttempt: 0 }, { ciRunId: '0123' }, { ciRunId: 123 }]) {
+    assert.throws(() => save(sealedInput(root, { runtime })), /CI identity/)
+  }
+  const proof = sealedInput(root)
+  assert.throws(() => save({ ...proof, executor: 'independent-reviewer' }), /identity|independent/)
+  assert.throws(() => save({ ...proof, executor: 'operator-b' }), /identity/)
+  assert.throws(() => save({ ...proof, verificationClass: 'host-runtime' }), /identity/)
+  assert.throws(() => save({ ...proof, runtime: { ...proof.runtime, ciAttempt: 3 } }), /identity/)
+  save(proof)
+  const path = join(root, 'export')
+  const ci = { commit: proof.testedCommit, runId: '123', attempt: 2 }
+  const exportBound = ci => transfer({ root, sources: [{ path: root }], destination: path, ci })
+  for (const change of [{ attempt: 1 }, { runId: '124' }, { commit: 'a'.repeat(40) }]) {
+    assert.throws(() => exportBound({ ...ci, ...change }), /CI identity/)
+  }
+  const { indexSha256: digest } = exportBound(ci)
+  const restore = ci => transfer({ root, sources: [{ path, digest }], importing: true, destination: join(root, 'restore'), ci })
+  assert.throws(() => restore({ ...ci, attempt: 3 }), /CI identity/)
+  save(sealedInput(root, { runtime: { ciAttempt: 3 } }))
+  assert.throws(() => transfer({ root, sources: [{ path: root }], destination: join(root, 'mixed') }), /CI identity/)
+  assert.deepEqual(restore(ci), { runs: 1, indexSha256: digest })
+})
+
+test('old candidates and other CI attempts remain in history without settling or blocking this attempt', async t => {
+  const { productHistory, outstandingHistory, assertionReport } = await import('../scripts/check-stage6-product.mjs')
+  const root = rootWith(t)
+  const first = sealedInput(root, { review: { status: 'rejected' } })
+  git(root, 'commit', '--no-gpg-sign', '--allow-empty', '-qm', 'Next candidate')
+  const second = sealedInput(root, { review: { status: 'pending' }, runtime: { ciAttempt: 1 } })
+  const current = sealedInput(root)
+  const candidate = { commit: current.testedCommit, tree: current.runtime.testedTree, dirty: false }
+  const cert = { artifactManifest: { artifacts: [{ name: current.runtime.variant, tarballSha256: current.runtime.artifactSha256 }] } }
+  const ci = { runId: '123', attempt: 2 }
+  const runs = [first, second, current]
+  const project = rows => productHistory(rows, candidate, cert, ci)
+  const history = project(runs)
+  assert.deepEqual(history.map(row => row.currentCandidate), [false, false, true])
+  assert.equal(outstandingHistory(history), undefined)
+  const item = JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases/case.json')))[0]
+  const byId = new Map(runs.map(run => [run.runId, run]))
+  const assertions = assertionReport(item, 'PARTIAL', history, byId)
+  assert.deepEqual(assertions[0].observations.map(row => row.current), [false, false, true])
+  const revoked = withdrawal(root, current)
+  assert.equal(outstandingHistory(project([...runs, revoked])), 'UNVERIFIED')
+  const replacement = sealedInput(root, { retryOf: current.runId, correctionOf: revoked.runId })
+  assert.equal(outstandingHistory(project([...runs, revoked, replacement])), undefined)
+  const sibling = sealedInput(root, { review: { status: 'pending' } })
+  assert.equal(outstandingHistory(project([...runs, revoked, replacement, sibling])), 'UNVERIFIED')
+  const failed = sealedInput(root, { review: { status: 'rejected' } })
+  failed.assertionObjects[0].result = 'fail'
+  assert.equal(outstandingHistory(project([...runs, failed])), 'FAIL')
+})
+
+const mandatory = (run, raw) => ({
+  kind: 'mandatory', basis: 'observed applicable combination', targetId: run.targetId, axes: run.axes,
+  executor: run.executor, reviewer: run.review.reviewer, runId: run.runId, verificationClass: run.verificationClass,
+  ...(run.runtime.artifactSha256 ? { artifactSha256: run.runtime.artifactSha256 } : {}),
+  observations: run.assertionObjects.map((row, index) => ({
+    index, actualSha256: sha256(row.actual), rawSha256: raw, absenceSha256: raw,
+  })),
+})
+
+function governanceEvidence(root, item) {
+  const runtime = { hostRun: 'isolated-node-test', cpuArch: process.arch, build: process.version, variant: 'governance',
+    testedTree: treeOf(root), nonArtifactReason: 'GOV-008 unit gate', ciRunId: '123', ciAttempt: 2 }
+  const run = input(root, { executor: 'operator', spec: item.id + ': ' + item.title,
+    caseId: item.id, verificationClass: 'shared-logic', stage: 'stage-6', targetId: null, axes: {},
+    runtime, entry: item.evidence.tests[0], reproduction: 'node --test --test-reporter=tap tests/check-acceptance.test.mjs' })
+  const original = JSON.parse(readFileSync(join(root, run.envelopePath)))
+  const identity = { ...original, entry: run.entry, caseId: item.id }
+  delete identity.sha256
+  const events = readFileSync(join(root, run.evidencePath), 'utf8').trim().split('\n').map(JSON.parse)
+  run.assertionObjects = item.verification.assertions.map(({ expect, effect }, i) => {
+    const event = events[i * 2]
+    const actual = i === 0 ? 'zero errors' : 'ten independent rejection diagnostics'
+    Object.assign(event, { expect, actual, output: actual, effect })
+    return { expected: expect, actual, result: 'pass' }
+  })
+  run.assertions = run.assertionObjects.map(row => 'EXPECTED: ' + row.expected + ' => ACTUAL: ' + row.actual)
+  const body = events.map(event => JSON.stringify({ ...event, ...identity })).join('\n')
+  const envelope = JSON.stringify({ ...identity, sha256: sha256(body) })
+  writeFileSync(join(root, run.evidencePath), body)
+  writeFileSync(join(root, run.envelopePath), envelope)
+  return { ...run, evidenceSha256: sha256(body), envelopeSha256: sha256(envelope) }
+}
+
+test('GOV-008 accepts only the independent unit observations of the complete registry and ten isolated failures', async t => {
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { productHistory, verifyCombinations, readReview } = await import('../scripts/check-stage6-product.mjs')
+  const item = loadRegistry().cases.find(row => row.id === 'ACC-GOV-008')
+  const root = rootWith(t)
+  writeFileSync(join(root, 'scripts/acceptance/cases/case.json'), JSON.stringify([item]))
+  git(root, 'add', 'scripts')
+  git(root, 'commit', '--no-gpg-sign', '-qm', 'Frozen GOV-008 fixture')
+  const evidence = governanceEvidence(root, item)
+  for (const change of [{ entry: 'tests/other.mjs' }, { axes: { hosts: ['web'] } }, { stage: 'ci' },
+    { targetId: 'CT-web-darwin-rc5' }, { verificationClass: 'host-runtime' }]) {
+    assert.throws(() => recordEvidence({ root, input: { ...evidence, ...change } }), /governance scope/)
+  }
+  const run = recordEvidence({ root, input: evidence })
+  const summary = checkEvidence({ root }).summary
+  assert.deepEqual([summary.accepted, summary.sharedLogicCases, summary.coveredCases, summary.certification], [1, 1, 0, false])
+
+  // A real TAP transcript from the named positive and each isolated fault.
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  const pattern = '^(?:complete registry|rejects (?:a dropped case|a removed obligation|tampered frozen|a dangling obligation|a missing implementation|deny assertions|runtime evidence claims|cross-platform inference|a missing mandatory|a stale traceability))'
+  const tap = execFileSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern=' + pattern, run.entry],
+    { encoding: 'utf8', env, timeout: 60_000 })
+  const check = log => reviewFixture(readReview, root, [run], blob => ({
+    cases: { [item.id]: { status: 'PASS', level: 'unit', combinations: [mandatory(run, blob(log))] } },
+  }))
+  const { verify, candidate } = check(tap)
+  const review = verify()
+  const history = productHistory([run], candidate, {}, review.ci)
+  const decision = review.cases[item.id]
+  assert.equal(verifyCombinations(item, decision, [run], history), true)
+  assert.equal(verifyCombinations(item, { ...decision, level: 'e2e' }, [run], history), false)
+  assert.equal(verifyCombinations({ ...item, id: 'ACC-GOV-009' }, decision, [run], history), false)
+  const diagnostics = tap.split(/\r?\n/u).filter(line => line.startsWith('# {"caseId":"ACC-GOV-008"'))
+  assert.equal(diagnostics.length, 11)
+  for (const line of diagnostics) assert.throws(() => check(tap.replace(line, '')).verify(), /GOV-008/)
+  for (const invalid of [run.entry, tap.replace('INV-NOPE-999', 'wrong'), tap.replaceAll('complete registry passes the acceptance gate', 'unrelated test'), tap.replace('# fail 0', '# fail 1'),
+    tap.replace('"errors":[]', '"errors":["unexpected"]'), tap.replace(diagnostics[0], diagnostics[1])]) {
+    assert.throws(() => check(invalid).verify(), /GOV-008/)
+  }
+})
+
+test('RDR-01 limits only the exact Linux Desktop scope with a separately reviewed receipt and leaves three assertions NOT_RUN', async t => {
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { limitedDecision, assertionReport, obligationStatus, readReview } = await import('../scripts/check-stage6-product.mjs')
+  const item = loadRegistry().cases.find(row => row.id === 'ACC-HOST-012')
+  const root = rootWith(t)
+  const other = sealedInput(root)
+  const followUp = { owner: 'host-operator', action: 'validate both modes on official Linux media' }
+  const reviewer = 'host-auditor'
+  const make = change => reviewFixture(readReview, root, [other], (blob, scope) => {
+    const slot = { kind: 'excluded', basis: 'no-official-linux-desktop-artifact', targetId: item.targets[0], axes: item.applicability }
+    const basisSha256 = blob({ scope, caseId: item.id, ruling: 'RDR-01', basis: slot.basis, targetId: slot.targetId,
+      axes: slot.axes, reviewer, followUp, source: 'inventory', finding: 'no Linux Desktop media', ...change })
+    return { cases: { [item.id]: { status: 'LIMITED', ruling: 'RDR-01', level: 'manual', reviewer, followUp,
+      combinations: [{ ...slot, basisSha256 }] } } }
+  })
+  const decision = make().verify().cases[item.id]
+  assert.equal(limitedDecision(item, decision, []), true)
+  assert.equal(limitedDecision(item, decision, [{ caseId: item.id, currentCandidate: false }]), true)
+  assert.equal(limitedDecision(item, decision, [{ caseId: item.id, status: 'FAIL' }]), false)
+  assert.equal(limitedDecision(item, decision, [{ caseId: item.id, status: 'PARTIAL' }]), false)
+  assert.equal(limitedDecision({ ...item, id: 'ACC-HOST-019' }, decision, []), false)
+  for (const change of [{ source: '' }, { finding: '' }, { axes: {} }, { reviewer: 'unrelated' }, { ruling: 'other' }]) {
+    assert.throws(() => make(change).verify(), /limitation receipt/)
+  }
+  const slot = decision.combinations[0]
+  for (const change of [{ followUp: null }, { status: 'PASS' }, { reviewer: 'self' }, { ruling: undefined }, { combinations: [] },
+    ...[{ targetId: 'CT-desktop-darwin-rc5' }, { kind: 'optional' }, { runId: randomUUID() }, { basisSha256: undefined },
+      ...Object.keys(slot.axes).map(axis => ({ axes: { ...slot.axes, [axis]: [] } }))]
+      .map(patch => ({ combinations: [{ ...slot, ...patch }] }))]) {
+    assert.equal(limitedDecision(item, { ...decision, ...change }, []), false)
+  }
+  assert.deepEqual(assertionReport(item, 'LIMITED', [], new Map()).map(row => row.status), Array(3).fill('NOT_RUN'))
+  const linked = [{ id: item.id, status: 'LIMITED' }, { id: 'other', status: 'PASS' }]
+  const basis = { status: 'LIMITED', ruling: 'RDR-01', limitedBy: item.id, evidenceSha256: slot.basisSha256 }
+  for (const id of ['VOR-08', 'CD-A05']) {
+    assert.equal(obligationStatus(id, basis, linked), 'LIMITED')
+    assert.equal(obligationStatus(id, { ...basis, status: 'PASS' }, linked), 'UNVERIFIED')
+    assert.equal(obligationStatus(id, basis, linked.concat({ id: 'another', status: 'NOT_RUN' })), 'UNVERIFIED')
+  }
+  assert.equal(obligationStatus('VOR-01', basis, linked), 'UNVERIFIED')
+})
+
+test('HOST-019 and HOST-025 require their own exact product observations across each version and target', async () => {
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { verifyCombinations } = await import('../scripts/check-stage6-product.mjs')
+  const { cases, certification, model } = loadRegistry()
+  for (const item of cases.filter(row => ['ACC-HOST-019', 'ACC-HOST-025'].includes(row.id))) {
+    const runs = item.targets.map(id => {
+      const target = certification.targets.find(row => row.id === id)
+      const axes = { modes: ['native'], hosts: [target.host], platforms: [target.platform], versions: [target.dshVersion],
+        artifacts: [target.artifact], backends: [target.backends[0]], architectures: [model.axes.architectures[0]] }
+      return { runId: randomUUID(), targetId: id, caseId: item.id, axes, executor: 'operator', entry: 'host test',
+        verificationClass: 'host-runtime', review: { status: 'accepted', reviewer: 'auditor' },
+        runtime: { hostRun: id, variant: CERTIFICATION_ARTIFACTS[0], artifactSha256: sha256('tested package') },
+        evidenceSha256: sha256('evidence ' + id), assertionObjects: item.verification.assertions.map(a => ({ actual: a.expect, result: 'pass' })) }
+    })
+    const verify = (rows, change) => {
+      const slots = rows.map(run => mandatory(run, sha256('raw ' + run.targetId)))
+      change?.(slots)
+      return verifyCombinations(item, { status: 'PASS', level: item.evidence.level, combinations: slots },
+        rows, rows.map(run => ({ runId: run.runId, caseId: item.id, status: 'PARTIAL' })))
+    }
+    assert.equal(verify(runs), true)
+    assert.equal(verify(runs.slice(0, -1)), false)
+    assert.equal(verify(runs, slots => {
+      const { targetId, axes } = slots.pop()
+      slots.push({ targetId, axes, kind: 'excluded', basis: 'other profile' })
+    }), false)
+    assert.equal(verify(runs, slots => { slots.at(-1).observations[0].rawSha256 = slots[0].observations[0].rawSha256 }), false)
+    const duplicate = structuredClone(runs)
+    duplicate.at(-1).runtime.hostRun = runs[0].runtime.hostRun
+    assert.equal(verify(duplicate), false)
+    const other = structuredClone(runs)
+    other.at(-1).axes.versions = ['dsh-0.2.2-rc.5']
+    assert.equal(verify(other), false)
+  }
+})
+
+test('parallel processes serialize independent appends or report contention without losing either observation', async t => {
+  const root = rootWith(t)
+  const runs = [input(root, { review: { status: 'pending' } }), input(root, { review: { status: 'rejected' } })]
+  const source = new URL('../scripts/lib/acceptance-evidence.mjs', import.meta.url).href
+  const script = [
+    "import { readFileSync } from 'node:fs'",
+    'import { recordEvidence } from ' + JSON.stringify(source),
+    'const [root, path] = process.argv.slice(1)',
+    "try { recordEvidence({ root, input: JSON.parse(readFileSync(path, 'utf8')) }) }",
+    "catch (error) { if (!error.message.includes('writer is busy')) throw error; process.exitCode = 75 }",
+  ].join('\n')
+  const results = await Promise.all(runs.map(run => new Promise((resolve, reject) => {
+    const file = join(root, run.runId + '-request.json')
+    writeFileSync(file, JSON.stringify(run))
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, root, file], { timeout: 30_000 })
+    child.on('error', reject)
+    child.on('exit', code => resolve(code))
+  })))
+  assert.ok(results.includes(0))
+  for (const [index, code] of results.entries()) {
+    assert.ok([0, 75].includes(code))
+    if (code === 75) recordEvidence({ root, input: runs[index] })
+  }
+  assert.deepEqual(checkEvidence({ root }).errors, [])
+  assert.deepEqual(readEvidenceRegistry(root).runs.map(r => r.runId).sort(), runs.map(r => r.runId).sort())
+  t.diagnostic(JSON.stringify({ concurrentExitCodes: results, retained: 2 }))
+})
+
+test('append, transfer and recompute a nonempty 917-row history across a clean independent checkout', async t => {
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const root = rootWith(t)
+  const directory = join(root, '.engineering/acceptance')
+  const seed = sealedInput(root, { review: { status: 'pending' }, observation: '实'.repeat(6000) })
+  const seedEvent = readFileSync(join(root, seed.evidencePath), 'utf8')
+  const seedEnvelope = JSON.parse(readFileSync(join(root, seed.envelopePath), 'utf8'))
+  const file = join(directory, 'index.json')
+  const writer = evidenceIndexWriter(file)
+  const history = createHash('sha256').update('[')
+  const original = createHash('sha256')
+  const add = (run, first = false) => {
+    if (!first) history.update(',')
+    history.update(JSON.stringify(run))
+    original.update(readFileSync(join(directory, 'runs', run.runId + '-run.json')))
+    original.update(readFileSync(join(root, run.evidencePath)))
+    original.update(readFileSync(join(root, run.envelopePath)))
+  }
+  // Seed the long history through the same bounded stream as import. Every
+  // row and attachment is re-read and independently validated before export.
+  for (let i = 0; i < 914; i++) {
+    const runId = randomUUID()
+    const run = JSON.parse(JSON.stringify(seed).replaceAll(seed.runId, runId))
+    const event = seedEvent.replaceAll(seed.runId, runId)
+    const envelope = JSON.stringify({ ...seedEnvelope, runId, sha256: sha256(event.trimEnd()) })
+    Object.assign(run, { evidenceSha256: sha256(event), envelopeSha256: sha256(envelope) })
+    writeFileSync(join(root, run.evidencePath), event)
+    writeFileSync(join(root, run.envelopePath), envelope)
+    writeFileSync(join(directory, 'runs', runId + '-run.json'), JSON.stringify(run, null, 2) + '\n')
+    writer.append(run)
+    add(run, i === 0)
+  }
+  writer.publish()
+  const partFiles = () => readdirSync(directory).filter(name => name.startsWith('index-'))
+  assert.equal(partFiles().length, 2)
+  for (let i = 0; i < 3; i++) {
+    const run = sealedInput(root, { review: { status: i === 1 ? 'rejected' : 'pending' } })
+    add(recordEvidence({ root, input: run }))
+    assert.equal(partFiles().length, 2)
+  }
+  const historySha256 = history.update(']').digest('hex')
+  const rawSha256 = original.digest('hex')
+  const archive = join(root, 'archive')
+  const { indexSha256 } = transfer({ root, sources: [{ path: root }], destination: archive })
+  const clean = join(root, 'fresh')
+  git(root, 'clone', '--quiet', '--no-hardlinks', root, clean)
+  assert.equal(git(clean, 'status', '--porcelain'), '')
+  assert.equal(commitOf(clean), commitOf(root))
+  assert.equal(treeOf(clean), treeOf(root))
+  const destination = join(clean, '.engineering/acceptance')
+  const restore = () => transfer({ root: clean, importing: true, sources: [{ path: archive, digest: indexSha256 }], destination })
+  assert.deepEqual(restore(), { runs: 917, indexSha256 })
+  const proof = verifiedProductHistory({ root: clean })
+  assert.equal(proof.historySha256, historySha256)
+  assert.equal(proof.runs.length, 917)
+  assert.equal(proof.runs.filter(r => r.review.status === 'rejected').length, 1)
+  assert.equal(proof.runs.filter(r => r.review.status === 'pending').length, 916)
+  const restored = createHash('sha256')
+  let bytes = 0
+  for (const hash of JSON.parse(readFileSync(join(destination, 'index.json'))).parts) {
+    bytes += readFileSync(join(destination, 'index-' + hash + '.json')).length
+  }
+  for (const row of indexRuns(destination, readFileSync(join(destination, 'index.json'), 'utf8'))) {
+    restored.update(readFileSync(join(destination, 'runs', row.runId + '-run.json')))
+    restored.update(readFileSync(join(clean, row.evidencePath)))
+    restored.update(readFileSync(join(clean, row.envelopePath)))
+  }
+  assert.equal(restored.digest('hex'), rawSha256)
+  assert.ok(bytes > MAX_INDEX_BYTES)
+  t.diagnostic(JSON.stringify({ fixtureRows: 917, parts: partFiles().length, bytes,
+    indexSha256, rawSha256, historySha256, accepted: 0, certification: false }))
+})
+
+test('an independently pinned scope cannot lose a required combination, package variant or no-CT responsibility', async t => {
+  const { verifyScope } = await import('../scripts/check-stage6-product.mjs')
+  const root = rootWith(t)
+  const row = sealedInput(root)
+  const alias = { ...row, runId: randomUUID(), runtime: { ...row.runtime, variant: 'alias' } }
+  const noCt = { ...row, runId: randomUUID(), caseId: 'ACC-GOV-002', targetId: null }
+  const runs = [row, alias, noCt]
+  const cases = [row, noCt].map(run => ({ id: run.caseId, evidence: { level: 'integration' } }))
+  const inventory = { schema: 1, cases: {} }
+  const decisions = {}
+  for (const item of cases) {
+    const subset = runs.filter(run => run.caseId === item.id)
+    inventory.cases[item.id] = { level: 'integration', combinations: subset.map(run => ({
+      kind: 'mandatory', basis: 'observed applicable combination', targetId: run.targetId,
+      axes: run.axes, verificationClass: run.verificationClass, variant: run.runtime.variant,
+    })) }
+    decisions[item.id] = { level: 'integration', combinations: subset.map(run => mandatory(run, sha256(run.runId))).reverse() }
+  }
+  const verify = (plan, current = runs) => verifyScope(plan, cases, decisions, current)
+  assert.equal(verify(inventory), true)
+  assert.equal(verify(inventory, [row, noCt]), false)
+  const omitted = structuredClone(decisions)
+  omitted[row.caseId].combinations.pop()
+  assert.equal(verifyScope(inventory, cases, omitted, runs), false)
+  for (const change of [
+    plan => { delete plan.cases[noCt.caseId] },
+    plan => { plan.cases.extra = {} },
+    plan => { plan.cases[row.caseId].combinations.pop() },
+    plan => { plan.cases[row.caseId].combinations.push(plan.cases[row.caseId].combinations[0]) },
+    plan => { plan.cases[row.caseId].combinations[1].variant = row.runtime.variant },
+    plan => { plan.cases[row.caseId].combinations[1].kind = 'optional' },
+    plan => { plan.cases[row.caseId].combinations[1].verificationClass = 'shared-logic' },
+    plan => { plan.cases[noCt.caseId].combinations[0].targetId = row.targetId },
+  ]) {
+    const plan = structuredClone(inventory)
+    change(plan)
+    assert.equal(verify(plan), false)
+  }
+})
+
+test('only the Windows version group is optional and every reported job belongs to this exact attempt', async t => {
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const root = rootWith(t)
+  const run = sealedInput(root)
+  const { review, ci, details, verify, blob } = reviewFixture(readReview, root, [run])
+  function addWindowsVersion(job, change) {
+    const extra = { ...ci.jobs[0], databaseId: 80, name: 'verify (windows-2025, group 1, Node 24.9.0)', ...job }
+    const raw = { ...details.jobs[0], id: extra.databaseId, name: extra.name, labels: ['windows-2025'], ...change }
+    const evidenceSha256 = blob({ ...ci, jobs: ci.jobs.concat(extra) })
+    const jobsSha256 = blob({ total_count: details.total_count + 1, jobs: details.jobs.concat(raw) })
+    return verify({ ci: { ...review.ci, evidenceSha256, jobsSha256 } })
+  }
+  assert.equal(addWindowsVersion().ci.attempt, 2)
+  assert.throws(() => addWindowsVersion({ name: 'verify (windows-latest, group 1, Node 24.9.0)' }), /gate receipt/)
+  assert.throws(() => addWindowsVersion({}, { labels: ['windows-latest'] }), /gate receipt/)
+  assert.throws(() => addWindowsVersion({}, { run_attempt: 1 }), /gate receipt/)
+  for (const name of ['authority / windows', 'platform safety scaffold (win32)', 's66 distribution certification (win32)']) {
+    const evidenceSha256 = blob({ ...ci, jobs: ci.jobs.filter(job => job.name !== name) })
+    const jobsSha256 = blob({ total_count: details.total_count - 1, jobs: details.jobs.filter(job => job.name !== name) })
+    assert.throws(() => verify({ ci: { ...review.ci, evidenceSha256, jobsSha256 } }), /gate receipt/)
+  }
+  for (const finalSigner of [run.executor.toUpperCase(), run.review.reviewer, 'review-architecture', 'self']) {
+    const duplicate = reviewFixture(readReview, root, [run], undefined, finalSigner)
+    assert.throws(() => duplicate.verify(), /signer/)
+  }
+})
+
+test('a formal snapshot rejects locked, truncated and unindexed immutable histories', async t => {
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const root = rootWith(t)
+  const first = recordEvidence({ root, input: sealedInput(root, { review: { status: 'rejected' } }) })
+  const second = recordEvidence({ root, input: sealedInput(root, { retryOf: first.runId }) })
+  const directory = join(root, '.engineering/acceptance')
+  const source = join(directory, 'index.json')
+  const original = readFileSync(source)
+  const exportRuns = () => transfer({ root, sources: [{ path: root }], destination: join(root, 'archive') })
+  const lock = join(directory, '.record-lock')
+  mkdirSync(lock)
+  assert.throws(exportRuns, /locked/)
+  assert.throws(() => verifiedProductHistory({ root }), /locked/)
+  rmSync(lock, { recursive: true })
+  writeFileSync(source, JSON.stringify({ schema: 1, runs: [first] }))
+  assert.throws(exportRuns, /unindexed/)
+  assert.throws(() => verifiedProductHistory({ root }), /unindexed/)
+  assert.throws(() => recordEvidence({ root, input: sealedInput(root, { review: { status: 'pending' } }) }), /unindexed/)
+  writeFileSync(source, original)
+  assert.equal(verifiedProductHistory({ root }).historySha256, historyDigest([first, second]))
+  assert.equal(exportRuns().runs, 2)
+})
+
+function atImmutableSize(run, bytes) {
+  run.observation = 'x'
+  const padding = bytes - Buffer.byteLength(JSON.stringify(run, null, 2) + '\n')
+  run.observation += '实'.repeat(Math.floor(padding / 3)) + 'x'.repeat(padding % 3)
+  assert.equal(Buffer.byteLength(JSON.stringify(run, null, 2) + '\n'), bytes)
+  return run
+}
+
+test('refuses the first extra UTF-8 byte of a pretty run before writing a copy and accepts the exact limit', t => {
+  const root = rootWith(t)
+  record(root, { review: { status: 'rejected' } })
+  const index = join(root, '.engineering/acceptance/index.json')
+  const before = readFileSync(index)
+  const tooLarge = atImmutableSize(input(root), MAX_EVIDENCE_BYTES + 1)
+  assert.ok(Buffer.byteLength(JSON.stringify(tooLarge)) < MAX_EVIDENCE_BYTES)
+  assert.throws(() => recordEvidence({ root, input: tooLarge }), /immutable evidence run would exceed limit/)
+  assert.equal(existsSync(join(root, '.engineering/acceptance/runs', tooLarge.runId + '-run.json')), false)
+  assert.deepEqual(readFileSync(index), before)
+  const exact = recordEvidence({ root, input: atImmutableSize(input(root), MAX_EVIDENCE_BYTES) })
+  const stored = readFileSync(join(root, '.engineering/acceptance/runs', exact.runId + '-run.json'))
+  assert.equal(stored.length, MAX_EVIDENCE_BYTES)
+  assert.equal(stored.at(-1), 10)
+  assert.equal(verifiedProductHistory({ root }).runs.length, 2)
+})
+
+test('a full 64-part registry rejects part 65 before writing a copy and can still append to the last part', t => {
+  const root = rootWith(t)
+  const dir = join(root, '.engineering/acceptance')
+  const pending = () => input(root, { review: { status: 'pending' } })
+  const part = runs => {
+    for (const run of runs) {
+      writeFileSync(join(dir, 'runs', run.runId + '-run.json'), JSON.stringify(run, null, 2) + '\n', { flag: 'wx' })
+    }
+    const text = JSON.stringify({ schema: 1, runs }) + '\n'
+    assert.ok(Buffer.byteLength(text) <= MAX_INDEX_BYTES)
+    const hash = sha256(text)
+    writeFileSync(join(dir, 'index-' + hash + '.json'), text, { flag: 'wx' })
+    return hash
+  }
+  const parts = Array.from({ length: 63 }, () => part([pending()]))
+  parts.push(part([atImmutableSize(pending(), MAX_EVIDENCE_BYTES), atImmutableSize(pending(), MAX_EVIDENCE_BYTES - 4096)]))
+  const index = join(dir, 'index.json')
+  const original = JSON.stringify({ schema: 1, parts }) + '\n'
+  writeFileSync(index, original)
+  const tooWide = atImmutableSize(pending(), 32768)
+  assert.throws(() => recordEvidence({ root, input: tooWide }), /part limit exceeded/)
+  assert.equal(existsSync(join(dir, 'runs', tooWide.runId + '-run.json')), false)
+  assert.equal(readFileSync(index, 'utf8'), original)
+  assert.equal(readdirSync(dir).filter(name => name.startsWith('index-')).length, 64)
+  assert.equal(verifiedProductHistory({ root }).runs.length, 65)
+  record(root)
+  const current = JSON.parse(readFileSync(index, 'utf8'))
+  assert.equal(current.parts.length, 64)
+  assert.deepEqual(current.parts.slice(0, -1), parts.slice(0, -1))
+  assert.notEqual(current.parts.at(-1), parts.at(-1))
+  assert.equal(verifiedProductHistory({ root }).runs.length, 66)
+})
+
+test('same-attempt aggregate coverage must match all three platform manifests, local media, mandatory capabilities and actual CPUs', async t => {
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const root = rootWith(t)
+  const run = sealedInput(root)
+  const { verify, blob, review, coverage, certification, candidateManifest } = reviewFixture(readReview, root, [run])
+  assert.equal(Object.hasOwn(certification.artifactManifest, 'provenance'), false)
+  assert.deepEqual(verify(), review)
+  const noDigest = structuredClone(candidateManifest)
+  delete noDigest.artifacts[0].packageDigest
+  assert.throws(() => verify({}, [run], certification, noDigest), /candidate package/)
+  assert.throws(() => verify({}, [run], certification, certification.artifactManifest), /candidate pair/)
+  const check = report => verify({ ci: { ...review.ci, coverageSha256: blob(report) } })
+  for (const change of [
+    row => { row.attempt++ },
+    row => { row.runId = '234' },
+    row => { row.sha = 'a'.repeat(40) },
+    row => { row.tree = 'b'.repeat(40) },
+    row => { row.profile = 'full' },
+    row => { row.formal.covered-- },
+    row => { row.formal.ok = false },
+    row => { row.capability.mandatory['authority.live'] = 'UNVERIFIED' },
+    row => { row.capability.gates.regression.ok = false },
+    row => { row.capability.unverifiedSourceSupported = 1 },
+    row => { row.verdicts[0].covered-- },
+    row => { row.verdicts[0].targetId = row.verdicts[1].targetId },
+    row => { row.shards.pop() },
+    row => { row.shards[2].platform = 'linux' },
+    row => { row.shards[1].manifestSha256 = row.shards[0].manifestSha256 },
+    row => { row.shards[2].records = 0 },
+    row => { row.shards[1].registrySha256 = row.shards[0].registrySha256 },
+    row => { row.shards[1].metaSha256 = row.shards[0].metaSha256 },
+    row => {
+      const meta = JSON.parse(readFileSync(join(root, 'blobs', row.shards[2].metaSha256)))
+      row.shards[2].metaSha256 = blob({ ...meta, attempt: 3 })
+    },
+    row => { row.shards[1].buildKey = sha256('other') },
+    row => { row.shards[0].libDigest = sha256('other') },
+    row => { row.shards[2].artifacts[1].packageDigest = row.shards[0].artifacts[0].packageDigest },
+    row => { row.shards[1].artifacts.pop() },
+    row => { row.shards[0].arch = 'x64' },
+  ]) {
+    const altered = structuredClone(coverage)
+    change(altered)
+    assert.throws(() => check(altered), /coverage|platform/)
+  }
+  for (const runtime of [{ variant: 'different-package' }, { artifactSha256: sha256('other') }, { cpuArch: 'x64' },
+    { build: 'dsh-0.2.2-rc.5' }]) {
+    const mismatch = sealedInput(root, { runtime })
+    assert.throws(() => reviewFixture(readReview, root, [mismatch]).verify(), /product package|platform CPU/)
+  }
+  const { artifactSha256, artifactSourceCommit, artifactSourceTree, ...runtime } = run.runtime
+  assert.ok(artifactSha256 && artifactSourceCommit && artifactSourceTree)
+  const source = input(root, { executor: 'operator', verificationClass: 'authority-runtime',
+    runtime: { ...runtime, variant: 'source observer', nonArtifactReason: 'authority adapter only' } })
+  assert.ok(reviewFixture(readReview, root, [source]).verify())
+  const { verifyCombinations } = await import('../scripts/check-stage6-product.mjs')
+  const { decisionAxesValidator } = await import('../scripts/lib/acceptance-evidence.mjs')
+  const item = JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases/case.json')))[0]
+  const checkCombination = row => verifyCombinations(item, {
+    status: 'PASS', level: item.evidence.level, combinations: [mandatory(row, sha256('raw'))],
+  }, [row], [{ caseId: item.id, runId: row.runId, status: 'PARTIAL' }], decisionAxesValidator(root))
+  assert.equal(checkCombination(source), true)
+  for (const invalid of [
+    { ...source, verificationClass: 'artifact-runtime' },
+    ...CERTIFICATION_ARTIFACTS.map(variant => ({
+      ...source, verificationClass: 'host-runtime', runtime: { ...source.runtime, variant },
+    })),
+  ]) {
+    assert.throws(() => reviewFixture(readReview, root, [invalid]).verify(), /product package/)
+    assert.equal(checkCombination(invalid), false)
+  }
+  const drift = structuredClone(certification)
+  drift.artifactManifest.artifacts[0].tarballSha256 = sha256('other')
+  assert.throws(() => verify({}, [run], drift), /platform pair/)
+  const developer = sealedInput(root, { runtime: { cpuArch: 'x64' } })
+  Object.assign(developer, { caseId: 'ACC-HOST-025', targetId: 'CT-cli-linux-alpha4', verificationClass: 'host-runtime',
+    axes: { ...developer.axes, versions: ['dsh-0.2.3-alpha.4'], hosts: ['cli'], platforms: ['linux'], backends: ['bwrap'] } })
+  assert.ok(!coverage.verdicts.some(row => row.targetId === developer.targetId))
+  assert.ok(reviewFixture(readReview, root, [developer]).verify())
+  const path = join(root, 'blobs', coverage.shards[2].manifestSha256)
+  writeFileSync(path, '{}')
   assert.throws(() => verify(), /attachment mismatch/)
 })

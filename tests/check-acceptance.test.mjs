@@ -7,6 +7,11 @@ import { loadRegistry, validateAcceptance, checkTraceFreshness, validateStage6 }
 import { generateInitialMigration, validateMigration, validateStageExit } from '../scripts/lib/acceptance-migration.mjs'
 
 const registry = loadRegistry()
+// Attach the actual gate diagnostics to each isolated GOV-008 probe. The
+// TAP reporter keeps test outcomes separate from their underlying observations.
+function observe(t, probe, errors) {
+  t.diagnostic(JSON.stringify({ caseId: 'ACC-GOV-008', probe, errors }))
+}
 const clone = value => JSON.parse(JSON.stringify(value))
 const fresh = () => clone({ model: registry.model, obligations: registry.obligations, cases: registry.cases, certification: registry.certification })
 const errorsOf = context => validateAcceptance(context).errors.map(item => item.message)
@@ -32,75 +37,92 @@ test('rejects Stage 6 identity and denominator drift', () => {
   assert.ok(errors.some(message => /baseline drift: signedDesign/.test(message)))
 })
 
-test('complete registry passes the acceptance gate', () => {
+test('complete registry passes the acceptance gate', t => {
   const issues = []
-  checkTraceFreshness(issues, {
-    obligations: registry.obligations,
-    coverage: validateAcceptance({ model: registry.model, obligations: registry.obligations, cases: registry.cases, certification: registry.certification }).coverage,
-  })
-  assert.deepEqual(validateAcceptance({ model: registry.model, obligations: registry.obligations, cases: registry.cases, certification: registry.certification }).errors, [])
+  const { errors, coverage } = validateAcceptance({ model: registry.model, obligations: registry.obligations,
+    cases: registry.cases, certification: registry.certification })
+  checkTraceFreshness(issues, { obligations: registry.obligations, coverage })
+  assert.deepEqual(errors, [])
   assert.deepEqual(issues, [])
+  observe(t, 'positive', errors)
 })
 
-test('rejects a dropped case leaving an obligation uncovered', () => {
+test('rejects a dropped case leaving an obligation uncovered', t => {
   const context = fresh()
   const ref = 'INV-OPS-008'
   const covering = context.cases.filter(item => (item.invariants ?? []).includes(ref))
   assert.ok(covering.length > 0)
   context.cases = context.cases.filter(item => !covering.includes(item))
-  assert.ok(errorsOf(context).some(message => message.includes(ref) && message.includes('has no acceptance case')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes(ref) && message.includes('has no acceptance case')))
+  observe(t, 'missing-case', errors)
 })
 
-test('rejects a removed obligation and shrunken denominator', () => {
+test('rejects a removed obligation and shrunken denominator', t => {
   const context = fresh()
   context.obligations.obligations = context.obligations.obligations.filter(item => item.id !== 'INV-OPS-008')
   const errors = errorsOf(context)
   assert.ok(errors.some(message => message.includes('invariants') && message.includes('!= frozen')))
+  observe(t, 'missing-obligation', errors)
 })
 
-test('rejects tampered frozen denominators', () => {
+test('rejects tampered frozen denominators', t => {
   const context = fresh()
   context.model.frozenDenominators.retain = 63
-  assert.ok(errorsOf(context).some(message => message.includes('retain') && message.includes('!= frozen')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes('retain') && message.includes('!= frozen')))
+  observe(t, 'denominator', errors)
 })
 
-test('rejects a dangling obligation reference', () => {
+test('rejects a dangling obligation reference', t => {
   const context = fresh()
   findCase(context.cases, 'ACC-GOV-001').invariants = ['INV-NOPE-999']
-  assert.ok(errorsOf(context).some(message => message.includes('unknown obligation reference INV-NOPE-999')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes('unknown obligation reference INV-NOPE-999')))
+  observe(t, 'reference', errors)
 })
 
-test('rejects a missing implementation path', () => {
+test('rejects a missing implementation path', t => {
   const context = fresh()
   findCase(context.cases, 'ACC-GOV-001').evidence.implementation = ['src/does-not-exist.ts']
-  assert.ok(errorsOf(context).some(message => message.includes('missing path')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes('missing path')))
+  observe(t, 'path', errors)
 })
 
-test('rejects deny assertions without an observable absence', () => {
+test('rejects deny assertions without an observable absence', t => {
   const context = fresh()
   const target = findCase(context.cases, 'ACC-GOV-001')
   target.verification.assertions = [{ kind: 'deny', expect: 'must reject' }]
-  assert.ok(errorsOf(context).some(message => message.includes('observable absence')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes('observable absence')))
+  observe(t, 'effect', errors)
 })
 
-test('rejects runtime evidence claims during Stage 5F', () => {
+test('rejects runtime evidence claims during Stage 5F', t => {
   const context = fresh()
   findCase(context.cases, 'ACC-GOV-001').evidence.target_status = 'pass'
-  assert.ok(errorsOf(context).some(message => message.includes('target_status')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes('target_status')))
+  observe(t, 'target-status', errors)
 })
 
-test('rejects cross-platform inference in per-platform evidence', () => {
+test('rejects cross-platform inference in per-platform evidence', t => {
   const context = fresh()
   const target = findCase(context.cases, 'ACC-GOV-009')
   target.evidence.scope = 'per-platform'
   target.applicability.platforms = ['darwin', 'linux']
-  assert.ok(errorsOf(context).some(message => message.includes('exactly one platform')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes('exactly one platform')))
+  observe(t, 'axes', errors)
 })
 
-test('rejects a missing mandatory evidence class', () => {
+test('rejects a missing mandatory evidence class', t => {
   const context = fresh()
   findCase(context.cases, 'ACC-GOV-009').evidence.requirements = ['identity']
-  assert.ok(errorsOf(context).some(message => message.includes('requires evidence class')))
+  const errors = errorsOf(context)
+  assert.ok(errors.some(message => message.includes('requires evidence class')))
+  observe(t, 'class', errors)
 })
 
 test('rejects duplicate case ids', () => {
@@ -121,7 +143,7 @@ test('rejects a target contract that drifts from the frozen 5E projection', () =
   assert.ok(errorsOf(context).some(message => message.includes('INV-LOCAL-008') && message.includes('frozen')))
 })
 
-test('rejects a stale traceability projection', () => {
+test('rejects a stale traceability projection', t => {
   const context = fresh()
   const target = findCase(context.cases, 'ACC-GOV-001')
   target.invariants = ['INV-LOCAL-005']
@@ -129,6 +151,7 @@ test('rejects a stale traceability projection', () => {
   const issues = []
   checkTraceFreshness(issues, { obligations: context.obligations, coverage: result.coverage })
   assert.ok(issues.some(item => item.message.includes('is stale')))
+  observe(t, 'trace', issues.map(item => item.message))
 })
 
 test('rejects a missing model even when there are no cases to load', () => {

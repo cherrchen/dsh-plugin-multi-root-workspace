@@ -51,11 +51,36 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 ### 独立运行证据
 
-运行结果保存在被忽略的 `.engineering/acceptance/runs/`，与 `scripts/acceptance/` 的设计规格分离。运行记录、证据包与事件须关联同次实际运行。`specCommit` 核对当前验收规格内容（含模型、用例、认证目标、义务与阶段计划，其中 `stage-6.json` 为可选规格文件），规则保持不变；`testedCommit` 须为全 40 位小写 SHA，且指向仓库中真实、无歧义的 commit 对象（对象类型为 commit 且 `git rev-parse --verify --quiet <sha>^{commit}` 成功），并绑定该提交的实际树身份。`runtime.testedTree` 必须等于 `git rev-parse <testedCommit>^{tree}`；有 `runtime.artifactSha256` 的制品运行另须 `runtime.artifactSourceCommit === testedCommit` 且 `runtime.artifactSourceTree === testedTree`，无制品运行不得携带制品来源字段。证据包与每个事件必须携带与运行登记相同的 runtime 身份；伪造或缺失提交、错树、跨提交拼接、制品来源提交不符与 `specCommit` 漂移均拒绝。`stage` 必须是 runtime 阶段且不早于该用例的 `implementation_stage`。每轴填写单个实际值，版本必须精确到具体 DSH 或 TUI 版本，不能填写 `support-matrix`；只接受矩阵展开中该用例、目标及版本的交集。有 CT 时核对声明目标以及 Host、平台、制品、模式和后端，无 CT 时显式填写 `targetId: null`。
+运行登记保存在被忽略的 `.engineering/acceptance/runs/`，与 `scripts/acceptance/` 中的规格分开。`specCommit` 须匹配当前模型、用例、认证目标、义务和已有的 `stage-6.json`。`testedCommit` 须为 40 位小写 SHA，且指向仓库中真实、无歧义的 commit 对象。`runtime.testedTree` 等于该提交的树。制品运行记录 `artifactSha256`，并要求 `artifactSourceCommit` 和 `artifactSourceTree` 分别等于受测提交与树。无制品运行须说明依据且不能带制品来源字段。
 
-`runtime` 记录 HostRun、CPU 架构、系统构建、变体、受测树及制品 SHA-256；允许无制品的场景须说明依据。记录还包含逐断言预期/实际、独立观察、拒绝副作用、证据包摘要、复现步骤和复核结论。每条运行必须声明 `verificationClass`，允许值为 `shared-logic`、`authority-runtime`、`execution-runtime`、`host-runtime`、`artifact-runtime`。`shared-logic` 仅证明共享逻辑判定，不得升级为 Authority、IPC 或平台证据；内存端口与共享逻辑测试不构成运行认证。
+每条运行记录 HostRun、CPU 架构、系统构建、变体、逐断言预期与实际、独立观察、拒绝副作用、证据包摘要、复现步骤和复核结论。运行阶段不得早于用例的 `implementation_stage`。每轴填一个实际值，DSH 或 TUI 版本须精确到矩阵展开的版本。声明 CT 时核对目标、Host、平台、制品、模式与后端。无 CT 时显式填 `targetId: null`。验证类别允许 `shared-logic`、`authority-runtime`、`execution-runtime`、`host-runtime`、`artifact-runtime`。共享逻辑与内存端口不证明真实运行。
 
-写入采用追加/原子方式；`retryOf` 必须保留同一用例、受测提交、目标、验证类别、精确轴组合与 runtime 身份（`hostRun` 除外），失败与原始证据不得覆盖。pending/rejected 历史用于保留失败轨迹，不阻断汇总；重复 accepted 组合被拒绝。校验拒绝错身份、缺证、错树、跨提交拼接、partial、未复核、跨制品拼接和静态证据升级。汇总始终为 `status: NOT_RUN`、`certification: false`，输出 run 总数、失败断言数、逐组合历史与最终状态、`acceptedByClass`、共享逻辑单列计数与覆盖用例；`acceptedCases`、`coveredCases` 与 `coveredCombinations` 只统计非 `shared-logic` 的 accepted 运行，共享逻辑单列 `sharedLogicCases` 与 `sharedLogicCombinations`，单条 pass 不外推为整例、目标或支持矩阵通过。测试夹具不进入正式运行登记。
+#### 追加、更正与恢复
+
+[登记工具](../../scripts/lib/acceptance-evidence.mjs)核对每条不可变副本，并按[登记、移交和恢复流程](../development/stage-6-testing.md)发布有序索引。首次登记前允许没有索引，已发布的空索引无效。追加读取固定旧尾片，发布后复读新索引并重算全历史摘要。只有刚被替换且摘要仍匹配、没有别名的派生尾片可回收。不得清理原件、旧归档、未完成写入或其他孤立分片。移交与正式复核拒绝活动锁和遗漏的不可变记录。
+
+同一组合最多一条有效的 accepted。`retryOf` 指向原记录，除 HostRun 可变外须保持用例、提交、规格、目标、验证类别、实际轴和运行身份。只有同一链上的已接受重试可解决前序失败。旁支的未决或失败记录继续阻断。
+
+按 RDR-04 撤销错误 accepted 时，追加带新 UUID 的 `schema: 1` 记录。字段包括 `runId`、原运行的 `revokes`、原记录紧凑 JSON 的 `originalSha256`、理由 `reason`、原执行者 `executor` 和 `review`。复核状态为 revoked，记录独立 reviewer 与 time。独立说明保存在同目录 `<runId>-revocation.json`，包含上述全部字段及非空 `finding`，其摘要为撤销记录的 `reportSha256`。撤销不覆盖原 accepted 与原件。重采须使用新运行 ID、新观察和独立复核，`retryOf` 指原运行，`correctionOf` 指撤销记录，时间晚于撤销。重采失败后继续按原链重试。
+
+#### 候选与独立复核
+
+正式运行的 `specCommit` 等于 `testedCommit`。运行、证据包及每个事件共同绑定 `executor`、验证类别、重试与更正关系、实际轴和 runtime。其 `ciRunId` 为正十进制字符串，`ciAttempt` 为正安全整数。一次[移交](../../scripts/transfer-acceptance.mjs)只接收同提交同次尝试，CI 导出另核 GitHub 环境身份。旧候选和其他尝试另存，其历史不替代或阻断本次结果。旧格式缺执行者或尝试身份时不能用于正式接受。
+
+[产品对账](../../scripts/check-stage6-product.mjs)要求外部可信渠道提供复核 JSON 的摘要。附件存为复核目录下的 `blobs/<sha256>`。运行者或工具自行声明的身份、摘要及测试夹具均不能提供独立授权。
+
+- `ci.evidenceSha256` 固定 GitHub CI 的 databaseId、attempt、headSha、headBranch、event、workflowName、url、status、conclusion 和 jobs。`ci.jobsSha256` 固定对应尝试的完整作业 API 原件，按作业 ID、提交、运行、尝试、名称和镜像核对。只接受 develop 上手动触发的正式 CI，所有必需作业及唯一 gate 均须实际成功。可选 Windows 版本车道不取代三条必需 Windows 作业。
+- `ci.coverageSha256` 固定同次 CI 的 `s66-coverage.json`。每个平台的 `metaSha256` 指向 `s66-meta.json` 原件，须与本次运行、系统、架构、Node、ABI、制品清单和认证登记摘要逐项相符。逐平台核对独立封存的 `dual-manifest.json` 与本地已核验候选的构建、输入、输出和两个包的身份，另核对 11 个认证目标、215 个槽位、六道能力门禁和每项必需能力。制品运行、声明制品或以任一双包名为 `variant` 的运行都须有精确包名与 SHA-256。真正的无包运行保留实际 `variant` 和 `nonArtifactReason`。平台实测的 `runtime.cpuArch` 和 `runtime.build` 分别等于对应平台的 `arch` 和 `osBuild`，DSH 或 TUI 版本另按 `axes.versions` 逐项核对。候选双包来源以 `candidatePair` 返回的完整清单为准，认证汇总的裁剪清单另作一致性核验。`s66` 作业按 `currentDualManifest` 只选本次运行和尝试的 `s66-<runId>-<attempt>.json`，缺件即拒绝。其他作业与离线复算按 `.engineering/build.json` 选择。独立恢复须保留对应 Linux 构建记录、双包及元文件。原始清单及其他人工附件只存于仓库外的私有审查目录。
+- `scopeSha256` 固定独立复核的 T 清单。清单含 schema 1 和 246 个用例的 `cases`。每例含 level、combinations，每项含 kind、basis、targetId、axes。mandatory 另含 verificationClass 和实际 variant，两包分别列项。冻结排除另含 exclusionCode。实际决定须完整匹配清单，必需组合另以 runId、executor、reviewer、适用的 artifactSha256 和逐断言 observations 关联原件。每项观察须有 index、actualSha256、rawSha256，deny 另有 absenceSha256。optional 和 excluded 只给适用性原件 basisSha256。
+- `identitySha256` 固定外部身份清单。清单含 source、finalSigner、scope 和按历史顺序列出的本次 executions，每行有 runId、executor、reviewer、recordSha256 及外部可核验的 provenance。scope 绑定 candidate、historySha256、ciRunId、ciAttempt、scopeSha256、coverageSha256。四域报告分别绑定 scope、domain、reviewer、status、identitySha256、decisionsSha256 和 finding。决定摘要按 Host 图摘要、用例、义务三项组成的紧凑 JSON 数组计算。四域复核者须相互独立且不得执行对应工作。finalSigner 只指定独立的最终签认人，不代表已签认。
+
+#### 适用性与计数
+
+RDR-01 只允许 HOST-012 的 Linux Desktop rc.5 在无官方制品原件、独立复核和后续验证责任齐全时登记 LIMITED。保留完整适用范围与三条 NOT_RUN。相关 VOR-08、CD-A05 仍须独立核算其他到期责任，不能因此判 PASS。HOST-019 两个精确版本与 HOST-025 开发 pin 逐目标保留独立产品实测，不改变正式认证分母。
+
+RDR-02 仅适用于 GOV-008。它按原 unit 和 shared-logic 验收，axes 为空对象。用 `node --test --test-reporter=tap tests/check-acceptance.test.mjs` 保存合法登记和十项独立负例的实际诊断。两条治理断言均须关联完整原件与独立复核，不得外推为运行认证。
+
+登记汇总始终为 `status: NOT_RUN`、`certification: false`。按验证类别列出有效接受、撤销、失败断言及逐组合历史。`acceptedCases`、`coveredCases` 与 `coveredCombinations` 只统计非共享逻辑的有效接受，共享逻辑单列。单条通过不代表整例、目标或支持矩阵通过。
 
 ### 历史树与入口迁移
 

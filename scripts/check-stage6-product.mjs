@@ -1,13 +1,15 @@
 /** Candidate reconciliation. Stage exits and design coverage never sign product acceptance. */
 import { computeMetafileDigest } from './lib/build-metafile.mjs'
-import { verifyArtifactPair } from './lib/artifact-parity.mjs'
+import { currentDualManifest, verifyArtifactPair } from './lib/artifact-parity.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadRegistry, validateAcceptance, validateStage6 } from './check-acceptance.mjs'
-import { decisionAxesValidator, historyDigest, readBounded, verifiedEvidenceRuns, sha256 } from './lib/acceptance-evidence.mjs'
+import { decisionAxesValidator, historyDigest, identityKey, independent, isGovernanceRun, readBounded, verifiedProductHistory, sha256 } from './lib/acceptance-evidence.mjs'
+import { MANDATORY_CAPABILITIES } from './lib/capability-catalog.mjs'
+import { planMatrix } from './ci/plan.mjs'
 import { expandMatrix } from './lib/acceptance-matrix.mjs'
 import { CERTIFICATION_ARTIFACTS, checkCertificationRegistry, normalizeDualManifest } from './lib/certification.mjs'
 import { frozenAcceptanceDigest } from './lib/certification-profile.mjs'
@@ -52,7 +54,8 @@ export function partition(cases) {
 
 export function assessRun(run, candidate, certification) {
   if (candidate.dirty || run.testedCommit !== candidate.commit || run.specCommit !== candidate.commit ||
-      run.runtime.testedTree !== candidate.tree || run.fixture || run.verificationClass === 'shared-logic') return 'UNVERIFIED'
+      run.runtime.testedTree !== candidate.tree || run.fixture ||
+      (run.verificationClass === 'shared-logic' && !isGovernanceRun(run))) return 'UNVERIFIED'
   if (run.runtime.artifactSha256 && !certification.artifactManifest?.artifacts.some(artifact =>
     artifact.name === run.runtime.variant && artifact.tarballSha256 === run.runtime.artifactSha256)) return 'UNVERIFIED'
   // Certification and product applicability are distinct. checkEvidence has
@@ -63,112 +66,479 @@ export function assessRun(run, candidate, certification) {
   return 'PARTIAL' // One reviewed run does not establish the completeness of the required combinations.
 }
 
-// A digest supplied by the independent reviewer through a separate trusted
-// channel pins the review. A hash found inside the archive is never trusted.
-export function readReview(file, digest, candidate, runs) {
-  if (!file && !digest) return
-  const body = readBounded(file)
-  if (sha256(body) !== digest) throw new Error('independent review digest mismatch')
-  const review = JSON.parse(body)
-  if (review.schema !== 1 || candidate.dirty || !isDeepStrictEqual(candidate, review.candidate)
-    || review.historySha256 !== historyDigest(runs)) throw new Error('candidate or history mismatch')
-  if (review.waivers?.length !== 0 || review.openIssues?.length !== 0) throw new Error('open issues or waivers')
-  if (!Array.isArray(review.waivers) || !Array.isArray(review.openIssues)) throw new Error('missing issue inventory')
-  const executors = new Set(runs.flatMap(run => [run.entry, run.runtime.hostRun]))
-  for (const item of Object.values(review.cases ?? {})) {
-    for (const slot of item.combinations ?? []) if (slot.executor) executors.add(slot.executor)
+const validText = value => typeof value === 'string' && value.trim() !== ''
+const validDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value)
+const governance = 'ACC-GOV-008'
+const limitedHost = 'ACC-HOST-012'
+const limitedAxes = {
+  modes: ['native', 'enhanced'], hosts: ['desktop'], platforms: ['linux'],
+  versions: ['dsh-0.2.2-rc.5'], artifacts: ['dsh-electron'], backends: ['bwrap', 'landlock', 'sqlite-wal', 'flock', 'unix-socket'],
+}
+
+// Every mutation has its own successful test and its own observed gate
+// diagnostic. A green TAP footer or the name of a test file is insufficient.
+const probes = new Map([
+  ['positive', null],
+  ['missing-case', /INV-OPS-008 .*has no acceptance case/u],
+  ['missing-obligation', /invariants: 76 != frozen 77/u],
+  ['denominator', /retain: 64 != frozen 63/u],
+  ['reference', /unknown obligation reference INV-NOPE-999/u],
+  ['path', /missing path: src\/does-not-exist\.ts/u],
+  ['effect', /deny assertion must state the observable absence/u],
+  ['target-status', /target_status "pending"/u],
+  ['axes', /per-platform evidence requires exactly one platform/u],
+  ['class', /level ci requires evidence class observation/u],
+  ['trace', /stage-5f-trace\.md is stale/u],
+])
+
+const probeNames = new Map([
+  ['positive', 'complete registry passes the acceptance gate'],
+  ['missing-case', 'rejects a dropped case leaving an obligation uncovered'],
+  ['missing-obligation', 'rejects a removed obligation and shrunken denominator'],
+  ['denominator', 'rejects tampered frozen denominators'],
+  ['reference', 'rejects a dangling obligation reference'],
+  ['path', 'rejects a missing implementation path'],
+  ['effect', 'rejects deny assertions without an observable absence'],
+  ['target-status', 'rejects runtime evidence claims during Stage 5F'],
+  ['axes', 'rejects cross-platform inference in per-platform evidence'],
+  ['class', 'rejects a missing mandatory evidence class'],
+  ['trace', 'rejects a stale traceability projection'],
+])
+
+function verifyGovernanceLog(body) {
+  const seen = new Set()
+  const lines = body.trim().split(/\r?\n/u)
+  let passed = 0
+  let title
+  for (const line of lines) {
+    const passedTest = /^ok ([1-9]\d*) - (.+)$/u.exec(line)
+    if (passedTest) {
+      if (Number(passedTest[1]) !== ++passed) throw new Error('invalid GOV-008 test sequence')
+      title = passedTest[2]
+    }
+    if (!line.startsWith('# {"caseId":"ACC-GOV-008"')) continue
+    // Node's TAP reporter doubles backslashes in diagnostic comments.
+    const { probe, errors } = JSON.parse(line.slice(2).replaceAll('\\\\', '\\'))
+    const match = probes.get(probe)
+    if (title !== probeNames.get(probe) || seen.has(probe) || match === undefined || !Array.isArray(errors) ||
+      (match ? !errors.some(message => validText(message) && match.test(message)) : errors.length !== 0)) {
+      throw new Error('invalid GOV-008 observation')
+    }
+    seen.add(probe)
+    title = undefined
   }
-  for (const run of runs) {
-    if (run.review.status === 'accepted' && executors.has(run.review.reviewer)) throw new Error('executor cannot review evidence')
+  if (lines[0] !== 'TAP version 13' || seen.size !== probes.size ||
+    !['1..' + passed, '# tests ' + passed, '# pass ' + passed, '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0']
+      .every(expected => lines.filter(line => line === expected).length === 1) ||
+    lines.some(line => /^(?:not ok |Bail out!|ok .*# (?:SKIP|TODO)|# (?:fail|cancelled|skipped|todo) [1-9])/iu.test(line))) {
+    throw new Error('incomplete GOV-008 diagnostics')
   }
-  const checked = new Set()
+}
+
+let plannedJobs
+function requestedJobs() {
+  plannedJobs ??= planMatrix(true, true).map(({ os, group, node }) => {
+    const runner = os.startsWith('windows-') ? 'windows-2025' : os
+    return ['verify (' + runner + ', group ' + group + ', Node ' + node + ')', runner]
+  })
+  return plannedJobs
+}
+
+function verifyGateReceipt(ci, candidate, data) {
+  if (ci?.commit !== candidate.commit || ci?.tree !== candidate.tree ||
+    ci.gate !== 'success' || typeof ci.runId !== 'string' || !/^[1-9][0-9]*$/u.test(ci.runId) ||
+    !Number.isSafeInteger(ci.attempt) || ci.attempt < 1) throw new Error('invalid same-commit gate')
+  const receipt = JSON.parse(data(ci.evidenceSha256))
+  const jobs = receipt.jobs
+  const url = 'https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/' + ci.runId
+  if (String(receipt.databaseId) !== ci.runId || receipt.headSha !== candidate.commit ||
+    receipt.attempt !== ci.attempt || receipt.workflowName !== 'CI' || receipt.conclusion !== 'success' ||
+    receipt.headBranch !== 'develop' || receipt.event !== 'workflow_dispatch' || receipt.url !== url ||
+    receipt.status !== 'completed' || !Array.isArray(jobs) ||
+    jobs.some(job => !validText(job?.name) || job.conclusion !== 'success' || job.status !== 'completed') ||
+    new Set(jobs.map(job => job.name)).size !== jobs.length) throw new Error('CI gate receipt mismatch')
+  const detail = JSON.parse(data(ci.jobsSha256))
+  const platforms = [['darwin', 'macos-latest'], ['linux', 'ubuntu-latest'], ['win32', 'windows-2025']]
+  // The Windows version group is optional via DSH_WINDOWS_CI. The Windows
+  // Authority, platform and s66 jobs are always required, regardless of it.
+  const required = new Map([
+    ['releases', 'ubuntu-latest'], ['gate', 'ubuntu-latest'], ['verify (Node 26.13.1, branch baseline)', 'ubuntu-latest'],
+    ['authority / windows', 'windows-2025'], ['authority / posix (ubuntu-latest)', 'ubuntu-latest'],
+    ['authority / posix (macos-latest)', 'macos-latest'],
+    ...platforms.flatMap(([platform, os]) =>
+      [['platform safety scaffold (' + platform + ')', os], ['s66 distribution certification (' + platform + ')', os]]),
+    ...requestedJobs().filter(([name, os]) => os !== 'windows-2025' || jobs.some(job => job.name === name)),
+  ])
+  if (!Array.isArray(detail.jobs) || detail.total_count !== jobs.length || detail.jobs.length !== jobs.length ||
+    jobs.length !== required.size || new Set(jobs.map(job => job.databaseId)).size !== jobs.length) {
+    throw new Error('incomplete CI gate receipt')
+  }
+  for (const job of jobs) {
+    const row = detail.jobs.find(item => item.id === job.databaseId)
+    if (!required.has(job.name) || !Number.isSafeInteger(job.databaseId) || job.databaseId <= 0 ||
+      !row || row.name !== job.name || String(row.run_id) !== ci.runId || row.run_attempt !== ci.attempt ||
+      row.head_sha !== candidate.commit || row.status !== 'completed' || row.conclusion !== 'success' ||
+      !Array.isArray(row.labels) || !row.labels.includes(required.get(job.name))) throw new Error('CI gate receipt job mismatch')
+  }
+}
+
+function validProductMedia(run, required = false) {
+  const { variant, artifactSha256, nonArtifactReason } = run.runtime
+  const named = CERTIFICATION_ARTIFACTS.includes(variant)
+  if (required || named || run.verificationClass === 'artifact-runtime' || Object.hasOwn(run.runtime, 'artifactSha256')) {
+    return named && validDigest(artifactSha256) && !Object.hasOwn(run.runtime, 'nonArtifactReason')
+  }
+  return validText(variant) && validText(nonArtifactReason)
+}
+
+// Check the actual platform receipts against both their own retained media
+// manifest and the already verified, clean local pair. Paths in a relocated
+// manifest are metadata only. They never select a file on the review host.
+function pairIdentity(manifest, candidate) {
+  const source = manifest?.provenance?.source
+  const normalized = manifest?.provenance?.normalized
+  if (source?.commit !== candidate.commit || source.tree !== candidate.tree ||
+    source.complete !== true || source.dirty !== false || !validDigest(normalized?.coreDigest) ||
+    ![manifest.buildKey, manifest.inputDigest, manifest.libDigest].every(validDigest) ||
+    !Array.isArray(manifest.artifacts) || manifest.artifacts.length !== 2) throw new Error('invalid candidate pair for CI coverage')
+  const artifacts = CERTIFICATION_ARTIFACTS.map((name, index) => {
+    const row = manifest.artifacts.find(entry => entry.name === name)
+    const packageDigest = index === 0 ? normalized.scopedDigest : normalized.aliasDigest
+    if (!validText(row?.version) || !Number.isSafeInteger(row.bytes) || row.bytes < 1 ||
+      !validDigest(row.tarballSha256) || !validDigest(packageDigest) ||
+      row.coreDigest !== normalized.coreDigest || row.packageDigest !== packageDigest) {
+      throw new Error('invalid candidate package for CI coverage')
+    }
+    return { name, version: row.version, bytes: row.bytes, tarballSha256: row.tarballSha256,
+      coreDigest: row.coreDigest, packageDigest }
+  })
+  if (artifacts[0].tarballSha256 === artifacts[1].tarballSha256 || artifacts[0].packageDigest === artifacts[1].packageDigest) {
+    throw new Error('ambiguous candidate pair for CI coverage')
+  }
+  return { buildKey: manifest.buildKey, inputDigest: manifest.inputDigest, libDigest: manifest.libDigest, artifacts }
+}
+
+function verifyCoverageReceipt(ci, candidate, certification, manifest, rows, data, directory) {
+  const coverage = JSON.parse(data(ci.coverageSha256))
+  const { formal, capability, shards, verdicts } = coverage
+  const complete = row => row?.certified === 11 && row.targets === 11 && row.covered === 215 && row.requirements === 215
+  if (coverage.schema !== 1 || coverage.sha !== candidate.commit || coverage.tree !== candidate.tree ||
+    coverage.runId !== ci.runId || coverage.attempt !== ci.attempt || coverage.profile !== profile ||
+    !complete(coverage) || !complete(formal) || formal.ok !== true || formal.capability !== true ||
+    !isDeepStrictEqual(formal.errors, []) || capability?.ok !== true || !isDeepStrictEqual(capability.errors, []) ||
+    !Number.isSafeInteger(formal.supported) || formal.supported < MANDATORY_CAPABILITIES.length ||
+    formal.supported !== capability.counts?.SUPPORTED || capability.unverifiedSourceSupported !== 0 ||
+    !MANDATORY_CAPABILITIES.every(id => capability.mandatory?.[id] === 'SUPPORTED') ||
+    !['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression'].every(id => capability.gates?.[id]?.ok === true)) {
+    throw new Error('invalid same-attempt CI coverage and capabilities')
+  }
+  if (!Array.isArray(verdicts) || verdicts.length !== 11 || certification?.verdicts?.length !== 11 ||
+    !certification.verdicts.every(({ targetId, required }) => verdicts.some(row =>
+      row.targetId === targetId && row.status === 'PASS' && row.certified === true &&
+      row.required === required && row.covered === required && !row.missing?.length && !row.conflicts?.length))) {
+    throw new Error('CI coverage target mismatch')
+  }
+  const local = pairIdentity(manifest, candidate)
+  if (!Object.keys(local).every(key => isDeepStrictEqual(local[key], certification.artifactManifest?.[key]))) {
+    throw new Error('CI platform pair differs from certification projection')
+  }
+  if (!Array.isArray(shards) || shards.length !== 3 || new Set(shards.map(row => row.metaSha256)).size !== 3 ||
+    coverage.records !== shards.reduce((count, row) => count + row.records, 0)) throw new Error('invalid CI coverage shards')
+  const byPlatform = new Map(shards.map(row => [row.platform, row]))
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    const shard = byPlatform.get(platform)
+    if (!shard || !Number.isSafeInteger(shard.records) || shard.records < 1 ||
+      ![shard.arch, shard.osBuild, shard.node, shard.abi].every(validText) ||
+      !/^\d+\.\d+\.\d+$/u.test(shard.node) || !/^[1-9]\d*$/u.test(shard.abi) ||
+      !validDigest(shard.manifestSha256) || !validDigest(shard.registrySha256) || !validDigest(shard.metaSha256)) {
+      throw new Error('missing CI platform identity')
+    }
+    const meta = JSON.parse(data(shard.metaSha256))
+    if (meta.schema !== 1 || meta.sha !== candidate.commit || meta.tree !== candidate.tree ||
+      meta.runId !== ci.runId || meta.attempt !== ci.attempt ||
+      !['platform', 'arch', 'node', 'abi', 'osBuild', 'manifestSha256', 'registrySha256'].every(key => meta[key] === shard[key])) {
+      throw new Error('CI platform metadata mismatch')
+    }
+    const raw = JSON.parse(data(shard.manifestSha256))
+    const pair = normalizeDualManifest(directory, raw)
+    const observed = pairIdentity(pair, candidate)
+    if (raw.build?.platform !== 'linux' || !isDeepStrictEqual(observed, local) ||
+      !Object.keys(observed).every(key => isDeepStrictEqual(observed[key], shard[key]))) throw new Error('CI platform pair mismatch')
+  }
+  for (const run of rows) {
+    if (run.revokes || isGovernanceRun(run)) continue
+    const shard = byPlatform.get(run.axes.platforms[0])
+    if (!shard || run.runtime.cpuArch !== shard.arch || run.runtime.build !== shard.osBuild) {
+      throw new Error('product platform CPU or OS build mismatch')
+    }
+    if (!validProductMedia(run)) throw new Error('product package identity mismatch')
+    if (run.runtime.artifactSha256 !== undefined) {
+      if (!shard.artifacts.some(pkg => pkg.name === run.runtime.variant && pkg.tarballSha256 === run.runtime.artifactSha256)) {
+        throw new Error('product package differs from the CI platform pair')
+      }
+    }
+  }
+}
+
+function reviewAttachments(file) {
   const dir = join(dirname(file), 'blobs')
-  function verifyBlob(hash) {
-    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/u.test(hash)) throw new Error('invalid review attachment digest')
-    if (checked.has(hash)) return
+  return hash => {
+    if (!validDigest(hash)) throw new Error('invalid review attachment digest')
     const path = join(dir, hash)
     if (!lstatSync(dir).isDirectory() || !lstatSync(path).isFile()) throw new Error('invalid review attachment')
     const data = readBounded(path)
     if (!data.trim() || sha256(data) !== hash) throw new Error('review attachment mismatch')
-    checked.add(hash)
+    return data
   }
-  for (const item of [...Object.values(review.cases ?? {}), ...Object.values(review.obligations ?? {})]) {
-    if (item.evidenceSha256 !== undefined) verifyBlob(item.evidenceSha256)
+}
+
+function verifyIdentities(review, rows, scope, data) {
+  const identities = JSON.parse(data(review.identitySha256))
+  const executions = identities.executions
+  const executors = new Set()
+  for (const row of rows) {
+    for (const name of [row.executor, row.entry, row.runtime?.hostRun].filter(validText)) executors.add(identityKey(name))
+  }
+  for (const item of Object.values(review.cases ?? {})) {
+    for (const slot of item.combinations ?? []) if (slot.executor) executors.add(identityKey(slot.executor))
+  }
+  const reviewers = new Set()
+  const requireReviewer = reviewer => {
+    if (!independent(reviewer)) throw new Error('missing independent review')
+    const id = identityKey(reviewer)
+    if (executors.has(id)) throw new Error('executor cannot review evidence')
+    reviewers.add(id)
+  }
+  if (!rows.length || !Array.isArray(executions) || executions.length !== rows.length ||
+    !validText(identities.source) || !isDeepStrictEqual(scope, identities.scope) ||
+    identities.finalSigner !== review.finalSigner) throw new Error('missing independent identity inventory')
+  for (const [index, run] of rows.entries()) {
+    const receipt = executions[index]
+    if (run.review.reviewer || ['accepted', 'revoked'].includes(run.review.status)) requireReviewer(run.review.reviewer)
+    if (!independent(run.executor) || receipt?.runId !== run.runId || receipt.executor !== run.executor ||
+      receipt.reviewer !== (run.review.reviewer ?? null) || receipt.recordSha256 !== run.recordSha256 ||
+      !validText(receipt.provenance)) throw new Error('independent execution identity mismatch')
+  }
+  const domainReviewers = new Set()
+  const decisionsSha256 = sha256(JSON.stringify([review.hostGraphDigest, review.cases, review.obligations]))
+  for (const domain of ['architecture', 'security', 'hosts', 'evidence']) {
+    const receipt = review.reviews?.[domain]
+    requireReviewer(receipt?.reviewer)
+    const report = JSON.parse(data(receipt.reportSha256))
+    const expected = { scope, domain, reviewer: receipt.reviewer, decisionsSha256, identitySha256: review.identitySha256, status: 'PASS' }
+    const { finding, ...statement } = report
+    if (receipt.status !== 'PASS' || !validText(finding) || !isDeepStrictEqual(expected, statement) ||
+      domainReviewers.has(identityKey(receipt.reviewer))) throw new Error('missing independent review: ' + domain)
+    domainReviewers.add(identityKey(receipt.reviewer))
+  }
+  if (review.cases?.[limitedHost]?.status === 'LIMITED') requireReviewer(review.cases[limitedHost].reviewer)
+  if (!independent(review.finalSigner) || executors.has(identityKey(review.finalSigner)) ||
+    reviewers.has(identityKey(review.finalSigner)) || review.signature !== undefined) throw new Error('invalid final signer assignment')
+}
+
+function verifyReceipts(review, rows, scope, data) {
+  const byId = new Map(rows.map(run => [run.runId, run]))
+  for (const [id, item] of [...Object.entries(review.cases ?? {}), ...Object.entries(review.obligations ?? {})]) {
+    if (item.evidenceSha256 !== undefined) data(item.evidenceSha256)
     for (const slot of item.combinations ?? []) {
-      if (slot.kind !== 'mandatory') verifyBlob(slot.basisSha256)
+      if (slot.kind !== 'mandatory') {
+        const basis = data(slot.basisSha256)
+        if (id === limitedHost && item.status === 'LIMITED') {
+          const { source, finding, ...statement } = JSON.parse(basis)
+          if (!validText(source) || !validText(finding) || !isDeepStrictEqual(statement, {
+            scope, caseId: id, ruling: 'RDR-01', targetId: slot.targetId, axes: slot.axes, basis: slot.basis,
+            reviewer: item.reviewer, followUp: item.followUp,
+          })) throw new Error('invalid HOST-012 limitation receipt')
+        }
+        continue
+      }
+      const run = byId.get(slot.runId)
+      if (!run || run.caseId !== id || slot.executor !== run.executor || slot.reviewer !== run.review.reviewer) {
+        throw new Error('unbound execution or CI identity')
+      }
       for (const obs of slot.observations ?? []) {
-        verifyBlob(obs.rawSha256)
-        if (obs.absenceSha256 !== undefined) verifyBlob(obs.absenceSha256)
+        const raw = data(obs.rawSha256)
+        if (id === governance) verifyGovernanceLog(raw)
+        if (obs.absenceSha256 !== undefined) data(obs.absenceSha256)
       }
     }
   }
-  for (const domain of ['architecture', 'security', 'hosts', 'evidence']) {
-    const receipt = review.reviews?.[domain]
-    verifyBlob(receipt?.reportSha256)
-    if (receipt?.status !== 'PASS' || typeof receipt.reviewer !== 'string' || !receipt.reviewer.trim()
-      || receipt.reviewer !== receipt.reviewer.trim() || executors.has(receipt.reviewer) || ['fixture', 'self'].includes(receipt.reviewer.toLowerCase()) || !/^[a-f0-9]{64}$/u.test(receipt.reportSha256)) throw new Error('missing independent review: ' + domain)
-  }
-  if (review.ci?.commit !== candidate.commit || review.ci?.tree !== candidate.tree ||
-    review.ci?.gate !== 'success' || !/^[1-9][0-9]+$/u.test(review.ci?.runId)) throw new Error('invalid same-commit gate')
-  verifyBlob(review.ci.evidenceSha256)
-  const ci = JSON.parse(readBounded(join(dir, review.ci.evidenceSha256)))
-  if (String(ci.databaseId) !== String(review.ci.runId) || ci.headSha !== candidate.commit ||
-      ci.workflowName !== 'CI' || ci.conclusion !== 'success' ||
-      !Array.isArray(ci.jobs) || ci.jobs.filter(job => job.name === 'gate').length !== 1 ||
-      ci.jobs.find(job => job.name === 'gate').conclusion !== 'success') throw new Error('CI gate receipt mismatch')
+}
+
+// Only a digest supplied through a separate trusted channel can pin the
+// review. The inventory attests externally verified identities and provenance,
+// not signatures generated by this tool or by the executor.
+export function readReview(file, digest, candidate, runs, certification, manifest) {
+  return verifyReview(file, digest, candidate,
+    runs.map(run => ({ ...run, recordSha256: sha256(JSON.stringify(run)) })), historyDigest(runs), certification, manifest)
+}
+
+function verifyReview(file, digest, candidate, runs, historySha256, certification, manifest, cases) {
+  if (!file && !digest) return
+  const body = readBounded(file)
+  if (sha256(body) !== digest) throw new Error('independent review digest mismatch')
+  const review = JSON.parse(body)
+  if (review.schema !== 1 || candidate.dirty || !isDeepStrictEqual(candidate, review.candidate) ||
+    review.historySha256 !== historySha256) throw new Error('candidate or history mismatch')
+  if (review.waivers?.length !== 0 || review.openIssues?.length !== 0) throw new Error('open issues or waivers')
+  if (!Array.isArray(review.waivers) || !Array.isArray(review.openIssues)) throw new Error('missing issue inventory')
+  const data = reviewAttachments(file)
+  verifyGateReceipt(review.ci, candidate, data)
+  const scope = { candidate, historySha256, ciRunId: review.ci.runId, ciAttempt: review.ci.attempt,
+    scopeSha256: review.scopeSha256, coverageSha256: review.ci.coverageSha256 }
+  const ids = new Set(runs.filter(run => currentRun(run, candidate, review.ci)).map(run => run.runId))
+  const rows = runs.filter(run => ids.has(run.revokes ?? run.runId))
+  verifyCoverageReceipt(review.ci, candidate, certification, manifest, rows, data, join(dirname(file), 'blobs'))
+  verifyIdentities(review, rows, scope, data)
+  verifyReceipts(review, rows, scope, data)
+  const inventory = JSON.parse(data(review.scopeSha256))
+  const due = cases ?? Object.entries(inventory.cases ?? {}).map(([id, row]) => ({ id, evidence: { level: row.level } }))
+  if (!verifyScope(inventory, due, review.cases, rows)) throw new Error('independent combination scope mismatch')
   return review
 }
 
+// The T inventory is independently reviewed before evidence collection.
+// Compare the exact multiset of required slots, including named packages,
+// not just the set of targets reached by some passing observation.
+export function verifyScope(inventory, cases, decisions, runs) {
+  if (inventory?.schema !== 1 || !inventory.cases || Array.isArray(inventory.cases) ||
+    Object.keys(inventory.cases).length !== cases.length || !cases.length) return false
+  const byId = new Map(runs.map(run => [run.runId, run]))
+  for (const item of cases) {
+    const required = inventory.cases[item.id]
+    const decision = decisions?.[item.id]
+    if (!required || !decision || required.level !== item.evidence.level || decision.level !== required.level ||
+      !Array.isArray(required.combinations) || !required.combinations.length || !Array.isArray(decision.combinations) ||
+      required.combinations.length !== decision.combinations.length) return false
+    const remaining = [...required.combinations]
+    for (const slot of decision.combinations) {
+      const { kind, basis, targetId, axes, verificationClass, exclusionCode } = slot
+      if (!validText(basis) || !['mandatory', 'optional', 'excluded'].includes(kind)) return false
+      const actual = { kind, basis, targetId, axes }
+      if (kind === 'mandatory') {
+        const run = byId.get(slot.runId)
+        if (run?.caseId !== item.id || !validText(run.runtime?.variant) || verificationClass !== run.verificationClass) return false
+        Object.assign(actual, { verificationClass, variant: run.runtime.variant })
+      } else if (exclusionCode !== undefined) actual.exclusionCode = exclusionCode
+      const index = remaining.findIndex(entry => isDeepStrictEqual(actual, entry))
+      if (index < 0) return false
+      remaining.splice(index, 1)
+    }
+  }
+  return true
+}
+
+export function limitedDecision(item, decision, records) {
+  if (item.id !== limitedHost || item.evidence.level !== 'manual' || item.verification.assertions.length !== 3 ||
+    decision?.level !== 'manual' || decision.status !== 'LIMITED' || decision.ruling !== 'RDR-01' ||
+    !independent(decision.reviewer) || !validText(decision.followUp?.owner) || !validText(decision.followUp?.action) ||
+    !isDeepStrictEqual(item.targets, ['CT-desktop-linux-rc5']) || !isDeepStrictEqual(item.applicability, limitedAxes) ||
+    !Array.isArray(decision.combinations) || decision.combinations.length !== 1 ||
+    records.some(row => row.caseId === limitedHost && row.currentCandidate !== false)) return false
+  const [slot] = decision.combinations
+  return validDigest(slot?.basisSha256) && isDeepStrictEqual(slot, {
+    kind: 'excluded', targetId: 'CT-desktop-linux-rc5', axes: limitedAxes,
+    basis: 'no-official-linux-desktop-artifact', basisSha256: slot.basisSha256,
+  })
+}
+
+function verifyObservations(item, run, observations) {
+  if (!Array.isArray(observations) || observations.length !== item.verification.assertions.length) return false
+  for (const [i, assertion] of item.verification.assertions.entries()) {
+    const actual = run.assertionObjects[i]
+    const evidence = observations[i]
+    if (evidence?.index !== i || actual.result !== 'pass' ||
+      evidence.actualSha256 !== (actual.actual === undefined ? actual.actualSha256 : sha256(actual.actual)) ||
+      !validDigest(evidence.rawSha256) || (assertion.kind === 'deny' && !validDigest(evidence.absenceSha256))) return false
+  }
+  return true
+}
+
 export function verifyCombinations(item, decision, runs, history, validAxes = decisionAxesValidator(process.cwd())) {
-  if (decision?.status !== 'PASS') return false
-  if (decision?.level !== item.evidence.level || !Array.isArray(decision.combinations) || !decision.combinations.length) return false
+  if (item.id === limitedHost || decision?.status !== 'PASS' || decision.level !== item.evidence.level ||
+    !Array.isArray(decision.combinations) || !decision.combinations.length) return false
+  const shared = item.id === governance
+  if (shared && (decision.level !== 'unit' || item.evidence.scope !== 'shared-logic' ||
+    item.verification.assertions.length !== 2 || decision.combinations.length !== 1)) return false
+  const exactHost = ['ACC-HOST-019', 'ACC-HOST-025'].includes(item.id)
+  const witnesses = new Map()
   const matched = new Set()
   const declared = new Set(item.targets ?? [])
   const accounted = new Set()
   const assignments = new Map()
+  const byId = new Map(runs.map(run => [run.runId, run]))
+  const relevant = history.filter(row => row.currentCandidate !== false && row.status === 'PARTIAL')
+  const current = new Set(relevant.map(row => row.runId))
   for (const slot of decision.combinations) {
-    if (!slot.basis?.trim() || !validAxes(item, slot)) return false
+    if (!validText(slot.basis) || (!shared && !validAxes(item, slot))) return false
     if (declared.size && !declared.has(slot.targetId)) return false
-    const axes = ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']
+    const axes = shared ? [] : ['modes', 'hosts', 'platforms', 'versions', 'artifacts', 'backends', 'architectures']
     if (!slot.axes || Object.keys(slot.axes).length !== axes.length || axes.some(key =>
-      !Array.isArray(slot.axes[key]) || slot.axes[key].length !== 1 ||
-      typeof slot.axes[key][0] !== 'string' || !slot.axes[key][0].trim())) return false
+      !Array.isArray(slot.axes[key]) || slot.axes[key].length !== 1 || !validText(slot.axes[key][0]))) return false
     const combination = JSON.stringify([slot.targetId, ...axes.map(key => slot.axes[key][0])])
     const variants = assignments.get(combination) ?? new Set()
     assignments.set(combination, variants)
-    accounted.add(slot.targetId)
     if (['excluded', 'optional'].includes(slot.kind)) {
       if (variants.size || slot.runId !== undefined || slot.observations !== undefined) return false
       variants.add('unexecuted')
+      if (!exactHost) accounted.add(slot.targetId)
       continue
     }
     if (slot.kind !== 'mandatory' || matched.has(slot.runId)) return false
-    if ([slot.executor, slot.reviewer].some(id => typeof id !== 'string' || !id.trim() || id !== id.trim())) return false
-    const run = runs.find(row => row.runId === slot.runId)
-    if (!run || run.caseId !== item.id || run.review.reviewer !== slot.reviewer ||
-      run.entry === slot.reviewer || slot.executor === slot.reviewer || !slot.executor?.trim() ||
+    const run = byId.get(slot.runId)
+    if (!run || run.caseId !== item.id || run.review.status !== 'accepted' ||
+      run.review.reviewer !== slot.reviewer || run.executor !== slot.executor ||
+      !validProductMedia(run, item.evidence.level === 'packed' || item.evidence.requirements?.includes('artifact')) ||
+      !independent(slot.executor) || !independent(slot.reviewer, slot.executor, run.entry, run.runtime.hostRun) ||
       run.targetId !== slot.targetId || !isDeepStrictEqual(run.axes, slot.axes) ||
       slot.verificationClass !== run.verificationClass || run.runtime.artifactSha256 !== slot.artifactSha256 ||
-      history.find(row => row.runId === slot.runId)?.status !== 'PARTIAL') return false
+      !current.has(run.runId) || !verifyObservations(item, run, slot.observations)) return false
+    if (shared ? !isGovernanceRun(run) : run.verificationClass === 'shared-logic') return false
+    if (exactHost) {
+      if (run.verificationClass !== 'host-runtime') return false
+      for (const witness of [run.runtime.hostRun, run.evidenceSha256, ...slot.observations.flatMap(obs =>
+        [obs.rawSha256, obs.absenceSha256].filter(validDigest))]) {
+        if (witnesses.has(witness) && witnesses.get(witness) !== run.targetId) return false
+        witnesses.set(witness, run.targetId)
+      }
+    }
     const variant = JSON.stringify([run.verificationClass, run.runtime.variant, run.runtime.artifactSha256 ?? null])
     if (variants.has('unexecuted') || variants.has(variant)) return false
     variants.add(variant)
-    if (!Array.isArray(slot.observations) || slot.observations.length !== item.verification.assertions.length) return false
-    for (const [i, assertion] of item.verification.assertions.entries()) {
-      const evidence = slot.observations[i]
-      if (evidence?.index !== i || evidence.actualSha256 !== sha256(run.assertionObjects[i].actual)
-        || !/^[a-f0-9]{64}$/u.test(evidence.rawSha256)
-        || (assertion.kind === 'deny' && !/^[a-f0-9]{64}$/u.test(evidence.absenceSha256))) return false
-    }
     matched.add(run.runId)
+    accounted.add(slot.targetId)
   }
   return matched.size > 0 && [...declared].every(id => accounted.has(id)) &&
-    history.every(row => row.caseId !== item.id || row.status !== 'PARTIAL' || matched.has(row.runId))
+    relevant.every(row => row.caseId !== item.id || matched.has(row.runId))
+}
+
+function currentRun(run, candidate, ci) {
+  return run.testedCommit === candidate.commit && (!ci ||
+    (run.runtime.ciRunId === ci.runId && run.runtime.ciAttempt === ci.attempt))
+}
+
+export function productHistory(runs, candidate, certification, ci) {
+  const revoked = new Map(runs.filter(run => run.revokes).map(row => [row.revokes, row.runId]))
+  const byId = new Map(runs.map(run => [run.runId, run]))
+  return runs.map(row => {
+    const run = row.revokes ? byId.get(row.revokes) : row
+    const currentCandidate = currentRun(run, candidate, ci)
+    const status = !currentCandidate || revoked.has(row.runId) || row.revokes
+      ? 'UNVERIFIED' : assessRun(run, candidate, certification)
+    return {
+      caseId: run.caseId, runId: row.runId, retryOf: row.retryOf, correctionOf: row.correctionOf,
+      revokedBy: revoked.get(row.runId), revokes: row.revokes, reason: row.reason, target: run.targetId, axes: run.axes,
+      testedCommit: run.testedCommit, ciRunId: run.runtime.ciRunId, ciAttempt: run.runtime.ciAttempt,
+      executor: row.executor, reviewer: row.review.reviewer, review: row.review.status,
+      evidence: row.evidenceSha256 ?? row.reportSha256, currentCandidate, status,
+    }
+  })
 }
 
 // Only a reviewed same-combination retry can resolve its own ancestors.
 // checkEvidence validates ordering and identities before this projection.
 function openHistory(records) {
+  records = records.filter(row => !row.revokes && row.currentCandidate !== false)
   const resolved = new Set()
   for (const row of [...records].reverse()) {
     if ((row.status === 'PARTIAL' || resolved.has(row.runId)) && row.retryOf) resolved.add(row.retryOf)
@@ -186,11 +556,12 @@ export function outstandingHistory(records) {
 // Retain individual observations even when a different assertion failed.
 // Only a reviewed case can carry PASS. Superseded observations stay visible.
 export function assertionReport(item, status, records, byId) {
+  if (status === 'LIMITED') status = 'NOT_RUN'
   const open = new Set(openHistory(records).map(row => row.runId))
   return item.verification.assertions.map((assertion, index) => {
-    const observations = records.map(row => {
+    const observations = records.filter(row => !row.revokes).map(row => {
       const actual = byId.get(row.runId).assertionObjects[index]
-      return { runId: row.runId, result: actual.result, actualSha256: sha256(actual.actual),
+      return { runId: row.runId, result: actual.result, actualSha256: actual.actual === undefined ? actual.actualSha256 : sha256(actual.actual),
         current: open.has(row.runId), runStatus: row.status }
     })
     const current = observations.filter(row => row.current)
@@ -205,32 +576,30 @@ export function assertionReport(item, status, records, byId) {
 // source tree and build metafiles. This does not attest to process execution.
 export async function candidatePair(root, candidate, graph) {
   const engineering = join(root, '.engineering')
-  const build = join(engineering, 'build.json')
-  if (!existsSync(build) || candidate.dirty || graph.status !== 'PASS') return { artifacts: { status: 'NOT_RUN' }, manifest: null }
-  const current = JSON.parse(readBounded(build))
-  const { key } = current
-  if (typeof key !== 'string' || !/^[a-f0-9]{64}$/u.test(key)) throw new Error('invalid build key')
-  const pair = join(engineering, 'artifacts', 'dual', key)
-  const path = join(pair, 'manifest.json')
-  if (!existsSync(path)) return { artifacts: { status: 'NOT_RUN' }, manifest: null }
-  const manifest = JSON.parse(readBounded(path))
+  if (candidate.dirty || graph.status !== 'PASS') return { artifacts: { status: 'NOT_RUN' }, manifest: null }
+  const select = () => currentDualManifest(root, process.env, file => Buffer.from(readBounded(file)))
+  const active = select()
+  if (!active) return { artifacts: { status: 'NOT_RUN' }, manifest: null }
+  const { dir: pair, manifest } = active
+  const { key } = manifest.build
   const source = manifest.provenance?.source
-  if (manifest.build?.key !== key || !source || source.commit !== candidate.commit || source.tree !== candidate.tree ||
+  if (!source || source.commit !== candidate.commit || source.tree !== candidate.tree ||
     source.complete !== true || source.dirty !== false || manifest.isolation?.ok !== true) return { artifacts: { status: 'UNVERIFIED' }, manifest: null }
-  // Accept only the writer's unambiguous pair. The generic reader also
-  // handles older shapes whose alternate keys could shadow verified data.
+  // Accept only the writer's unambiguous pair after checking the active key.
   if (['artifacts', 'outputs', 'key', 'buildKey', 'libDigest', 'inputDigest'].some(field => Object.hasOwn(manifest, field)) ||
     !Array.isArray(manifest.packages) || manifest.packages.length !== 2 ||
     !CERTIFICATION_ARTIFACTS.every((name, index) => manifest.packages.some(row =>
       row?.name === name && row.tarball === ['scoped.tgz', 'alias.tgz'][index] && /^[a-f0-9]{64}$/u.test(row.sha256))) ||
-    !['libDigest', 'inputDigest'].every(field => /^[a-f0-9]{64}$/u.test(current[field]) &&
-      current[field] === manifest.build[field])) throw new Error('ambiguous or mismatched candidate manifest')
+    !['libDigest', 'inputDigest'].every(field => validDigest(manifest.build[field]))) {
+    throw new Error('ambiguous or mismatched candidate manifest')
+  }
   const scoped = join(pair, 'scoped.tgz')
   const alias = join(pair, 'alias.tgz')
   if (![scoped, alias].every(file => lstatSync(file).isFile())) throw new Error('invalid package media')
   await verifyArtifactPair(scoped, alias, { root, manifest, requireManifest: true, requireMetafiles: true })
   const host = JSON.parse(readBounded(join(engineering, 'metafile', 'host.json')))
   if (authorityGraph(host).digest !== graph.digest) throw new Error('host graph changed during verification')
+  if (!isDeepStrictEqual(active, select())) throw new Error('active candidate pair changed during verification')
   const verified = normalizeDualManifest(pair, manifest)
   return { manifest: verified, artifacts: { status: 'PASS', key, graph: graph.digest,
     archives: verified.artifacts.map(row => row.tarballSha256) } }
@@ -238,6 +607,16 @@ export async function candidatePair(root, candidate, graph) {
 
 export async function verifyProductArtifacts(root, candidate, graph) {
   return (await candidatePair(root, candidate, graph)).artifacts
+}
+
+export function obligationStatus(id, decision, linked) {
+  if (!validDigest(decision?.evidenceSha256)) return 'UNVERIFIED'
+  const due = linked.filter(row => row.stage !== 'release')
+  if (decision.status === 'PASS' && due.every(row => row.status === 'PASS')) return 'PASS'
+  if (['VOR-08', 'CD-A05'].includes(id) && decision.status === 'LIMITED' &&
+    decision.ruling === 'RDR-01' && decision.limitedBy === limitedHost && due.some(row => row.id === limitedHost) &&
+    due.every(row => row.status === (row.id === limitedHost ? 'LIMITED' : 'PASS'))) return 'LIMITED'
+  return 'UNVERIFIED'
 }
 
 export async function reconcile(root = process.cwd(), file, digest) {
@@ -257,33 +636,35 @@ export async function reconcile(root = process.cwd(), file, digest) {
   const { artifacts, manifest } = await candidatePair(root, candidate, graph)
   const certification = checkCertificationRegistry(root, { profile, specCommit: candidate.commit, manifest })
   if (certification.targets !== 11 || certification.requirements !== 215) throw new Error('profile drift')
-  const runs = verifiedEvidenceRuns({ root })
-  const review = readReview(file, digest, candidate, runs)
-  const history = runs.map(run => ({
-    caseId: run.caseId, runId: run.runId, retryOf: run.retryOf, target: run.targetId, axes: run.axes,
-    review: run.review.status, evidence: run.evidenceSha256, status: assessRun(run, candidate, certification),
-  }))
+  const { runs, historySha256 } = verifiedProductHistory({ root })
+  const review = verifyReview(file, digest, candidate, runs, historySha256, certification, manifest,
+    cases.filter(item => item.verification.implementation_stage === 'stage-6'))
+  const history = productHistory(runs, candidate, certification, review?.ci)
   const validAxes = decisionAxesValidator(root)
   const byId = new Map(runs.map(run => [run.runId, run]))
   const detail = cases.map(item => {
     const stage = item.verification.implementation_stage
     const records = history.filter(run => run.caseId === item.id)
     const outstanding = outstandingHistory(records)
-    const status = outstanding ?? (review && stage === 'stage-6' && verifyCombinations(item, review.cases?.[item.id], runs, history, validAxes) ? 'PASS'
-      : review && ['ci', '5f'].includes(stage) && review.cases?.[item.id]?.status === 'PASS'
-        && /^[a-f0-9]{64}$/u.test(review.cases[item.id].evidenceSha256) ? 'PASS'
-      : records.some(run => run.status === 'PARTIAL') ? 'PARTIAL'
-        : records.length || stage === '5f' ? 'UNVERIFIED' : 'NOT_RUN')
+    const decision = review?.cases?.[item.id]
+    const current = records.filter(row => row.currentCandidate)
+    const status = outstanding ?? (stage === 'stage-6' && limitedDecision(item, decision, records) ? 'LIMITED'
+      : stage === 'stage-6' && verifyCombinations(item, decision, runs, history, validAxes) ? 'PASS'
+        : ['ci', '5f'].includes(stage) && decision?.status === 'PASS' && validDigest(decision.evidenceSha256) ? 'PASS'
+          : current.some(run => run.status === 'PARTIAL') ? 'PARTIAL'
+            : current.length || stage === '5f' ? 'UNVERIFIED' : 'NOT_RUN')
     return { id: item.id, stage, status, level: item.evidence.level, tests: item.evidence.tests,
       applicability: item.applicability, preconditions: item.verification.preconditions,
+      ...(status === 'LIMITED' ? { limitation: decision } : {}),
+      ...(item.id === governance ? { governanceOnly: true } : {}),
       assertions: assertionReport(item, status, records, byId),
       refs: ['deltas', 'invariants', 'requirements', 'obligations', 'x_items'].flatMap(key => item[key] ?? []) }
   })
-  const links = obligations.map(({ id, kind }) => ({
-    id, kind, cases: detail.filter(item => item.refs.includes(id)).map(item => item.id),
-    status: review?.obligations?.[id]?.status === 'PASS' && /^[a-f0-9]{64}$/u.test(review.obligations[id].evidenceSha256)
-      && detail.filter(row => row.refs.includes(id) && row.stage !== 'release').every(row => row.status === 'PASS') ? 'PASS' : 'UNVERIFIED',
-  }))
+  const links = obligations.map(({ id, kind }) => {
+    const linked = detail.filter(item => item.refs.includes(id))
+    const decision = review?.obligations?.[id]
+    return { id, kind, cases: linked.map(row => row.id), status: obligationStatus(id, decision, linked) }
+  })
   const blockers = []
   if (artifacts.status !== 'PASS') blockers.push('candidate-artifact-provenance')
   if (graph.status !== 'PASS' || graph.digest !== review?.hostGraphDigest) blockers.push('authority-production-wiring')
@@ -291,11 +672,11 @@ export async function reconcile(root = process.cwd(), file, digest) {
   if (!certification.certification) blockers.push('rc5-certification')
   if (detail.some(item => item.stage === 'stage-6' && item.status === 'NOT_RUN')) blockers.push('missing-product-runs')
   if (!review) blockers.push('independent-combination-review', 'same-commit-ci-and-review-receipts')
-  if (detail.some(row => row.stage !== 'release' && row.status !== 'PASS')) blockers.push('incomplete-acceptance')
-  if (links.some(row => row.status !== 'PASS')) blockers.push('unverified-obligations')
+  if (detail.some(row => row.stage !== 'release' && !['PASS', 'LIMITED'].includes(row.status))) blockers.push('incomplete-acceptance')
+  if (links.some(row => !['PASS', 'LIMITED'].includes(row.status))) blockers.push('unverified-obligations')
   const failed = detail.some(item => ['stage-6', 'ci'].includes(item.stage) && item.status === 'FAIL')
   return { schema: 1, candidate, graph, artifacts, counts, status: failed ? 'FAIL' : blockers.length ? 'BLOCKED' : 'PASS', blockers,
-    historySha256: historyDigest(runs),
+    historySha256,
     certification: { profile, certified: certification.certified, covered: certification.covered, targets: certification.verdicts },
     history, cases: detail, obligations: links, expansions: matrix.expansions }
 }
