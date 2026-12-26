@@ -17,7 +17,7 @@ import { authorityStorePaths, type ManagedHost } from '@dsh-plugin-multi-root-wo
 import Scope from '../../src/scope.ts'
 import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
-import { checkWriteParents } from './write-parents.ts'
+import { checkWriteParents, checkEdits } from './write-parents.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 
 export async function inheritedNativeFixture(base: string) {
@@ -30,12 +30,13 @@ export async function inheritedNativeFixture(base: string) {
   const { ctx } = world
   const recoveringReceipt = process.argv[5] === 'index-fault' && existsSync(join(base, 'approved-lookup.json'))
   let phase = 'load-services'
+  const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
     if (['native-fixture', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
-    if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
+    if (world.fs && ((world.fs as typeof ctx.fs).writeText !== originalWrite || (world.fs as typeof ctx.fs).editText !== originalEdit)) throw new Error('delegate was not restored')
     const marker = process.argv[5]?.endsWith('-mode') ? 'restored-' + process.pid
       : process.argv[5] === 'shared-follower' ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'
     writeFileSync(join(base, marker), 'yes', { flag: 'wx' })
@@ -51,7 +52,7 @@ export async function inheritedNativeFixture(base: string) {
     await installToolExecutor(ctx)
     ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
     await ctx.plugin(await loadRuntimeModule('@deepseek-ai/dsh-tool-fs') as never, {
-      write: true, read: true, readImage: false, edit: false, applyPatch: false,
+      write: true, read: true, readImage: false, edit: true, applyPatch: false,
     } as never)
     const fs = world.fs as typeof ctx.fs
     const original = fs.writeText
@@ -358,6 +359,12 @@ export async function inheritedNativeFixture(base: string) {
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
       if (fault === 'native-fixture') await checkWriteParents(ctx, extra, write)
+      phase = 'literal-edit'
+      const checkRevoked = fault === 'native-fixture' ? await checkEdits(ctx, extra, world.session, write).catch(error => {
+        if (['edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit', 'replace-all'].includes(error.message)) phase = error.message
+        throw error
+      }) : undefined
+      phase = 'independent-after-edit'
       const retained = fs.writeText
       await independent(original)
       await independent(retained)
@@ -384,6 +391,7 @@ export async function inheritedNativeFixture(base: string) {
       const removed = await panel('remove', { sessionId: world.session.id, id: member }, budget.signal)
       if (!removed.ok || removed.value.count || reviewed.join() !== 'add,add,add,add,access,remove') throw new Error('remove failed')
       await independent(retained)
+      await checkRevoked?.()
       const revoked = await write(file, 'revoked')
       phase = 'verify-revocation'
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')

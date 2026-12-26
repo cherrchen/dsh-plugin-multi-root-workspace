@@ -29,13 +29,14 @@ const installedVersion = (name: string) => {
 }
 const originals = Object.freeze({
   write: SandboxedFileSystem.prototype.writeText,
+  edit: SandboxedFileSystem.prototype.editText,
   resolve: SandboxedFileSystem.prototype.resolve,
   checkedTarget: Reflect.get(SandboxedFileSystem.prototype, 'checkedTarget'),
   confine: LocalSandboxProvider.prototype.confine,
 })
 const unwrap = (service: object) => Reflect.get(service, symbols.original) ?? service
 const services = (ctx: Context) => ({ fs: unwrap(ctx.fs), sandbox: unwrap(ctx.sandbox), tools: unwrap(ctx.tools) })
-function exact(ctx: Context, release: string, expectedWrite: unknown = originals.write) {
+function exact(ctx: Context, release: string, expectedWrite: unknown = originals.write, expectedEdit: unknown = originals.edit) {
   const loaded = nativeTools.get(ctx)
   if (!loaded) throw new Error('invalid-composition')
   const { Tools, guard } = loaded
@@ -52,6 +53,7 @@ function exact(ctx: Context, release: string, expectedWrite: unknown = originals
     typeof originals.checkedTarget !== 'function' || live.fs.checkedTarget !== originals.checkedTarget ||
     Reflect.get(SandboxedFileSystem.prototype, 'checkedTarget') !== originals.checkedTarget ||
     live.fs.resolve !== originals.resolve || SandboxedFileSystem.prototype.resolve !== originals.resolve ||
+    live.fs.editText !== expectedEdit || SandboxedFileSystem.prototype.editText !== originals.edit ||
     live.fs.writeText !== expectedWrite || SandboxedFileSystem.prototype.writeText !== originals.write ||
     live.sandbox.confine !== originals.confine || LocalSandboxProvider.prototype.confine !== originals.confine ||
     isMultiRootProvider(live.fs, 'fs') || isMultiRootProvider(live.sandbox, 'sandbox')) throw new Error('invalid-composition')
@@ -92,6 +94,27 @@ function parentProof(root: string, path: string): string | undefined {
   } catch { return undefined }
 }
 
+type LiteralEdit = Readonly<{ oldString: string; newString: string; replaceAll: boolean }>
+function filePayload(tool: string, args: Record<string, unknown>): string | LiteralEdit | undefined {
+  if (tool === 'write' && typeof args.content === 'string' &&
+    Object.keys(args).every(key => key === 'file_path' || key === 'content')) return args.content
+  if (tool === 'edit' && typeof args.old_string === 'string' && args.old_string && typeof args.new_string === 'string' &&
+    args.old_string !== args.new_string && (args.replace_all === undefined || typeof args.replace_all === 'boolean') &&
+    Object.keys(args).every(key => ['file_path', 'old_string', 'new_string', 'replace_all'].includes(key))) {
+    return Object.freeze({ oldString: args.old_string, newString: args.new_string, replaceAll: args.replace_all ?? false })
+  }
+  return undefined
+}
+
+function editVersion(input: unknown) {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype ||
+    Reflect.ownKeys(input).length !== 1) throw new Error('native-contract-unsupported')
+  const version = Object.getOwnPropertyDescriptor(input, 'version')?.value
+  if (typeof version !== 'string' || !version.length || version.length > 512) throw new Error('native-contract-unsupported')
+  return Object.freeze({ version })
+}
+
 /** Both modes resolve the target from the checked live session and revalidate
  * the same frame before entering their separate file implementations. */
 function writeDispatch(ctx: Context, release: string) {
@@ -103,7 +126,7 @@ function writeDispatch(ctx: Context, release: string) {
   })
   if (!Object.values(installation().versions).every(version => version === release)) throw new Error('mixed-installation')
   type Frame = {
-    live: RootLiveSession; invocation: Invocation; path: string; content: string; budget: Budget
+    live: RootLiveSession; invocation: Invocation; path: string; content: string | LiteralEdit; budget: Budget
     target?: object; root: string; parents: string; used: boolean; ended: boolean; request?: object; mutation?: Invocation
   }
   const prepared = new WeakMap<DispatchExecution, Frame>()
@@ -111,10 +134,10 @@ function writeDispatch(ctx: Context, release: string) {
   function check(frame: Frame) {
     const fresh = recheckLiveSession(ctx, frame.live)
     return fresh.ok && sha256Hex(canonicalJson(fresh.value.policy)) === frame.invocation.policy &&
-      sha256Hex(canonicalJson(['write', fresh.value.effectiveCwd, ctx.multiRootScope.dshHomeConfig])) === frame.invocation.limits &&
+      sha256Hex(canonicalJson([frame.invocation.tool, fresh.value.effectiveCwd, ctx.multiRootScope.dshHomeConfig])) === frame.invocation.limits &&
       !frame.ended && !frame.budget.signal.aborted && performance.now() < frame.budget.deadlineMonoMs &&
       parentProof(frame.root, frame.path) === frame.parents &&
-      !ctx.multiRootScope.toolAccessInvalid && !ctx.multiRootScope.capsTool('write')
+      !ctx.multiRootScope.toolAccessInvalid && !ctx.multiRootScope.capsTool(frame.invocation.tool)
   }
   function dispatch(host: ManagedHost, current: () => ReturnType<typeof services>) {
     return mountManagedDispatch(host, {
@@ -160,17 +183,19 @@ function writeDispatch(ctx: Context, release: string) {
       },
     })
     function inspect(exec: DispatchExecution) {
-      if (exec.name === 'write' && !writeEffectsAvailable(host)) {
+      if (exec.name === 'edit' && release !== '0.2.3-alpha.4') return unavailable()
+      if ((exec.name === 'write' || exec.name === 'edit') && !writeEffectsAvailable(host)) {
         return fail<never>('capability-condition-unavailable', 'write staging or cleanup is unverified')
       }
       const { signal, rootCallId, parentCallId } = exec as DispatchExecution & {
         signal?: AbortSignal; rootCallId?: string; parentCallId?: string
       }
       const agent = exec.agent as { session?: { id?: string } } | undefined
-      const args = exec.arguments as { file_path?: unknown; content?: unknown } | undefined
-      if (exec.name !== 'write' || !exec.callId || !agent?.session?.id || !signal || signal.aborted ||
-        parentCallId || (rootCallId && rootCallId !== exec.callId) || typeof args?.file_path !== 'string' ||
-        typeof args.content !== 'string' || Object.keys(args).some(k => k !== 'file_path' && k !== 'content')) return unavailable()
+      const args = exec.arguments as Record<string, unknown> | undefined
+      if (!exec.callId || !agent?.session?.id || !signal || signal.aborted ||
+        parentCallId || (rootCallId && rootCallId !== exec.callId) || typeof args?.file_path !== 'string') return unavailable()
+      const content = filePayload(exec.name, args)
+      if (content === undefined) return unavailable()
       const ref = rootOriginOf(ctx, agent.session.id)
       if (!ref.ok) return ref
       const resolved = resolveRootLiveSession(ctx, ref.value)
@@ -188,7 +213,7 @@ function writeDispatch(ctx: Context, release: string) {
         args: sha256Hex(canonicalJson(args)), policy: sha256Hex(canonicalJson(live.policy)),
         limits: sha256Hex(canonicalJson([exec.name, live.effectiveCwd, limits.dshHomeConfig])), targets: [],
       }
-      return ok({ invocation, live, path: args.file_path, content: args.content,
+      return ok({ invocation, live, path: args.file_path, content,
         budget: { signal, deadlineMonoMs: performance.now() + 30_000 } })
     }
   }
@@ -200,8 +225,10 @@ export function nativeBinding(ctx: Context, release: string) {
   const initial = exact(ctx, release)
   const { active, check, dispatch } = writeDispatch(ctx, release)
   const original = initial.fs.writeText
+  const edit = initial.fs.editText
+  const supportsEdit = release === '0.2.3-alpha.4' && typeof edit === 'function'
   const current = () => {
-    const live = exact(ctx, release, delegate)
+    const live = exact(ctx, release, delegate, supportsEdit ? editDelegate : edit)
     if (live.fs !== initial.fs || live.tools !== initial.tools || live.sandbox !== initial.sandbox ||
       original !== SandboxedFileSystem.prototype.writeText) throw new Error('invalid-composition')
     return live
@@ -209,20 +236,29 @@ export function nativeBinding(ctx: Context, release: string) {
   const unavailable = () => fail<never>('native-contract-unsupported', 'no verified Native mutation dispatch')
   let bound: ManagedHost | undefined
   async function delegate(this: object, ...args: unknown[]) {
+    return invoke(this, 'write', args)
+  }
+  async function editDelegate(this: object, ...args: unknown[]) {
+    return invoke(this, 'edit', args)
+  }
+  async function invoke(receiver: object, tool: 'write' | 'edit', args: unknown[]) {
     const frame = active.getStore()
-    if (!frame) return Reflect.apply(original, this, args)
+    if (!frame) return Reflect.apply(tool === 'edit' ? edit : original, receiver, args)
     const [target, content, intent, signal, policy] = args
     const file = target as { displayPath?: unknown; targetKey?: unknown }
-    if (frame.used || !bound?.nativePlanA || unwrap(this) !== current().fs || !check(frame) ||
+    if (frame.used || frame.invocation.tool !== tool || !bound?.nativePlanA || unwrap(receiver) !== current().fs || !check(frame) ||
       signal !== frame.budget.signal || file?.displayPath !== frame.path || file.targetKey !== frame.path ||
-      content !== frame.content || !isDeepStrictEqual(policy, frame.live.policy)) throw new Error('stale-authorization')
+      !isDeepStrictEqual(content, frame.content) || !isDeepStrictEqual(policy, frame.live.policy)) throw new Error('stale-authorization')
     if (!writeEffectsAvailable(bound)) throw new Error('capability-condition-unavailable')
-    const expected = verifiedCreateIntent(bound, intent)
+    const expected = tool === 'edit' ? editVersion(intent) : verifiedCreateIntent(bound, intent)
     frame.used = true
     const call = randomUUID() as Id
     frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call }
-    const request = { method: 'writeText' as const, target, targetPath: frame.path, content: frame.content, expected,
-      signal: frame.budget.signal, budget: frame.budget, tool: 'write', callId: call, parentCallId: frame.invocation.call }
+    const common = { target, targetPath: frame.path, expected,
+      signal: frame.budget.signal, budget: frame.budget, tool, callId: call, parentCallId: frame.invocation.call }
+    const request = typeof frame.content === 'string'
+      ? { ...common, method: 'writeText' as const, content: frame.content }
+      : { ...common, method: 'editText' as const, edit: frame.content }
     frame.request = request
     const result = await bound.nativePlanA.mutate(request)
     if (!result.ok) throw new Error(result.error.code)
@@ -231,6 +267,7 @@ export function nativeBinding(ctx: Context, release: string) {
   const native: ManagedNativeOptions = {
     capability: release === '0.2.2-rc.5' ? 'rc5' : 'development',
     writeDelegate: delegate,
+    ...(supportsEdit && { editDelegate }),
     resolveLive(input) {
       const f = active.getStore()
       if (!f || !f.mutation || f.mutation.call !== input.callId || !check(f)) return unavailable()
@@ -251,13 +288,18 @@ export function nativeBinding(ctx: Context, release: string) {
     verifyProvider: provider => provider === current().fs,
   }
   function mount(host: ManagedHost) {
-    if (Object.hasOwn(initial.fs, 'writeText') || !Object.isExtensible(initial.fs)) return unavailable()
-    Object.defineProperty(initial.fs, 'writeText', { value: delegate, configurable: true })
+    if ((supportsEdit && Object.hasOwn(initial.fs, 'editText')) || Object.hasOwn(initial.fs, 'writeText') || !Object.isExtensible(initial.fs)) return unavailable()
+    Object.defineProperties(initial.fs, {
+      writeText: { value: delegate, configurable: true },
+      ...(supportsEdit && { editText: { value: editDelegate, configurable: true } }),
+    })
     bound = host
     host.ownDispatch(() => {
       bound = undefined
+      const restored = !supportsEdit || (initial.fs.editText === editDelegate && Reflect.deleteProperty(initial.fs, 'editText') &&
+        initial.fs.editText === edit)
       if (initial.fs.writeText !== delegate || !Reflect.deleteProperty(initial.fs, 'writeText') ||
-        initial.fs.writeText !== original) throw new Error('Native method restoration failed')
+        initial.fs.writeText !== original || !restored) throw new Error('Native method restoration failed')
     })
     return dispatch(host, current)
   }
@@ -305,8 +347,8 @@ export function enhancedBinding(ctx: Context, release: string) {
     sandboxBase() { throw new Error('capability-condition-unavailable') },
     resolveInvocation(request) {
       const frame = active.getStore()
-      if (!frame?.mutation || !frame.used || !check(frame) || frame.request || request.operation !== 'writeText' ||
-        request.tool !== 'write' || request.paths.length !== 1 || request.paths[0]?.displayPath !== frame.path) return unavailable()
+      if (!frame?.mutation || !frame.used || !check(frame) || frame.request || request.operation !== (frame.invocation.tool === 'edit' ? 'editText' : 'writeText') ||
+        request.tool !== frame.invocation.tool || request.paths.length !== 1 || request.paths[0]?.displayPath !== frame.path) return unavailable()
       frame.request = request
       return ok(frame.mutation)
     },
@@ -316,6 +358,7 @@ export function enhancedBinding(ctx: Context, release: string) {
     if (!host.enhanced || host.nativePlanA) return unavailable()
     const { fs, sandbox } = host.enhanced
     const write = fs.writeText.bind(fs)
+    const edit = fs.editText.bind(fs)
     const current = () => {
       const live = services(ctx)
       if (!ctx.get('multiRootProviders') || ctx.get('multiRootRegistry') || ctx.get('multiRootCompat')?.release !== release ||
@@ -338,9 +381,25 @@ export function enhancedBinding(ctx: Context, release: string) {
       if (!frame?.used || !frame.target || target !== frame.target || unwrap(this) !== current().fs) throw new Error('stale-authorization')
       return frame.path
     }
+    async function editDelegate(this: object, target: object, content: unknown, expected: unknown, signal: AbortSignal, policy: unknown) {
+      const frame = active.getStore()
+      if (!frame || frame.used || frame.invocation.tool !== 'edit' || !target || target !== frame.target ||
+        typeof frame.content === 'string' || !isDeepStrictEqual(content, frame.content) ||
+        unwrap(this) !== current().fs || !check(frame) || frame.budget.signal !== signal ||
+        !isDeepStrictEqual(policy, frame.live.policy) || !host.precheck().ok) throw new Error('stale-authorization')
+      if (!writeEffectsAvailable(host)) throw new Error('capability-condition-unavailable')
+      const version = editVersion(expected)
+      frame.used = true
+      frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call: randomUUID() as Id }
+      const result = await edit({ displayPath: frame.path, edit: frame.content,
+        ...(version !== undefined && { expectedVersion: version.version }) }, { budget: frame.budget })
+      if (!result.ok) throw new Error(result.error.code)
+      const { version: next, before, after } = result.value
+      return { version: next, before, after }
+    }
     async function delegate(this: object, target: object, content: string, expected: unknown, signal: AbortSignal, policy: unknown) {
       const frame = active.getStore()
-      if (!frame || frame.used || !target || target !== frame.target || unwrap(this) !== current().fs ||
+      if (!frame || frame.used || frame.invocation.tool !== 'write' || !target || target !== frame.target || unwrap(this) !== current().fs ||
         !check(frame) || frame.budget.signal !== signal || frame.content !== content ||
         !isDeepStrictEqual(policy, frame.live.policy) || !host.precheck().ok) throw new Error('stale-authorization')
       if (!writeEffectsAvailable(host)) throw new Error('capability-condition-unavailable')
@@ -356,10 +415,10 @@ export function enhancedBinding(ctx: Context, release: string) {
     }
     Object.defineProperties(fs, {
       resolve: { value: resolveTarget }, processPath: { value: processPath },
-      sandboxMode: { value: ctx.sandboxPolicy.defaultMode }, writeText: { value: delegate },
+      sandboxMode: { value: ctx.sandboxPolicy.defaultMode }, writeText: { value: delegate }, editText: { value: editDelegate },
     })
     const unsupported = () => { throw new Error('capability-condition-unavailable') }
-    for (const name of ['writeBytes', 'editText', 'patchText', 'deleteFile', 'moveFile', 'applyPatch', 'observeVersion']) {
+    for (const name of ['writeBytes', 'patchText', 'deleteFile', 'moveFile', 'applyPatch', 'observeVersion']) {
       Object.defineProperty(fs, name, { value: unsupported })
     }
     for (const name of Object.keys(sandbox)) {

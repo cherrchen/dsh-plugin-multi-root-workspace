@@ -288,7 +288,7 @@ describe('S6-4 real activation and migration', () => {
     }
     const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
-      ['write', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) &&
+      ['write', 'edit', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) &&
       r.operation !== variant.replace('no-', 'write.'))
     const requirement = requirements[0]
     const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||

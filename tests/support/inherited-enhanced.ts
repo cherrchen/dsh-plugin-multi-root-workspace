@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { SessionStore, createTestSession } from './session.ts'
 import { mountCompat } from './compat.ts'
-import { checkWriteParents } from './write-parents.ts'
+import { checkWriteParents, checkEdits } from './write-parents.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 import { loadRuntimeModule } from '../../scripts/lib/dsh-runtime.mjs'
 import Scope from '../../src/scope.ts'
@@ -44,7 +44,7 @@ export async function inheritedEnhancedFixture(base: string) {
       if (!pair.ok || !ctx.get('multiRootProviders') || host.enhanced?.pair.boot !== pair.value.boot ||
         host.nativePlanA || host.currentState().effective !== 'enhanced' || !host.currentState().ready) throw new Error('pair')
       await ctx.plugin(await loadRuntimeModule('@deepseek-ai/dsh-tool-fs') as never, {
-        write: true, read: false, readImage: false, edit: false, applyPatch: false,
+        write: true, read: false, readImage: false, edit: true, applyPatch: false,
       } as never)
       const extra = process.argv[4]!
       const path = join(extra, 'enhanced.txt')
@@ -70,8 +70,10 @@ export async function inheritedEnhancedFixture(base: string) {
           readFileSync(path, 'utf8') !== 'enhanced') throw new Error('write')
       } finally { exclusive() }
       await checkWriteParents(ctx, extra, (file, content) => write(content, file))
+      const checkRevoked = await checkEdits(ctx, extra, session, (file, content) => write(content, file))
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
+      await checkRevoked()
     }
     return { ctx, legacyRoot: join(base, 'legacy'), release, start, confirmRoots }
   } catch (error) { await release(); throw error }

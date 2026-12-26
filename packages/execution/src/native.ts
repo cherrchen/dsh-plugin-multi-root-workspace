@@ -148,7 +148,8 @@ export type NativeLiveBinding = Readonly<{
 }>
 
 export type NativePlanAOptions = {
-  /** The one Host-local delegate installed after capturing the native method. */
+  /** Host-local delegates installed only after capturing the native methods. */
+  readonly editDelegate?: (this: object, ...args: unknown[]) => Promise<unknown>
   readonly writeDelegate?: (this: object, ...args: unknown[]) => Promise<unknown>
   readonly enforcement: ExecutionEnforcement
   readonly capability: NativeCapabilityProfile
@@ -363,7 +364,8 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
     }
     for (const [method, original] of originalMethods) {
       const current = (provider as Record<string, unknown>)[method]
-      const expected = method === 'writeText' && options.writeDelegate ? options.writeDelegate : original
+      const expected = method === 'writeText' && options.writeDelegate ? options.writeDelegate
+        : method === 'editText' && options.editDelegate ? options.editDelegate : original
       if (current !== expected) {
         throw new ExecutionError('native-contract-unsupported', `native method ${method} was replaced or wrapped after verification`)
       }

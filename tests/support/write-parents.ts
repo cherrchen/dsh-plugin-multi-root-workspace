@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto'
+import { executeTool } from './tool-executor.ts'
+import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
+import { FsVersion } from '@deepseek-ai/dsh-fs'
 import type { Context } from '@deepseek-ai/cordis'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs'
+import { statSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Exercise the real tool pipeline, including a swap after dispatch and
@@ -32,4 +36,39 @@ export async function checkWriteParents(ctx: Context, extra: string,
     if (winners.length !== 1 || readFileSync(target, 'utf8') !== winners[0] ||
       readdirSync(directory).join() !== 'created.txt') throw new Error('exclusive write contention')
   } finally { exclusive() }
+}
+
+export async function checkEdits(ctx: Context, extra: string, session: unknown,
+  write: (file: string, content: string) => Promise<{ isError?: boolean }>) {
+  const path = join(extra, 'literal.txt')
+  const original = 'amber amber'
+  if ((await write(path, original)).isError) throw new Error('edit setup')
+  const edit = async (old_string: string, new_string: string, replace_all = false) => await executeTool(ctx, {
+    callId: randomUUID(), name: 'edit', agent: { session } as never, signal: AbortSignal.timeout(20_000),
+    args: { file_path: path, old_string, new_string, replace_all },
+  }) as { isError?: boolean }
+  if (readInstalledVersion('@deepseek-ai/dsh-fs-sandbox') !== '0.2.3-alpha.4') {
+    if (!(await edit('amber', 'red', true)).isError || readFileSync(path, 'utf8') !== original) throw new Error('unsupported edit')
+    return
+  }
+  if (!(await edit('amber', 'red')).isError || readFileSync(path, 'utf8') !== original) throw new Error('ambiguous edit')
+  const stat = statSync(path, { bigint: true })
+  const version = FsVersion([stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':'))
+  let observed = 0
+  let intent: unknown
+  const remove = ctx.on('fs/edit-intent', () => { observed++; return intent as { version: typeof version } })
+  try {
+    for (const invalid of [version, { version, other: true }, { get version() { return version } }, { version: 'stale' }]) {
+      intent = invalid
+      const before = observed
+      const denied = await edit('amber', 'red', true)
+      if (!denied.isError || observed !== before + 1 || readFileSync(path, 'utf8') !== original) throw new Error('stale edit')
+    }
+    intent = { version }
+    if ((await edit('amber', 'red', true)).isError || readFileSync(path, 'utf8') !== 'red red') throw new Error('replace-all')
+    if (!(await edit('red', 'late', true)).isError || readFileSync(path, 'utf8') !== 'red red') throw new Error('stale edit')
+  } finally { remove() }
+  return async () => {
+    if (!(await edit('red', 'revoked', true)).isError || readFileSync(path, 'utf8') !== 'red red') throw new Error('revoked edit')
+  }
 }

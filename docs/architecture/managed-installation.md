@@ -61,7 +61,9 @@ date: 2026-12-26
 
 [受管入口](../../src/production/launcher.ts)的 `serveInheritedHost` 按继承通道指定的模式构造空闲宿主。Native 仍要求精确原生服务，单模式入口拒绝 Enhanced。Enhanced 要求两原生行均未挂载，组合根核对同一 boot、代次、激活标识、Core、overlay 及安装，在原 SQLite Authority 上以新 HostRun 和实际模式登记。双品牌服务须同时通过私有配对检查和插件品牌门。
 
-[文件调度](../../src/production/native.ts)仅接通本地 workspace-write 下普通绝对路径的文本写入。Enhanced 对实际品牌实例适配 DSH 参数，要求同一工具调用、会话、策略、取消信号、一次性目标对象和内容，经受管执行投影进入文件引擎。直调、未接通的方法和进程调用拒绝。真实工具[切换测试](../../tests/support/inherited-enhanced.ts)覆盖授权前拒绝、确认后写入、撤销后拒绝。管理方认证和 Desired 读端仍为夹具，未证明完整部署或进程执行。
+[文件调度](../../src/production/native.ts)接通本地 workspace-write 下普通绝对路径的文本写入。Enhanced 对实际品牌实例适配 DSH 参数，要求同一工具调用、会话、策略、取消信号、一次性目标对象和内容，经受管执行投影进入文件引擎。直调、未接通的方法和进程调用拒绝。真实工具[切换测试](../../tests/support/inherited-enhanced.ts)覆盖授权前拒绝、确认后写入、撤销后拒绝。管理方认证和 Desired 读端仍为夹具，未证明完整部署或进程执行。
+
+在开发版 `0.2.3-alpha.4` 上，字面量编辑还须核验 `edit` 的认证要求、工具上限和最终编辑参数。DSH 提供的版本条件须为只有自有数据字段 `version` 的对象。Native 冻结副本交原生 `editText`，Enhanced 提取同一版本交文件引擎。缺省条件仍用原语义，畸形条件不得降为无条件编辑。测试覆盖重复匹配、全部替换、版本复用及撤权。`0.2.2-rc.5` 没有接通编辑增量。
 
 派发时逐项检查根和已有父链，绑定设备、目录身份、创建时间、相对路径和未建余段。委派前重验，拒绝已观察到的同名替换、链接、跨设备目录、非普通叶和多链接叶。具备暂存与清理证明时可委派建父。Native 仍由原生 `checkedTarget` 与原写入方法执行，Enhanced 逐层检查建父。两种模式的[真实工具用例](../../tests/support/write-parents.ts)覆盖两级建父、委派前替换和并发排他新建，未证明同设备挂载变化或原生方法内部全部等待窗口。
 
