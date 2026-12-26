@@ -246,6 +246,7 @@ type ServerEntry = {
 export type NativeChannelOptions = {
   /** Pump already switched to the directional session keys. */
   readonly pump: FramePump
+  readonly assertCleanup?: () => void
   /** Local role; server channels serve requests, client channels send them. */
   readonly role: Direction
   /** Generation attested by the handshake. */
@@ -267,6 +268,7 @@ export class NativeChannel implements Channel {
   readonly closed: Promise<ChannelCloseReason>
 
   private readonly pump: FramePump
+  private readonly assertCleanup: (() => void) | undefined
   private readonly role: Direction
   private readonly maxPending: number
   private readonly maxFrameBytes: number
@@ -292,6 +294,7 @@ export class NativeChannel implements Channel {
    */
   constructor(options: NativeChannelOptions) {
     this.pump = options.pump
+    this.assertCleanup = options.assertCleanup
     this.role = options.role
     this.generation = options.generation
     if (options.peer !== undefined) this.peer = options.peer
@@ -413,7 +416,7 @@ export class NativeChannel implements Channel {
    */
   dispose(): Promise<void> {
     if (this.disposePromise !== undefined) return this.disposePromise
-    this.disposePromise = this.drainAndClose()
+    this.disposePromise = this.drainAndClose().then(() => this.assertCleanup?.())
     return this.disposePromise
   }
 

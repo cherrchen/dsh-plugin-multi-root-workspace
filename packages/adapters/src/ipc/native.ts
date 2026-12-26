@@ -88,6 +88,8 @@ export interface NativeIpc {
   selfProcessInstance(): Hash
   /** Closes a raw descriptor. */
   closeFd(fd: number): void
+  /** Report deferred native cleanup failures after all close callbacks. */
+  assertCleanup?(): void
 }
 
 /** Native POSIX platform supported by this implementation. */

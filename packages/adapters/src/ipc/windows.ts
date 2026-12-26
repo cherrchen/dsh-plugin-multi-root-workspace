@@ -8,7 +8,15 @@ import type { NativeIpc } from './native.ts'
 /** Bind a local pipe backend. The outer transport owns the mrw-authority/2 handshake. */
 export function windowsIpc(): NativeIpc {
   const win = windowsNative()
-  const { k, a, close } = win
+  const { k, a } = win
+  // This backend belongs to one listener or one outbound connection. Close
+  // callbacks must never throw into the event loop or retry a recycled HANDLE.
+  let incomplete = false
+  const close = (handle: number) => {
+    try {
+      if (!win.close(handle)) incomplete = true
+    } catch { incomplete = true }
+  }
   const create = k('intptr CreateNamedPipeW(void *, uint, uint, uint, uint, uint, uint, void *)')
   const connect = k('int ConnectNamedPipe(intptr, void *)')
   const peek = k('int PeekNamedPipe(intptr, void *, uint, void *, void *, void *)')
@@ -130,6 +138,9 @@ export function windowsIpc(): NativeIpc {
       return stream as unknown as Socket
     },
     selfProcessInstance: () => instance(-1, process.pid),
+    assertCleanup() {
+      if (incomplete) throw new Error('Windows IPC handle cleanup incomplete')
+    },
     closeFd(fd) {
       const current = handles.get(fd)
       if (current) close(current.handle)

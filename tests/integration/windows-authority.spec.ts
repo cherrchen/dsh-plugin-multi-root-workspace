@@ -1,7 +1,9 @@
 import { join } from 'node:path'
 import { lstatSync, rmdirSync, linkSync, unlinkSync, mkdirSync, renameSync, symlinkSync } from 'node:fs'
 import { windowsNative } from '../../packages/adapters/src/platform/windows.ts'
-import { describe, expect, it } from 'vitest'
+import * as platform from '../../packages/adapters/src/platform/windows.ts'
+import { windowsIpc } from '../../packages/adapters/src/ipc/windows.ts'
+import { describe, expect, it, vi } from 'vitest'
 import { createPhysicalIdentity, createPlatformLeaseProvider, prepareProtectedStore, readInstallKey, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import { createNativeTransport } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
@@ -129,6 +131,27 @@ describe.runIf(process.platform === 'win32')('Windows Authority on NTFS', () => 
       linkSync(paths.database, other)
       try { expect(verifyProtectedStore(paths).ok).toBe(false) } finally { unlinkSync(other) }
     } finally { f.dispose() }
+  })
+
+  it('retains a failed CloseHandle result without retrying the released listener', () => {
+    const win = windowsNative()
+    let released = false
+    const close = vi.fn((handle: number) => {
+      released = Boolean(win.close(handle))
+      return 0
+    })
+    const selected = vi.spyOn(platform, 'windowsNative').mockReturnValueOnce({ ...win, close })
+    try {
+      const pipe = windowsIpc()
+      const fd = pipe.open()
+      expect(pipe.listen(fd, String.raw`\\.\pipe\mrw-close-${process.pid}`, 1)).toBe(true)
+      pipe.closeFd(fd)
+      expect(pipe.assertCleanup).toThrow('Windows IPC handle cleanup incomplete')
+      pipe.closeFd(fd)
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(released).toBe(true)
+      expect(pipe.assertCleanup).toThrow('Windows IPC handle cleanup incomplete')
+    } finally { selected.mockRestore() }
   })
 
   it('attests both Windows pipe peers before an authenticated exchange', async () => {

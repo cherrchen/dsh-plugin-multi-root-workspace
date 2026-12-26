@@ -84,6 +84,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 ## 兼容性与限制
 
 - **生产入口未替换。** 受控接入仍限私有组合，根包 `exports`、`main/types`、DSH 兼容矩阵保持不变；S6-2 不构成生产启用或发布。
+- **IPC 退出。** [监听器](../../packages/adapters/src/ipc/transport.ts)等待握手和已建连接关闭后再核对本次原生资源的释放结果。[Windows 管道](../../packages/adapters/src/ipc/windows.ts)记录本次监听或外连的句柄关闭失败，回调继续释放其他资源，不重试旧句柄。监听器和外连通道在退出时报告该失败。
 - **平台范围。** Linux 仅尝试 ext4。在同一 mount namespace 以 mount ID 定位设备，核对受信 udev 唯一 UUID、块设备与原路径的完整 export handle。mount ID 不进入持久摘要。缺少这些证据时拒绝。Windows x64 的受保护布局限固定 NTFS 卷。[windows.ts](../../packages/adapters/src/platform/windows.ts) 以当前 SID 的受保护 DACL 创建目录和文件，固定父目录句柄并核验 reparse、链接数及 FileIdInfo。Lease 独占打开已有文件，SQLite 只使用预建介质并检查 sidecar。[NTFS 物理锚](../../packages/adapters/src/platform/ntfs.ts) 要求卷 GUID、完整 FileIdInfo 和可读 USN 日志。仅在日志代际与目标 USN 同时匹配时通过，否则保留不确定状态或拒绝。
 - **严格 peer。** 本地 Seatbelt 允许显式测试模式。专用 CI 要求严格同用户认证，按实际运行平台分别取证。
 - **管理操作。** Owner 从受控来源重建迁移封存计划。[Profile 计划](../../packages/authority/src/profile-plan.ts)只接受 Owner 本地管理端解析的选择。复制的确认消费和回执在目标 Store，改名与重绑在原 Store。Identity Index 单独按阶段发布，跨库没有原子提交。预留摘要绑定目标及确认，发布前比较预留行。中断后从接收库核对回执。提交前中断须匹配原预留和退出证明、确认没有提交及回执，以新请求重新确认，禁止自动恢复旧 locator。Fork 的预留重试还要求源版本、选择、目标空库、原操作者和状态摘要一致，目标库重启后使用新批准置换预留。旧 Owner 在请求与排队执行时核对 active 绑定。离线[反迁移](../../packages/authority/src/rollback.ts)要求单独的计划与确认，Store 检查运行已退役、迁移已封存，在写入 commit 后同事务落决策、消费和回执。Host UI、生产切换、remote-bind 和 SSH 执行未接线。

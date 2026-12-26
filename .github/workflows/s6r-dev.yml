@@ -39,6 +39,12 @@ jobs:
             files: >-
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/production-identity.spec.ts
+          - lane: authority-windows
+            os: windows-latest
+            files: >-
+              tests/integration/windows-authority.spec.ts
+              tests/integration/authority-workspace.spec.ts
+              tests/integration/lifecycle-activation.integration.spec.ts
           - lane: management
             os: ubuntu-latest
             files: >-
@@ -82,6 +88,9 @@ jobs:
           if [[ "$RUNNER_OS" == Linux && "$LANE" != management && "$LANE" != drivers ]]; then
             source scripts/ci/authority-volume.sh
           fi
+          if [[ "$LANE" == authority-windows ]]; then
+            export DSH_NATIVE_AUTHORITY=1
+          fi
           read -r -a files <<< "$FILES"
           pnpm exec vitest run --maxWorkers=1 "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results.json"
       - name: Verify file coverage and summarize without absolute paths
@@ -95,7 +104,7 @@ jobs:
           const { GITHUB_SHA, GITHUB_STEP_SUMMARY, RUNNER_TEMP, FILES, LANE } = process.env
           const result = JSON.parse(readFileSync(join(RUNNER_TEMP, 'results.json')))
           const rows = result.testResults.map(r => ({
-            file: relative(process.cwd(), r.name),
+            file: relative(process.cwd(), r.name).replaceAll('\\', '/'),
             passed: r.assertionResults.filter(t => t.status === 'passed').length,
             total: r.assertionResults.length,
           }))

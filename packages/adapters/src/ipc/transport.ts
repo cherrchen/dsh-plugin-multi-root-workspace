@@ -177,6 +177,7 @@ type ListenerRuntime = {
   readonly native: NativeIpc
   readonly channels: Set<NativeChannel>
   readonly handshakeAborters: Set<() => void>
+  readonly peers: Set<Promise<void>>
   active: number
   disposed: boolean
 }
@@ -602,6 +603,7 @@ class NativeTransport implements AuthorityTransport {
       native: args.native,
       channels: new Set<NativeChannel>(),
       handshakeAborters: new Set<() => void>(),
+      peers: new Set(),
       active: 0,
       disposed: false,
     }
@@ -652,6 +654,8 @@ class NativeTransport implements AuthorityTransport {
         runtime.handshakeAborters.clear()
         const channels = [...runtime.channels]
         const closed = await Promise.allSettled(channels.map(async channel => channel.dispose()))
+        await Promise.all(runtime.peers)
+        args.native.assertCleanup?.()
         if (incomplete || closed.some(result => result.status === 'rejected')) throw new Error('Authority listener cleanup incomplete')
       })()
       return disposePromise
@@ -697,7 +701,14 @@ class NativeTransport implements AuthorityTransport {
       }
       releaseSlot()
     }
-    socket.once('close', releaseAll)
+    const peer = Promise.withResolvers<void>()
+    runtime.peers.add(peer.promise)
+    socket.once('close', () => {
+      try { releaseAll() } finally {
+        runtime.peers.delete(peer.promise)
+        peer.resolve()
+      }
+    })
     try {
       await this.runServerHandshake(socket, attested, runtime, installKey, accept)
     } catch {
@@ -1127,6 +1138,7 @@ class NativeTransport implements AuthorityTransport {
         channel = new NativeChannel({
           pump,
           role: 'client',
+          ...(native.assertCleanup && { assertCleanup: () => native.assertCleanup!() }),
           generation: context.gen,
           maxPending: config.maxPending,
           maxFrameBytes: config.maxFrameBytes,
