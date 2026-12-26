@@ -1,4 +1,6 @@
-/** Local IO baseline, not a performance gate. Run with --experimental-transform-types. */
+/** Local IO sample on the development pin using the workspace test resolver.
+ * node --experimental-transform-types --import ./tests/support/source-loader.mjs scripts/measure-multi-root-skills.mjs
+ */
 import assert from 'node:assert/strict'
 import { performance } from 'node:perf_hooks'
 import { createFixtureWorkspace } from '../tests/support/temp-workspace.ts'

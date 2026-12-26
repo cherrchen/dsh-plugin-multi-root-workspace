@@ -28,6 +28,10 @@ pnpm resources:check       # package/verify/CI 覆盖、重复 ID、依赖、脚
 
 检查覆盖全部 package scripts、`verify:all` 子任务和 workflow 的 pnpm 调用；新增、删除或改入口必须同步登记。内部 helper 也登记为显式调用边界，不进入默认验收。未注册脚本产生诊断警告；新 package/CI 入口未登记是硬失败。交互、发布、安装、live 与 side-effectful 任务只允许显式执行。
 
+人工测量须保留可见的适用性说明。对 `measurement=manual` 且资源等级不属于 manual、interactive 或 side-effectful 的任务，[适用性记录](../../scripts/engineering/manual-measurements.json)逐项绑定任务、入口、范围和执行前提。`resources:check` 保留警告；缺项、重复、错配、加入默认验收或用运行状态代替说明均失败。记录随 `resources:inventory` 输出，不产生测量结果或预算例外。运行证据另行保存。
+
+开发 pin 使用 Node 24.22.3。Skills 手工采样按[子进程配置](../../tests/support/node-ts.ts)加载工作区源码，显式执行 `node --experimental-transform-types --import ./tests/support/source-loader.mjs scripts/measure-multi-root-skills.mjs`。本地 G0 在构建后单独执行 `pnpm baseline:multi-environment`。两者均不进入自动测量批次。
+
 ### Unified Resource Policy
 
 `scripts/lib/resource-policy.mjs` 是运行时解析 owner；`scripts/engineering/resource-policy.json` 是 profile 目录。默认 workspace/heavy/browser/package-manager/version-lane 均为 `1`，unit workers 为 `2`。CI 可显式选择 profile，但不得在脚本中另写 worker 或 lane 常量。

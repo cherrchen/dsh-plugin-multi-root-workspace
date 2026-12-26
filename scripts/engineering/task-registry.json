@@ -2446,6 +2446,29 @@
       ]
     },
     {
+      "id": "ci:s6r-engineering",
+      "entry": ".github/workflows/s6r-engineering.yml",
+      "class": "ci",
+      "level": "exclusive",
+      "dependsOn": [
+        "resources:check",
+        "baseline:multi-environment",
+        "helper:measure-skills",
+        "ci:version-lane"
+      ],
+      "outputs": [
+        "separate local G0 and Ubuntu group 1 development records per run and attempt"
+      ],
+      "sideEffects": [
+        "isolated CI checkouts, disposable G0 profiles and temporary ext4 volumes"
+      ],
+      "measurement": "ci-version-lane",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux"
+      ]
+    },
+    {
       "id": "ci:install-runtime",
       "script": "ci/install-runtime.mjs",
       "class": "ci",

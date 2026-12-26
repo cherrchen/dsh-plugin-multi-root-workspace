@@ -56,6 +56,8 @@ Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.ym
 
 更改制品工作流、清单读取、分片复算或产品对账时，在 develop 的推送消息加上 `[s6r-media]` 可运行[临时双包检查](../../.github/workflows/s6r-media.yml)。该检查沿用开发 pin。在 Linux 干净构建一次，三个系统各自复算同一对归档、构建来源和真实运行环境，检查隔离、声明和实际安装消费。每次尝试分别保存构建记录与分步结果。缺失或失败的步骤不计通过。此作业不写入正式认证登记，候选前与临时开发工作流一起撤下。
 
+改动工程脚本或工程测试时，可在 develop 推送消息中选择[临时工程检查](../../.github/workflows/s6r-engineering.yml)。`[s6r-baseline]` 使用开发 pin 复测资源治理、进程回收、Skills 和八个隔离的 G0 配置。`[s6r-ubuntu]` 独立复现 Ubuntu 第 1 组，使用 rc.5、Node 24.9.0 与原覆盖率和清理门禁。两项均按运行和尝试号保存摘要、计数及失败进度。配置文件和运行目录不随摘要上传。两项只提供开发验证，正式候选前撤下。
+
 [原生 Authority 作业](../../.github/workflows/authority-runtime.yml)除核对原有登记项，还[逐项检查](../../scripts/ci/check-authority-runtime.mjs)三进程撤权与接管。一个 Follower 撤权后，旁观的 Follower 不刷新列表即再次请求准入。检查首个拒绝、换代前后的风险域、提交与消费记录、回执、高水位及选择性恢复。旧连接不能恢复准入，原撤权请求在接管后只查询一次回执。
 
 Linux 完整覆盖率车道为 Authority 夹具单独挂载具有唯一 UUID 的临时 ext4 卷，运行真实 Owner、Facade 和物理身份用例。在 CI 的 `/var/tmp` 下为该卷创建独立挂载点，避免经过账户主目录的继承 ACL，受管 Native 的主根与附加根都使用此卷，且附加根必须位于 DSH 自动临时写权限之外。该子进程只预加载 tsx/esm，避免 CommonJS 转译器为同一 Provider 建立不同构造器。其他测试沿用原临时目录。Windows CI 的受管写入夹具将主根和附加根放到同一专用目录，避免把工作区临时盘当作具备连续 USN 日志的卷。两者仍须独立通过物理身份核验。Windows 夹具先拒绝默认组所有者生成的 sidecar，再以隔离测试进程的实际用户作为新对象默认所有者验证正例，结束时恢复。工程资源测试的 Git 夹具准备使用与用例相同的 30 秒预算，进程回收和超时断言保持原值。Windows [进程回收](../../scripts/lib/process-supervisor.mjs)在根 PID 探测明确返回 ESRCH 时直接结束，避免对已退出的根重新枚举进程树。权限不足或探测结果不明仍走原有进程快照核验。

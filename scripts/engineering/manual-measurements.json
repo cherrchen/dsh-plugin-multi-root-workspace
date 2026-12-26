@@ -1,0 +1,26 @@
+[
+  {
+    "id": "baseline:multi-environment",
+    "entry": "node scripts/probe-multi-environment-baseline.mjs",
+    "scope": "explicit",
+    "requires": "在开发 pin 构建后显式运行隔离的本地 G0 Profile，对照 Web 与 headless 两种补丁开关。不得外推至 SSH 或其他平台。"
+  },
+  {
+    "id": "helper:measure-skills",
+    "entry": "measure-multi-root-skills.mjs",
+    "scope": "explicit",
+    "requires": "使用临时工作区实测 16 个根、128 项 Skills 的列表和预览。保留逐次样本，不设新的性能阈值。"
+  },
+  {
+    "id": "helper:release-channel",
+    "entry": "release-channel.mjs",
+    "scope": "release",
+    "requires": "仅在获批发布流程中根据待发布版本选择渠道。Stage 6 不执行。"
+  },
+  {
+    "id": "helper:release-notes",
+    "entry": "release-notes.mjs",
+    "scope": "release",
+    "requires": "仅在获批发布流程中根据发布标签和提交范围生成说明。Stage 6 不执行。"
+  }
+]

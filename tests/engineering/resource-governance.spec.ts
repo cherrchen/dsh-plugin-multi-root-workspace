@@ -107,6 +107,25 @@ describe('engineering resource governance', () => {
     expect(resolveMeasurementScenario(registry, 'verify')).toMatchObject({ scenario: 'verify', task: { id: 'verify:all' } })
   })
 
+  it('keeps explicit measurement warnings and binds each reason to a task without accepting a run', () => {
+    const records: { id: string; entry: string; scope: string; requires: string }[] = read('scripts/engineering/manual-measurements.json')
+    const check = (manualMeasurements: unknown) => validateRegistry(registryContext({ manualMeasurements }))
+    const report = JSON.parse(execFileSync(process.execPath, ['scripts/check-engineering-registry.mjs', '--json'], { encoding: 'utf8' }))
+    expect(report.manualMeasurements).toEqual(records)
+    expect(records.map(row => row.id)).toEqual(['baseline:multi-environment', 'helper:measure-skills', 'helper:release-channel', 'helper:release-notes'])
+    for (const record of records) {
+      expect(report.warnings).toContain(record.id + ': manual measurement [' + record.scope + '] ' + record.requires)
+      expect(check(records.filter(row => row !== record))).toContain(record.id + ': missing manual measurement applicability')
+      expect(check([...records, record])).toContain('unknown or duplicate manual measurement record: ' + record.id)
+      for (const change of [{ scope: 'accepted' }, { requires: ' ' }, { entry: 'other' }, { status: 'PASS' }]) {
+        expect(check(records.map(row => row === record ? { ...row, ...change } : row))).toContain(record.id + ': invalid manual measurement applicability')
+      }
+    }
+    const enabled = structuredClone(registry)
+    enabled.tasks.find(task => task.id === records[0].id).defaultAcceptance = true
+    expect(validateRegistry(registryContext({ registry: enabled }))).toContain(records[0].id + ': invalid manual measurement applicability')
+  })
+
   it('fails closed for unknown dependencies and unregistered package scripts', () => {
     const broken = structuredClone(registry)
     broken.tasks[0].dependsOn = ['not-registered']

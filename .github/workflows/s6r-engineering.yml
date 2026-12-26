@@ -1,0 +1,260 @@
+name: Stage 6-R development engineering checks
+on:
+  push:
+    branches: [develop]
+    paths:
+      - .github/workflows/s6r-engineering.yml
+      - scripts/**/*
+      - tests/engineering/**/*
+      - package.json
+
+permissions:
+  contents: read
+
+env:
+  CI: 'true'
+  FORCE_COLOR: '0'
+  TERM: dumb
+  DSH_CI_VERSION_LANE_CONCURRENCY: '1'
+  DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
+
+jobs:
+  baseline:
+    name: S6-R engineering / development pin
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Check the resource registry and owned process lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm resources:check
+          pnpm exec vitest run tests/engineering/{process-lifecycle,resource-governance}.spec.ts --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/engineering.json"
+      - name: Measure local Skills and compare isolated G0 profiles
+        id: measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-transform-types --import ./tests/support/source-loader.mjs scripts/measure-multi-root-skills.mjs > "$RUNNER_TEMP/skills.json"
+          source scripts/ci/authority-volume.sh
+          pnpm baseline:multi-environment
+      - name: Check all eight profiles and retain only counts and digests
+        if: always()
+        env:
+          OUTCOME: ${{ steps.measure.outcome }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { baselineSource, sha256 } from './scripts/lib/baseline-identity.mjs'
+          import { readBounded } from './scripts/lib/bounded-read.mjs'
+          import { resolveResourcePolicy } from './scripts/lib/resource-policy.mjs'
+          const { RUNNER_TEMP: tmp, GITHUB_SHA: sha, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT, OUTCOME } = process.env
+          const summary = { sha, runId, attempt: Number(GITHUB_RUN_ATTEMPT), outcome: OUTCOME, certification: false, hashes: {}}
+          const read = (dir, name) => {
+            const bytes = readBounded(join(dir, name), resolveResourcePolicy().maxFileReadBytes)
+            summary.hashes[name] = sha256(bytes)
+            return JSON.parse(bytes)
+          }
+          const tests = (dir, name) => {
+            const { numPassedTests, numFailedTests, numPendingTests, numTodoTests, success, testResults } = read(dir, name)
+            assert.ok(success && numPassedTests > 0 && numFailedTests === 0)
+            if (name === 'engineering.json') {
+              for (const suite of ['process-lifecycle', 'resource-governance']) {
+                assert.ok(testResults.some(row => row.name.endsWith('/tests/engineering/' + suite + '.spec.ts') &&
+                  row.assertionResults.some(test => test.status === 'passed')))
+              }
+            }
+            return { numPassedTests, numFailedTests, numPendingTests, numTodoTests }
+          }
+          try {
+            summary.engineering = tests(tmp, 'engineering.json')
+            const skills = read(tmp, 'skills.json')
+            const { platform, node, roots, firstListMs, repeatedListMs, guardedPreviewMs } = skills
+            assert.equal(platform, 'linux')
+            assert.equal(node, process.version)
+            assert.equal(roots, 16)
+            assert.equal(skills.skills, 128)
+            for (const list of [repeatedListMs, guardedPreviewMs]) assert.equal(list.length, 5)
+            assert.ok([firstListMs, ...repeatedListMs, ...guardedPreviewMs].every(t => Number.isFinite(t) && t >= 0))
+            summary.skills = { platform, node, roots, skills: skills.skills, firstListMs, repeatedListMs, guardedPreviewMs }
+            const paths = existsSync('.dsh-smoke') ? readdirSync('.dsh-smoke').filter(f => /^multi-environment-g0-[a-z0-9]+$/i.test(f)) : []
+            assert.equal(paths.length, 1)
+            const dir = join('.dsh-smoke', paths[0])
+            const r = read(dir, 'report.json')
+            const safeLabel = /^(?:compat|tests|(?:baseline|plugin)-(?:web|headless)-patch-(?:true|false))$/
+            summary.progress = { schema: r.schemaVersion, gate: r.gate === 'G0' ? 'G0' : 'invalid',
+              status: ['local-baseline-recorded', 'interrupted', 'failed'].includes(r.status) ? r.status : 'invalid',
+              checks: r.checks.filter(c => safeLabel.test(c.label)).map(c => ({ label: c.label, code: Number.isInteger(c.code) ? c.code : null })) }
+            assert.equal(r.schemaVersion, 2)
+            assert.equal(r.gate, 'G0')
+            assert.equal(r.status, 'local-baseline-recorded')
+            const source = baselineSource(process.cwd())
+            assert.equal(source.kind, 'git-worktree')
+            assert.equal(source.sha, sha)
+            assert.equal(source.dirty, false)
+            const manifest = read('.', 'package.json')
+            assert.deepEqual(r.plugin, { ...source, version: manifest.version })
+            const pin = manifest.devDependencies['@deepseek-ai/dsh']
+            assert.equal(pin, '0.2.3-alpha.4')
+            assert.equal(r.packages['@deepseek-ai/dsh'].version, pin)
+            assert.equal(r.host.platform, platform)
+            assert.equal(r.host.node, node)
+            for (const key of ['package.json', 'pnpm-lock.yaml', 'cordis.patch.yml']) {
+              assert.equal(r.inputs[key], sha256(readBounded(key, resolveResourcePolicy().maxFileReadBytes)))
+            }
+            const labels = ['compat', 'tests']
+            assert.equal(r.profiles.length, 8)
+            assert.equal(r.comparisons.length, 4)
+            for (const profile of ['web', 'headless']) for (const applyPatch of [false, true]) {
+              assert.ok(r.comparisons.some(c => c.profile === profile && c.applyPatch === applyPatch && c.roots === 'none' && c.status === 'passed'))
+              for (const kind of ['baseline', 'plugin']) {
+                const p = r.profiles.find(x => x.profile === profile && x.kind === kind && x.applyPatch === applyPatch && x.roots === 'none')
+                const stamp = kind + '-' + profile + '-patch-' + applyPatch
+                labels.push(stamp)
+                assert.equal(p.filename, stamp + '.yml')
+                assert.equal(p.overlayFile, stamp + '-overlay.yml')
+                assert.equal(p.executionFile, stamp + '.json')
+                for (const [file, hash] of [[p.filename, p.sha256], [p.overlayFile, p.overlaySha256]]) {
+                  assert.equal(sha256(readBounded(join(dir, file), resolveResourcePolicy().maxFileReadBytes)), hash)
+                  summary.hashes[file] = hash
+                }
+                assert.equal(read(dir, p.executionFile).status, 'passed')
+                assert.equal(summary.hashes[p.executionFile], p.executionSha256)
+              }
+            }
+            assert.deepEqual(r.checks.map(c => c.label).sort(), labels.sort())
+            assert.ok(r.checks.every(c => c.code === 0))
+            summary.g0 = { pin, source, host: r.host, inputs: r.inputs, profiles: r.profiles.length, comparisons: r.comparisons.length,
+              checks: r.checks.map(({ label, code }) => ({ label, code })), tests: tests(dir, 'tests.json') }
+            assert.equal(OUTCOME, 'success')
+          } finally {
+            writeFileSync(join(tmp, 'baseline.json'), JSON.stringify(summary) + '\n', { flag: 'wx' })
+          }
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s6r-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/baseline.json
+          if-no-files-found: error
+          retention-days: 7
+
+  group:
+    name: S6-R engineering / Ubuntu rc.5 group 1
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-ubuntu]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 185
+    env:
+      CI_GROUP: '{"os":"ubuntu-latest","group":1,"node":"24.9.0","versions":["0.2.2-rc.5"]}'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.9.0
+          cache: pnpm
+      - name: Install the bwrap kernel runner
+        timeout-minutes: 5
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Reproduce the isolated version lane with original coverage and cleanup
+        id: lane
+        shell: bash
+        run: |
+          source scripts/ci/authority-volume.sh
+          node scripts/ci/run-group.mjs
+      - name: Preserve run and coverage counts even on a failed lane
+        if: always()
+        env:
+          OUTCOME: ${{ steps.lane.outcome }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { createHash } from 'node:crypto'
+          import { existsSync, readdirSync, writeFileSync, createReadStream } from 'node:fs'
+          import { join } from 'node:path'
+          import { readBounded } from './scripts/lib/bounded-read.mjs'
+          import { resolveResourcePolicy } from './scripts/lib/resource-policy.mjs'
+          import { readTestReport } from './scripts/lib/test-evidence.mjs'
+          const { RUNNER_TEMP: tmp, GITHUB_SHA: sha, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT, OUTCOME } = process.env
+          const summary = { sha, runId, attempt: Number(GITHUB_RUN_ATTEMPT), outcome: OUTCOME, certification: false, hashes: {}}
+          const version = '0.2.2-rc.5'
+          const dir = join(tmp, 'ci-results/ubuntu-latest/group-1', version)
+          const json = name => JSON.parse(readBounded(join(dir, name), resolveResourcePolicy().maxFileReadBytes))
+          try {
+            const artifacts = readdirSync(dir).filter(f => /^[a-z0-9-]+\.(log|json)$/i.test(f))
+            if (existsSync(join(dir, 'coverage/coverage-summary.json'))) artifacts.push('coverage/coverage-summary.json')
+            for (const key of artifacts) {
+              const hash = createHash('sha256')
+              for await (const chunk of createReadStream(join(dir, key))) hash.update(chunk)
+              summary.hashes[key] = hash.digest('hex')
+            }
+            if (artifacts.includes('vitest-cases.json')) {
+              const report = readTestReport(join(dir, 'vitest-cases.json'))
+              assert.deepEqual(report.identity, { runId: sha + '-ubuntu-latest-group-1', platform: 'linux', version, group: '1', scope: 'group' })
+              summary.complete = report.complete
+              summary.states = Object.fromEntries(Object.entries(Object.groupBy(report.cases, c => c.state)).map(([k, v]) => [k, v.length]))
+              summary.files = new Set(report.cases.map(c => c.file)).size
+            }
+            if (artifacts.includes('coverage/coverage-summary.json')) {
+              const coverage = json('coverage/coverage-summary.json')
+              const files = Object.entries(coverage).filter(([name]) => name !== 'total')
+              const items = files.map(([name, row]) => {
+                const match = /(?:^|\/)((?:packages\/[\w-]+\/)?src\/[\w./-]+\.tsx?)$/.exec(name)
+                assert.ok(match && !match[1].includes('..'))
+                const metrics = {}
+                for (const key of ['lines', 'statements', 'functions', 'branches']) {
+                  const { total, covered } = row[key]
+                  assert.ok(Number.isSafeInteger(total) && Number.isSafeInteger(covered) && covered >= 0 && covered <= total)
+                  metrics[key] = { total, covered }
+                }
+                return { file: match[1], metrics }
+              })
+              assert.equal(new Set(items.map(i => i.file)).size, items.length)
+              summary.coverage = { total: coverage.total, files: items.length, items }
+            }
+            const r = json('result.json')
+            assert.equal(r.sha, sha)
+            assert.equal(r.os, 'ubuntu-latest')
+            assert.equal(r.platform, 'linux')
+            assert.equal(r.node, process.versions.node)
+            assert.equal(r.version, version)
+            assert.equal(r.group, 1)
+            summary.lane = { node: r.node, version, seconds: r.seconds, status: r.status,
+              failedStage: /^[a-z0-9-]+:/i.exec(r.failure ?? '')?.[0], cleanupFailed: /cleanup:|\[process\] cleanup failed for pid /i.test(r.failure ?? '') }
+            assert.equal(r.status, 'success')
+            assert.equal(OUTCOME, 'success')
+            assert.ok(summary.complete && summary.states.passed && !summary.states.failed && !summary.states.pending)
+            assert.ok(summary.coverage?.files && summary.coverage.total?.lines?.total > 0)
+          } finally {
+            writeFileSync(join(tmp, 'ubuntu.json'), JSON.stringify(summary) + '\n', { flag: 'wx' })
+          }
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s6r-ubuntu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ubuntu.json
+          if-no-files-found: error
+          retention-days: 7

@@ -6,9 +6,13 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { validateBaseline, validateRatchet } from './lib/resource-evidence.mjs'
 import { loadWorkspaceGraph } from './lib/workspace-graph.mjs'
+import { readBounded } from './lib/bounded-read.mjs'
+import { resolveResourcePolicy } from './lib/resource-policy.mjs'
 
 const ROOT = process.env.DSH_RESOURCE_REGISTRY_ROOT ?? dirname(dirname(fileURLToPath(import.meta.url)))
 const registry = JSON.parse(readFileSync(join(ROOT, 'scripts/engineering/task-registry.json'), 'utf8'))
+const manual = JSON.parse(readBounded(join(ROOT, 'scripts/engineering/manual-measurements.json'), resolveResourcePolicy().maxFileReadBytes))
+const needsRecord = task => task.measurement === 'manual' && !['manual', 'interactive', 'side-effectful'].includes(task.level)
 const errors = []
 const warnings = []
 const check = (condition, message) => { if (!condition) errors.push(message) }
@@ -18,7 +22,7 @@ function pnpmBypass(source) {
   return source.split(/\r?\n|[;&|]/u).some(line => /\bpnpm\s+[^'"\n]*?(?:--filter(?:\s|=)|-F(?:\s|=)|-r(?:\s|$)|--recursive\b|-C(?:\s+|=)|--dir(?:\s+|=))/u.test(line))
 }
 
-export function validateRegistry({ registry: candidate = registry, manifest, workspaceManifests = [], ciEntries = [], policy, verifySource, ciRunner, agent, format, baseline, ratchet, scenarios = [] }) {
+export function validateRegistry({ registry: candidate = registry, manualMeasurements = manual, manifest, workspaceManifests = [], ciEntries = [], policy, verifySource, ciRunner, agent, format, baseline, ratchet, scenarios = [] }) {
   const issues = []
   const ids = new Set()
   const levels = new Set(['lightweight', 'standard', 'heavy', 'exclusive', 'interactive', 'manual', 'side-effectful'])
@@ -31,6 +35,24 @@ export function validateRegistry({ registry: candidate = registry, manifest, wor
     if (!Array.isArray(task.dependsOn) || !Array.isArray(task.outputs) || !Array.isArray(task.sideEffects) || !Array.isArray(task.platforms) || task.platforms.length === 0) issues.push(`${task.id}: incomplete governance declaration`)
     for (const dependency of task.dependsOn ?? []) if (dependency !== 'install' && !candidate.tasks.some(other => other.id === dependency)) issues.push(`${task.id}: unknown dependency ${dependency}`)
   }
+  // Applicability never grants execution, a budget exception or a passing result.
+  const records = Array.isArray(manualMeasurements) ? manualMeasurements : []
+  if (!Array.isArray(manualMeasurements)) issues.push('manual measurements must be an array')
+  const pending = new Map(candidate.tasks.filter(needsRecord).map(task => [task.id, task]))
+  for (const row of records) {
+    const task = pending.get(row?.id)
+    if (!task) {
+      issues.push('unknown or duplicate manual measurement record: ' + row?.id)
+      continue
+    }
+    pending.delete(task.id)
+    if (row.entry !== (task.entry ?? task.script) || row.scope !== (task.class === 'release' ? 'release' : 'explicit') ||
+      typeof row.requires !== 'string' || !row.requires.trim() || task.defaultAcceptance !== false ||
+      Object.keys(row).some(key => !['id', 'scope', 'entry', 'requires'].includes(key))) {
+      issues.push(task.id + ': invalid manual measurement applicability')
+    }
+  }
+  for (const id of pending.keys()) issues.push(id + ': missing manual measurement applicability')
   for (const name of Object.keys(manifest.scripts)) {
     const count = candidate.tasks.filter(task => task.command === name).length
     if (count !== 1) issues.push(`package script ${name} must have exactly one registry declaration (found ${count})`)
@@ -74,8 +96,9 @@ for (const task of registry.tasks) {
 for (const task of registry.tasks) {
   const scriptPath = task.script?.split(' ')[0] ?? task.entry?.match(/scripts\/[\w./-]+\.mjs/u)?.[0]
   if (scriptPath && !existsSync(scriptPath.startsWith('scripts/') ? join(ROOT, scriptPath) : join(ROOT, 'scripts', scriptPath))) errors.push(`${task.id}: missing script ${scriptPath}`)
-  if (task.measurement === 'manual' && task.level !== 'manual' && task.level !== 'interactive' && task.level !== 'side-effectful') {
-    warnings.push(`${task.id}: manual measurement needs an applicability record`)
+  if (needsRecord(task)) {
+    const row = Array.isArray(manual) && manual.find(item => item?.id === task.id)
+    warnings.push(`${task.id}: manual measurement [${row?.scope ?? 'missing'}] ${row?.requires ?? 'needs an applicability record'}`)
   }
 }
 
@@ -162,6 +185,7 @@ const inventory = {
   version: 1,
   commit: sha,
   policyProfile: registry.policyProfile,
+  manualMeasurements: manual,
   tasks: registry.tasks.map(task => ({ id: task.id, class: task.class, level: task.level, command: task.command ?? null, script: task.script ?? null, dependsOn: task.dependsOn, measurement: task.measurement, defaultAcceptance: task.defaultAcceptance, platforms: task.platforms, outputs: task.outputs, sideEffects: task.sideEffects })),
 }
 if (process.argv.includes('--json')) console.log(JSON.stringify({ ...inventory, errors, warnings }, null, 2))
