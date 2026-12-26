@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import type { AdmissionDomain, Id, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { decodeAdmissionDomains } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import { computeRoster } from '../../packages/authority/src/admission.ts'
 import { asU64 } from '../support/application-memory.ts'
 import { asId } from '../../packages/authority/src/plans.ts'
@@ -87,6 +88,19 @@ function originRef(host: AuthorityTestHost) {
 
 function rowRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function readRegistration(database: string, run: Id) {
+  const db = new DatabaseSync(database, { readOnly: true })
+  try {
+    const row = db.prepare('SELECT phase, version, last_gen, domains FROM host_run WHERE run = ?').get(run)
+    if (!row) throw new Error('missing host_run')
+    const domains = expectOk(decodeAdmissionDomains(row.domains))
+    return {
+      phase: row.phase, version: String(row.version), generation: String(row.last_gen),
+      versions: Object.fromEntries(domains.map(domain => [domain.scope, domain.version])),
+    }
+  } finally { db.close() }
 }
 
 function readRows(database: string) {
@@ -478,6 +492,8 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     const second = { ...first, scope: sha256Hex('second'), key: { ...first.key, primarySpelling: directory('second') } }
     expectOk(await owner.bindOrigin())
     const version = expectOk(await owner.register([first, second]))
+    const database = authorityStorePaths(hostRoot(owner), owner.profile.store).database
+    const registration = () => readRegistration(database, owner.profile.run)
     expectOk(await owner.addRoot(directory('extra'), 'read-write'))
     const member = expectOk(await owner.list()).rows[0]!.id
     const read = () => owner.facade.admit({ ...owner.invocation([{ member, components: [] }]), kind: 'read' }, owner.budget)
@@ -490,10 +506,14 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     }
     const [retired, queued] = await Promise.all([owner.facade.retire(retirement, owner.budget), read()])
     const next = expectOk(retired)
+    expect(registration()).toMatchObject({ version: next, versions: { [second.scope]: version } })
+    expect(registration().versions).not.toHaveProperty(first.scope)
     expect(queued).toMatchObject({ ok: false, error: { code: 'registration-required' } })
     expect(await read()).toMatchObject({ ok: false, error: { code: 'registration-required' } })
     const latest = expectOk(await owner.register([first, { ...second, version }], next))
-    expect(latest).toBe('3')
+    expect(BigInt(latest)).toBe(BigInt(next) + 1n)
+    const kept = { [first.scope]: latest, [second.scope]: version }
+    expect(registration().versions).toEqual(kept)
     expect(await owner.facade.retire({ ...retirement, version: latest }, owner.budget)).toMatchObject({
       ok: false, error: { code: 'seal-invalid' },
     })
@@ -502,17 +522,101 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     expect(after.snapshot).not.toBe(before.snapshot)
 
     const { store, id, run, anchor } = owner.profile
+    const committed = readRows(database)
     await owner.dispose()
     hosts.splice(hosts.indexOf(owner), 1)
     const restarted = await ownerHost(first.key.primarySpelling, { store, profileId: id, run, anchor })
     expectOk(await restarted.bindOrigin())
+    const generation = restarted.authorityHost.generation
+    expect(BigInt(generation)).toBe(BigInt(after.stamps[0]!.gen) + 1n)
+    const uncertain = { phase: 'uncertain', generation, version: latest, versions: kept }
+    expect(registration()).toEqual(uncertain)
+    const target = [{ member, components: [] }]
+    const admit = (kind: 'read' | 'write') =>
+      restarted.facade.admit({ ...restarted.invocation(target), kind }, restarted.budget)
+    expect(await admit('read')).toMatchObject({ error: { code: 'registration-required' } })
     expect(await restarted.register([first, second], version)).toMatchObject({ error: { code: 'stale-registration' } })
     expect(await restarted.register([{ ...first, version }, { ...second, version }], latest))
       .toMatchObject({ error: { code: 'domain-version-mismatch' } })
-    expectOk(await restarted.register([{ ...first, version: latest }, { ...second, version }], latest))
-    const fresh = expectOk(await restarted.facade.admit({ ...restarted.invocation([]), kind: 'read' }, restarted.budget))
-    expect(fresh.stamps[0]?.registration).toBe(latest)
-    expect(fresh.stamps[0]?.gen).not.toBe(after.stamps[0]?.gen)
+    expect(registration()).toEqual(uncertain)
+    const renewed = expectOk(await restarted.register([{ ...first, version: latest }, { ...second, version }], latest))
+    expect(BigInt(renewed)).toBe(BigInt(latest) + 1n)
+    const held = { phase: 'held', generation, version: renewed, versions: { [first.scope]: renewed, [second.scope]: renewed } }
+    expect(registration()).toEqual(held)
+    expect(await restarted.facade.retire({
+      ...retirement, version: renewed, sealed: retirement.sealed.map(seal => ({ ...seal, version: latest })),
+    }, restarted.budget)).toMatchObject({ error: { code: 'seal-invalid' } })
+    expect(await admit('write')).toMatchObject({ error: { code: 'restore-required' } })
+    expect(registration()).toEqual(held)
+    const fresh = expectOk(await admit('read'))
+    expect(fresh.stamps).toMatchObject([{ registration: renewed, gen: generation, rev: after.stamps[0]!.rev }])
+    expect(registration()).toEqual({ ...held, phase: 'admitted' })
+    expect(readRows(database)).toEqual({ ...committed, meta: { ...committed.meta, gen: Number(generation) } })
+    const restored = expectOk(await restarted.restore({ kind: 'restore', members: [{ member, access: 'read-write' }] }))
+    expect(expectOk(await admit('write')).stamps).toMatchObject([{ registration: renewed, gen: generation, rev: restored.rev }])
+  })
+
+  it('rejects a queued runtime change and pre-disconnect seals without narrowing the SQLite risk record', async () => {
+    const owner = await ownerHost(directory('primary'))
+    const { profile, facade, budget } = owner
+    const database = authorityStorePaths(hostRoot(owner), profile.store).database
+    const domain: AdmissionDomain = {
+      key: owner.key, scope: sha256Hex('risk'), version: asU64('0'), use: 'both',
+      routes: [{ id: asId('local'), class: 'local' }],
+    }
+    const runtime = {
+      run: profile.run, processInstance: sha256Hex('process'), install: sha256Hex('install'),
+      bindingEpoch: profile.bindingEpoch, composition: sha256Hex('composition'), compositionEpoch: asU64('1'),
+      capabilityEpoch: asU64('1'), mode: 'native' as const, capabilities: sha256Hex('capabilities'),
+    }
+    const binding = sha256Hex('channel')
+    const other: AdmissionDomain = {
+      key: { ...domain.key, primarySpelling: directory('survivor') }, scope: sha256Hex('other'),
+      version: asU64('0'), use: 'grant', routes: [{ id: asId('ordered'), class: 'ordered' }],
+    }
+    const register = (version: typeof domain.version, domains: AdmissionDomain[]) =>
+      facade.register({ runtime, binding, version, domains }, budget)
+    const first = expectOk(await register(asU64('0'), [domain, other]))
+    const previous = [domain, other].map(item => ({ ...item, version: first }))
+    const [renew, drift] = await Promise.all([
+      register(first, previous),
+      facade.register({
+        runtime: { ...runtime, capabilities: sha256Hex('different') }, binding, version: asU64('2'), domains: previous,
+      }, budget),
+    ])
+    const renewed = expectOk(renew)
+    expect(drift).toMatchObject({ error: { code: 'registration-changed' } })
+    await facade.disconnect()
+    const row = () => readRegistration(database, profile.run)
+    await expect.poll(() => row().phase).toBe('uncertain')
+    const lost = row()
+    expect(BigInt(lost.version)).toBe(BigInt(renewed) + 1n)
+    expect(lost.versions).toEqual({ [domain.scope]: first, [other.scope]: first })
+    const seal = (version: typeof domain.version) => ({
+      scope: domain.scope, version, routes: [asId('local')], binding,
+      entryClosed: sha256Hex('entry'), copiesInvalidated: sha256Hex('copies'), queueDisposition: sha256Hex('queue'),
+    })
+    const narrow = (version: typeof domain.version, prior: typeof domain.version) => facade.register({
+      binding, runtime, version, domains: [{ ...domain, use: 'grant', version: prior }, { ...other, version: prior }],
+      sealed: [seal(prior)],
+    }, budget)
+    expect(await narrow(asU64(lost.version), first)).toMatchObject({ error: { code: 'retirement-required' } })
+    expect(row()).toEqual(lost)
+    const rebound = expectOk(await register(asU64(lost.version), previous))
+    const held = row()
+    expect(held.versions).toEqual({ [domain.scope]: rebound, [other.scope]: rebound })
+    expect(await narrow(rebound, rebound)).toMatchObject({ error: { code: 'retirement-required' } })
+    const retire = (version: typeof domain.version) => facade.retire({
+      version: rebound, keys: [domain.key], sealed: [seal(version)], retirement: sha256Hex('retirement'),
+    }, budget)
+    expect(await retire(first)).toMatchObject({ error: { code: 'seal-invalid' } })
+    expect(row()).toEqual(held)
+    const partial = expectOk(await retire(rebound))
+    expect(row().versions).toEqual({ [other.scope]: rebound })
+    const reduced = expectOk(await register(partial, [{ ...domain, use: 'grant' }, { ...other, version: rebound }]))
+    expect(BigInt(reduced)).toBe(BigInt(partial) + 1n)
+    expect(row().versions).toEqual({ [domain.scope]: reduced, [other.scope]: rebound })
+    expect(readRows(database)).toMatchObject({ meta: { rev: 0 }, commits: 0, grants: [] })
   })
 
   it('evaluates admission rights and deny boundaries from current grants and restore state', async () => {

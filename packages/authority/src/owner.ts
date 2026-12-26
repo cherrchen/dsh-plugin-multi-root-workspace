@@ -2190,6 +2190,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     registration = structuredClone(registration)
     const prior = registrations.get(connection.hostRun)
+    const acknowledgedVersion = prior?.record.version
     const runtime = o.runtimes.get(connection.hostRun)
     const unchangedBinding = prior?.connection === connection && prior.record.version === registration.version &&
       prior.record.bindingDigest === registration.binding
@@ -2236,7 +2237,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           existing,
         })
         if (!planned.ok) return planned
-        if (unchangedBinding && prior !== registrations.get(connection.hostRun)) return registrationLost()
+        // The reserved keys and runtime check came from this exact live
+        // registration. A queued renewal or partial retirement can advance
+        // the CAS before this turn, even if the sender predicted that value.
+        const liveVersion = existing?.phase === 'uncertain' ? undefined : existing?.version
+        if (prior !== registrations.get(connection.hostRun) || liveVersion !== acknowledgedVersion) return registrationLost()
         if (planned.value.domains.some(domain => domain.version === planned.value.record.version &&
           !keys.some(key => workspaceKeyEquals(key, domain.key)))) return registrationLost()
         tx.putHostRun(planned.value.record)

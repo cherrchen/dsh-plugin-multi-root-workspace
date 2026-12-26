@@ -50,7 +50,9 @@ pnpm coverage:denominator # 独立复核合并覆盖率分母与静态排除（�
 
 职责边界：`pnpm verify:all` 是单机完整行为链，不含覆盖率阈值、两个浏览器套件、`compat:check` 或逐版本矩阵；`pnpm test:coverage` 只测量完整套件上的覆盖率；CI `gate` 才是合并/发布的完整验收。三者不能互相替代，发布判断以同一提交的 CI `gate` 成功记录为准。
 
-Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.yml)。在 develop 推送的最后一条提交消息中写入 `[s6r-test]`，或在 Actions 已列出该工作流时选 develop 手动触发。七个独立作业并行验证 Authority（含工作区集成与首次建库恢复）、迁移、Linux 与 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。各作业复用 CI 的 rc.5 安装流程，单 worker 执行，逐文件报告通过数与总数。漏跑文件、文件无通过项或测试失败均令作业失败。开发结果只供定位问题，完整验收仍需同提交 CI。移除该工作流时同步删除本段。
+Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.yml)。在 develop 推送的最后一条提交消息中写入 `[s6r-test]`，或在 Actions 已列出该工作流时选 develop 手动触发。七个独立作业并行验证 Authority、迁移、Linux 与 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。Linux 的独立 ext4 卷、macOS 和 `windows-2025` 均运行 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)，核对同代幸存域与接管后的重新登记。该项跳过、重复或未通过均阻断作业。
+
+各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数和登记回归结果。开发结果只供定位问题，完整验收仍需同提交 CI。移除该工作流时同步删除这两段。
 
 Linux 完整覆盖率车道为 Authority 夹具单独挂载具有唯一 UUID 的临时 ext4 卷，运行真实 Owner、Facade 和物理身份用例。在 CI 的 `/var/tmp` 下为该卷创建独立挂载点，避免经过账户主目录的继承 ACL，受管 Native 的主根与附加根都使用此卷，且附加根必须位于 DSH 自动临时写权限之外。该子进程只预加载 tsx/esm，避免 CommonJS 转译器为同一 Provider 建立不同构造器。其他测试沿用原临时目录。Windows CI 的受管写入夹具将主根和附加根放到同一专用目录，避免把工作区临时盘当作具备连续 USN 日志的卷。两者仍须独立通过物理身份核验。Windows 夹具先拒绝默认组所有者生成的 sidecar，再以隔离测试进程的实际用户作为新对象默认所有者验证正例，结束时恢复。工程资源测试的 Git 夹具准备使用与用例相同的 30 秒预算，进程回收和超时断言保持原值。Windows [进程回收](../../scripts/lib/process-supervisor.mjs)在根 PID 探测明确返回 ESRCH 时直接结束，避免对已退出的根重新枚举进程树。权限不足或探测结果不明仍走原有进程快照核验。
 

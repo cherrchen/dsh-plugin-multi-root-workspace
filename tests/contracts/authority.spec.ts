@@ -955,10 +955,9 @@ describe('S6-2 Authority shared logic', () => {
       const shrink = registrationOf(profile, [domain({ version: asU64('1') }), other], source.version)
       const input = { profile, meta, existing: source, connectionHostRun: profile.run }
       expect(planRegistration({ ...input, registration: shrink }).ok).toBe(false)
-      const shrunk = planRegistration({ ...input, registration: { ...shrink, sealed: [seal] } })
-      if (!shrunk.ok) throw new Error(shrunk.error.code)
-      expect(shrunk.value.domains).toContainEqual(other)
-      expect(shrunk.value.domains).toContainEqual(domain({ version: asU64('2') }))
+      // An inline seal does not carry the retirement record required to drop a route.
+      expect(planRegistration({ ...input, registration: { ...shrink, sealed: [seal] } }))
+        .toMatchObject({ error: { code: 'retirement-required' } })
       const partial = { version: source.version, keys: [key], sealed: [seal], retirement: fakeHash('partial') }
       const close = (keys: readonly typeof key[], sealed = [seal]) => planRetirement({
         retirement: { ...partial, keys, sealed }, connectionHostRun: profile.run, existing: source,
@@ -1027,6 +1026,44 @@ describe('S6-2 Authority shared logic', () => {
           connectionHostRun: profile.run, existing: orderedOnly.value.record,
         }).ok).toBe(true)
       }
+    })
+
+    it.each(['disconnect', 'takeover'] as const)('requires fresh seals before narrowing after %s', loss => {
+      const input = { profile, meta, connectionHostRun: profile.run }
+      const wide = domain({ use: 'both' })
+      const first = planRegistration({ ...input, registration: registrationOf(profile, [wide]), existing: null })
+      if (!first.ok) throw new Error(first.error.code)
+      const original = first.value.record
+      const previous = original.domains[0]!
+      const existing: HostRunRecord = loss === 'disconnect'
+        ? { ...original, phase: 'uncertain', version: asU64('2') }
+        : { ...original, lastGen: ZERO_U64 }
+      const seal = (version: U64) => ({
+        scope: previous.scope, version, binding: original.bindingDigest!, routes: [asId('route-local')],
+        entryClosed: fakeHash('entry'), copiesInvalidated: fakeHash('copies'), queueDisposition: fakeHash('queue'),
+      })
+      const narrow = (row: HostRunRecord) => planRegistration({
+        ...input,
+        existing: row,
+        registration: {
+          ...registrationOf(profile, [domain({ version: row.domains[0]!.version })], row.version),
+          sealed: [seal(row.domains[0]!.version)],
+        },
+      })
+      // A recovered run must cover the full roster before retirement.
+      expect(narrow(existing)).toMatchObject({ error: { code: 'retirement-required' } })
+      const rebound = planRegistration({ ...input, existing, registration: registrationOf(profile, [previous], existing.version) })
+      if (!rebound.ok) throw new Error(rebound.error.code)
+      const fresh = rebound.value.record
+      const version = fresh.domains[0]!.version
+      expect(BigInt(version)).toBeGreaterThan(BigInt(existing.version))
+      expect(narrow(fresh)).toMatchObject({ error: { code: 'retirement-required' } })
+      const retire = (proof: U64) => planRetirement({
+        existing: fresh, connectionHostRun: profile.run,
+        retirement: { version: fresh.version, sealed: [seal(proof)], retirement: fakeHash('retirement') },
+      })
+      expect(retire(previous.version)).toMatchObject({ error: { code: 'seal-invalid' } })
+      expect(retire(version)).toMatchObject({ ok: true, value: { phase: 'retired', domains: [] } })
     })
 
     it('isolates registration scopes and fences stale versions at retirement', () => {
@@ -1135,6 +1172,25 @@ describe('S6-2 Authority shared logic', () => {
       if (!result.ok) throw new Error(result.error.code + ' ' + result.error.message)
       return result.value
     }
+
+    it('rechecks the acknowledged binding when registrations queue for the same HostRun', async () => {
+      const h = await startHarness({ prepare: false })
+      try {
+        const base = registrationOf(h.profile, [{ key: h.key, scope: fakeHash('scope'), version: ZERO_U64,
+          use: 'grant', routes: [{ id: asId('ordered'), class: 'ordered' }] }])
+        const api = h.owner.facade
+        const first = requireValue(await api.register(base, h.budget()))
+        const domains = base.domains.map(domain => ({ ...domain, version: first }))
+        const [renew, drift] = await Promise.all([
+          api.register({ ...base, version: first, domains }, h.budget()),
+          api.register({ ...base, version: asU64('2'), domains, runtime: { ...base.runtime, mode: 'enhanced' } }, h.budget()),
+        ])
+        expect(renew).toEqual(ok(asU64('2')))
+        expect(drift).toMatchObject({ error: { code: 'registration-changed' } })
+        expect(h.store.hostRuns.get(h.profile.run)).toMatchObject({ version: '2', domains })
+        expect(h.store.commits).toHaveLength(0)
+      } finally { await h.owner.dispose() }
+    })
 
     it.each(['before', 'during'])('invalidates a local seal when its peer disappears %s submit validation', async moment => {
       const h = await startHarness()

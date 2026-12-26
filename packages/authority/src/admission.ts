@@ -135,7 +135,8 @@ export type RegistrationPlan = {
 /**
  * Validate one registration against the existing host-run record and compute
  * the next host-run row. Old domains must remain covered; new or changed
- * domains receive the new row version while unchanged domains keep theirs.
+ * domains receive the new row version. Only a continuous binding can retain
+ * the version of an unchanged domain.
  * @param input registration, connection run, profile, transaction meta and existing host-run row.
  * @returns the row to store and the normalized domain list.
  */
@@ -177,7 +178,6 @@ export function planRegistration(input: {
     for (const domain of existing.domains) priorByKey.set(keyEqualsId(domain.key), domain)
   }
   const computed: AdmissionDomain[] = []
-  const narrowed: Key[] = []
   for (const domain of registration.domains) {
     const keyId = keyEqualsId(domain.key)
     if (seenKeys.has(keyId)) {
@@ -213,7 +213,9 @@ export function planRegistration(input: {
     }
     if (!useCovers(domain.use, prior.use) || prior.routes.some(old =>
       !domain.routes.some(route => route.id === old.id && route.class === old.class))) {
-      narrowed.push(prior.key)
+      // A registration cannot attest retirement. Close the selected old
+      // domains through retire, then re-add them at a fresh version.
+      return fail('retirement-required', 'narrowing requires prior retirement of the affected domain')
     }
     const unchanged = existing?.bindingDigest === registration.binding && existing.lastGen === meta.gen &&
       existing.phase !== 'uncertain' &&
@@ -225,12 +227,8 @@ export function planRegistration(input: {
       return fail('retirement-required', 'removing a risk domain requires an accepted retirement with closure evidence')
     }
   }
-  if (narrowed.length > 0) {
-    if (!registration.sealed?.length) return fail('retirement-required', 'narrowing requires old-version closure evidence')
-    const proof = checkClosure(existing!, narrowed, registration.sealed)
-    if (!proof.ok) return proof
-  } else if (registration.sealed?.length) {
-    return fail('seal-invalid', 'no domain was narrowed')
+  if (registration.sealed?.length) {
+    return fail('seal-invalid', 'registration does not accept retirement seals')
   }
   computed.sort((left, right) => keyEqualsId(left.key).localeCompare(keyEqualsId(right.key)))
   const record: HostRunRecord = {

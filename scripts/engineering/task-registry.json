@@ -2399,6 +2399,28 @@
       ]
     },
     {
+      "id": "ci:s6r-focused",
+      "entry": ".github/workflows/s6r-dev.yml",
+      "class": "ci",
+      "level": "exclusive",
+      "dependsOn": [
+        "ci:install-runtime"
+      ],
+      "outputs": [
+        "per-run, attempt and lane focused.json development summary"
+      ],
+      "sideEffects": [
+        "isolated runner fixtures, including temporary Linux ext4 volumes"
+      ],
+      "measurement": "test",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "ci:install-runtime",
       "script": "ci/install-runtime.mjs",
       "class": "ci",

@@ -22,6 +22,7 @@ jobs:
             files: >-
               tests/contracts/authority.spec.ts
               tests/contracts/authority-follower.spec.ts
+              tests/integration/authority-owner.spec.ts
               tests/integration/authority-workspace.spec.ts
               tests/integration/ipc-protocol.spec.ts
               tests/integration/sqlite-recovery.spec.ts
@@ -38,12 +39,14 @@ jobs:
           - lane: native-macos
             os: macos-latest
             files: >-
+              tests/integration/authority-owner.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/production-identity.spec.ts
           - lane: authority-windows
-            os: windows-latest
+            os: windows-2025
             files: >-
               tests/integration/windows-authority.spec.ts
+              tests/integration/authority-owner.spec.ts
               tests/integration/authority-workspace.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
           - lane: management
@@ -68,6 +71,7 @@ jobs:
       TERM: dumb
       DSH_CI_VERSION_LANE_CONCURRENCY: '1'
       DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
+      DSH_TEST_MAX_WORKERS: '1'
       LANE: ${{ matrix.lane }}
       FILES: ${{ matrix.files }}
     steps:
@@ -88,32 +92,63 @@ jobs:
           set -euo pipefail
           if [[ "$RUNNER_OS" == Linux && "$LANE" != management && "$LANE" != drivers ]]; then
             source scripts/ci/authority-volume.sh
+            if [[ "$LANE" == authority ]]; then
+              export DSH_EXT4_ACCEPTANCE=1
+            fi
           fi
           if [[ "$LANE" == authority-windows ]]; then
             export DSH_NATIVE_AUTHORITY=1
           fi
           read -r -a files <<< "$FILES"
-          pnpm exec vitest run --maxWorkers=1 "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results.json"
+          pnpm exec vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results.json"
       - name: Verify file coverage and summarize without absolute paths
         if: always()
         shell: bash
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict'
-          import { readFileSync, appendFileSync } from 'node:fs'
+          import { readFileSync, appendFileSync, writeFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
           import { join, relative } from 'node:path'
-          const { GITHUB_SHA, GITHUB_STEP_SUMMARY, RUNNER_TEMP, FILES, LANE } = process.env
+          const { GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_STEP_SUMMARY, RUNNER_TEMP, FILES, LANE } = process.env
           const result = JSON.parse(readFileSync(join(RUNNER_TEMP, 'results.json')))
+          const fileName = r => relative(process.cwd(), r.name).replaceAll('\\', '/')
           const rows = result.testResults.map(r => ({
-            file: relative(process.cwd(), r.name).replaceAll('\\', '/'),
+            file: fileName(r),
             passed: r.assertionResults.filter(t => t.status === 'passed').length,
+            failed: r.assertionResults.filter(t => t.status === 'failed').length,
             total: r.assertionResults.length,
           }))
+          assert.deepEqual(rows.map(r => r.file).sort(), FILES.trim().split(/\s+/).sort())
+          const owner = result.testResults.find(r => fileName(r) === 'tests/integration/authority-owner.spec.ts')
+          const registration = owner?.assertionResults.filter(t =>
+            t.title === 'keeps surviving domain versions and refuses retired keys until fresh registration'
+          ).map(t => t.status)
+          const git = ref => execFileSync('git', ['rev-parse', ref], { encoding: 'utf8' }).trim()
+          assert.equal(git('HEAD'), GITHUB_SHA)
+          assert.match(GITHUB_RUN_ID, /^[1-9][0-9]*$/)
+          assert.match(GITHUB_RUN_ATTEMPT, /^[1-9][0-9]*$/)
+          assert.ok(Number.isSafeInteger(Number(GITHUB_RUN_ATTEMPT)))
+          writeFileSync(join(RUNNER_TEMP, 'focused.json'), JSON.stringify({
+            commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
+            lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
+            image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
+            rows, registration, certification: false,
+          }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
             '| File | Passed | Total |', '| --- | ---: | ---: |',
             ...rows.map(r => '| ' + r.file + ' | ' + r.passed + ' | ' + r.total + ' |'), '',
           ].join('\n'))
-          assert.deepEqual(rows.map(r => r.file).sort(), FILES.trim().split(/\s+/).sort())
-          assert.ok(result.success && rows.every(r => r.passed > 0))
+          if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
+            assert.deepEqual(registration, ['passed'], 'Owner registration regression must run exactly once')
+          }
+          assert.ok(result.success === true && rows.every(r => r.passed > 0 && r.failed === 0))
           NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s6r-${{ matrix.lane }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/focused.json
+          if-no-files-found: error
+          retention-days: 14

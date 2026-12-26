@@ -599,7 +599,7 @@ export type HostRuntime = {
 }
 
 export type HostRegistration = {
-  /** Evidence for exactly the old domains narrowed in this registration. */
+  /** Retained for wire compatibility. Narrowing requires a prior HostRetirement. */
   sealed?: readonly Seal[]
   runtime: HostRuntime
   binding: Hash
