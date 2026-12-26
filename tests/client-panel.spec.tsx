@@ -35,6 +35,8 @@ interface Call {
   readonly payload: PanelRequest
 }
 
+const signals = new WeakMap<Call, AbortSignal>()
+
 /** One slot registration the plugin made. */
 interface Registration {
   readonly options: { name: string; id?: string; order?: number; label?: unknown; locale?: string }
@@ -161,8 +163,10 @@ function mount(options: MountOptions = {}): Harness {
 
   const connection = {
     rpc: {
-      call: async (channel: string, endpoint: string, payload: PanelRequest) => {
-        calls.push({ channel, endpoint, payload })
+      call: async (channel: string, endpoint: string, payload: PanelRequest, signal?: AbortSignal) => {
+        const request = { channel, endpoint, payload }
+        calls.push(request)
+        if (signal) signals.set(request, signal)
         const listedView = view
         const remoteListed = remoteView
         if (holdFor === endpoint) {
@@ -983,6 +987,18 @@ describe('the panel dialog', () => {
       expect(screen.getByRole('alert').textContent).toContain(correlation)
       expect(screen.queryByRole('button', { name: `${NS}.panel.more` })).toBeNull()
       expect(screen.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(true)
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+      await screen.findByText('/repos/payments')
+      expect(screen.getByRole('alert').textContent).toContain(correlation)
+      expect(screen.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(true)
+      act(() => { harness.setSession('session-2') })
+      await screen.findByText('/repos/payments')
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => { harness.setSession('session-1') })
+      await screen.findByText('/repos/payments')
+      expect(screen.getByRole('alert').textContent).toContain(correlation)
     } else expect(screen.queryByRole('alert')).toBeNull()
     expect(harness.calls.filter(call => call.endpoint === 'add')).toHaveLength(1)
   })
@@ -1181,6 +1197,28 @@ describe('the panel dialog', () => {
     fireEvent.click(screen.getByTitle('/repos/payments'))
 
     await waitFor(() => { expect(screen.getByRole('status').textContent).toBe(`${NS}.error.copy-failed`) })
+  })
+
+  it.each(['switch', 'close', 'unmount'])('aborts pending removal on %s without replay', async variant => {
+    const harness = mount()
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    await screen.findByText('/repos/payments')
+    harness.holdEndpoint('remove')
+    fireEvent.click(screen.getAllByRole('button', { name: `${NS}.panel.more` })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.remove` }))
+    const signal = signals.get(harness.calls.find(call => call.endpoint === 'remove')!)
+    expect(signal?.aborted).toBe(false)
+    if (variant === 'switch') act(() => { harness.setSession('session-2') })
+    else if (variant === 'close') fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    else cleanup()
+    expect(signal?.aborted).toBe(true)
+    if (variant === 'close') fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    if (variant !== 'unmount') await screen.findByText('/repos/payments')
+    harness.setFailure({ code: 'storage-unavailable', message: 'late reply' })
+    await act(async () => { harness.release() })
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(harness.calls.filter(call => call.endpoint === 'remove')).toHaveLength(1)
   })
 
   it('disables the row actions while a mutation is in flight', async () => {
@@ -1833,6 +1871,31 @@ describe('the remote-environment section', () => {
     expect(harness.calls.find(call => call.endpoint === 'sshBindingRemove')?.payload)
       .toEqual({ sessionId: 'session-1', revision: 7, environmentId: 'build', rootId: 'app' })
     expect(harness.calls.at(-1)?.endpoint).toBe('remotes')
+  })
+
+  it.each(['removeRemote', 'sshState'])('stops unbinding after a session change during %s', async endpoint => {
+    const harness = mount()
+    harness.setRemotes({
+      primaryRoot: '/repos/primary', mode: 'workspace-write', custodyMode: 'personal',
+      status: { state: 'ready' }, endpoints: [{ ...ENDPOINT, state: 'registered' }],
+    })
+    renderPanel(harness)
+    fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    const row = (await screen.findByText(ENDPOINT_LOCATION)).closest('.mrfw-row') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: `${NS}.panel.more` }))
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.remoteRemove` }))
+    const confirm = await screen.findByRole('dialog', { name: `${NS}.panel.remoteRemove` })
+    harness.holdEndpoint(endpoint)
+    fireEvent.click(within(confirm).getByRole('button', { name: `${NS}.ssh.confirmDelete` }))
+    const pending = () => harness.calls.find(call => call.endpoint === endpoint)
+    await waitFor(() => expect(pending()).toBeDefined())
+    const signal = signals.get(pending()!)
+    expect(signal?.aborted).toBe(false)
+    act(() => { harness.setSession('session-2') })
+    expect(signal?.aborted).toBe(true)
+    await act(async () => { harness.release() })
+    expect(harness.calls.some(call => call.endpoint === 'sshBindingRemove')).toBe(false)
+    if (endpoint === 'removeRemote') expect(harness.calls.some(call => call.endpoint === 'sshState')).toBe(false)
   })
 
   it('removes an unregistered personal row by dropping only its binding', async () => {

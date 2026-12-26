@@ -281,6 +281,13 @@ export function WorkspaceFoldersAction(props: WorkspaceFoldersActionProps): Reac
   )
 }
 
+// Keep only the opaque notice for the same Host client and Session. A
+// refreshed list cannot establish the outcome of an interrupted mutation.
+const pendingReceipts = new WeakMap<PanelClient, Map<string, NonNullable<PanelError['change']>>>()
+function pendingReceipt(panel: PanelClient | undefined, session: string | undefined) {
+  return panel && session ? pendingReceipts.get(panel)?.get(session) : undefined
+}
+
 /** State of one dialog instance. */
 interface DialogState {
   readonly change?: PanelError['change']
@@ -341,6 +348,7 @@ function remoteCapabilityList(capabilities: RemoteCapabilitiesView, t: Translate
 export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { onClose: () => void }): ReactNode {
   const { panel, t } = props
   const [state, setState] = useState<DialogState>({
+    change: pendingReceipt(panel, props.sessionId?.()),
     view: undefined,
     error: undefined,
     busy: false,
@@ -389,11 +397,16 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
   /** Fences remote-section answers independently of roots answers. */
   const remoteEpoch = useRef(0)
   const mounted = useRef(true)
+  const lifetime = useRef(new AbortController())
+  const remoteMutation = useRef<symbol | undefined>(undefined)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (lifetime.current.signal.aborted) lifetime.current = new AbortController()
     mounted.current = true
     return () => {
       mounted.current = false
+      lifetime.current.abort()
+      remoteEpoch.current += 1
       requestEpoch.current += 1
       window.clearTimeout(copyFeedbackTimer.current)
     }
@@ -490,13 +503,13 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     const epoch = ++requestEpoch.current
     setState(previous => ({ ...previous, busy: true, noSession: false }))
     try {
-      const view = await panel.call('list', base)
+      const view = await panel.call('list', base, lifetime.current.signal)
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       // A list can refresh the display, but cannot prove a missing receipt.
-      setState(previous => ({
-        view, error: undefined, change: previous.change?.state === 'unknown' ? previous.change : undefined,
-        busy: false, noSession: false,
-      }))
+      const pending = pendingReceipt(panel, base.sessionId)
+      if (pending?.state === 'committed') pendingReceipts.get(panel)?.delete(base.sessionId)
+      setState({ view, error: undefined, change: pending?.state === 'unknown' ? pending : undefined,
+        busy: false, noSession: false })
       // NOTE: an explicit list is also the host's explicit re-activation
       // request, but it must NOT pop a notice or re-open the Dialog (ADR-0039
       // 第二十次修订 §3.2). The overlay only checks on a session activation.
@@ -504,6 +517,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       const failure = asPanelError(error)
       const noLiveSession = failure.code === 'session-not-found' || failure.code === 'session-not-live'
+      if (noLiveSession) pendingReceipts.get(panel)?.delete(base.sessionId)
       setState(previous => previous.change && !noLiveSession
         ? { ...previous, busy: false }
         : { view: undefined, error: failure, busy: false, noSession: noLiveSession })
@@ -523,7 +537,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     if (base === undefined) return
     const epoch = ++remoteEpoch.current
     try {
-      const view = await client.list(base.sessionId)
+      const view = await client.list(base.sessionId, lifetime.current.signal)
       if (!mounted.current || epoch !== remoteEpoch.current || props.sessionId?.() !== base.sessionId) return
       setRemoteState({ view })
     } catch (error: unknown) {
@@ -551,6 +565,10 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     const base = requestBase()
     if (base === undefined) return
     const epoch = ++remoteEpoch.current
+    const token = remoteMutation.current = Symbol()
+    const signal = lifetime.current.signal
+    const current = () => mounted.current && !signal.aborted && remoteMutation.current === token &&
+      props.sessionId?.() === base.sessionId
     setRemoteOp({ key: `remote:${endpoint.environmentId}/${endpoint.rootId}`, action })
     setState(previous => ({ ...previous, busy: true }))
     try {
@@ -561,16 +579,19 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         // The registration goes first: a failure here leaves a still-bound,
         // retryable row instead of an orphan registration without a binding.
         if (endpoint.state !== 'unregistered') {
-          await client.remove(base.sessionId, endpoint.environmentId, endpoint.rootId)
+          await client.remove(base.sessionId, endpoint.environmentId, endpoint.rootId, signal)
         }
         try {
-          const sshState = await ssh.state(base.sessionId)
-          await ssh.bindingRemove(base.sessionId, sshState.revision, endpoint.environmentId, endpoint.rootId)
+          if (!current()) return
+          const sshState = await ssh.state(base.sessionId, signal)
+          if (!current()) return
+          await ssh.bindingRemove(base.sessionId, sshState.revision, endpoint.environmentId, endpoint.rootId, signal)
         } catch (error: unknown) {
           // The registration may already be gone: refresh before surfacing
           // the failure so the row shows its real state, then report it.
           try {
-            const latest = await client.list(base.sessionId)
+            if (!current()) return
+            const latest = await client.list(base.sessionId, signal)
             if (mounted.current && epoch === remoteEpoch.current && props.sessionId?.() === base.sessionId) {
               setRemoteState({ view: latest })
             }
@@ -579,19 +600,21 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
           }
           throw error
         }
-        view = await client.list(base.sessionId)
+        if (!current()) return
+        view = await client.list(base.sessionId, signal)
       } else {
         view = action === 'register'
-          ? await client.add(base.sessionId, endpoint.environmentId, endpoint.rootId)
-          : await client.remove(base.sessionId, endpoint.environmentId, endpoint.rootId)
+          ? await client.add(base.sessionId, endpoint.environmentId, endpoint.rootId, signal)
+          : await client.remove(base.sessionId, endpoint.environmentId, endpoint.rootId, signal)
       }
       if (!mounted.current || epoch !== remoteEpoch.current || props.sessionId?.() !== base.sessionId) return
       setRemoteState({ view })
     } catch (error: unknown) {
-      if (!mounted.current || epoch !== remoteEpoch.current) return
+      if (!current() || epoch !== remoteEpoch.current) return
       setRemoteState(previous => ({ ...previous, error: asPanelError(error) }))
     } finally {
-      if (mounted.current) {
+      if (current()) {
+        remoteMutation.current = undefined
         setRemoteOp(undefined)
         setState(previous => ({ ...previous, busy: false }))
       }
@@ -605,12 +628,16 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       const current = props.sessionId?.()
       if (current === previous) return
       previous = current
+      lifetime.current.abort()
+      lifetime.current = new AbortController()
+      remoteMutation.current = undefined
+      setRemoteOp(undefined)
       setAddCandidate(undefined)
       setUpgradeFor(undefined)
       setAddMenuOpen(false)
       requestEpoch.current += 1
       remoteEpoch.current += 1
-      setState({ view: undefined, error: undefined, busy: false, noSession: current === undefined })
+      setState({ view: undefined, error: undefined, change: pendingReceipt(panel, current), busy: false, noSession: current === undefined })
       setMenuFor(undefined)
       setAliasFor(undefined)
       cleanupForRef.current = undefined
@@ -622,7 +649,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       void refresh()
       void refreshRemotes()
     })
-  }, [props.subscribeSession, props.sessionId, refresh, refreshRemotes])
+  }, [props.subscribeSession, props.sessionId, refresh, refreshRemotes, panel])
 
   useEffect(() => { void refreshRemotes() }, [refreshRemotes])
   // The settings switch lives on another surface. Follow the shared remote
@@ -647,7 +674,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     const epoch = ++requestEpoch.current
     setState(previous => ({ ...previous, busy: true, noSession: false }))
     try {
-      const view = await panel.call(endpoint, { ...base, ...payload })
+      const view = await panel.call(endpoint, { ...base, ...payload }, lifetime.current.signal)
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return false
       setState({ view, error: undefined, busy: false, noSession: false })
       return true
@@ -655,6 +682,9 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return false
       const failure = asPanelError(error)
       if (failure.change) {
+        const notices = pendingReceipts.get(panel) ?? new Map()
+        notices.set(base.sessionId, failure.change)
+        pendingReceipts.set(panel, notices)
         setAddCandidate(undefined)
         setState({ view: undefined, error: undefined, change: failure.change, busy: false, noSession: false })
       } else setState(previous => ({ ...previous, error: failure, busy: false }))
@@ -709,7 +739,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     const epoch = ++requestEpoch.current
     setState(previous => ({ ...previous, busy: true, noSession: false }))
     try {
-      const answer = await worktrees.cleanup(base.sessionId, ids)
+      const answer = await worktrees.cleanup(base.sessionId, ids, lifetime.current.signal)
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       setState({ view: answer.roots, error: undefined, busy: false, noSession: false })
       clearCleanupIfCurrent(ids)
@@ -776,7 +806,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     const epoch = ++requestEpoch.current
     setState(previous => ({ ...previous, busy: true, noSession: false }))
     try {
-      await panel.call('reveal', { ...base, entry: entryOf(root) })
+      await panel.call('reveal', { ...base, entry: entryOf(root) }, lifetime.current.signal)
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       setState(previous => ({ ...previous, error: undefined, busy: false }))
     } catch (error: unknown) {

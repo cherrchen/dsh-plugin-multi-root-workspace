@@ -1051,7 +1051,7 @@ describe('panel cleanup controls', () => {
     expect(within(dialog).getByText('panel.aliasCancel')).toBeTruthy()
     expect(document.querySelector('.mrfw-body > .mrfw-note[role="alert"]')).toBeNull()
     fireEvent.click(within(dialog).getByText('worktree.cleanupDo'))
-    await waitFor(() => expect(cleanup).toHaveBeenCalledWith('s1', ['r1']))
+    await waitFor(() => expect(cleanup).toHaveBeenCalledWith('s1', ['r1'], expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByText('/deleted/r1')).toBeNull())
     expect(screen.queryByRole('dialog', { name: CLEANUP_TITLE })).toBeNull()
   })
@@ -1072,7 +1072,7 @@ describe('panel cleanup controls', () => {
     expect(within(dialog).getByText('worktree.pathReuse')).toBeTruthy()
     expect(within(dialog).queryByText('worktree.pathReuseMany')).toBeNull()
     fireEvent.click(within(dialog).getByText('worktree.cleanupDo'))
-    await waitFor(() => expect(cleanup).toHaveBeenCalledWith('s1', ['r2']))
+    await waitFor(() => expect(cleanup).toHaveBeenCalledWith('s1', ['r2'], expect.any(AbortSignal)))
   })
 
   it('opens the same confirmation from the row menu cleanup item', async () => {
@@ -1165,6 +1165,32 @@ describe('panel cleanup controls', () => {
     expect(screen.queryByRole('dialog', { name: CLEANUP_TITLE })).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
     expect(screen.getByText('/deleted/r1')).toBeTruthy()
+  })
+
+  it.each(['success', 'failure'])('discards late batch cleanup %s after the manager reopens', async result => {
+    const view = cleanableView([deletedRoot(1, 'r1'), deletedRoot(2, 'r2')])
+    const pending = deferred<ReturnType<typeof cleanupAnswer>>()
+    const submit = vi.fn<WorktreeClient['cleanup']>(() => pending.promise)
+    const client = fakeClient({ cleanup: submit })
+    renderManager(view, client)
+    fireEvent.click(await screen.findByText('worktree.cleanupBatch'))
+    fireEvent.click(within(cleanupDialog()).getByText('worktree.cleanupDo'))
+    await waitFor(() => expect(submit).toHaveBeenCalledWith('s1', ['r1', 'r2'], expect.any(AbortSignal)))
+    const signal = submit.mock.calls[0]![2]
+    expect(signal?.aborted).toBe(false)
+    cleanup()
+    expect(signal?.aborted).toBe(true)
+    renderManager(view, client)
+    fireEvent.click(await screen.findByText('worktree.cleanupBatch'))
+    const reopened = cleanupDialog()
+    await act(async () => {
+      if (result === 'success') pending.resolve(cleanupAnswer(cleanableView([]), ['r1', 'r2']))
+      else pending.reject(new PanelError('unavailable', 'late error'))
+    })
+    expect(cleanupDialog()).toBe(reopened)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByText('/deleted/r2')).toBeTruthy()
+    expect(submit).toHaveBeenCalledTimes(1)
   })
 
   it('reports a failure in the panel body when the confirmation was dismissed mid-request', async () => {
