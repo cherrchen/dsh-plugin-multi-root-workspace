@@ -17,7 +17,7 @@ import {
   CATALOG_FILE,
   REPO_ROOT,
   buildCatalog,
-  normalizeTargetVersion,
+  matchesSealedVersions,
   runSixGates,
   targetMatchesContext,
   validateCatalogSchema,
@@ -236,6 +236,7 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
       manifest,
       targets,
       supportVersions,
+      dshBaseline: profile?.dshBaseline,
       ...(options.profile === undefined && profile === undefined ? {} : { profile: options.profile ?? profile?.id }),
       ...(options.cases === undefined ? {} : { cases: options.cases }),
       ...(options.records === undefined ? {} : { records: options.records }),
@@ -365,9 +366,8 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
             capabilityErrors.push(`rule ${ruleIndex} (${String(rule.cap)}) evidence ${String(evidenceId)} context ${String(contextId)} is not the exact certified artifact`)
           }
           if (artifact !== undefined && record.environment !== undefined) {
-            const normalizedContext = [context.dsh, context.hostVersion].filter(value => typeof value === 'string').map(normalizeTargetVersion)
             if (context.host !== record.environment.host || context.os !== record.environment.platform || context.mode !== record.environment.mode
-              || !normalizedContext.includes(normalizeTargetVersion(record.environment.dshVersion))) {
+              || !matchesSealedVersions(context, record)) {
               capabilityErrors.push(`rule ${ruleIndex} (${String(rule.cap)}) evidence ${String(evidenceId)} context ${String(contextId)} is not the exact certified environment`)
             }
           }

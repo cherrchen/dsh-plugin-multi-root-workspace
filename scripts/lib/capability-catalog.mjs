@@ -991,8 +991,30 @@ export function resolveSupportVersions(input) {
   return defaultSupportVersions()
 }
 
+export function sealedHostVersions(record) {
+  const env = record.environment
+  if (!isText(env?.dshVersion)) return undefined
+  if (env.host !== 'tui') return { dsh: env.dshVersion, hostVersion: env.dshVersion }
+  const rows = Array.isArray(record.checks) ? record.checks.filter(row => row?.id === 'tui-dsh-backend') : []
+  const backend = rows[0]
+  if (rows.length !== 1 || backend.kind !== 'artifact' || backend.result !== 'pass' ||
+    !isText(backend.actual) || !/^0\.2\.\d+(?:-[a-z]+\.\d+)?$/u.test(backend.actual) ||
+    env.tui?.version !== '0.20.2' || env.tui.version !== normalizeTargetVersion(env.dshVersion)) return undefined
+  return { dsh: backend.actual, hostVersion: env.tui.version }
+}
+
+export function matchesSealedVersions(context, record) {
+  const versions = sealedHostVersions(record)
+  return versions !== undefined && context.dsh === versions.dsh && context.hostVersion === versions.hostVersion
+}
+
 export function targetMatchesContext(target, context, supportVersions) {
   if (!isPlainObject(target) || !isPlainObject(context)) return false
+  if (target.host === 'tui' || context.host === 'tui') {
+    return target.host === context.host && context.os === target.platform &&
+      target.dshVersion === 'tui-0.20.2' && context.hostVersion === '0.20.2' &&
+      resolveSupportVersions(supportVersions).includes(context.dsh)
+  }
   if (context.id === target.id) return true
   if (context.host !== target.host || context.os !== target.platform) return false
   const rawTargetVersion = typeof target.dshVersion === 'string' ? target.dshVersion : ''
@@ -1621,8 +1643,7 @@ function validateCertificationLink({ link, pointer, report, evidenceRecord, cont
       if (context.host !== undefined && context.host !== env.host) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} host does not match sealed environment`))
       if (context.os !== undefined && context.os !== env.platform) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} os does not match sealed environment`))
       if (context.mode !== undefined && context.mode !== env.mode) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} mode does not match sealed environment`))
-      const contextVersions = [context.dsh, context.hostVersion].filter(isText).map(normalizeTargetVersion)
-      if (isText(env.dshVersion) && contextVersions.length > 0 && !contextVersions.includes(normalizeTargetVersion(env.dshVersion))) {
+      if (!matchesSealedVersions(context, sealed)) {
         localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} version does not match sealed environment version`))
       }
       for (const [contextField, envField] of [['node', 'node'], ['abi', 'abi'], ['arch', 'arch']]) {

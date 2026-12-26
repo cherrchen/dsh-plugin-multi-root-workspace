@@ -23,6 +23,7 @@ import {
   TUI_SOURCE_MAPPING,
   TUI_SOURCE_PIN,
   TUI_VERSION,
+  measureTuiBackend,
   classifyTuiTranscript,
   decodePtyBridgeLine,
   renderTerminalScreen,
@@ -443,6 +444,23 @@ describe('Desktop certification driver', () => {
 })
 
 describe('TUI certification driver', () => {
+  it('measures the installed backend from its declared CLI and rejects a sibling entry', () => {
+    const root = join(scratch('tui-backend-'), 'node_modules', '@deepseek-ai', 'dsh')
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    const entry = join(root, 'lib', 'bin.js')
+    const other = join(root, 'lib', 'other.js')
+    writeFileSync(entry, '')
+    writeFileSync(other, '')
+    const manifest = (version: string) => writeFileSync(join(root, 'package.json'), JSON.stringify({
+      name: '@deepseek-ai/dsh', version, bin: { dsh: 'lib/bin.js' },
+    }))
+    manifest('0.2.2-rc.5')
+    expect(measureTuiBackend(entry)).toBe('0.2.2-rc.5')
+    expect(() => measureTuiBackend(other)).toThrow()
+    manifest(TUI_VERSION)
+    expect(() => measureTuiBackend(entry)).toThrow()
+  })
+
   it('publishes the TUI host, cases, exact package and source pin constants', () => {
     expect(TUI_HOST).toBe('tui')
     expect(TUI_CASES).toEqual([

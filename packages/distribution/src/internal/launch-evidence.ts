@@ -80,7 +80,9 @@ export function verifyLaunchEvidence(pin: EvidencePin, bytes: string | undefined
       c.source !== 'verified' || !['native', 'enhanced'].includes(c.mode!) || c.mode !== (selection.mode ?? 'native') || c.host !== selection.host ||
       c.tarball !== selection.artifact || c.core !== selection.coreDigest ||
       c.os !== process.platform || c.arch !== process.arch || c.osBuild !== type() + ' ' + release() ||
-      c.node !== process.versions.node || c.abi !== process.versions.modules || c.hostVersion !== c.dsh) reject()
+      c.node !== process.versions.node || c.abi !== process.versions.modules || (c.host === 'tui'
+        ? c.hostVersion !== '0.20.2' || !/^0\.2\.\d+(?:-[a-z]+\.\d+)?$/u.test(c.dsh!)
+        : c.hostVersion !== c.dsh)) reject()
     const catalog: CapabilityCatalog = {
       schema: 1, contexts: ids, definitions: raw.definitions, rules: raw.rules, evidence: raw.evidence,
     }

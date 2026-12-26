@@ -33,6 +33,8 @@ Stage 6 组合裁决要求显式 PASS。必需、可选及排除组合均复用�
 
 复核目录在 JSON 同级提供 blobs 子目录，以内容 SHA-256 为文件名，存放有界的 UTF-8 复核报告、原始观察、独立副作用检查和排除依据。ci.evidenceSha256 关联同提交 GitHub Actions 导出的 databaseId、headSha、workflowName、conclusion、jobs，必须包含成功的 gate。hostGraphDigest 关联实际构建的 host.json。图中只计生产入口可达且有渲染字节的模块，仍须复核真实调用。平台 CI 存在独立索引时另存 stage6-product 分片，保留运行尝试编号；没有索引时不会生成虚假运行。
 
+TUI 认证槽位继续绑定前端 `0.20.2`。驱动从实际 CLI 入口解析 DSH 包并核对声明的可执行文件，以唯一的 `tui-dsh-backend` 检查封存后端版本。能力目录的 `hostVersion` 取自 TUI 包，`dsh` 取自该检查。正式重构认证另核对后端与所选 profile 的基线。缺失该观察的历史记录须重新采集。
+
 ACC-HOST-023 需要 DSH_CERT_BARE_DSH_TARBALL 指向裸 DSH 基线包。TUI 预检核对冻结 npm 完整性，实际传入替代包、同名改包、错误摘要及来源文件，记录各拒绝结果及配置目录前后摘要。TUI 添加根目录须从最新完整报告读取精确路径、数量和只读状态。命令拒绝比较前后报告，来源探针不能替代命令拒绝。Web 面板对客户端传入 storePath、effectiveCwd 的请求采集拒绝与操作前后状态，链接只记录目标摘要，不跟随。无法读取或截断时不得推断零副作用。
 
 同一目标和七轴组合只登记一种适用性。未审结的重试分支阻止关闭。已经独立接受的重试只结清它所引用的失败链，保留历次运行原件。

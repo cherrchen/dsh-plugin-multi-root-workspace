@@ -173,6 +173,21 @@ export function event(observer, kind, expect, actual, result, output = '') {
   }
 }
 
+// The frozen TUI slot names the frontend. Measure the separate DSH package
+// from the actual CLI entry instead of assigning the slot version to both.
+export function measureTuiBackend(entry) {
+  const cli = realpathSync.native(entry)
+  const manifestPath = createRequire(cli).resolve('@deepseek-ai/dsh/package.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const bin = manifest.bin?.dsh
+  if (manifest.name !== '@deepseek-ai/dsh' || typeof bin !== 'string' ||
+    realpathSync.native(resolve(dirname(manifestPath), bin)) !== cli ||
+    typeof manifest.version !== 'string' || !/^0\.2\.\d+(?:-[a-z]+\.\d+)?$/u.test(manifest.version)) {
+    throw new Error('TUI backend is not the declared DSH CLI')
+  }
+  return manifest.version
+}
+
 function check(id, kind, assertion, expected, actual, result, extra = {}) {
   return { id, kind, assertion, expected, actual, result, ...extra }
 }
@@ -3106,7 +3121,9 @@ export async function runCase(context = {}) {
   const isolatedDshBin = join(scratchBase, 'bin')
   mkdirSync(isolatedDshBin, { recursive: true })
   if (!ownsScratch) createdPaths.push(isolatedDshBin)
+  let backendVersion
   try {
+    backendVersion = measureTuiBackend(runtime.dshCliPath)
     if (process.platform === 'win32') {
       // The TUI invokes dsh through cmd.exe, which only searches PATHEXT.
       if (!/\.[cm]?js$/iu.test(runtime.dshCliPath) || /["%\r\n]/u.test(process.execPath + runtime.dshCliPath)) {
@@ -3160,6 +3177,9 @@ export async function runCase(context = {}) {
         : 'fail',
     )
     checks.push(identityCheck)
+    checks.push(check('tui-dsh-backend', 'artifact', 'DSH package owns the exact CLI used by the TUI',
+      'declared DSH CLI version', backendVersion, 'pass'))
+    addEvent('dsh-tui-artifact', 'identity', 'DSH backend package version', backendVersion, 'pass')
     addEvent('dsh-tui-artifact', 'identity', 'exact TUI npm tarball identity', JSON.stringify({
       name: identity.name,
       version: identity.version,
@@ -4127,6 +4147,7 @@ export async function runCase(context = {}) {
     checks.push(sourceDeny)
     const commonChecks = [
       'tui-package-identity',
+      'tui-dsh-backend',
       'tui-artifact-staged-copy',
       'tui-package-extracted',
       'tui-plugin-installed',

@@ -15,6 +15,7 @@ import {
   gateRegression,
   isId,
   loadReleaseTargets,
+  matchesSealedVersions,
   stableId,
 } from '../../scripts/lib/capability-catalog.mjs'
 import {
@@ -137,11 +138,15 @@ function derive(records: unknown[], extra: Record<string, unknown> = {}) {
   })
 }
 
-function tuiRecord() {
+const backendCheck = { id: 'tui-dsh-backend', kind: 'artifact', assertion: 'declared DSH CLI',
+  expected: 'backend version', actual: '0.2.2-rc.5', result: 'pass' }
+
+function tuiRecord(backend = [backendCheck]) {
   const runId = '00000000-0000-4000-8000-000000000003'
   return createCertificationRecord(baseInput({
     runId,
     targetId: 'CT-tui-darwin-0202',
+    checks: [...baseInput().checks, ...backend],
     caseId: 'ACC-CORE-001',
     artifact: {
       name: ALIAS,
@@ -310,6 +315,18 @@ describe('capability inputs: sealed-record derivation', () => {
     assert.deepEqual(result.evidence.map(item => item.caps).sort(), [['composition.guard', 'identity.origin'], ['identity.origin']])
   })
 
+  it('requires one exact backend observation and the selected profile baseline for TUI', () => {
+    for (const checks of [[], [{ ...backendCheck, actual: '0.20.2' }], [{ ...backendCheck, actual: '0.2.3-alpha.4' }],
+      [{ ...backendCheck, actual: '0.2.999' }], [{ ...backendCheck, kind: 'allow' }]]) {
+      const result = derive([tuiRecord(checks)], { dshBaseline: '0.2.2-rc.5' })
+      assert.equal(result.contexts.length, 0)
+      assert.match(result.errors.join(' '), /TUI backend/u)
+    }
+    const record = tuiRecord()
+    assert.equal(matchesSealedVersions({ dsh: '0.2.2-rc.5', hostVersion: '0.20.2' },
+      { ...record, checks: [...record.checks, backendCheck] }), false)
+  })
+
   it('keeps TUI SOURCE_MAPPING_UNVERIFIED contexts unverified and never produces SUPPORTED', () => {
     const record = tuiRecord()
     const result = derive([record])
@@ -317,7 +334,10 @@ describe('capability inputs: sealed-record derivation', () => {
     assert.equal(result.contexts.length, 1)
     const context = result.contexts[0]
     assert.equal(context.host, 'tui')
-    assert.equal(context.dsh, '0.20.2')
+    assert.equal(context.dsh, '0.2.2-rc.5')
+    assert.equal(matchesSealedVersions(context, record), true)
+    assert.equal(matchesSealedVersions({ ...context, dsh: context.hostVersion }, record), false)
+    assert.equal(matchesSealedVersions({ ...context, hostVersion: context.dsh }, record), false)
     assert.equal(context.hostVersion, '0.20.2')
     assert.equal(context.source, 'SOURCE_MAPPING_UNVERIFIED')
     assert.equal(result.evidence.length, 1)

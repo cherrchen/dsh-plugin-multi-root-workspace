@@ -20,6 +20,7 @@ import {
   mapTargetsToContexts,
   normalizeTargetVersion,
   resolveSupportVersions,
+  sealedHostVersions,
   stableId,
 } from './capability-catalog.mjs'
 import { caseEntries } from './acceptance-migration.mjs'
@@ -188,6 +189,7 @@ export function deriveCapabilityInputs({
   targets = [],
   supportVersions,
   supportMatrix,
+  dshBaseline,
   cases = [],
   errors: initialErrors = [],
 } = {}) {
@@ -311,6 +313,12 @@ export function deriveCapabilityInputs({
       return
     }
 
+    const versions = sealedHostVersions(record)
+    if (!versions || (environment.host === 'tui' && (!resolvedSupport.includes(versions.dsh) ||
+      (dshBaseline !== undefined && versions.dsh !== dshBaseline)))) {
+      errors.push(`${label}: missing or mismatched sealed TUI backend version`)
+      return
+    }
     // The frozen Certification schema has no backend/hostArtifact field; those
     // axes belong to target/requirement coverage, not the capability context.
     // Keeping them out of the seed prevents duplicate contexts with identical
@@ -319,8 +327,7 @@ export function deriveCapabilityInputs({
       targetId: record.targetId,
       mode: environment.mode,
       host: environment.host,
-      dsh: environment.dshVersion,
-      hostVersion: environment.dshVersion,
+      ...versions,
       os: environment.platform,
       osBuild: environment.osBuild,
       arch: environment.arch,
@@ -339,8 +346,7 @@ export function deriveCapabilityInputs({
       id: contextId,
       mode: environment.mode,
       host: environment.host,
-      dsh: environment.dshVersion,
-      hostVersion: environment.dshVersion,
+      ...versions,
       os: environment.platform,
       osBuild: environment.osBuild,
       arch: environment.arch,
@@ -561,6 +567,7 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
     manifest,
     targets,
     supportVersions,
+    dshBaseline: options.dshBaseline,
     cases,
     errors,
   })

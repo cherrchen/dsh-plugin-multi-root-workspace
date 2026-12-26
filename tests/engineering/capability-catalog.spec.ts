@@ -190,8 +190,10 @@ describe('capability catalog: positive fixture and generation', () => {
       modes: ['native', 'enhanced'],
       backends: ['seatbelt'],
     }
-    const tuiContext = { ...CONTEXT, host: 'tui', dsh: '0.20.2', hostVersion: '0.20.2' }
+    const tuiContext = { ...CONTEXT, host: 'tui', dsh: '0.2.2-rc.5', hostVersion: '0.20.2' }
     assert.equal(targetMatchesContext(tuiTarget, tuiContext), true)
+    assert.equal(targetMatchesContext(tuiTarget, { ...tuiContext, dsh: '0.20.2' }), false)
+    assert.equal(targetMatchesContext(tuiTarget, { ...tuiContext, id: tuiTarget.id, hostVersion: '0.2.2-rc.5' }), false)
     assert.equal(targetMatchesContext({ ...tuiTarget, dshVersion: 'tui-0.20.3' }, tuiContext), false)
     assert.equal(targetMatchesContext({ ...tuiTarget, host: 'web' }, tuiContext), false)
 

@@ -337,6 +337,15 @@ describe('S6-4 real activation and migration', () => {
         verifyInstalledModes(swap ? overlay : primary, swap ? primary : overlay, paired, { host: 'cli', artifact, coreDigest })
       }
       verify(enhanced)
+      const verifyTui = (hostVersion: string, backend: string) => {
+        const row = { ...context, host: 'tui', hostVersion, dsh: backend }
+        const encoded = stableJson({ ...catalog, contexts: [row] })
+        verifyInstalledModes({ ...evidencePin, catalog: sha256Hex(encoded), certification: sha256Hex(canonicalJson(row)) },
+          undefined, encoded, { host: 'tui', artifact, coreDigest })
+      }
+      verifyTui('0.20.2', dsh)
+      expect(() => verifyTui(dsh, dsh)).toThrow('capability-evidence-invalid')
+      expect(() => verifyTui('0.20.2', '0.20.2')).toThrow('capability-evidence-invalid')
       expect(() => verify(enhanced, true)).toThrow('capability-evidence-invalid')
       for (const diff of [{ mode: 'native' }, { mode: 'other' }, { host: 'desktop' }, { packageName: 'other' }]) {
         expect(() => verify({ ...enhanced, ...diff })).toThrow('capability-evidence-invalid')
