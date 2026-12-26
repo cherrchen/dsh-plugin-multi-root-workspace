@@ -26,7 +26,7 @@ export async function inheritedNativeFixture(base: string) {
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
     if (process.argv[5] === 'native-fixture' && phase !== 'complete') {
-      process.stderr.write('Native fixture stopped during ' + phase + '\n')
+      writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
     writeFileSync(join(base, 'delegate-restored'), 'yes', { flag: 'wx' })
@@ -71,7 +71,11 @@ export async function inheritedNativeFixture(base: string) {
         args: { file_path: targetPath }, signal: AbortSignal.timeout(20_000) }) as { isError?: boolean }
       if (read.isError || !JSON.stringify(read).includes('isolated')) throw new Error('native read failed')
       const must = <T>(r: Result<T>) => {
-        if (!r.ok) throw new Error(r.error.code)
+        if (!r.ok) {
+          if (['identity-unverified', 'admission-denied', 'session-stale', 'root-missing', 'invalid-ref',
+            'timeout', 'cancelled', 'authority-unavailable'].includes(r.error.code)) phase += '-' + r.error.code
+          throw new Error(r.error.code)
+        }
         return r.value
       }
       const budget = { signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 }

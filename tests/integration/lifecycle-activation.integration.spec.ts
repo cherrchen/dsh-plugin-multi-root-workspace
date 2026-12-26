@@ -164,7 +164,10 @@ describe('S6-4 real activation and migration', () => {
 
   it.each(['native-fixture', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const { plan, root, endpointDirectory, legacy } = await provisionCli()
+    // The Windows scratch disk can lack a USN journal. Keep both directories
+    // on the same verified fixture volume selected by authorityFixtureDirectory.
     const dedicated = process.platform === 'darwin' ||
+      (process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true') ||
       (process.platform === 'linux' && !!process.env.DSH_CI_AUTHORITY_VOLUME &&
         process.env.DSH_CI_AUTHORITY_VOLUME === process.env.DSH_AUTHORITY_FIXTURE_ROOT)
     const fixture = dedicated ? { outside: join(base, 'additional'), dispose() {} }
@@ -261,10 +264,16 @@ describe('S6-4 real activation and migration', () => {
         return
       }
       if (variant === 'native-fixture') {
-        expect(await child.ready).toBe(true)
+        const ready = await child.ready
+        if (!ready) {
+          await child.exited
+          const checkpoint = join(base, 'native-phase')
+          const phase = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : 'before-services'
+          throw new Error('Native fixture stopped during ' + phase)
+        }
         expect(readFileSync(join(base, 'primary', 'dispatch.txt'), 'utf8')).toBe('isolated')
         expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')
-        expect(await child.stop()).toBe(true)
+        expect(await child.stop(), 'Native child did not retire cleanly').toBe(true)
         expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 }, counts: { rev: 2, grants: 0, receipts: 2 } })
       } else {
         expect(await child.ready).toBe(false)
