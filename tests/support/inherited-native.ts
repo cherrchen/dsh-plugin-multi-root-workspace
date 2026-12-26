@@ -17,6 +17,7 @@ import { authorityStorePaths, type ManagedHost } from '@dsh-plugin-multi-root-wo
 import Scope from '../../src/scope.ts'
 import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
+import { checkWriteParents } from './write-parents.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 
 export async function inheritedNativeFixture(base: string) {
@@ -356,6 +357,7 @@ export async function inheritedNativeFixture(base: string) {
       } finally { exclusive() }
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
+      if (fault === 'native-fixture') await checkWriteParents(ctx, extra, write)
       const retained = fs.writeText
       await independent(original)
       await independent(retained)

@@ -58,21 +58,38 @@ function exact(ctx: Context, release: string, expectedWrite: unknown = originals
   return live
 }
 
-// Disallow redirection, missing parents, special files and hard-linked targets.
-function normalFile(primary: string, path: string) {
-  if (!isAbsolute(path) || resolve(path) !== path || path.includes('\0')) return false
-  const rel = relative(primary, path)
-  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return false
-  let current = primary
+// Capture the existing directory prefix and the missing suffix at dispatch.
+// Reject a newly substituted parent, a redirected root or a volume crossing
+// before handing the original spelling to either provider.
+function parentProof(root: string, path: string): string | undefined {
+  if (!isAbsolute(path) || resolve(path) !== path || path.includes('\0')) return
+  const rel = relative(root, path)
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return
   const parts = rel.split(sep)
-  for (const [i, component] of parts.entries()) {
-    current = resolve(current, component)
-    const stat = lstatSync(current, { throwIfNoEntry: false })
-    if (!stat) return i === parts.length - 1
-    if (stat.isSymbolicLink() || realpathSync.native(current) !== current ||
-      (i === parts.length - 1 ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())) return false
-  }
-  return true
+  if (process.platform === 'win32' && (root.startsWith('\\\\') || parts.some(part =>
+    /[:. ]$/u.test(part) || part.includes(':') || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part)))) return
+  let current = root
+  const parents: string[] = []
+  let volume: bigint | undefined
+  try {
+    for (let i = 0; i <= parts.length; i++) {
+      const info = lstatSync(current, { bigint: true, throwIfNoEntry: false })
+      if (!info) {
+        if (!i) return
+        break
+      }
+      volume ??= info.dev
+      if (info.dev !== volume || info.isSymbolicLink() || realpathSync.native(current) !== current) return
+      if (i === parts.length) {
+        if (!info.isFile() || info.nlink !== 1n) return
+        break
+      }
+      if (!info.isDirectory() || !info.ino) return
+      parents.push([info.dev, info.ino, info.birthtimeNs].join(':'))
+      current = resolve(current, parts[i]!)
+    }
+    return sha256Hex(canonicalJson([root, rel, parents]))
+  } catch { return undefined }
 }
 
 /** Both modes resolve the target from the checked live session and revalidate
@@ -87,7 +104,7 @@ function writeDispatch(ctx: Context, release: string) {
   if (!Object.values(installation().versions).every(version => version === release)) throw new Error('mixed-installation')
   type Frame = {
     live: RootLiveSession; invocation: Invocation; path: string; content: string; budget: Budget
-    target?: object; root: string; used: boolean; ended: boolean; request?: object; mutation?: Invocation
+    target?: object; root: string; parents: string; used: boolean; ended: boolean; request?: object; mutation?: Invocation
   }
   const prepared = new WeakMap<DispatchExecution, Frame>()
   const active = new AsyncLocalStorage<Frame>()
@@ -96,7 +113,7 @@ function writeDispatch(ctx: Context, release: string) {
     return fresh.ok && sha256Hex(canonicalJson(fresh.value.policy)) === frame.invocation.policy &&
       sha256Hex(canonicalJson(['write', fresh.value.effectiveCwd, ctx.multiRootScope.dshHomeConfig])) === frame.invocation.limits &&
       !frame.ended && !frame.budget.signal.aborted && performance.now() < frame.budget.deadlineMonoMs &&
-      normalFile(frame.root, frame.path) &&
+      parentProof(frame.root, frame.path) === frame.parents &&
       !ctx.multiRootScope.toolAccessInvalid && !ctx.multiRootScope.capsTool('write')
   }
   function dispatch(host: ManagedHost, current: () => ReturnType<typeof services>) {
@@ -110,17 +127,20 @@ function writeDispatch(ctx: Context, release: string) {
         if (!input.ok) throw new Error(input.error.code)
         const { live, path, content, invocation, budget } = input.value
         let root = live.primaryRoot
-        if (!normalFile(root, path)) {
+        let parents = parentProof(root, path)
+        if (!parents) {
           const view = await readInstalledRoots(ctx, live.origin, budget, 'management')
           if (!view.ok) throw new Error(view.error.code)
           const candidates = view.value.rows.filter(row => row.member.state === 'available' &&
-            row.member.access === 'read-write' && normalFile(row.path, path))
+            row.member.access === 'read-write' && parentProof(row.path, path))
           if (candidates.length !== 1) throw new Error('admission-denied')
           const row = candidates[0]!
           root = row.path
+          parents = parentProof(root, path)
+          if (!parents) throw new Error('stale-authorization')
           invocation.targets = [{ member: row.member.id, components: relative(root, path).split(sep) }]
         }
-        prepared.set(exec, { live, invocation, root, path, content, budget, used: false, ended: false })
+        prepared.set(exec, { live, invocation, root, parents, path, content, budget, used: false, ended: false })
       },
       async around(exec, body) {
         const frame = prepared.get(exec)
@@ -327,7 +347,7 @@ export function enhancedBinding(ctx: Context, release: string) {
       const guard = verifiedCreateIntent(host, expected)
       frame.used = true
       frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call: randomUUID() as Id }
-      const anchor = sha256Hex(canonicalJson([frame.invocation, frame.root, frame.path, 'write']))
+      const anchor = sha256Hex(canonicalJson([frame.invocation, frame.root, frame.parents, frame.path, 'write']))
       const intent = guard ? { unit: 'absent' as const, guard, anchor }
         : { unit: 'path' as const, guard: { kind: 'unconditional' as const }, anchor }
       const result = await write({ displayPath: frame.path, content, intent }, { budget: frame.budget })

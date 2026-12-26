@@ -949,7 +949,7 @@ async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed
   for (const row of view.roots) {
     lines.push(`  ${row.ordinal} ${row.path} (${row.access}, ${row.state}) — ${row.effectiveAccess === 'read-write' ? mode + ' write available' : mode + ' write unavailable'}`)
   }
-  lines.push(`${view.count} of ${view.limit} additional roots. ${mode} write requires an existing parent and a fresh check for each file.`)
+  lines.push(`${view.count} of ${view.limit} additional roots. ${mode} write checks the parent path and permissions for each file.`)
   return { kind: 'success', text: lines.join('\n') }
 }
 

@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { SessionStore, createTestSession } from './session.ts'
 import { mountCompat } from './compat.ts'
+import { checkWriteParents } from './write-parents.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 import { loadRuntimeModule } from '../../scripts/lib/dsh-runtime.mjs'
 import Scope from '../../src/scope.ts'
@@ -49,9 +50,9 @@ export async function inheritedEnhancedFixture(base: string) {
       const path = join(extra, 'enhanced.txt')
       const command = async (input: string) => (await ctx.commands.execute({ session } as never,
         '/workspace-folders ' + input, [], AbortSignal.timeout(20_000)))?.result
-      const write = async (content: string) => await executeTool(ctx, {
+      const write = async (content: string, target = path) => await executeTool(ctx, {
         callId: randomUUID(), name: 'write', agent: { session } as never,
-        args: { file_path: path, content }, signal: AbortSignal.timeout(20_000),
+        args: { file_path: target, content }, signal: AbortSignal.timeout(20_000),
       }) as { isError?: boolean }
       if (!(await write('before')).isError || existsSync(path)) throw new Error('before')
       let unverified = false
@@ -68,6 +69,7 @@ export async function inheritedEnhancedFixture(base: string) {
         if ((await write('enhanced')).isError || !(await write('overwrite')).isError ||
           readFileSync(path, 'utf8') !== 'enhanced') throw new Error('write')
       } finally { exclusive() }
+      await checkWriteParents(ctx, extra, (file, content) => write(content, file))
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
     }
