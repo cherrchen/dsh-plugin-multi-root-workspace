@@ -185,7 +185,7 @@ mutation 通常返回 `SshStateView`；scan/test/aliases/directory/dependency �
 
 访问 Registry 的 `/workspace-folders` 子命令与 `/add-dirs` 同样要求绝对的原始会话主根。缺失、空或相对路径在访问 Registry 前返回命令错误，帮助文本和独立的 `isolate-profiles` 不需要主根。
 
-**会话权威。** 每个 workspace/session 端点要求 live Host Session。Registry/scope 的身份键来自 `session.header.cwd` 的原始词法拼写（`primaryKey`，不做 `realpath`）；响应中的 `RootsView.primaryRoot` 是 `canonicalRoot(primaryRoot)` 的显示/投影值（`src/command.ts`），两者用途不同。绝不使用客户端 `primaryRoot`，绝不用 `sandboxPolicy.workspaceRoot` 作身份回退。缺失 sessions 服务、未知 session、缺失/空/相对 cwd → `session-not-found`；请求中途消失但可解析或 durable persistence 证明存在 → `session-not-live`。设置 channel 故意无 session，只管理插件级连接。
+**会话权威。** [私有投影](../architecture/authority-storage.md)不对面板开放。各会话端点要求 live Host Session。Registry/scope 的身份键来自 `session.header.cwd` 的原始词法拼写（`primaryKey`，不做 `realpath`）；响应中的 `RootsView.primaryRoot` 是 `canonicalRoot(primaryRoot)` 的显示/投影值（`src/command.ts`），两者用途不同。绝不使用客户端 `primaryRoot`，绝不用 `sandboxPolicy.workspaceRoot` 作身份回退。缺失 sessions 服务、未知 session、缺失/空/相对 cwd → `session-not-found`；请求中途消失但可解析或 durable persistence 证明存在 → `session-not-live`。设置 channel 故意无 session，只管理插件级连接。
 
 **错误 envelope。** 按 [ACC-HOST-001](../../scripts/acceptance/cases/5f-d-host.json)，`list` 请求携带空字符串 sessionId，或客户端指定 primaryRoot、store、storePath、effectiveCwd、hostRun、origin 时，在会话查询前返回 `invalid-arguments`，不回显输入，不返回根行或回执。缺少 sessionId、其他非法格式及未知端点仍返回 `panel/bad-request`；未分类异常 → `panel/internal`；领域错误保留 `RootValidationError`、`AuthorityRpcError`、`WorktreeError`、`RemoteAdmissionError`、`ManifestError`、`CredentialError`、`RemoteOperationError`、`SshEnvironmentError`、`HelperInstallError` 的稳定 code。浏览器把传输失败归一为 `unavailable`，非法成功响应为 `panel/bad-response`。
 

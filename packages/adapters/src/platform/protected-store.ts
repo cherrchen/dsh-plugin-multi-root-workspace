@@ -51,10 +51,19 @@ export type ProtectedStorePathOptions = {
   readonly store: StoreId
 }
 
+const exclusiveLayouts = new WeakSet<ProtectedStorePaths>()
+
+/** The creation privilege is local, single use and never recovered by path. */
+export function takeExclusiveLayout(paths: ProtectedStorePaths): boolean {
+  return exclusiveLayouts.delete(paths)
+}
+
 /** Options for {@link prepareProtectedStore}. */
 export type ProtectedStoreOptions = ProtectedStorePathOptions & {
   /** Optional target platform; cross-platform requests fail capability-missing instead of simulating. */
   readonly platform?: Platform
+  /** Only the winning installer may issue a first-DDL recovery proof. */
+  readonly exclusiveRoot?: boolean
 }
 
 /** Absolute paths of one protected Store and its shared identity domain. */
@@ -669,7 +678,7 @@ function anchor(target) {
 }
 function createDir(target) {
   const parent = anchor(path.dirname(target));
-  if (mkdirAt(parent, path.basename(target), 0o700) !== 0 && koffi.errno() !== 17) deny('store-create-failed', 'mkdirat failed: ' + target);
+  if (mkdirAt(parent, path.basename(target), 0o700) !== 0 && (koffi.errno() !== 17 || (payload.exclusiveRoot && target === root))) deny('store-create-failed', 'mkdirat failed: ' + target);
   anchor(target);
   fs.fsyncSync(parent);
 }
@@ -682,7 +691,8 @@ function ensureDir(target, label) {
 }
 function ensureRootChain() {
   checkAncestors(root);
-  if (lstatIf(root) === undefined) {
+  if (payload.exclusiveRoot && lstatIf(root) !== undefined) deny('store-create-failed', 'installation root exists');
+  if (payload.exclusiveRoot || lstatIf(root) === undefined) {
     const missing = [];
     let current = root;
     while (lstatIf(current) === undefined) {
@@ -691,6 +701,7 @@ function ensureRootChain() {
       if (parent === current) deny('store-dir-unsafe', 'cannot resolve an ancestor for the protected root');
       current = parent;
     }
+    if (payload.exclusiveRoot && !missing.includes(root)) deny('store-create-failed', 'installation root changed');
     for (const dir of missing.reverse()) {
       createDir(dir);
       checkPrivateDir(dir, 'protected root directory', false);
@@ -817,7 +828,7 @@ interface ChildFailure {
   readonly message?: unknown
 }
 
-function spawnCreationHelper(root: string, layout: StoreLayout, paths: ProtectedStorePaths, fsyncRootParent: boolean): Promise<Result<true>> {
+function spawnCreationHelper(root: string, layout: StoreLayout, paths: ProtectedStorePaths, fsyncRootParent: boolean, exclusiveRoot = false): Promise<Result<true>> {
   const expected = expectedEntryKinds()
   let native: string
   try {
@@ -838,7 +849,7 @@ function spawnCreationHelper(root: string, layout: StoreLayout, paths: Protected
       installKey: paths.installKey,
     },
     allowed: expected,
-    fsyncRootParent,
+    fsyncRootParent, exclusiveRoot,
   })
   return new Promise((resolvePromise) => {
     let settled = false
@@ -924,7 +935,8 @@ export async function prepareProtectedStore(options: ProtectedStoreOptions): Pro
   if (platform.value === 'win32') {
     try {
       const paths = protectedStorePaths(options)
-      const verified = windowsLayout(paths, true)
+      const verified = windowsLayout(paths, true, options.exclusiveRoot)
+      if (verified.ok && options.exclusiveRoot) exclusiveLayouts.add(paths)
       return verified.ok ? ok(paths) : verified
     } catch (error) { return fail('store-path-unsafe', describeError(error)) }
   }
@@ -940,9 +952,10 @@ export async function prepareProtectedStore(options: ProtectedStoreOptions): Pro
   }
   const preflight = verifyLayout(paths, expectedUid, true)
   if (!preflight.ok) return preflight
+  if (options.exclusiveRoot && preflight.value.rootPresent) return fail('store-create-failed', 'installation root exists')
   if (!preflight.value.rootPresent) {
     const layout = preflight.value.layout
-    const created = await spawnCreationHelper(layout.root, layout, paths, true)
+    const created = await spawnCreationHelper(layout.root, layout, paths, true, options.exclusiveRoot)
     if (!created.ok) return created
   } else if (!preflight.value.allPresent) {
     const layout = preflight.value.layout
@@ -951,6 +964,7 @@ export async function prepareProtectedStore(options: ProtectedStoreOptions): Pro
   }
   const verified = verifyProtectedStore(paths)
   if (!verified.ok) return verified
+  if (options.exclusiveRoot) exclusiveLayouts.add(paths)
   return ok(paths)
 }
 

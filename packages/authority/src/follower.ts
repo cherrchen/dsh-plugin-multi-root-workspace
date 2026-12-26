@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { isLosslessText } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Admission,
+  ExecutionProjection,
   AuthorityControlFacade,
   AuthorityTransport,
   BarrierRequest,
@@ -44,7 +45,7 @@ import type {
   View,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { sameStamp, validateRootEdit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { canonicalJson, sameStamp, validateRootEdit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
   checkBudget,
   encodeWireRequest,
@@ -63,6 +64,7 @@ import { asId, asOpaque, nextU64, normalizeSelection, ZERO_U64 } from './plans.t
 const MUTATION_OPS: readonly AuthorityOp[] = [
   'commit',
   'admit',
+  'execution',
   'register',
   'retire',
   'barrier',
@@ -792,6 +794,22 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     receipt: doReceipt,
     matchesPlan,
     admit: doAdmit,
+    async admitExecution(request, b) {
+      if (f.channel === null || f.fenced) return disconnected()
+      const invocation = structuredClone(request)
+      const origin = knownOriginFor(invocation.origin)
+      if (!origin) return fail('session-stale', 'execution requires a bound origin')
+      const channel = f.channel
+      const result = await send<ExecutionProjection>('execution', { invocation }, b, true)
+      if (!result.ok) return result
+      const within = checkBudget(b)
+      if (!within.ok) return within
+      if (channel !== f.channel || f.fenced || knownOriginFor(invocation.origin) !== origin ||
+        !sameOrigin(result.value.origin, origin) || canonicalJson(result.value.invocation) !== canonicalJson(invocation)) {
+        return fail('authority-changed', 'execution projection belongs to another origin or invocation')
+      }
+      return result
+    },
     register: doRegister,
     retire: doRetire,
     barrier: doBarrier,

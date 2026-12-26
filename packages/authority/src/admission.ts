@@ -14,11 +14,10 @@ import {
   workspaceKeyEquals,
   validateRelativeComponents,
   type ClassifiedRoot,
-  type RootState,
 } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
-  Access,
   Admission,
+  ExecutionProjection,
   AdmissionDomain,
   Barrier,
   BarrierRequest,
@@ -32,7 +31,6 @@ import type {
   Id,
   Invocation,
   Key,
-  Mode,
   Origin,
   Profile,
   RegistryTransaction,
@@ -52,8 +50,8 @@ import type { AuthorityState } from './restore.ts'
 import { grantKeyId, ZERO_HASH, ZERO_U64 } from './plans.ts'
 import { verifyRemoteGrantRecord } from './remote-grant.ts'
 
-/** Call kinds that request read rights only; every other kind requires write. */
-export const READ_ONLY_CALL_KINDS: readonly string[] = ['read', 'list', 'stat', 'metadata']
+import { admissionSnapshotDigest, READ_ONLY_CALL_KINDS, type AdmissionRow, type AdmissionSnapshotInput } from './snapshot.ts'
+export { admissionSnapshotDigest, READ_ONLY_CALL_KINDS, type AdmissionRow, type AdmissionSnapshotInput } from './snapshot.ts'
 
 /** Registered risk domain snapshot used to recompute barrier rosters. */
 export type RosterSource = Pick<HostRunRecord, 'run' | 'bindingDigest' | 'domains' | 'phase'>
@@ -675,70 +673,6 @@ export function verifyClosingForCommit(input: {
 /* Admission                                                                  */
 /* -------------------------------------------------------------------------- */
 
-/** Normalized view of one current root used by the admission snapshot. */
-export type AdmissionRow = {
-  member: Id
-  access: Access
-  state: RootState
-  reason?: string
-  incarnation: Id
-  grantEpoch: U64
-  availabilityEpoch: U64
-  canonical: string
-}
-
-/** Input to the deterministic policy snapshot digest. */
-export type AdmissionSnapshotInput = {
-  invocation: Invocation
-  origin: Origin
-  key: Key
-  mode: Mode
-  capabilities: Hash
-  stamps: readonly Stamp[]
-  rows: readonly AdmissionRow[]
-  rights: readonly { target: Relative; access: 'read' | 'write' }[]
-  deny: readonly Hash[]
-  gen: U64
-  rev: U64
-}
-
-/**
- * Compute the deterministic policy snapshot digest carried by an Admission.
- * @param input invocation, origin, stamps, row view, rights, deny list and revision.
- * @returns lowercase SHA-256 snapshot digest.
- */
-export function admissionSnapshotDigest(input: AdmissionSnapshotInput): Hash {
-  return sha256Hex(canonicalJson({
-    domain: 'multi-root-workspace.admission.v1',
-    call: input.invocation.call,
-    parent: input.invocation.parent ?? null,
-    origin: {
-      session: input.origin.session,
-      epoch: input.origin.epoch,
-      hostRun: input.origin.hostRun,
-      key: { store: input.key.store, primarySpelling: input.key.primarySpelling },
-      agent: input.origin.agent,
-      policy: input.origin.policy,
-    },
-    env: input.invocation.env,
-    tool: input.invocation.tool,
-    kind: input.invocation.kind,
-    args: input.invocation.args,
-    approval: input.invocation.approval ?? null,
-    policy: input.invocation.policy,
-    limits: input.invocation.limits,
-    targets: input.invocation.targets.map(target => ({ member: target.member, components: [...target.components] })),
-    mode: input.mode,
-    capabilities: input.capabilities,
-    stamps: input.stamps,
-    rows: input.rows,
-    rights: input.rights.map(right => ({ target: { member: right.target.member, components: [...right.target.components] }, access: right.access })),
-    deny: input.deny,
-    gen: input.gen,
-    rev: input.rev,
-  }))
-}
-
 /** Input for one ordered admission decision. */
 export type AdmitEvaluation = {
   remoteGrants?: readonly RemoteGrantRecord[]
@@ -764,6 +698,12 @@ export type AdmitEvaluation = {
  * @returns the Admission with rights, deny references and snapshot digest.
  */
 export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
+  const result = evaluateExecution(input)
+  return result.ok ? ok(result.value.admission) : result
+}
+
+/** The private projection is produced from the same observations and ordered decision. */
+export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProjection> {
   const { invocation, origin, key } = input
   if (invocation.origin.session !== origin.session || invocation.origin.epoch !== origin.epoch
     || invocation.origin.hostRun !== origin.hostRun) {
@@ -867,6 +807,7 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
     }
     return fail('admission-denied', 'one or more invocation targets cannot be admitted', { missing })
   }
+  const boundaries = new Map<Id, string>()
   const deny: Hash[] = []
   const rows: AdmissionRow[] = []
   for (const row of [...input.classified].sort((left, right) => left.position - right.position)) {
@@ -884,6 +825,7 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
       })
     }
     if (row.state !== 'available' && reservedRootBoundary(row) !== undefined) {
+      boundaries.set(row.id, reservedRootBoundary(row)!)
       deny.push(denyBoundaryDigest(row))
     }
   }
@@ -931,11 +873,12 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
     rev: input.meta.rev,
   }
   return ok({
-    call: invocation.call,
-    stamps,
-    snapshot: admissionSnapshotDigest(snapshotInput),
-    rights,
-    deny,
+    kind: 'execution', invocation, origin, mode: input.runtime.mode, capabilities: input.runtime.capabilities,
+    admission: { call: invocation.call, stamps, snapshot: admissionSnapshotDigest(snapshotInput), rights, deny },
+    rows: rows.map(row => {
+      const boundary = boundaries.get(row.member)
+      return boundary === undefined ? row : { ...row, boundary }
+    }),
   })
 }
 

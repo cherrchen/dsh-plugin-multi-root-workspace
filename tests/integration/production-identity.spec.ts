@@ -1,9 +1,8 @@
 import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import * as CommandModule from '../../src/command.ts'
 import { PANEL_CHANNEL } from '../../src/contract.ts'
-import type { U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -11,11 +10,15 @@ import { installedAuthority, stageAuthorityLaunch } from '../../src/production/i
 import { createRootAuthorityFacade, readInstalledRoots, rootRootsView } from '../../src/production/root-gate.ts'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { Context } from '@deepseek-ai/cordis'
+import { createEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { createNativePlanA, developmentNativeProfile, rc5NativeProfile } from '@dsh-plugin-multi-root-workspace/execution/native'
+import { SandboxedFileSystem } from '@deepseek-ai/dsh-fs-sandbox'
+import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
+import { Context, symbols } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
-import { ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { MultiRootFileSystem } from '../../src/fs.ts'
 import { MultiRootSandboxProvider } from '../../src/sandbox.ts'
 import { asId, testInvocation } from '../support/execution-fixtures.ts'
@@ -24,7 +27,7 @@ import { productionIdentity } from '../../src/production/identity.ts'
 import { disposeProductionRuntime, getProductionRuntime } from '../../src/production/runtime.ts'
 import { rootOriginOf, resolveRootLiveSession } from '../../src/production/root-gate.ts'
 import { mountRegistryStack } from '../support/registry-stack.ts'
-import { createFixtureWorkspace } from '../support/temp-workspace.ts'
+import { assertOutsideTempGrants, createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { SessionStore, prepareTestSession } from '../support/session.ts'
 
 const cleanup: Array<() => Promise<void> | void> = []
@@ -244,11 +247,18 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     const facade = createRootAuthorityFacade(first.ctx)
     expect(facade.generation).toBe(host?.generation)
     expect((await facade.bindCandidate(dir, budget)).ok).toBe(true)
+    const registration = vi.spyOn(host!.facade, 'register')
     const session = prepareTestSession(first.ctx.sessions, id, { meta: { cwd: dir } })
     const leave = first.ctx.sessions.enter(session)
     first.ctx.sessions.announce(session)
     const ref = must(rootOriginOf(first.ctx, id))
     try {
+      await vi.waitFor(() => expect(registration).toHaveBeenCalledTimes(1))
+      expect(must(await registration.mock.results[0]!.value)).toBe('1')
+      expect(registration.mock.calls[0]![0]).toMatchObject({
+        runtime: { run: ref.hostRun, install: runtime.identity.install, composition: runtime.managedHost.binding.compositionHash },
+        domains: [{ key: { primarySpelling: dir, store: plan.profile.store } }],
+      })
       const view = must(await readInstalledRoots(first.ctx, ref, budget, 'list'))
       expect(view.key).toEqual({ primarySpelling: session.header.cwd, store: plan.profile.store })
       expect(view.rows).toEqual([])
@@ -263,17 +273,6 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       expect(must(await readInstalledRoots(first.ctx, ref, budget, 'refresh'))).toEqual(view)
       const additional = join(base, 'display-root')
       mkdirSync(additional, { mode: 0o700 })
-      const one = '1' as U64
-      must(await facade.register({
-        runtime: {
-          run: ref.hostRun, processInstance: sha256Hex('process'), install: sha256Hex('install'),
-          bindingEpoch: one, composition: sha256Hex('composition'), compositionEpoch: one, capabilityEpoch: one,
-          mode: 'native', capabilities: sha256Hex('capabilities'),
-        },
-        binding: sha256Hex('binding'), version: '0' as U64,
-        domains: [{ key: view.key, scope: sha256Hex(dir), version: '0' as U64, use: 'grant',
-          routes: [{ id: asId('ordered'), class: 'ordered' }] }],
-      }, budget))
       const oldLock = join(first.storeRoot, 'multi_root_workspace.lock')
       await expect(RegistryAuthorityLease.acquire(oldLock)).rejects.toMatchObject({ code: 'registry-contended' })
       const candidate = must(await facade.bindCandidate(additional, budget))
@@ -281,6 +280,59 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       const interaction = must(await facade.bindInteraction(intent.id, budget))
       const token = must(await facade.approve(intent.id, interaction, budget))
       const receipt = must(await facade.submit(intent.id, token, asId('request'), budget))
+      expect(registration).toHaveBeenCalledTimes(1)
+      const member = must(await facade.list(ref, budget)).rows[0]!.id
+      const invocation = testInvocation({ origin: ref, targets: [{ member, components: ['file'] }] })
+      expect(await runtime.authority.admit(invocation, budget)).toMatchObject({ error: { code: 'capability-missing' } })
+      const admission = must(await facade.admit(invocation, budget))
+      const scope = must(facade.resolveScope({ invocation, admission }))
+      expect(scope.writableRoots).toEqual([additional])
+      expect(facade.resolveScope({ invocation, admission }).ok).toBe(false)
+      const delayed = must(await facade.admit(invocation, budget))
+      await Promise.resolve()
+      expect(facade.resolveScope({ invocation, admission: delayed }).ok).toBe(false)
+      const once = must(await facade.admit(invocation, budget))
+      expect(facade.resolveScope({ invocation: { ...invocation, targets: [] }, admission: once }).ok).toBe(false)
+      expect(facade.resolveScope({ invocation, admission: once }).ok).toBe(false)
+      const abort = new AbortController()
+      const cancelledAdmission = must(await facade.admit(invocation, { ...budget, signal: abort.signal }))
+      abort.abort()
+      expect(facade.resolveScope({ invocation, admission: cancelledAdmission }).ok).toBe(false)
+      // Exercise the actual Native adapter below the separate lifecycle gate.
+      const native = new Context()
+      const policy = { mode: 'workspace-write' as const, workspaceRoot: dir }
+      const fibers = [await native.plugin(SessionProjectionRegistry)]
+      try {
+        const scratch = join(base, 'scratch')
+        mkdirSync(scratch, { mode: 0o700 })
+        vi.stubEnv('TMPDIR', scratch)
+        assertOutsideTempGrants(additional)
+        fibers.push(await native.plugin(SandboxPolicyService, policy))
+        fibers.push(await native.plugin(SandboxedFileSystem, { cwd: dir }))
+        const current = () => Reflect.get(native.fs, symbols.original) as typeof native.fs
+        const provider = current()
+        const path = join(additional, 'file')
+        const target = await provider.resolve(path)
+        const independent = () => native.fs.writeText(target, 'unbound', undefined, undefined, policy)
+        const adapter = createNativePlanA({
+          enforcement: createEnforcement({ authority: facade, resolveScope: request => facade.resolveScope(request) }),
+          capability: readInstalledVersion('@deepseek-ai/dsh-fs-sandbox') === '0.2.2-rc.5'
+            ? rc5NativeProfile(provider) : developmentNativeProfile(provider),
+          resolveLive: () => ok({ session, policy }),
+          resolveInvocation: input => ok({ ...invocation, tool: input.tool, call: asId(input.callId) }),
+          verifyProvider: candidate => candidate === current() && candidate instanceof SandboxedFileSystem,
+          verifyDispatch: ({ request, targetPaths }) => request.method === 'writeText' && request.target === target &&
+            targetPaths.length === 1 && targetPaths[0] === path ? ok(true as const) : fail('native-contract-unsupported', 'wrong target'),
+        })
+        await expect(independent()).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+        expect(existsSync(path)).toBe(false)
+        must(await adapter.mutate({ method: 'writeText', target, targetPath: path, content: 'bound' }))
+        await expect(independent()).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
+        expect(readFileSync(path, 'utf8')).toBe('bound')
+      } finally {
+        vi.unstubAllEnvs()
+        while (fibers.length) await fibers.pop()!.dispose()
+      }
       const definitions = new Map<string, CommandDefinition>()
       type Panel = (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<unknown>
       const panels = new Map<string, Panel>()
@@ -323,6 +375,16 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       expect(refreshed.rows).toMatchObject([{ path: additional, access: 'read-write', effectiveAccess: 'unavailable' }])
       expect(refreshed.writableRoots).toEqual([])
       const self = host!.facade
+      const execute = self.admitExecution!.bind(self)
+      const lost = vi.spyOn(self, 'admitExecution').mockImplementationOnce(async (call, input) => {
+        const result = await execute(call, input)
+        expect(result.ok).toBe(true)
+        await self.disconnect()
+        return result
+      })
+      try {
+        expect(await facade.admit(invocation, budget)).toMatchObject({ error: { code: 'authority-changed' } })
+      } finally { lost.mockRestore() }
       const management = self.management.bind(self)
       const interrupted = vi.spyOn(self, 'management').mockImplementationOnce(async (origin, input) => {
         const result = await management(origin, input)

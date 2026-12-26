@@ -185,7 +185,7 @@ export function createWindowsPrivateFile(path: string): Result<true> {
 }
 
 /** Create or verify the fixed Store and identity layout on local NTFS. */
-export function windowsLayout(paths: ProtectedStorePaths, create: boolean): Result<true> {
+export function windowsLayout(paths: ProtectedStorePaths, create: boolean, exclusiveRoot = false): Result<true> {
   return scoped((win, handles) => {
     const root = dirname(paths.identityDirectory)
     const stores = dirname(paths.directory)
@@ -193,7 +193,8 @@ export function windowsLayout(paths: ProtectedStorePaths, create: boolean): Resu
     const fresh = new Set<string>()
     const mkdir = win.k('int CreateDirectoryW(void *, void *)')
     for (const path of [root, paths.identityDirectory, stores, paths.directory]) {
-      if (create && !exists(path)) {
+      if (path === root && exclusiveRoot && exists(path)) throw new Error('installation root exists')
+      if (create && (path === root && exclusiveRoot || !exists(path))) {
         if (path === paths.identityDirectory && exists(stores)) throw new Error('missing identity directory')
         win.descriptor(true, sa => required(mkdir(wide(path), sa), 'private directory creation'))
         fresh.add(path)

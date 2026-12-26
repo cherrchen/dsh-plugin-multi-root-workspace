@@ -1,10 +1,11 @@
 /** Installer-only creation of a fresh Store. Attachment never enters this path. */
 import { importLegacyRegistry, migrationOperation, verifyInstalledMigration, verifyHighWater, type MigrationSource } from '@dsh-plugin-multi-root-workspace/authority/owner'
+import { join } from 'node:path'
 import { lstatSync } from 'node:fs'
 import type { Budget, Hash, Id, IdentityBinding, Platform, Profile, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { createPlatformLeaseProvider, prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { createPlatformLeaseProvider, installationRecovery, prepareProtectedStore, protectedStorePaths, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { openSqliteIdentityIndex, openSqliteStore } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 
 /**
@@ -66,17 +67,32 @@ export async function provisionAuthorityStore(input: {
   let initial: boolean
   try {
     initial = !lstatSync(root, { throwIfNoEntry: false })
+    if (!initial) {
+      const paths = protectedStorePaths({ root, store })
+      if (lstatSync(join(root, '.installation-v1'), { throwIfNoEntry: false })) {
+        const verified = verifyProtectedStore(paths)
+        if (!verified.ok) return verified
+      } else if (!lstatSync(paths.identityDatabase, { throwIfNoEntry: false })?.size) {
+        return fail('identity-missing', 'empty or absent Index has no installation proof')
+      }
+    }
   } catch {
     return fail('store-path-unsafe', 'cannot inspect protected root')
   }
-  const layout = await prepareProtectedStore({ root, store, ...(input.platform ? { platform: input.platform } : {}) })
+  const layout = await prepareProtectedStore({ root, store, exclusiveRoot: initial, ...(input.platform ? { platform: input.platform } : {}) })
   if (!layout.ok) return layout
   const { directory, identityDirectory, database } = layout.value
-  const index = await openSqliteIdentityIndex({ identityDirectory, createIfMissing: false, requireInitialized: !initial })
+  const recovery = installationRecovery(layout.value, bindMedium(operation))
+  if (!recovery.ok) return recovery
+  if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before reservation')
+  const index = await openSqliteIdentityIndex({
+    identityDirectory, createIfMissing: false, requireInitialized: !recovery.value.initialize,
+    initializationCurrent: recovery.value.current,
+  })
   let replay = false
   if (!index.ok) return index
   try {
-    if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before reservation')
+    if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed during Index open')
     const current = index.value.binding(profile.id)
     if (!current.ok) return current
     if (current.value === null) {
@@ -90,6 +106,7 @@ export async function provisionAuthorityStore(input: {
     } else if (canonicalJson(current.value) !== canonicalJson(reservation)) {
       return fail('profile-mismatch', 'installation requires the exact pending reservation')
     }
+    recovery.value.consume()
   } catch {
     return fail('store-missing', 'fresh Store media unavailable')
   } finally {

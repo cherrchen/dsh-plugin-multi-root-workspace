@@ -81,3 +81,5 @@ export {
   type NodeAtomicJsonStoreOptions,
   type NodeWorktreeSidecarStore,
 } from './platform/feature-fs.ts'
+
+export { installationRecovery } from './platform/installation-recovery.ts'

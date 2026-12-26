@@ -73,6 +73,7 @@ export type OpenSqliteIdentityIndexOptions = {
   /** Create `identity.sqlite` when missing (default true). */
   createIfMissing?: boolean
   requireInitialized?: boolean
+  initializationCurrent?: () => boolean
 }
 
 /** Connection pragma values verified after every open. */
@@ -787,8 +788,8 @@ export class SqliteIdentityIndex implements IdentityIndex {
       label: 'identity index',
       platform,
       createIfMissing: options.createIfMissing ?? true,
-      ...(options.requireInitialized ? {
-        beforeInitialize: () => fail<void>('identity-missing', 'an existing registry requires an initialized identity index'),
+      ...(options.requireInitialized || options.initializationCurrent ? {
+        beforeInitialize: () => !options.requireInitialized && options.initializationCurrent?.() ? ok(undefined) : fail<void>('identity-missing', 'an existing registry requires an initialized identity index'),
       } : {}),
       missingCode: 'identity-missing',
       missingMessage: `identity index database is missing: ${databasePath}`,

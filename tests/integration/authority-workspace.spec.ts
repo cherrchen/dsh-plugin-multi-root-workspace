@@ -1,4 +1,5 @@
-import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { parseExecutionProjection } from '../../packages/authority/src/protocol.ts'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -69,7 +70,7 @@ afterEach(async () => {
   rmSync(base, { recursive: true, force: true })
 })
 
-it.each(['list', 'propose', 'approve', 'submit', 'admit'] as const)('rejects %s if the session ends during physical revalidation', async phase => {
+it.each(['list', 'propose', 'approve', 'submit', 'admit', 'execution'] as const)('rejects %s if the session ends during physical revalidation', async phase => {
   let invalidate: (() => Promise<void>) | undefined
   const host = await start(directory('primary'), undefined, async () => { await invalidate?.() })
   must(await host.addRoot(directory('extra'), 'read-only'))
@@ -89,12 +90,38 @@ it.each(['list', 'propose', 'approve', 'submit', 'admit'] as const)('rejects %s 
   }
   const result = await ({
     list: host.refresh, admit: () => host.facade.admit(host.invocation(), host.budget),
+    execution: () => host.facade.admitExecution!(host.invocation(), host.budget),
     propose: () => host.propose(command),
     approve: () => host.approve(plan), submit: () => host.submit(plan, token),
   })[phase]()
   expect(ended).toBe(true)
   expect(snapshot()).toEqual(before)
   expect(result).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+})
+
+it('binds private execution rows to one ordered Owner or Follower admission', async () => {
+  const owner = await start(directory('owner'))
+  const follower = await start(directory('follower'), owner)
+  expect(follower.authorityHost.role).toBe('follower')
+  const extra = directory('extra')
+  for (const host of [owner, follower]) {
+    must(await host.addRoot(extra, 'read-write'))
+    const member = must(await host.list()).rows[0]!.id
+    const invocation = host.invocation([{ member, components: ['file'] }])
+    const projection = must(await host.facade.admitExecution!(invocation, host.budget))
+    expect(projection.rows).toMatchObject([{ member, canonical: extra, access: 'read-write' }])
+    expect(must(parseExecutionProjection(projection))).toEqual(projection)
+    expect(must(await host.admit(invocation))).toEqual(projection.admission)
+    const row = projection.rows[0]!
+    for (const patch of [
+      { path: extra }, { rows: [{ ...row, canonical: base }] }, { rows: [{ ...row, incarnation: 'other' as Id }] },
+      { origin: { ...projection.origin, epoch: '992' } }, { invocation: { ...invocation, targets: [] } },
+      { admission: { ...projection.admission, rights: [] } }, { capabilities: sha256Hex('wrong') },
+      { admission: { ...projection.admission, deny: [sha256Hex('wrong')] } },
+    ]) expect(parseExecutionProjection({ ...projection, ...patch }).ok).toBe(false)
+    must(await host.setAccess(member, 'read-only'))
+    expect((await host.facade.admitExecution!(invocation, host.budget)).ok).toBe(false)
+  }
 })
 
 // This exercises package admission and file effects, using the fixture's Host
@@ -283,6 +310,48 @@ it('refuses missing media and empty protected placeholders without initializing 
   for (const path of [paths.database, paths.identityDatabase]) expect(statSync(path).size).toBe(0)
 })
 
+it.each(['retry', 'missing', 'corrupt', 'replace', 'copy', 'truncated'])(
+  'binds interrupted first Index initialization to the original operation and media (%s)', async fault => {
+    const input = { ...installation(), medium: sha256Hex('medium') }
+    let checks = 0
+    const interrupted = await provisionAuthorityStore({ ...input, verifyInstallation: () => ++checks === 1 })
+    expect(interrupted).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+    const paths = authorityStorePaths(input.root, input.profile.store)
+    const marker = join(input.root, '.installation-v1')
+    const bytes = readFileSync(marker)
+    expect(bytes.length).toBe(64)
+    expect(statSync(paths.identityDatabase).size).toBe(0)
+    expect(statSync(paths.database).size).toBe(0)
+    const retry = { ...input, verifyInstallation: () => true }
+    for (const change of [{ operation: 'other' as Id }, { locator: sha256Hex('other') }, { medium: sha256Hex('other') }]) {
+      expect((await provisionAuthorityStore({ ...retry, ...change })).ok).toBe(false)
+      expect(statSync(paths.identityDatabase).size).toBe(0)
+    }
+    if (fault === 'retry') {
+      const profile = { ...input.profile, store: 'other-store' as Profile['store'] }
+      expect((await provisionAuthorityStore({ ...retry, profile })).ok).toBe(false)
+      expect(existsSync(authorityStorePaths(input.root, profile.store).directory)).toBe(false)
+      expect(must(await provisionAuthorityStore(retry)).phase).toBe('active')
+      expect(existsSync(marker)).toBe(false)
+      expect(must(await provisionAuthorityStore(retry)).phase).toBe('active')
+      return
+    }
+    if (fault === 'missing') unlinkSync(marker)
+    if (fault === 'corrupt') writeFileSync(marker, Buffer.alloc(64))
+    if (fault === 'replace' || fault === 'copy') {
+      const path = fault === 'replace' ? paths.identityDatabase : marker
+      renameSync(path, join(base, 'old'))
+      writeFileSync(path, fault === 'replace' ? '' : bytes, { mode: 0o600 })
+    }
+    if (fault === 'truncated') {
+      writeFileSync(paths.identityDatabase, 'lost')
+      truncateSync(paths.identityDatabase)
+    }
+    expect((await provisionAuthorityStore(retry)).ok).toBe(false)
+    expect(statSync(paths.database).size).toBe(0)
+  },
+)
+
 it('resumes the exact reservation after contention and denies a different operation or locator', async () => {
   const input = installation()
   const { profile, root, budget, locator } = input
@@ -369,11 +438,22 @@ it('requires both the original medium and installation proof before creating a b
   }
 })
 
+it('rechecks the medium after Index open and before reserving a Profile', async () => {
+  const input = { ...installation(), medium: sha256Hex('medium') }
+  const paths = authorityStorePaths(input.root, input.profile.store)
+  const result = await provisionAuthorityStore({ ...input, verifyInstallation: () =>
+    !existsSync(paths.identityDatabase) || statSync(paths.identityDatabase).size === 0 })
+  expect(result).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  const index = must(await openSqliteIdentityIndex({ identityDirectory: paths.identityDirectory, requireInitialized: true }))
+  try { expect(must(index.binding(input.profile.id))).toBeNull() } finally { await index.dispose() }
+  expect(must(await provisionAuthorityStore({ ...input, verifyInstallation: () => true })).phase).toBe('active')
+})
+
 it('does not checkpoint or publish a reservation if the medium disappears while acquiring the lease', async () => {
   const input = { ...installation(), medium: sha256Hex('medium') }
   const { identityDirectory } = authorityStorePaths(input.root, input.profile.store)
   let checks = 0
-  const result = await provisionAuthorityStore({ ...input, verifyInstallation: () => ++checks < 3 })
+  const result = await provisionAuthorityStore({ ...input, verifyInstallation: () => ++checks < 4 })
   expect(result).toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
   const index = must(await openSqliteIdentityIndex({ identityDirectory, requireInitialized: true }))
   try {

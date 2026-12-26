@@ -13,6 +13,8 @@ import { validateCanonicalPath, validateRelativeComponents } from '@dsh-plugin-m
 import type {
   Access,
   Admission,
+  ExecutionProjection,
+  ExecutionRow,
   Barrier,
   BarrierRequest,
   BlockedRequest,
@@ -53,6 +55,8 @@ import type {
   View,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { admissionSnapshotDigest, READ_ONLY_CALL_KINDS } from './snapshot.ts'
 import { verifyRemoteGrantRecord } from './remote-grant.ts'
 
 /** Wire protocol version carried by every envelope. */
@@ -69,6 +73,7 @@ export const AUTHORITY_OPS = [
   'commit',
   'receipt',
   'admit',
+  'execution',
   'register',
   'retire',
   'barrier',
@@ -130,6 +135,7 @@ export type WireRequest = WireEnvelope &
     | { op: 'commit'; plan: Id; token: Opaque; request: Id }
     | { op: 'receipt'; origin: OriginRef; request: Id }
     | { op: 'admit'; invocation: Invocation }
+    | { op: 'execution'; invocation: Invocation }
     | { op: 'register'; registration: HostRegistration }
     | { op: 'retire'; retirement: HostRetirement }
     | { op: 'barrier'; barrier: BarrierRequest }
@@ -158,6 +164,7 @@ export type WireReply = WireEnvelope &
 export type WireValue =
   | readonly RemoteGrantRecord[]
   | Admission
+  | ExecutionProjection
   | View
   | ManagementView
   | Plan
@@ -1017,6 +1024,81 @@ function parseAdmission(value: unknown, label: string): Result<Admission> {
   return ok({ call: call.value, stamps: stamps.value, snapshot: snapshot.value, rights: rights.value, deny: deny.value })
 }
 
+function parseExecutionRow(value: unknown, label: string): Result<ExecutionRow> {
+  const item = recordOf(value, label, ['member', 'access', 'state', 'incarnation', 'grantEpoch', 'availabilityEpoch', 'canonical'], ['reason', 'boundary'])
+  if (!item.ok) return item
+  const raw = item.value
+  const member = id(raw.member, label + '.member')
+  const access = literal(raw.access, ACCESS_VALUES, label + '.access')
+  const state = literal(raw.state, ROOT_STATES, label + '.state')
+  const reason = optionalOf(raw.reason, label + '.reason', text)
+  const incarnation = id(raw.incarnation, label + '.incarnation')
+  const grantEpoch = u64(raw.grantEpoch, label + '.grantEpoch')
+  const availabilityEpoch = u64(raw.availabilityEpoch, label + '.availabilityEpoch')
+  const canonical = text(raw.canonical, label + '.canonical')
+  const boundary = optionalOf(raw.boundary, label + '.boundary', text)
+  if (!member.ok || !access.ok || !state.ok || !reason.ok || !incarnation.ok || !grantEpoch.ok ||
+    !availabilityEpoch.ok || !canonical.ok || !boundary.ok) return reject(label + ' invalid execution row')
+  for (const path of [canonical.value, boundary.value]) {
+    if (path && !validateCanonicalPath(path, 'linux').ok && !validateCanonicalPath(path, 'win32').ok) return reject(label + ' invalid boundary')
+  }
+  if (state.value === 'available' && (reason.value || boundary.value)) return reject(label + ' available row has a denial')
+  return ok({
+    member: member.value, access: access.value, state: state.value, incarnation: incarnation.value,
+    grantEpoch: grantEpoch.value, availabilityEpoch: availabilityEpoch.value, canonical: canonical.value,
+    ...(reason.value ? { reason: reason.value } : {}), ...(boundary.value ? { boundary: boundary.value } : {}),
+  })
+}
+
+/** Reconstruct the original public snapshot without adding paths to Admission. */
+export function parseExecutionProjection(value: unknown): Result<ExecutionProjection> {
+  const item = recordOf(value, 'execution', ['kind', 'admission', 'origin', 'invocation', 'mode', 'capabilities', 'rows'])
+  if (!item.ok) return item
+  const raw = item.value
+  const adm = parseAdmission(raw.admission, 'execution.admission')
+  const inv = parseInvocation(raw.invocation, 'execution.invocation')
+  const bound = parseOrigin(raw.origin, 'execution.origin')
+  const mode = literal(raw.mode, MODES, 'execution.mode')
+  const capabilities = hash(raw.capabilities, 'execution.capabilities')
+  const rows = listOf(raw.rows, 'execution.rows', parseExecutionRow)
+  if (raw.kind !== 'execution' || !adm.ok || !inv.ok || !bound.ok || !mode.ok || !capabilities.ok || !rows.ok) {
+    return reject('invalid execution projection')
+  }
+  const admission = adm.value
+  const invocation = inv.value
+  const origin = bound.value
+  const { stamps, rights, deny } = admission
+  const stamp = stamps.find(s => s.hostRun === origin.hostRun)
+  if (!stamp || invocation.env.kind !== 'local' || invocation.call !== admission.call ||
+    invocation.origin.session !== origin.session || invocation.origin.hostRun !== origin.hostRun ||
+    invocation.origin.epoch !== origin.epoch || rights.length !== invocation.targets.length ||
+    new Set(rows.value.map(row => row.member)).size !== rows.value.length ||
+    stamps.some(s => s.rev !== stamp.rev || s.gen !== stamp.gen || s.incarnations.length !== rows.value.length ||
+      rows.value.some((row, i) => row.incarnation !== s.incarnations[i]))) return reject('execution binding mismatch')
+  const read = READ_ONLY_CALL_KINDS.includes(invocation.kind)
+  for (const [i, right] of rights.entries()) {
+    const row = rows.value.find(r => r.member === right.target.member)
+    if (!row || row.state !== 'available' || right.access !== (read ? 'read' : 'write') ||
+      (!read && row.access === 'read-only') || canonicalJson(right.target) !== canonicalJson(invocation.targets[i])) {
+      return reject('execution rights mismatch')
+    }
+  }
+  const boundaries = rows.value.filter(row => row.boundary).map(row => sha256Hex(canonicalJson({
+    member: row.member, key: origin.key, boundary: row.boundary, state: row.state, reason: row.reason ?? null,
+  })))
+  if (canonicalJson(boundaries) !== canonicalJson(deny)) return reject('execution deny mismatch')
+  const snapshot = admissionSnapshotDigest({
+    invocation, origin, key: origin.key, mode: mode.value, capabilities: capabilities.value,
+    stamps, rights, deny, gen: stamp.gen, rev: stamp.rev, rows: rows.value.map(row => {
+      const copy = { ...row }
+      delete copy.boundary
+      return copy
+    }),
+  })
+  if (snapshot !== admission.snapshot) return reject('execution snapshot mismatch')
+  return ok({ kind: 'execution', invocation, origin, admission, mode: mode.value, capabilities: capabilities.value, rows: rows.value })
+}
+
 function parseDenial(value: unknown, label: string): Result<Denial> {
   const record = recordOf(
     value,
@@ -1063,6 +1145,7 @@ const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   commit: ['plan', 'token', 'request'],
   receipt: ['origin', 'request'],
   admit: ['invocation'],
+  execution: ['invocation'],
   register: ['registration'],
   retire: ['retirement'],
   barrier: ['barrier'],
@@ -1077,7 +1160,7 @@ const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   'bind-interaction': ['plan'],
 }
 
-const OP_VALUES: Readonly<Record<AuthorityOp, 'management' | 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
+const OP_VALUES: Readonly<Record<AuthorityOp, 'execution' | 'management' | 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
   refresh: 'view',
   list: 'view',
   management: 'management',
@@ -1087,6 +1170,7 @@ const OP_VALUES: Readonly<Record<AuthorityOp, 'management' | 'remote-grants' | '
   commit: 'receipt',
   receipt: 'receipt-or-null',
   admit: 'admission',
+  execution: 'execution',
   register: 'u64',
   retire: 'u64',
   barrier: 'barrier-accepted',
@@ -1190,9 +1274,11 @@ function parseOpFields(raw: Record<string, unknown>, op: AuthorityOp): Result<Om
       if (!request.ok) return request
       return ok({ op, origin: origin.value, request: request.value } as Omit<WireRequest, keyof WireEnvelope>)
     }
+    case 'execution':
     case 'admit': {
       const invocation = parseInvocation(raw.invocation, 'invocation')
       if (!invocation.ok) return invocation
+      if (op === 'execution' && invocation.value.env.kind !== 'local') return reject('execution requires local invocation')
       return ok({ op, invocation: invocation.value } as Omit<WireRequest, keyof WireEnvelope>)
     }
     case 'register': {
@@ -1313,6 +1399,16 @@ export function parseWireReply(raw: unknown): Result<WireReply> {
     if (!outcome.ok) return outcome
     return ok({ ...envelope.value, ok: false, revision: revision.value, error: error.value, outcome: outcome.value })
   }
+  if (op === 'execution') {
+    const projection = parseExecutionProjection(raw.value)
+    if (!projection.ok) return projection
+    const { admission, origin } = projection.value
+    if (origin.key.store !== envelope.value.store || origin.hostRun !== envelope.value.hostRun ||
+      admission.stamps.some(stamp => stamp.gen !== envelope.value.gen || stamp.rev !== revision.value)) {
+      return reject('execution stamp differs from reply')
+    }
+    return ok({ ...envelope.value, ok: true, revision: revision.value, value: projection.value })
+  }
   if (op === 'management') {
     const projection = parseManagementView(raw.value)
     if (!projection.ok) return projection
@@ -1331,6 +1427,7 @@ export function parseWireReply(raw: unknown): Result<WireReply> {
 function parseReplyValue(value: unknown, op: AuthorityOp): Result<WireValue> {
   switch (OP_VALUES[op]) {
     case 'remote-grants': return listOf(value, 'value', parseRemoteGrant)
+    case 'execution': return parseExecutionProjection(value)
     case 'management': return parseManagementView(value)
     case 'view':
       return parseView(value, 'value')

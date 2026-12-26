@@ -44,7 +44,9 @@ date: 2026-12-16
 
 Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定位、锚点、Store 和绑定代次。相同来源的重复绑定保留原对象和版本，来源变化仍使在途观察失效。Follower 的解绑与远端登记读取只发送 session、epoch 与 hostRun。首次连接前可在本地准备候选，断连围栏生效后拒绝新候选、编辑和选择引用。同一连接的 Session 在同一 epoch 内不得更换 WorkspaceKey。换代后保留旧 epoch 墓碑，解绑只撤销该来源的计划。Owner 在异步重验返回后检查绑定、预算与计划，避免失效请求发布视图、签发批准或写入 Store。已经准入的操作仍遵循原撤权时点。见[会话与工作区隔离回归](../../tests/integration/authority-workspace.spec.ts)。
 
-**受控安装。** [安装计划](../../packages/distribution/src/internal/profile-authority.ts)分别计算平台与 Profile 目录原拼写的 locator、目录物理锚，随机分配 Profile、Store、操作和运行标识。安装器须持久化计划，核实旧域归属后调用[建库入口](../../packages/distribution/src/internal/provision.ts)。先预留 Index 行，退出索引事务，再取 Store 租约。只允许与预留完全一致的初始操作建库。高水位建立后比较预留行并发布 active，保留操作摘要用于首个答复丢失时的重试。已有协调目录中的空 Index 拒绝初始化。
+**受控安装。** [安装计划](../../packages/distribution/src/internal/profile-authority.ts)分别计算平台与 Profile 目录原拼写的 locator、目录物理锚，随机分配 Profile、Store、操作和运行标识。安装器须持久化计划，核实旧域归属后调用[建库入口](../../packages/distribution/src/internal/provision.ts)。先预留 Index 行，退出索引事务，再取 Store 租约。只允许与预留完全一致的初始操作建库。高水位建立后比较预留行并发布 active，保留操作摘要用于首个答复丢失时的重试。已有协调目录中的空 Index 必须提供原安装证明才能初始化。
+
+**首次建库中断。** 仅独占创建根目录的安装器可写入[私有恢复记录](../../packages/adapters/src/platform/installation-recovery.ts) `.installation-v1`。安装密钥认证原预留操作、介质摘要、目录及文件身份，空库还核对两库变更时间。恢复时不补造缺失介质。首次建表前复核记录，打开 Index 后再验介质，预留持久化后移除记录。证明缺失、损坏、介质被替换或操作不符时不得认领空库。已预留的重试仍须匹配 Index。
 
 **安装与运行分离。** 受控 Registry 持有显式安装操作时核对配置介质。新装需安装器持续证明无旧域，并实查本地及远端 JSON 均不存在。旧装核对介质、安装摘要与认领后持同一把旧锁，导入、Owner 附着与封存共用只读源，直到 Host 关闭后释放。缺少安装操作时只可附着已绑定 Store。
 
@@ -57,6 +59,8 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 **启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
 
 **私有管理投影。** 经维护者授权，在 Authority v2 的封闭操作表新增只读 `management`。Owner 在同一工作区队列、同次读取和物理重判内按成员顺序组合登记时路径、别名、Skills、时间及授权实例。Owner 自用与 Follower 共用严格解码，跨 Store、HostRun、代次、修订、行序或成员重复均拒绝。原 `list` 和 `refresh` 仍只返回精简视图。旧端不认识新操作时拒绝，禁止回读 JSON 拼装。
+
+**私有执行投影。** 仅本地调用可使用 Authority v2 的 `execution`。Owner 在同次排队准入内返回调用、来源、模式、能力摘要、准入和逐成员执行行。双方[严格解码](../../packages/authority/src/protocol.ts)，校验代次、修订、授权实例、目标权限及拒绝边界，重算快照摘要。公开 `admit` 仍仅返回 Admission。该投影不进入命令、面板或公开 MemberView。
 
 **同一业务入口。** `AuthorityControlFacade` 扩展 `AuthorityFacade`，Owner 自用连接与 Follower 连接使用同一组 `refresh/bindOrigin/admit/propose/bindInteraction/approve/submit/cancel/receipt/register/retire/barrier/blocked/resume/bindCandidate/bindEdit/bindSelection` 方法。Application 的根管理用例不知道本地/远端角色差异；角色只决定请求经进程内连接还是认证 IPC 到达 Owner。Follower 在本地请求校验和编码成功后才推进发送序号。`list`、`refresh` 和 `receipt` 复用连接上的 Origin 时核对完整绑定，同一引用的工作区、Agent、cwd 或策略不一致时返回 `session-stale`，由 Host 显式重新绑定。
 

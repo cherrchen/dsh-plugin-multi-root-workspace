@@ -1,0 +1,71 @@
+/** Register only observed Host sessions. No grant or capability is issued here. */
+import { randomUUID } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
+import type { AdmissionDomain, Budget, Id, OriginRef, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type { AuthorityHost, ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { installedAuthority } from './installed-authority.ts'
+import { resolveRootLiveSession } from './root-gate.ts'
+
+const processInstance = sha256Hex(randomUUID())
+
+/** Domains accumulate until retirement. An old version can never remove a route. */
+export function createSessionRegistration(ctx: Context, host: AuthorityHost, managed: ManagedHost) {
+  const domains = new Map<string, AdmissionDomain>()
+  const binding = managed.binding
+  const digest = sha256Hex(canonicalJson(binding))
+  const capabilities = () => sha256Hex(canonicalJson(managed.currentState().verified))
+  const initial = capabilities()
+  let version = '0' as U64
+  let queue = Promise.resolve()
+  async function hold(ref: OriginRef, budget: Budget): Promise<Result<U64>> {
+    const connected = host.captureConnection()
+    const validate = () => {
+      const startup = installedAuthority(ctx)
+      if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
+        return fail<never>('authority-unavailable', 'session registration cancelled')
+      }
+      if (!startup || startup.retired || startup.host !== host || !connected() || !host.connected ||
+        binding.hostRun !== host.profile.run || binding.authorityGeneration !== host.generation ||
+        binding !== managed.binding || sha256Hex(canonicalJson(binding)) !== digest || capabilities() !== initial) {
+        return fail<never>('authority-changed', 'the registered Host binding changed')
+      }
+      return resolveRootLiveSession(ctx, ref)
+    }
+    const live = validate()
+    if (!live.ok) return live
+    const primarySpelling = live.value.sessionCwd
+    const existing = domains.get(primarySpelling)
+    if (existing) return ok(existing.version)
+    const key = { primarySpelling, store: host.profile.store }
+    const domain: AdmissionDomain = {
+      key, scope: sha256Hex(canonicalJson(key)), version: '0' as U64, use: 'grant',
+      routes: [{ id: 'authority.execution' as Id, class: 'ordered' }],
+    }
+    const result = await host.facade.register({
+      runtime: {
+        run: binding.hostRun, processInstance, install: binding.install, bindingEpoch: binding.profile.bindingEpoch,
+        composition: binding.compositionHash, compositionEpoch: binding.compositionEpoch,
+        capabilityEpoch: binding.capabilityEpoch, mode: 'native', capabilities: initial,
+      },
+      binding: digest, version, domains: [...domains.values(), domain],
+    }, budget)
+    if (!result.ok) return result
+    version = result.value
+    domains.set(primarySpelling, { ...domain, version })
+    const current = validate()
+    if (!current.ok) return current
+    if (current.value.session !== live.value.session || current.value.sessionCwd !== primarySpelling) {
+      return fail('session-stale', 'the original session changed during registration')
+    }
+    return result
+  }
+  return (origin: OriginRef, budget: Budget) => {
+    const ref = { ...origin }
+    const result = queue.then(() => hold(ref, budget)).catch(() =>
+      fail<U64>('authority-unavailable', 'Host registration failed'))
+    queue = result.then(() => {})
+    return result
+  }
+}

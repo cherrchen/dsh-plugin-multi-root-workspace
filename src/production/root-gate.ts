@@ -42,6 +42,7 @@ import {
   fail,
   ok,
   type Admission,
+  type ExecutionProjection,
   type AuthorityControlFacade,
   type Budget,
   type Hash,
@@ -890,6 +891,57 @@ export interface RootAuthorityFacade extends AuthorityControlFacade {
   }): Result<ExecutionScope>
 }
 
+/** Materialize only authority-issued boundaries, narrowed by this live dispatch. */
+function installedExecutionScope(ctx: Context, live: RootLiveSession, projection: ExecutionProjection): Result<ExecutionScope> {
+  const service = scopeServiceOf(ctx)
+  if (!service || service.toolAccessInvalid || service.dshHomeConfig.kind === 'invalid') {
+    return fail('authority-unavailable', 'the Host restriction set is unavailable')
+  }
+  const { admission, invocation, origin, mode } = projection
+  const granted = new Map(admission.rights.map(right => [right.target.member, right.access]))
+  const registered = projection.rows.map(row => ({
+    id: row.member, path: row.canonical, recordedPath: row.canonical, access: row.access,
+    withheld: row.state !== 'available' || !granted.has(row.member),
+  }))
+  const snapshot = service.resolveSnapshot(live.policy.mode, live.sessionCwd, registered, true)
+  const capped = service.capsTool(invocation.tool)
+  const denied = new Set(snapshot.deniedRoots)
+  const writable: string[] = []
+  const roots: ScopeRow[] = []
+  for (const row of projection.rows) {
+    if (row.boundary) denied.add(row.boundary)
+    const right = granted.get(row.member)
+    if (!right) {
+      denied.add(row.canonical)
+      continue
+    }
+    const access = row.access
+    const effective = effectiveAccess(access, mode, live.policy.mode)
+    if (!snapshot.roots.some(root => root.id === row.member && root.path === row.canonical)) {
+      return fail('stale-authorization', 'the admitted root is no longer available')
+    }
+    if (right === 'write') {
+      if (capped || effective === 'read-only' || effective === 'unavailable' || !snapshot.writableRoots.includes(row.canonical)) {
+        return fail('admission-denied', 'the live tool or Session does not permit this write')
+      }
+      writable.push(row.canonical)
+    } else denied.add(row.canonical)
+    roots.push({ id: row.member, path: row.canonical, access, effective, incarnation: row.incarnation })
+  }
+  if (roots.length !== granted.size || snapshot.primaryRoot !== live.primaryRoot) {
+    return fail('stale-authorization', 'the admitted workspace changed')
+  }
+  const home = service.dshHomeConfig
+  const protectedHome = snapshot.protectedHome ?? (live.policy.mode === 'danger-full-access' && denied.size && home.kind === 'configured'
+    ? canonicalPath(home.path) : undefined)
+  return ok(createExecutionScope({
+    key: origin.key, primaryRoot: snapshot.primaryRoot, roots, writableRoots: writable, deniedRoots: [...denied],
+    authority: 'available', mode, sessionMode: live.policy.mode, platform: productionPlatform(),
+    ...(protectedHome ? { protectedHome } : {}), ...toolFactsOf(ctx, invocation.tool),
+    activeTool: invocation.tool, dispatchCallId: invocation.call,
+  }))
+}
+
 function authorityRegistry(ctx: Context): MultiRootRegistry | undefined {
   return registryOf(ctx)
 }
@@ -899,18 +951,92 @@ function authorityRegistry(ctx: Context): MultiRootRegistry | undefined {
  * used by the ManagedHost composition. It has no independent state: every
  * read/admission delegates to the root Registry and Scope services.
  */
-export function createRootAuthorityFacade(ctx: Context): RootAuthorityFacade {
+export function createRootAuthorityFacade(ctx: Context, guard?: {
+  hold(origin: OriginRef, budget: Budget): Promise<Result<U64>>
+  check(projection?: ExecutionProjection): Result<true>
+}): RootAuthorityFacade {
   const root = productionRootContext(ctx)
   const managed = installedAuthority(root)
   if (managed?.host && managed.identity === productionIdentity(root)) {
-    const { facade } = managed.host
+    const host = managed.host
+    const { facade } = host
+    const identity = managed.identity
+    const pending = new WeakMap<Admission, {
+      projection: ExecutionProjection; live: RootLiveSession; budget: Budget; connected: () => boolean
+    }>()
+    const current = (connected: () => boolean) => !managed.retired && managed.host === host &&
+      managed.identity === identity && productionIdentity(root) === identity && host.connected &&
+      host.generation === identity.generation && host.facade === facade && connected()
     return {
       ...facade,
+      // Only the transport facade exposes raw private projection requests.
+      admitExecution: async () => fail('authority-unavailable', 'use the ordered Host admission'),
       get generation() { return facade.generation },
       list: (origin, budget) => readInstalledRoots(root, origin, budget, 'list'),
       management: (origin, budget) => readInstalledRoots(root, origin, budget, 'management'),
       refresh: (origin, budget) => readInstalledRoots(root, origin, budget, 'refresh'),
-      resolveScope: () => fail('authority-unavailable', 'managed execution requires a verified scope projection'),
+      async admit(request, budget) {
+        const within = checkBudget(budget)
+        if (!within.ok) return within
+        const connected = host.captureConnection()
+        if (!current(connected)) return fail('authority-changed', 'the original Host connection expired')
+        const invocation = structuredClone(request)
+        const live = resolveRootLiveSession(root, invocation.origin)
+        if (!live.ok) return live
+        if (guard) {
+          const ready = guard.check()
+          if (!ready.ok) return ready
+          const held = await guard.hold(invocation.origin, budget)
+          if (!held.ok) return held
+          const refreshed = recheckLiveSession(root, live.value)
+          if (!refreshed.ok) return refreshed
+          if (!current(connected)) return fail('authority-changed', 'registration connection expired')
+        }
+        const origin = managedSessionOrigin(root, live.value)
+        const bound = await facade.bindOrigin(origin, budget)
+        if (!bound.ok) return bound
+        const checked = recheckLiveSession(root, live.value)
+        if (!checked.ok) return checked
+        if (!current(connected)) return fail('authority-changed', 'the binding connection changed')
+        if (invocation.env.kind === 'ssh') return facade.admit(invocation, budget)
+        if (!facade.admitExecution) return fail('authority-unavailable', 'private execution projection unavailable')
+        const result = await facade.admitExecution(invocation, budget)
+        if (!result.ok) return result
+        const projection = result.value
+        const after = recheckLiveSession(root, live.value)
+        if (!after.ok) return after
+        if (!current(connected) || !isDeepStrictEqual(origin, projection.origin) ||
+          !isDeepStrictEqual(invocation, projection.invocation) || projection.mode !== 'native' ||
+          !projection.admission.stamps.some(stamp => stamp.hostRun === origin.hostRun && stamp.gen === host.generation)) {
+          return fail('authority-changed', 'the execution projection no longer matches the Host')
+        }
+        const verified = guard?.check(projection)
+        if (verified && !verified.ok) return verified
+        const admission = structuredClone(projection.admission)
+        pending.set(admission, { projection, live: live.value, budget, connected })
+        // Only the immediate await continuation may consume this admission.
+        queueMicrotask(() => queueMicrotask(() => pending.delete(admission)))
+        return ok(admission)
+      },
+      resolveScope({ invocation, admission }) {
+        const captured = pending.get(admission)
+        pending.delete(admission)
+        if (!captured || !isDeepStrictEqual(captured.projection.invocation, invocation) ||
+          !isDeepStrictEqual(captured.projection.admission, admission)) {
+          return fail('stale-authorization', 'the execution projection is absent, modified or consumed')
+        }
+        const within = checkBudget(captured.budget)
+        if (!within.ok) return within
+        if (!current(captured.connected)) return fail('authority-changed', 'the original Authority disconnected')
+        const live = recheckLiveSession(root, captured.live)
+        if (!live.ok) return live
+        if (!isDeepStrictEqual(managedSessionOrigin(root, live.value), captured.projection.origin)) {
+          return fail('session-stale', 'the bound session policy changed')
+        }
+        const ready = guard?.check(captured.projection)
+        if (ready && !ready.ok) return ready
+        return installedExecutionScope(root, live.value, captured.projection)
+      },
     }
   }
   if (managed) throw new Error('supervised authority unavailable')

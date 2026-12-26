@@ -9,11 +9,13 @@
  * wiring only, never a second authority or grant.
  */
 
+import { createSessionRegistration } from './registration.ts'
 import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { PROVIDER_BRAND, PROVIDER_META } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import type { ReviewForkGatePort, ReviewLoaderPort } from '@dsh-plugin-multi-root-workspace/features/review'
@@ -145,8 +147,26 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   }
   const sessions = () => active() ? rootHostSessions(root) : []
   const rootsView: ProductionRuntime['rootsView'] = async context => active() ? rootRootsView(root, context) : retired()
-  const authority = createRootAuthorityFacade(root)
   const installed = installedAuthority(root)
+  let register: ReturnType<typeof createSessionRegistration> | undefined
+  const authority: RootAuthorityFacade = createRootAuthorityFacade(root, installed ? {
+    hold: async (origin, input) => register ? register(origin, input) : fail('registration-required', 'Host not assembled'),
+    check(projection) {
+      if (!register || !active()) return fail('authority-unavailable', 'Host is inactive')
+      const checked = managedHost.precheck()
+      if (!checked.ok) return checked
+      if (projection) {
+        const binding = managedHost.binding
+        const stamp = projection.admission.stamps.find(row => row.hostRun === binding.hostRun)
+        if (!stamp || stamp.gen !== binding.authorityGeneration || stamp.composition !== binding.compositionHash ||
+          stamp.compositionEpoch !== binding.compositionEpoch || stamp.capabilityEpoch !== binding.capabilityEpoch ||
+          projection.capabilities !== sha256Hex(canonicalJson(checked.value.verified)) || projection.mode !== checked.value.effective) {
+          return fail('stale-composition', 'execution does not match this Host binding')
+        }
+      }
+      return ok(true as const)
+    },
+  } : undefined)
   const authorityConnectedNow = (): boolean => {
     if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
     const host = installed.host
@@ -240,6 +260,19 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const composition = compositionResult.value
   const releaseWorktreeGate = publishWorktreeFeatureGate(root, () => composition.worktrees.isEnabled())
   const unsubscribers: Array<() => void> = []
+  if (installed?.host) {
+    const hold = createSessionRegistration(root, installed.host, managedHost)
+    register = hold
+    const observe = (id: string) => {
+      const ref = rootOriginOf(root, id)
+      if (active() && ref.ok) void hold(ref.value, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+        deadlineMonoMs: performance.now() + 10_000,
+      })
+    }
+    unsubscribers.push(root.on('session/created', session => observe(session.id), { global: true }))
+    for (const session of sessions()) observe(session.id)
+  }
   const connected = (): void => {
     managedHost.setAuthorityConnected(authorityConnectedNow())
   }

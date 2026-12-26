@@ -30,7 +30,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Access,
-  Admission,
+  ExecutionProjection,
   AuthorityControlFacade,
   AuthorityLease,
   AuthorityStore,
@@ -102,6 +102,7 @@ import {
   MAX_CONTROL_REMAINING_MS,
   narrowBudget,
   parseManagementView,
+  parseExecutionProjection,
   parseWireRequest,
   WIRE_VERSION,
   type AuthorityOp,
@@ -162,7 +163,7 @@ import {
   activeBarriersFor,
   admittedHostRun,
   createBarrierRegistry,
-  evaluateAdmission,
+  evaluateExecution,
   markBarrierCommitted,
   planRegistration,
   planRetirement,
@@ -2261,7 +2262,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
   }
 
-  async function doAdmit(connection: ConnectionState, invocation: Invocation, b: Budget): Promise<Result<Admission>> {
+  async function doAdmit(connection: ConnectionState, request: Invocation, b: Budget, execution = false): Promise<Result<ExecutionProjection>> {
+    const invocation = structuredClone(request)
+    if (execution && invocation.env.kind !== 'local') return fail('invalid-ref', 'execution projection requires a local invocation')
     const started = ready()
     if (!started.ok) return started
     const within = checkBudget(b)
@@ -2295,7 +2298,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return fail('registration-required', 'the host run must be registered in the current Authority generation before admission')
       }
       const barriers = activeBarriersFor(o.barriers, [key])
-      const admission = evaluateAdmission({
+      const admission = evaluateExecution({
         remoteGrants: snapshot.value.remoteGrants,
         invocation,
         origin,
@@ -2312,6 +2315,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         gen: o.generation,
       })
       if (!admission.ok) return admission
+      const projected = execution ? parseExecutionProjection(admission.value) : admission
+      if (!projected.ok) return projected
       if (hostRun.phase === 'held') {
         const store = o.store
         const lease = o.lease
@@ -2329,7 +2334,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         }, b)
         if (!flipped.ok) return flipped
       }
-      return ok(admission.value)
+      const current = recheckBinding(connection, origin, b)
+      return current.ok ? projected : current
     })
   }
 
@@ -2372,7 +2378,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return dispatched(await doReceipt(connection, origin.value, request.request, b), value => value)
       }
       case 'admit':
-        return dispatched(await doAdmit(connection, request.invocation, b), value => value)
+        return dispatched(await doAdmit(connection, request.invocation, b), value => value.admission)
+      case 'execution':
+        return dispatched(await doAdmit(connection, request.invocation, b, true), value => value)
       case 'register':
         return dispatched(await doRegister(connection, request.registration, b), value => value)
       case 'retire':
@@ -2445,7 +2453,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return encodeReply(connection, request, seq, replyRemainingMs(handlerBudget, request.remainingMs), {
       ok: true,
       revision: request.op === 'management' && typeof value === 'object' && value && 'kind' in value && value.kind === 'management'
-        ? value.version.rev : currentRevision(),
+        ? value.version.rev
+        : request.op === 'execution' && typeof value === 'object' && value && 'kind' in value && value.kind === 'execution'
+          ? value.admission.stamps[0]!.rev : currentRevision(),
       value,
     })
   }
@@ -2679,7 +2689,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     refresh: (origin: Origin, b: Budget) => doReadView(o.selfConnection, origin, b),
     receipt: (origin: Origin, request: Id, b: Budget) => doReceipt(o.selfConnection, origin, request, b),
     matchesPlan: (plan: Plan) => matchesCachedPlan(o.selfConnection, plan),
-    admit: (invocation: Invocation, b: Budget) => doAdmit(o.selfConnection, invocation, b),
+    async admit(invocation, b) {
+      const result = await doAdmit(o.selfConnection, invocation, b)
+      return result.ok ? ok(result.value.admission) : result
+    },
+    admitExecution: (invocation, b) => doAdmit(o.selfConnection, invocation, b, true),
     register: (registration: HostRegistration, b: Budget) => doRegister(o.selfConnection, registration, b),
     retire: (retirement: HostRetirement, b: Budget) => doRetire(o.selfConnection, retirement, b),
     barrier: (request: BarrierRequest, b: Budget) => doBarrier(o.selfConnection, request, b),

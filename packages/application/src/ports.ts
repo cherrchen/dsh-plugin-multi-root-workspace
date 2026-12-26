@@ -24,6 +24,7 @@ import type {
   Profile,
   Root,
   RootAggregate,
+  RootState,
   SessionMode,
   Store,
   StoreId,
@@ -336,6 +337,29 @@ export type Admission = {
   snapshot: Hash
   rights: readonly { target: Relative; access: 'read' | 'write' }[]
   deny: readonly Hash[]
+}
+
+/** Private control channel only. Display rows never populate these boundaries. */
+export type ExecutionRow = {
+  member: Id
+  access: Access
+  state: RootState
+  reason?: string
+  incarnation: Id
+  grantEpoch: U64
+  availabilityEpoch: U64
+  canonical: string
+  boundary?: string
+}
+
+export type ExecutionProjection = {
+  kind: 'execution'
+  admission: Admission
+  invocation: Invocation
+  origin: Origin
+  mode: Mode
+  capabilities: Hash
+  rows: readonly ExecutionRow[]
 }
 
 export type ResultByOp =
@@ -771,6 +795,8 @@ export interface AuthorityControlFacade extends AuthorityFacade {
   /** Recompute root classification and publish a fresh view without writing. */
   refresh(origin: Origin, b: Budget): Task<View>
   management(origin: Origin, b: Budget): Task<ManagementView>
+  /** Same ordered admission with a private snapshot for local dispatch. */
+  admitExecution?(invocation: Invocation, b: Budget): Task<ExecutionProjection>
   /** Register or tombstone one live-origin binding on this connection. */
   bindOrigin(origin: Origin, b: Budget): Task<U64>
   unbindOrigin(origin: OriginRef, b: Budget): Task<'unbound'>
