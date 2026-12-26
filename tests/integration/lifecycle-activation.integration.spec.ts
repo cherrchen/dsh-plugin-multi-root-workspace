@@ -215,7 +215,7 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+  it.each(['installed', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const installed = variant === 'installed' ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
@@ -264,7 +264,7 @@ describe('S6-4 real activation and migration', () => {
       authorityAddress: { root, endpointDirectory, locator: plan.locator, config: sha256Hex('config'), health: sha256Hex('health') },
       inspect: () => ({ install: changeOnApproval && ++inspected >= changeAt ? sha256Hex('changed') : install, coreDigest, overlayDigest, artifact, evidencePin }),
       readVerifiedCatalog: () => bytes,
-      confirm: async () => false,
+      confirm: async () => variant.startsWith('retire-'),
     }
     const supervisor = installed ? await openInstalledSupervisor({
       ...installed.options, entry: launch.entry, args: launch.args, execArgv: launch.execArgv, confirm: launch.confirm,
@@ -302,6 +302,24 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (variant.startsWith('retire-')) {
+        expect(await child.ready).toBe(true)
+        const planId = asId(randomUUID())
+        await expect(supervisor.uninstall(planId)).rejects.toThrow('retirement-incomplete')
+        expect(await child.exited).toBe(false)
+        expect(supervisor.removal()).toMatchObject({ phase: 'closing', plan: planId, receipt: null })
+        expect(() => supervisor.start()).toThrow('installation-inert')
+        const activation = new DatabaseSync(authorityStorePaths(join(base, 'activation-v1'), plan.profile.store).database, { readOnly: true })
+        try {
+          expect(activation.prepare('SELECT phase FROM runs WHERE run=?').get(child.run)).toMatchObject({ phase: 'uncertain' })
+        } finally { activation.close() }
+        expect(readFileSync(join(base, 'delegate-restored'), 'utf8')).toBe('yes')
+        expect(observe()).toMatchObject({
+          run: variant === 'retire-refused' || variant === 'retire-disconnect' ? { proof: null } : { phase: 'retired', proof: 32 },
+          counts: { rev: 0, grants: 0, receipts: 0 },
+        })
+        return
       }
       if (variant === 'cleanup-error') {
         expect(await child.ready).toBe(true)

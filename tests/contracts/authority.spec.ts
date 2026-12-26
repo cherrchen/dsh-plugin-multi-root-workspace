@@ -2331,6 +2331,7 @@ describe('Follower over the Owner request dispatcher', () => {
       expect(follower.businessReady).toBe(false)
       expect(await existing.peer.facade.list(existing.source, b)).toMatchObject({ error: { code: 'outcome-unknown' } })
       expect(existing.peer.businessReady).toBe(false)
+      expect(await existing.peer.facade.register(registrationOf(existing.other, [], asU64('1')), b)).toMatchObject({ error: { code: 'outcome-unknown' } })
       value(await late.peer.connect(b))
       expect(await late.peer.facade.register(registrationOf(late.other, []), b)).toMatchObject({ error: { code: 'outcome-unknown' } })
       expect(late.peer.businessReady).toBe(false)

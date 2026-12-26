@@ -80,6 +80,26 @@ export async function inheritedNativeFixture(base: string) {
     }
     phase = 'attach-authority'
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>) {
+      const fault = process.argv[5]
+      if (fault === 'retire-disconnect') {
+        await installedAuthority(ctx)!.host!.facade.disconnect()
+        return
+      }
+      if (fault === 'retire-refused' || fault === 'retire-lost' || fault === 'retire-version') {
+        const api = installedAuthority(ctx)!.host!.facade
+        const retire = api.retire.bind(api)
+        api.retire = async (...args) => {
+          if (fault === 'retire-disconnect') {
+        await installedAuthority(ctx)!.host!.facade.disconnect()
+        return
+      }
+      if (fault === 'retire-refused') return fail('closing-required', 'fixture held barrier')
+          const result = await retire(...args)
+          if (fault === 'retire-lost') throw new Error('fixture dropped acknowledgment')
+          return result.ok ? { ok: true, value: args[0].version } : result
+        }
+        return
+      }
       if (process.argv[5] === 'cleanup-error') {
         host.ownDispatch(() => { throw new Error('fixture cleanup failure') })
         return
@@ -178,6 +198,8 @@ export async function inheritedNativeFixture(base: string) {
       const view = await list()
       if (process.argv[5] === 'index-fault') {
         phase = 'unanchored-' + addedRoot.kind + '-' + (view.ok ? 'view' : view.error.code)
+        const readBack = await command('list')
+        if (readBack.kind !== 'error' || !readBack.text.includes('authority-unavailable')) throw new Error('CLI list first refusal wrong')
         if (host.precheck().ok || host.currentState().ready || confirmedReceipts !== 1 ||
           !installedAuthority(ctx)!.host!.connected) throw new Error('incorrect receipt or readiness after Index failure')
         if (addedRoot.kind !== 'error' || !addedRoot.text.includes('outcome-unknown') ||

@@ -168,7 +168,9 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
       return ok(true as const)
     },
   } : undefined)
+  let registrationFailed = false
   const authorityConnectedNow = (): boolean => {
+    if (registrationFailed) return false
     if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
     const host = installed.host
     return !installed.retired && installed.identity === identity && host !== undefined &&
@@ -284,13 +286,17 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   if (installed?.host) {
     registration = createSessionRegistration(root, installed.host, managedHost)
     const hold = registration.register
-    const observe = (id: string) => {
+    const observe = async (id: string) => {
       const ref = rootOriginOf(root, id)
-      if (active() && ref.ok) return hold(ref.value, {
+      if (!active() || !ref.ok) return
+      const registered = await hold(ref.value, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
         deadlineMonoMs: performance.now() + 10_000,
       })
-      return undefined
+      if (!registered.ok && active() && registered.error.code !== 'session-stale') {
+        registrationFailed = true
+        managedHost.setAuthorityConnected(false)
+      }
     }
     unsubscribers.push(root.on('session/created', session => { void observe(session.id) }, { global: true }))
     for (const session of sessions()) await observe(session.id)
@@ -354,26 +360,27 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
         }
         retireProductionIdentity(root, identity)
         controller.abort()
+        let closed = true
         for (const unsubscribe of unsubscribers.splice(0).reverse()) {
-          try { unsubscribe() } catch { /* fixed cleanup */ }
+          try { unsubscribe() } catch { closed = false }
         }
         if (contextFiber !== undefined) {
-          try { await contextFiber.dispose() } catch { /* fixed cleanup */ }
+          try { await contextFiber.dispose() } catch { closed = false }
         }
-        let closed = true
         try { await composition.dispose() } catch { closed = false }
         try { releaseWorktreeGate() } catch { closed = false }
         try {
           await managedHost.dispose()
           if (closed) await registration?.retire(controller.signal)
         } catch {
-          // Failed or unacknowledged retirement remains in the durable roster.
+          closed = false
         } finally {
           try { await disposeInstalledAuthority(root) } finally {
             if (entry && entry === runtimes.get(root) && entry.identity === identity) runtimes.delete(root)
           }
         }
         if (!runtimes.has(root)) releaseSharedOpsFeatureIfOrphaned(root)
+        if (installed && !closed) throw new Error('retirement-incomplete')
       })()
       return disposed
     },

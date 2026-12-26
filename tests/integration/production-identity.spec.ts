@@ -440,6 +440,10 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       } finally { interrupted.mockRestore() }
     } finally { leave() }
     expect(await readInstalledRoots(first.ctx, ref, budget, 'list')).toMatchObject(stale)
+    // The transport still exists but the registration's original connection is gone.
+    const teardown = runtime.dispose()
+    expect(runtime.dispose()).toBe(teardown)
+    await expect(teardown).rejects.toThrow('retirement-incomplete')
     await disposeProductionRuntime(first.ctx)
     expect(host!.connected).toBe(false)
     expect(runtime.managedHost.currentState().authority.connected).toBe(false)
@@ -598,10 +602,30 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
   try {
     const owner = installedAuthority(restored.ctx)?.host
     expect(owner?.generation).toBe('3')
+    const runtime = must(await getProductionRuntime(restored.ctx))
+    const control = owner!.facade
+    const register = control.register.bind(control)
+    const lost = vi.spyOn(control, 'register').mockImplementationOnce(async (...args) => {
+      const result = await register(...args)
+      expect(result.ok).toBe(true)
+      throw new Error('lost registration acknowledgment')
+    })
+    const retire = vi.spyOn(control, 'retire')
+    const session = prepareTestSession(restored.ctx.sessions, id, { meta: { cwd: dir } })
+    const leave = restored.ctx.sessions.enter(session)
+    try {
+      restored.ctx.sessions.announce(session)
+      await vi.waitFor(() => expect(lost).toHaveBeenCalledTimes(1))
+      await expect(lost.mock.results[0]!.value).rejects.toThrow('lost registration acknowledgment')
+      await vi.waitFor(() => expect(runtime.managedHost.currentState().authority.connected).toBe(false))
+      expect(owner!.connected).toBe(true)
+    } finally { leave() }
     renameSync(first.storeRoot, first.storeRoot + '-moved')
     mkdirSync(first.storeRoot, { mode: 0o700 })
     expect(owner?.connected).toBe(false)
     expect((await owner!.facade.bindCandidate(dir, budget)).ok).toBe(false)
+    await expect(runtime.dispose()).rejects.toThrow('retirement-incomplete')
+    expect(retire).not.toHaveBeenCalled()
   } finally {
     await restored.dispose()
     rmSync(first.storeRoot, { recursive: true, force: true })

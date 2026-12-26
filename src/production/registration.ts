@@ -20,6 +20,8 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
   let version = '0' as U64
   const connected = host.captureConnection()
   let closed = false
+  let unresolved = false
+  const next = (value: U64) => String(BigInt(value) + 1n)
   let queue = Promise.resolve()
   async function hold(ref: OriginRef, budget: Budget): Promise<Result<U64>> {
     const validate = () => {
@@ -36,6 +38,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
     }
     const live = validate()
     if (!live.ok) return live
+    if (unresolved) return fail('outcome-unknown', 'previous registration was not acknowledged')
     const primarySpelling = live.value.sessionCwd
     const existing = domains.get(primarySpelling)
     if (existing) return ok(existing.version)
@@ -44,6 +47,8 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       key, scope: sha256Hex(canonicalJson(key)), version: '0' as U64, use: 'grant',
       routes: [{ id: 'authority.execution' as Id, class: 'ordered' }],
     }
+    // The Owner can commit even if this process never receives its reply.
+    unresolved = true
     const result = await host.facade.register({
       runtime: {
         run: binding.hostRun, processInstance, install: binding.install, bindingEpoch: binding.profile.bindingEpoch,
@@ -54,6 +59,8 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
     }, budget)
     if (!result.ok) return result
     if (!connected() || !host.connected) return fail('authority-changed', 'registration response lost its connection')
+    if (result.value !== next(version)) return fail('stale-registration', 'unexpected registration version')
+    unresolved = false
     version = result.value
     domains.set(primarySpelling, { ...domain, version })
     const current = validate()
@@ -77,9 +84,13 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
     closed = true
     await queue
     const state = managed.currentState()
-    if (!domains.size || !stopped.aborted || state.running !== null || state.ready ||
+    if (unresolved) throw new Error('registration-unconfirmed')
+    if (!domains.size) return
+    if (!stopped.aborted || state.running !== null || state.ready ||
       binding !== managed.binding || !connected() || !host.connected ||
-      [...domains.values()].some(domain => domain.routes.some(route => route.class !== 'ordered'))) return
+      [...domains.values()].some(domain => domain.routes.some(route => route.class !== 'ordered'))) {
+      throw new Error('retirement-incomplete')
+    }
     const observed = {
       run: binding.hostRun, gen: binding.authorityGeneration, version, binding: digest, processInstance,
       stopped: stopped.aborted, running: state.running, activation: state.activation, effective: state.effective,
@@ -90,9 +101,12 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       copiesInvalidated: sha256Hex(canonicalJson({ observed, scope: domain.scope, local: [] })),
       queueDisposition: sha256Hex(canonicalJson({ observed, domain, closed })),
     }))
-    await host.facade.retire({
+    const result = await host.facade.retire({
       version, sealed, retirement: sha256Hex(canonicalJson({ observed, sealed })),
     }, { signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000 })
+    if (!result.ok || result.value !== next(version) || !connected() || !host.connected) {
+      throw new Error('retirement-unconfirmed')
+    }
   }
   return { register, retire }
 }

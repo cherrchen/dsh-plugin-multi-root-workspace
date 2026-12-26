@@ -259,7 +259,8 @@ export async function openNative(ctx: Context, legacyRoot: string) {
         if (!host.currentState().ready) return fail<never>('authority-unavailable', 'Native Host is inactive')
         return rootOriginOf(ctx, sessionId)
       },
-      async release() { await disposeProductionRuntime(ctx) },
+      // Retain the shared disposal promise even if Cordis started teardown.
+      async release() { await result.value.dispose() },
     }
   } catch (error) {
     await disposeProductionRuntime(ctx)
