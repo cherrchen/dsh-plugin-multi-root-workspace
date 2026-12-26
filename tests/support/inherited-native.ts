@@ -89,11 +89,7 @@ export async function inheritedNativeFixture(base: string) {
         const api = installedAuthority(ctx)!.host!.facade
         const retire = api.retire.bind(api)
         api.retire = async (...args) => {
-          if (fault === 'retire-disconnect') {
-        await installedAuthority(ctx)!.host!.facade.disconnect()
-        return
-      }
-      if (fault === 'retire-refused') return fail('closing-required', 'fixture held barrier')
+          if (fault === 'retire-refused') return fail('closing-required', 'fixture held barrier')
           const result = await retire(...args)
           if (fault === 'retire-lost') throw new Error('fixture dropped acknowledgment')
           return result.ok ? { ok: true, value: args[0].version } : result

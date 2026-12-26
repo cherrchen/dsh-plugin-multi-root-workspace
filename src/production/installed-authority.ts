@@ -59,6 +59,7 @@ type Startup = {
     canOfferWrite(sessionId: string): boolean
   }
   limit?: number
+  policyCurrent?: () => boolean
   identity?: ProductionIdentity
   launch: Launch
   retired?: boolean
@@ -159,6 +160,7 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   const boundaries = managedBoundaries(ctx, startup.launch, legacyRoot, configuredLimit)
   if (!boundaries) return 'config-invalid'
   startup.limit = boundaries.options.maxAdditionalRoots
+  startup.policyCurrent = boundaries.options.policyCurrent
   const medium = installation && legacyRoot ? existingStoreIdentity(legacyRoot) : undefined
   let legacy: LockedLegacy | undefined
   let freshLease: RegistryAuthorityLease | undefined
