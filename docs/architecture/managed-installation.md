@@ -19,7 +19,7 @@ date: 2026-12-26
 
 受信安装检查可同时固定已核验的[能力目录](distribution-certification.md)原件和对应模式认证上下文的 SHA-256，以及安装器实测的包名、版本、DSH、适配器、Provider 和运行摘要。监督器只从独立读取端接收生成器原件。父子进程核对目录、平台、Host、制品和必需能力，父进程在接受 Ready 前再次比对安装与原件。同一受管安装的不同 Host 共享包、能力目录原件和 Authority 地址，各自固定程序与认证上下文。安装器负责核验封存报告和回归审批。可选的 Enhanced 上下文须与 Native 共用同一份目录原件、包、版本、Host、DSH、制品与 Core，分别核对模式、认证行和各自 Provider 摘要。只提供 Native 证据不证明 Enhanced。
 
-[私有交接](../../packages/distribution/src/internal/launch-evidence.ts)只向受管组合根传递一次性票据，绑定 Profile、HostRun、Host、模式、安装、制品、配置和连接。实载 DSH 不匹配时在打开介质前拒绝。受管工具必须使用该绑定内的操作要求和能力目录。缺少真实 Native 方案 A 或工具调度时不启用能力，不能从测试确认、外部目录或客户端标记恢复 Ready。
+[私有交接](../../packages/distribution/src/internal/launch-evidence.ts)只向受管组合根传递一次性票据，绑定 Profile、HostRun、Host、模式、安装、制品、配置和连接。实载 DSH 不匹配时在打开介质前拒绝。受管工具必须使用该绑定内的操作要求和能力目录。缺少所选模式的真实 Provider 组合或工具调度时不启用能力，不能从测试确认、外部目录或客户端标记恢复 Ready。
 
 ## 数据流与生命周期
 
@@ -48,6 +48,14 @@ date: 2026-12-26
 私有迁移确认在加载前固定会话实例，Owner 使用该会话的来源提案。多会话时不按连接中的会话数量猜测来源。提交成功、回包丢失或超时后均按原请求查证回执，核对计划摘要、原修订加一及返回的回执身份，不自动重放。无法查证时保留 outcome-unknown，私有调用者可凭 correlation 追查原请求。重复释放返回同一结果，失败不得登记退役。
 
 [私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在 Native 子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，尚未接通 Enhanced 的品牌绑定时拒绝该切换。
+
+### 受管模式切换
+
+[监督器](../../packages/distribution/src/internal/supervisor.ts)只对已核验的安装提供增强重启。管理方提供持久化的 Desired 版本读取端，变更遵循[冻结的激活协议](../target/architecture/activation-v1.md)。重启确认绑定原运行实例、Host、安装、版本、过期时间及 overlay。确认后重验版本与安装，原进程正常退役后才可消费一次 intent。派生、装配及启动握手期间再核验，失败不回放。
+
+[受管入口](../../src/production/launcher.ts)的 `serveInheritedHost` 按继承通道指定的模式构造空闲宿主。Native 仍要求精确原生服务，单模式入口拒绝 Enhanced。Enhanced 要求两原生行均未挂载，组合根核对同一 boot、代次、激活标识、Core、overlay 及安装，在原 SQLite Authority 上以新 HostRun 和实际模式登记。双品牌服务须同时通过私有配对检查和插件品牌门。
+
+[文件调度](../../src/production/native.ts)仅接通本地 workspace-write 下已有父目录的普通绝对路径文本写入。Enhanced 对实际品牌实例适配 DSH 参数，要求同一工具调用、会话、策略、取消信号、一次性目标对象和内容，经受管执行投影进入文件引擎。直调、附加写意图、未接通的方法和进程调用拒绝。真实工具[切换测试](../../tests/support/inherited-enhanced.ts)覆盖授权前拒绝、确认后写入、撤销后拒绝。管理方认证和 Desired 读端仍为夹具，未证明完整部署或进程执行。
 
 ### 跨 Host 卸载
 

@@ -22,6 +22,7 @@ type Launch = Installation & {
   profile: Profile
   host: HostKind
   mode: 'native' | 'enhanced'
+  desiredVersion?: U64
   claim?: StartupClaim
 }
 type Receipt = { follower?: boolean; run: Id; pid: number; phase: 'prepared' | 'assembled' | 'started' | 'ready' | 'clean' | 'failed' }
@@ -148,8 +149,11 @@ export async function serveManagedChild(
       config: address.config, connection,
     }, verifyLaunchEvidence(launch.evidencePin, catalogBytes, launch), authorize) : undefined
     if (address) {
-      if (launch.mode !== 'native') throw new Error('managed-provider-binding-required')
+      if (claim && (!ticket || !address.journalDigest || !address.program || !launch.desiredVersion ||
+        !parseCanonicalU64(launch.desiredVersion).ok)) throw new Error('managed-provider-binding-required')
       receiveAuthority({
+        ...(claim && { enhanced: Object.freeze({ boot: claim.boot, generation: claim.generation, activation: claim.activation,
+          coreDigest: launch.coreDigest, overlayDigest: launch.overlayDigest, version: launch.desiredVersion! }) }),
         ...(ticket ? { ticket } : {}),
         ...(address.journalDigest && { journalDigest: address.journalDigest }),
         ...(address.maxAdditionalRoots !== undefined && { maxAdditionalRoots: address.maxAdditionalRoots }),
@@ -356,10 +360,13 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const installation = inspect()
     const snapshot = JSON.stringify(installation)
     const run = randomUUID() as Id
-    if (address && intent) throw new Error('managed-provider-binding-required')
+    if (address && intent && !installation.enhancedEvidencePin) throw new Error('managed-provider-binding-required')
     const catalogBytes = options.readVerifiedCatalog?.()
     if (installation.evidencePin) verifyInstalledModes(installation.evidencePin, installation.enhancedEvidencePin, catalogBytes, { ...installation, host })
-    const launch: Launch = { ...installation, ...(address ? { authorityAddress: address } : {}), profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
+    const launch: Launch = { ...installation,
+      ...(intent && { desiredVersion: intent.version }),
+      ...(intent && installation.enhancedEvidencePin && { evidencePin: installation.enhancedEvidencePin }),
+      ...(address ? { authorityAddress: address } : {}), profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
     transaction(() => {
       checkActive(snapshot)
       if (!intent && db.prepare(`SELECT id FROM intents WHERE state='pending' AND expires>?
@@ -456,6 +463,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         try {
           if (JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes) throw new Error('installation-changed')
           checkActive(snapshot)
+          if (intent) requireDesired(intent.version)
           if (message.follower === true) followers.add(run)
           ready.resolve(true)
         } catch {
@@ -540,10 +548,13 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   const requesting = new Set<Id>()
   const transitioning = new Set<Id>()
   const request = async (run: Id, version: U64, expires: number) => {
-    if (address) throw new Error('managed-provider-binding-required')
     if (!sessions.has(run) || requesting.has(run) || !Number.isSafeInteger(expires) || expires <= Date.now()) throw new Error('invalid-intent')
-    requireDesired(version)
     const installation = inspect()
+    if (address) {
+      if (!installation.enhancedEvidencePin || !installation.evidencePin) throw new Error('managed-provider-binding-required')
+      verifyInstalledModes(installation.evidencePin, installation.enhancedEvidencePin, options.readVerifiedCatalog?.(), { ...installation, host })
+    }
+    requireDesired(version)
     const snapshot = JSON.stringify(installation)
     const id = randomUUID() as Id
     requesting.add(run)

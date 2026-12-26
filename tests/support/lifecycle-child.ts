@@ -22,7 +22,12 @@ if (process.argv[3] === 'native-fixture') {
   ensureWindowsUserOwner()
   const { serveInheritedNative } = await import('../../src/production/launcher.ts')
   const { inheritedNativeFixture } = await import('./inherited-native.ts')
-  await serveInheritedNative(() => inheritedNativeFixture(base))
+  if (process.argv[5]?.endsWith('-mode')) {
+    const { serveInheritedHost } = await import('../../src/production/launcher.ts')
+    const { inheritedEnhancedFixture } = await import('./inherited-enhanced.ts')
+    await serveInheritedHost(mode => mode === 'enhanced' && process.argv[5] === 'switch-mode'
+      ? inheritedEnhancedFixture(base) : inheritedNativeFixture(base))
+  } else await serveInheritedNative(() => inheritedNativeFixture(base))
 } else await serveManagedChild(async input => {
   if (input.authorityAddress) {
     ensureWindowsUserOwner()

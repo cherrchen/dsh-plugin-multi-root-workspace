@@ -102,13 +102,13 @@ async function bindHost(host: LifecycleAuthorityHost): Promise<string> {
 it('rejects direct Native activation without inherited proof before touching providers or storage', async () => {
   const world = await mountDshNativeWorld(primary)
   worlds.push(world)
-  const { openNative, nativeBinding } = await import('../../src/production/native.ts')
+  const { openSupervised, nativeBinding } = await import('../../src/production/native.ts')
   const { installedAuthority } = await import('../../src/production/installed-authority.ts')
   const fs = world.fs as typeof world.ctx.fs
   const sandbox = world.sandbox as typeof world.ctx.sandbox
   const original = { write: fs.writeText, confine: sandbox.confine }
   const legacy = join(base, 'unselected')
-  await expect(openNative(world.ctx, legacy)).rejects.toThrow('private-launch-required')
+  await expect(openSupervised(world.ctx, legacy)).rejects.toThrow('private-launch-required')
   expect(() => nativeBinding(world.ctx, '0.2.2-rc.5')).toThrow('invalid-composition')
   expect(installedAuthority(world.ctx)).toBeUndefined()
   expect(fs.writeText).toBe(original.write)

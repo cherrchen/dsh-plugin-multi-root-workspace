@@ -123,6 +123,12 @@ export async function manageInstalledProfile(deployment, action, budget) {
   const common = { host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots, inspect, budget }
   if (action.kind === 'open') {
     return api.openInstalledSupervisor({ ...common, dir, entry, args, execArgv, readVerifiedCatalog,
+      ...(enhancedEvidencePin && {
+        desiredEnhancedVersion: () => current() ? deployment.desiredEnhancedVersion?.(dir, host) : undefined,
+        confirmRestart: async ({ profile, version, expires, mode }) => current() && await confirmTerminal('restart',
+          { host, install, profile: profile.id, run: profile.run, mode, version, expires, overlayDigest },
+          AbortSignal.timeout(120_000)) && current(),
+      }),
       confirm: async (operation, plan) => current() && await confirmTerminal(operation,
         { host, install, plan }, AbortSignal.timeout(120_000)) && current() })
   }

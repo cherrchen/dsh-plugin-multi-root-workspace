@@ -34,35 +34,44 @@ export const confirmInstalledMigration: typeof import('./migration.ts').confirmI
     return migration.confirmInstalledMigration(ctx, sessionId, budget)
   }
 
-/** Private Native bootstrap, called by serveManagedChild before loader rows. */
-async function openInheritedNative(ctx: Context, legacyRoot: string) {
+/** Private supervised bootstrap, called by serveManagedChild before loader rows. */
+async function openInheritedHost(ctx: Context, legacyRoot: string) {
   const launch = takeInheritedAuthority()
   if (!launch?.ticket) throw new Error('private-launch-required')
   stageAuthorityLaunch(ctx, {
-    ...launch, nativeEntry: true,
+    ...launch, supervisedEntry: true,
     budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
   })
-  const { openNative } = await import('./native.ts')
-  return await openNative(ctx, legacyRoot)
+  const { openSupervised } = await import('./native.ts')
+  return await openSupervised(ctx, legacyRoot)
 }
 
 /** The installer supplies an idle DSH world. Start serving only after both parent checks. */
-export async function serveInheritedNative(load: () => Promise<{
+export async function serveInheritedNative(load: () => ReturnType<LoadWorld>) {
+  return serveInheritedHost(mode => {
+    if (mode !== 'native') throw new Error('private-launch-required')
+    return load()
+  })
+}
+
+type LoadWorld = (mode: 'native' | 'enhanced') => Promise<{
   ctx: Context
   legacyRoot: string
   confirmRoots?: import('./managed-change.ts').ConfirmRoots
   start(
-    host: Awaited<ReturnType<typeof openInheritedNative>>['host'],
-    originOf: Awaited<ReturnType<typeof openInheritedNative>>['originOf'],
+    host: Awaited<ReturnType<typeof openInheritedHost>>['host'],
+    originOf: Awaited<ReturnType<typeof openInheritedHost>>['originOf'],
   ): Promise<void>
   release(): Promise<void>
-}>) {
+}>
+
+export async function serveInheritedHost(load: LoadWorld) {
   await serveManagedChild(async launch => {
-    if (!launch.evidencePin || !launch.authorityAddress || launch.mode !== 'native') throw new Error('private-launch-required')
-    const world = await load()
-    let instance: Awaited<ReturnType<typeof openInheritedNative>>
+    if (!launch.evidencePin || !launch.authorityAddress) throw new Error('private-launch-required')
+    const world = await load(launch.mode)
+    let instance: Awaited<ReturnType<typeof openInheritedHost>>
     try {
-      instance = await openInheritedNative(world.ctx, world.legacyRoot)
+      instance = await openInheritedHost(world.ctx, world.legacyRoot)
     } catch (error) {
       await world.release()
       throw error
@@ -75,7 +84,7 @@ export async function serveInheritedNative(load: () => Promise<{
           if (!startup || startup.retired || world.ctx.get('multiRootRegistry')) throw new Error('invalid-composition')
           startup.management = { host: instance.host, canOfferWrite: instance.canOfferWrite, ...(world.confirmRoots ? { confirm: world.confirmRoots } : {}) }
           const { apply } = await import('../command.ts')
-          await world.ctx.plugin({ name: 'managed-native-roots', inject: ['commands', 'sandboxPolicy'], apply })
+          await world.ctx.plugin({ name: 'managed-supervised-roots', inject: ['commands', 'sandboxPolicy'], apply })
         }
         await world.start(instance.host, instance.originOf)
       },

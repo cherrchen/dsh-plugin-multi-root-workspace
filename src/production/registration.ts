@@ -54,7 +54,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       runtime: {
         run: binding.hostRun, processInstance, install: binding.install, bindingEpoch: binding.profile.bindingEpoch,
         composition: binding.compositionHash, compositionEpoch: binding.compositionEpoch,
-        capabilityEpoch: binding.capabilityEpoch, mode: 'native', capabilities: initial,
+        capabilityEpoch: binding.capabilityEpoch, mode: managed.enhanced ? 'enhanced' : 'native', capabilities: initial,
       },
       binding: digest, version, domains: [...domains.values(), domain],
     }, budget)

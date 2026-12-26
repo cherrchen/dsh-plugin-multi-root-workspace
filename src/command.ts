@@ -255,7 +255,7 @@ export interface CommandConfig {
  * @param config - the row's config; `dshHome` feeds `isolate-profiles` only.
  */
 export function apply(ctx: Context, config: CommandConfig = {}): void {
-  const native = installedAuthority(ctx)?.launch.nativeEntry
+  const native = installedAuthority(ctx)?.launch.supervisedEntry
   if (!native) captureSshProfile(ctx)
   ctx.commands.register({
     name: COMMAND_NAME,
@@ -347,7 +347,7 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
   } catch (error: unknown) {
     return { kind: 'error', text: failureText(error) }
   }
-  if (installedAuthority(ctx)?.launch.nativeEntry) {
+  if (installedAuthority(ctx)?.launch.supervisedEntry) {
     try { return await nativeCommand(ctx, invocation, parsed) }
     catch (error) { return { kind: 'error', text: failureText(error) } }
   }
@@ -928,12 +928,13 @@ async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed
     return reject(details && 'correlation' in details && typeof details.correlation === 'string' ? code + ' ' + details.correlation : code)
   }
   const view = response.value
+  const mode = installedAuthority(ctx)?.launch.enhanced ? 'Enhanced' : 'Native'
   const lines = [`Workspace root: ${view.primaryRoot}`]
   if (!view.roots.length) lines.push(`No additional roots. Use /${COMMAND_NAME} add <absolute path>.`)
   for (const row of view.roots) {
-    lines.push(`  ${row.ordinal} ${row.path} (${row.access}, ${row.state}) — ${row.effectiveAccess === 'read-write' ? 'Native write available' : 'Native write unavailable'}`)
+    lines.push(`  ${row.ordinal} ${row.path} (${row.access}, ${row.state}) — ${row.effectiveAccess === 'read-write' ? mode + ' write available' : mode + ' write unavailable'}`)
   }
-  lines.push(`${view.count} of ${view.limit} additional roots. Native write requires an existing parent and a fresh check for each file.`)
+  lines.push(`${view.count} of ${view.limit} additional roots. ${mode} write requires an existing parent and a fresh check for each file.`)
   return { kind: 'success', text: lines.join('\n') }
 }
 
@@ -1205,7 +1206,7 @@ async function dispatchPanelRequest(
 ): Promise<ConnectionRpcResult<unknown>> {
   let panelSessionId: string | undefined
   try {
-    if (installedAuthority(ctx)?.launch.nativeEntry) {
+    if (installedAuthority(ctx)?.launch.supervisedEntry) {
       const parsed = parsePanelCall(endpoint, payload)
       if (!parsed.ok) return panelParseFailure(endpoint, payload, parsed.message)
       const call = parsed.value

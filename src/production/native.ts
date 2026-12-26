@@ -1,5 +1,5 @@
-/** The supervised Native exception is local to this entry. It never provides the
- * Enhanced brand gate, injects a replacement provider or opens legacy JSON. */
+/** Private supervised tool dispatch. Native verifies exact upstream instances.
+ * Enhanced requires an idle context and mounts only the boot-bound pair. */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -10,8 +10,8 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { fail, ok, type Id, type Invocation, type Budget } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { mountManagedDispatch, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { isMultiRootProvider } from '../providers.ts'
+import { mountManagedDispatch, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { MultiRootProviders, isMultiRootProvider } from '../providers.ts'
 import { readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootOriginOf, type RootLiveSession } from './root-gate.ts'
 import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
 import { disposeProductionRuntime, getProductionRuntime } from './runtime.ts'
@@ -75,29 +75,22 @@ function normalFile(primary: string, path: string) {
   return true
 }
 
-export function nativeBinding(ctx: Context, release: string) {
-  const initial = exact(ctx, release)
+/** Both modes resolve the target from the checked live session and revalidate
+ * the same frame before entering their separate file implementations. */
+function writeDispatch(ctx: Context, release: string) {
+  const unavailable = () => fail<never>('native-contract-unsupported', 'unverified write invocation')
   const installation = () => ({
     required: ['fs', 'tools', 'sandbox'], allowlist: [release],
     versions: { fs: installedVersion('@deepseek-ai/dsh-fs-sandbox'), tools: installedVersion('@deepseek-ai/dsh-tools'),
       sandbox: installedVersion('@deepseek-ai/dsh-sandbox-local') },
   })
   if (!Object.values(installation().versions).every(version => version === release)) throw new Error('mixed-installation')
-  const original = initial.fs.writeText
-  const current = () => {
-    const live = exact(ctx, release, delegate)
-    if (live.fs !== initial.fs || live.tools !== initial.tools || live.sandbox !== initial.sandbox ||
-      original !== SandboxedFileSystem.prototype.writeText) throw new Error('invalid-composition')
-    return live
-  }
-  const unavailable = () => fail<never>('native-contract-unsupported', 'no verified Native mutation dispatch')
   type Frame = {
     live: RootLiveSession; invocation: Invocation; path: string; content: string; budget: Budget
-    root: string; used: boolean; ended: boolean; request?: object; mutation?: Invocation
+    target?: object; root: string; used: boolean; ended: boolean; request?: object; mutation?: Invocation
   }
   const prepared = new WeakMap<DispatchExecution, Frame>()
   const active = new AsyncLocalStorage<Frame>()
-  let bound: ManagedHost | undefined
   function check(frame: Frame) {
     const fresh = recheckLiveSession(ctx, frame.live)
     return fresh.ok && sha256Hex(canonicalJson(fresh.value.policy)) === frame.invocation.policy &&
@@ -106,6 +99,92 @@ export function nativeBinding(ctx: Context, release: string) {
       normalFile(frame.root, frame.path) &&
       !ctx.multiRootScope.toolAccessInvalid && !ctx.multiRootScope.capsTool('write')
   }
+  function dispatch(host: ManagedHost, current: () => ReturnType<typeof services>) {
+    return mountManagedDispatch(host, {
+      hostContext: ctx as unknown as DispatchPort, services: current, installation,
+      native: { fs: SandboxedFileSystem, sandbox: LocalSandboxProvider },
+      preserveRead: exec => !host.enhanced && exec.environment === undefined && !active.getStore() &&
+        ['read', 'read_image', 'list', 'glob', 'grep'].includes(exec.name),
+      async prepare(exec) {
+        const input = inspect(exec)
+        if (!input.ok) throw new Error(input.error.code)
+        const { live, path, content, invocation, budget } = input.value
+        let root = live.primaryRoot
+        if (!normalFile(root, path)) {
+          const view = await readInstalledRoots(ctx, live.origin, budget, 'management')
+          if (!view.ok) throw new Error(view.error.code)
+          const candidates = view.value.rows.filter(row => row.member.state === 'available' &&
+            row.member.access === 'read-write' && normalFile(row.path, path))
+          if (candidates.length !== 1) throw new Error('admission-denied')
+          const row = candidates[0]!
+          root = row.path
+          invocation.targets = [{ member: row.member.id, components: relative(root, path).split(sep) }]
+        }
+        prepared.set(exec, { live, invocation, root, path, content, budget, used: false, ended: false })
+      },
+      async around(exec, body) {
+        const frame = prepared.get(exec)
+        if (!frame || !check(frame) || frame.used) throw new Error('stale-authorization')
+        try { return await active.run(frame, body) }
+        finally { frame.ended = true; prepared.delete(exec) }
+      },
+      resolve(exec) {
+        const input = inspect(exec)
+        if (!input.ok) return input
+        const frame = prepared.get(exec)
+        const { invocation, budget } = input.value
+        if (frame && (!check(frame) || frame.live.session !== input.value.live.session ||
+          canonicalJson({ ...frame.invocation, targets: [] }) !== canonicalJson(invocation))) return unavailable()
+        return ok({ invocation: frame?.invocation ?? invocation, budget: frame?.budget ?? budget,
+          facts: writeFacts })
+      },
+    })
+    function inspect(exec: DispatchExecution) {
+      const { signal, rootCallId, parentCallId } = exec as DispatchExecution & {
+        signal?: AbortSignal; rootCallId?: string; parentCallId?: string
+      }
+      const agent = exec.agent as { session?: { id?: string } } | undefined
+      const args = exec.arguments as { file_path?: unknown; content?: unknown } | undefined
+      if (exec.name !== 'write' || !exec.callId || !agent?.session?.id || !signal || signal.aborted ||
+        parentCallId || (rootCallId && rootCallId !== exec.callId) || typeof args?.file_path !== 'string' ||
+        typeof args.content !== 'string' || Object.keys(args).some(k => k !== 'file_path' && k !== 'content')) return unavailable()
+      const ref = rootOriginOf(ctx, agent.session.id)
+      if (!ref.ok) return ref
+      const resolved = resolveRootLiveSession(ctx, ref.value)
+      if (!resolved.ok) return resolved
+      const live = resolved.value
+      if (unwrap(live.session) !== unwrap(agent.session) || live.policy.mode !== 'workspace-write' ||
+        live.primaryRoot !== live.policy.workspaceRoot || live.effectiveCwd !== live.sessionCwd ||
+        (live.policy.additionalWritableRoots?.length ?? 0) !== 0 || !isAbsolute(args.file_path) ||
+        resolve(args.file_path) !== args.file_path) return unavailable()
+      const limits = ctx.multiRootScope
+      if (limits.toolAccessInvalid || limits.capsTool(exec.name) || limits.dshHomeConfig.kind === 'invalid') return unavailable()
+      const invocation: Invocation = {
+        call: exec.callId as Id, tool: exec.name, kind: 'write', origin: ref.value,
+        env: { kind: 'local', namespace: sha256Hex(canonicalJson([host.profile.store, live.sessionCwd])) },
+        args: sha256Hex(canonicalJson(args)), policy: sha256Hex(canonicalJson(live.policy)),
+        limits: sha256Hex(canonicalJson([exec.name, live.effectiveCwd, limits.dshHomeConfig])), targets: [],
+      }
+      return ok({ invocation, live, path: args.file_path, content: args.content,
+        budget: { signal, deadlineMonoMs: performance.now() + 30_000 } })
+    }
+  }
+  return { active, check, dispatch }
+}
+
+export function nativeBinding(ctx: Context, release: string) {
+  if (installedAuthority(ctx)?.launch.enhanced) throw new Error('invalid-composition')
+  const initial = exact(ctx, release)
+  const { active, check, dispatch } = writeDispatch(ctx, release)
+  const original = initial.fs.writeText
+  const current = () => {
+    const live = exact(ctx, release, delegate)
+    if (live.fs !== initial.fs || live.tools !== initial.tools || live.sandbox !== initial.sandbox ||
+      original !== SandboxedFileSystem.prototype.writeText) throw new Error('invalid-composition')
+    return live
+  }
+  const unavailable = () => fail<never>('native-contract-unsupported', 'no verified Native mutation dispatch')
+  let bound: ManagedHost | undefined
   async function delegate(this: object, ...args: unknown[]) {
     const frame = active.getStore()
     if (!frame) return Reflect.apply(original, this, args)
@@ -155,87 +234,109 @@ export function nativeBinding(ctx: Context, release: string) {
       if (initial.fs.writeText !== delegate || !Reflect.deleteProperty(initial.fs, 'writeText') ||
         initial.fs.writeText !== original) throw new Error('Native method restoration failed')
     })
-    return mountManagedDispatch(host, {
-      hostContext: ctx as unknown as DispatchPort, services: current, installation,
-      native: { fs: SandboxedFileSystem, sandbox: LocalSandboxProvider },
-      preserveRead: exec => exec.environment === undefined && !active.getStore() &&
-        ['read', 'read_image', 'list', 'glob', 'grep'].includes(exec.name),
-      async prepare(exec) {
-        const input = inspect(exec)
-        if (!input.ok) throw new Error(input.error.code)
-        const { live, path, content, invocation, budget } = input.value
-        let root = live.primaryRoot
-        if (!normalFile(root, path)) {
-          const view = await readInstalledRoots(ctx, live.origin, budget, 'management')
-          if (!view.ok) throw new Error(view.error.code)
-          const candidates = view.value.rows.filter(row => row.member.state === 'available' &&
-            row.member.access === 'read-write' && normalFile(row.path, path))
-          if (candidates.length !== 1) throw new Error('admission-denied')
-          const row = candidates[0]!
-          root = row.path
-          invocation.targets = [{ member: row.member.id, components: relative(root, path).split(sep) }]
-        }
-        prepared.set(exec, { live, invocation, root, path, content, budget, used: false, ended: false })
-      },
-      async around(exec, body) {
-        const frame = prepared.get(exec)
-        if (!frame || !check(frame) || frame.used) throw new Error('stale-authorization')
-        try { return await active.run(frame, body) }
-        finally { frame.ended = true; prepared.delete(exec) }
-      },
-      resolve(exec) {
-        const input = inspect(exec)
-        if (!input.ok) return input
-        const frame = prepared.get(exec)
-        const { invocation, budget } = input.value
-        if (frame && (!check(frame) || frame.live.session !== input.value.live.session ||
-          canonicalJson({ ...frame.invocation, targets: [] }) !== canonicalJson(invocation))) return unavailable()
-        return ok({ invocation: frame?.invocation ?? invocation, budget: frame?.budget ?? budget,
-          facts: writeFacts })
-      },
-    })
-    function inspect(exec: DispatchExecution) {
-        const { signal, rootCallId, parentCallId } = exec as DispatchExecution & {
-          signal?: AbortSignal; rootCallId?: string; parentCallId?: string
-        }
-        const agent = exec.agent as { session?: { id?: string } } | undefined
-        const args = exec.arguments as { file_path?: unknown; content?: unknown } | undefined
-        if (exec.name !== 'write' || !exec.callId || !agent?.session?.id || !signal || signal.aborted ||
-          parentCallId || (rootCallId && rootCallId !== exec.callId) || typeof args?.file_path !== 'string' ||
-          typeof args.content !== 'string' || Object.keys(args).some(k => k !== 'file_path' && k !== 'content')) return unavailable()
-        const ref = rootOriginOf(ctx, agent.session.id)
-        if (!ref.ok) return ref
-        const resolved = resolveRootLiveSession(ctx, ref.value)
-        if (!resolved.ok) return resolved
-        const live = resolved.value
-        if (unwrap(live.session) !== unwrap(agent.session) || live.policy.mode !== 'workspace-write' ||
-          live.primaryRoot !== live.policy.workspaceRoot || live.effectiveCwd !== live.sessionCwd ||
-          (live.policy.additionalWritableRoots?.length ?? 0) !== 0 || !isAbsolute(args.file_path) ||
-          resolve(args.file_path) !== args.file_path) return unavailable()
-        const limits = ctx.multiRootScope
-        if (limits.toolAccessInvalid || limits.capsTool(exec.name) || limits.dshHomeConfig.kind === 'invalid') return unavailable()
-        const invocation: Invocation = {
-          call: exec.callId as Id, tool: exec.name, kind: 'write', origin: ref.value,
-          env: { kind: 'local', namespace: sha256Hex(canonicalJson([host.profile.store, live.sessionCwd])) },
-          args: sha256Hex(canonicalJson(args)), policy: sha256Hex(canonicalJson(live.policy)),
-          limits: sha256Hex(canonicalJson([exec.name, live.effectiveCwd, limits.dshHomeConfig])), targets: [],
-        }
-        return ok({ invocation, live, path: args.file_path, content: args.content,
-          budget: { signal, deadlineMonoMs: performance.now() + 30_000 } })
-    }
+    return dispatch(host, current)
   }
   return { providers: initial, native, mount }
 }
 
 const writeFacts = { 'session.workspaceWrite': true, 'dispatch.known': true, 'target.unrestricted': false } as const
 
-export async function openNative(ctx: Context, legacyRoot: string) {
+function assertIdleOverlay(ctx: Context, release: string) {
+  const loaded = nativeTools.get(ctx)
+  if (!installedAuthority(ctx)?.launch.enhanced || !loaded || !ctx.get('tools') || ctx.get('multiRootRegistry') || ctx.get('multiRootProviders') ||
+    ctx.get('fs') || ctx.get('sandbox') || !ctx.get('sessions') || !ctx.get('multiRootScope') ||
+    !ctx.get('sandboxPolicy') || ctx.get('multiRootCompat')?.release !== release ||
+    !['0.2.2-rc.5', '0.2.3-alpha.4'].includes(release) ||
+    hostRequire('@deepseek-ai/dsh-tools').default !== loaded.Tools ||
+    Object.getPrototypeOf(unwrap(ctx.tools)) !== loaded.Tools.prototype ||
+    typeof loaded.guard !== 'function' || unwrap(ctx.tools).guard !== loaded.guard) throw new Error('invalid-composition')
+  return loaded
+}
+
+/** The inherited boot creates the branded instances in the distribution.
+ * Adapt those very instances to DSH before publishing either service. */
+export function enhancedBinding(ctx: Context, release: string) {
+  const { Tools, guard } = assertIdleOverlay(ctx, release)
+  const { active, check, dispatch } = writeDispatch(ctx, release)
+  const unavailable = () => fail<never>('invalid-composition', 'no admitted Enhanced file call')
+  const options: ManagedEnhancedOptions = {
+    // The write-only composition has no verified process launcher.
+    sandboxBase() { throw new Error('capability-condition-unavailable') },
+    resolveInvocation(request) {
+      const frame = active.getStore()
+      if (!frame?.mutation || !frame.used || !check(frame) || frame.request || request.operation !== 'writeText' ||
+        request.tool !== 'write' || request.paths.length !== 1 || request.paths[0]?.displayPath !== frame.path) return unavailable()
+      frame.request = request
+      return ok(frame.mutation)
+    },
+  }
+  async function mount(host: ManagedHost) {
+    assertIdleOverlay(ctx, release)
+    if (!host.enhanced || host.nativePlanA) return unavailable()
+    const { fs, sandbox } = host.enhanced
+    const write = fs.writeText.bind(fs)
+    const current = () => {
+      const live = services(ctx)
+      if (!ctx.get('multiRootProviders') || ctx.get('multiRootRegistry') || ctx.get('multiRootCompat')?.release !== release ||
+        live.fs !== fs || live.sandbox !== sandbox || !isMultiRootProvider(live.fs, 'fs') ||
+        !isMultiRootProvider(live.sandbox, 'sandbox') || Object.getPrototypeOf(live.tools) !== Tools.prototype ||
+        live.tools.guard !== guard || Tools.prototype.guard !== guard) throw new Error('invalid-composition')
+      return live
+    }
+    function resolveTarget(this: object, path: string, input: { cwd?: string; signal?: AbortSignal }) {
+      const frame = active.getStore()
+      if (!frame || frame.used || frame.target || unwrap(this) !== current().fs || !check(frame) ||
+        path !== frame.path || input?.signal !== frame.budget.signal || input.cwd !== frame.live.effectiveCwd) {
+        throw new Error('stale-authorization')
+      }
+      frame.target = Object.freeze({ targetKey: path, displayPath: path })
+      return frame.target
+    }
+    function processPath(this: object, target: object) {
+      const frame = active.getStore()
+      if (!frame?.used || !frame.target || target !== frame.target || unwrap(this) !== current().fs) throw new Error('stale-authorization')
+      return frame.path
+    }
+    async function delegate(this: object, target: object, content: string, expected: unknown, signal: AbortSignal, policy: unknown) {
+      const frame = active.getStore()
+      if (!frame || frame.used || expected !== undefined || !target || target !== frame.target || unwrap(this) !== current().fs ||
+        !check(frame) || frame.budget.signal !== signal || frame.content !== content ||
+        !isDeepStrictEqual(policy, frame.live.policy) || !host.precheck().ok) throw new Error('stale-authorization')
+      frame.used = true
+      frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call: randomUUID() as Id }
+      const result = await write({ displayPath: frame.path, content }, { budget: frame.budget })
+      if (!result.ok) throw new Error(result.error.code)
+      return { operation: result.value.operation, version: result.value.version, before: result.value.before, after: content }
+    }
+    Object.defineProperties(fs, {
+      resolve: { value: resolveTarget }, processPath: { value: processPath },
+      sandboxMode: { value: ctx.sandboxPolicy.defaultMode }, writeText: { value: delegate },
+    })
+    const unsupported = () => { throw new Error('capability-condition-unavailable') }
+    for (const name of ['writeBytes', 'editText', 'patchText', 'deleteFile', 'moveFile', 'applyPatch', 'observeVersion']) {
+      Object.defineProperty(fs, name, { value: unsupported })
+    }
+    for (const name of Object.keys(sandbox)) {
+      if (name !== 'confine') Object.defineProperty(sandbox, name, { value: unsupported })
+    }
+    Object.freeze(fs)
+    Object.freeze(sandbox)
+    ctx.provide('fs', fs as never)
+    ctx.provide('sandbox', sandbox as never)
+    await ctx.plugin(MultiRootProviders, 'multiRootProviders')
+    return dispatch(host, current)
+  }
+  return { options, mount }
+}
+
+export async function openSupervised(ctx: Context, legacyRoot: string) {
   const startup = installedAuthority(ctx)
-  if (!startup?.launch.ticket || startup.consumed || !startup.launch.nativeEntry) throw new Error('private-launch-required')
+  if (!startup?.launch.ticket || startup.consumed || !startup.launch.supervisedEntry) throw new Error('private-launch-required')
   try {
     const { default: Tools } = await import('@deepseek-ai/dsh-tools')
     nativeTools.set(ctx, { Tools, guard: Tools.prototype.guard })
-    exact(ctx, startup.launch.ticket.release)
+    if (startup.launch.enhanced) assertIdleOverlay(ctx, startup.launch.ticket.release)
+    else exact(ctx, startup.launch.ticket.release)
     const failure = await activateInstalledAuthority(ctx, startup, legacyRoot)
     if (failure) throw new Error(failure)
     const result = await getProductionRuntime(ctx)
@@ -256,7 +357,7 @@ export async function openNative(ctx: Context, legacyRoot: string) {
           !policy.additionalWritableRoots?.length && host.canOffer('write', writeFacts)
       },
       originOf(sessionId: string) {
-        if (!host.currentState().ready) return fail<never>('authority-unavailable', 'Native Host is inactive')
+        if (!host.currentState().ready) return fail<never>('authority-unavailable', 'supervised Host is inactive')
         return rootOriginOf(ctx, sessionId)
       },
       // Retain the shared disposal promise even if Cordis started teardown.

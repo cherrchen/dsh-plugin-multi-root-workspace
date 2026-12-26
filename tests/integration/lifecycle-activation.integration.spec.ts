@@ -264,8 +264,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner-first', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -302,6 +302,13 @@ describe('S6-4 real activation and migration', () => {
       catalog.contexts.push(web)
       proof.contexts.push(web.id)
       for (const rule of catalog.rules) rule.contexts.push(web.id)
+    }
+    const overlay = { ...context, id: randomUUID(), mode: 'enhanced', provider: sha256Hex('overlay') }
+    const switching = variant.endsWith('-mode')
+    if (switching) {
+      catalog.contexts.push(overlay)
+      proof.contexts.push(overlay.id)
+      for (const rule of catalog.rules) rule.contexts.push(overlay.id)
     }
     let bytes: string = stableJson(catalog)
     let evidencePin = { packageName: context.packageName, version: context.version, dsh,
@@ -340,9 +347,14 @@ describe('S6-4 real activation and migration', () => {
     }
     const program = sha256Hex(canonicalJson({ entry: launch.entry, args: launch.args, execArgv: launch.execArgv,
       content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
+    const version = asU64('3')
+    let confirmed = false
     const cold = installed && {
+      ...(switching && { desiredEnhancedVersion: () => version, confirmRestart: async () => confirmed }),
       ...installed.options, entry: launch.entry, args: launch.args, execArgv: launch.execArgv, confirm: launch.confirm,
-      inspect: () => ({ ...installed.options.inspect(), evidencePin, program }), readVerifiedCatalog: launch.readVerifiedCatalog,
+      inspect: () => ({ ...installed.options.inspect(), evidencePin, program,
+        ...(switching && { enhancedEvidencePin: { ...evidencePin, provider: overlay.provider,
+          certification: sha256Hex(canonicalJson(overlay)) } }) }), readVerifiedCatalog: launch.readVerifiedCatalog,
     }
     if (cold) {
       const replacement = join(base, 'unverified.mjs')
@@ -385,6 +397,43 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (cold && switching) {
+        expect(await child.ready).toBe(true)
+        const until = Date.now() + 60_000
+        await expect(supervisor.request(child.run, asU64('2'), until)).rejects.toThrow('desired-version-changed')
+        await expect(supervisor.activateEnhanced(child.run, version, until)).rejects.toThrow('confirmation-required')
+        confirmed = true
+        const intent = await supervisor.request(child.run, version, until)
+        expect(() => supervisor.start(intent)).toThrow('intent-not-claimable')
+        expect(await child.stop()).toBe(true)
+        const successor = supervisor.start(intent)
+        expect(successor.run).not.toBe(child.run)
+        expect(() => supervisor.start(intent)).toThrow('intent-not-claimable')
+        const ready = await successor.ready
+        const path = join(fixture.outside, 'enhanced.txt')
+        if (variant === 'mixed-mode') {
+          expect(ready).toBe(false)
+          expect(await successor.exited).toBe(false)
+          expect(existsSync(path)).toBe(false)
+          expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
+          return
+        }
+        expect(ready).toBe(true)
+        expect(readFileSync(path, 'utf8')).toBe('enhanced')
+        const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+        try {
+          const run = db.prepare('SELECT phase,last_gen FROM host_run WHERE run=?')
+          const before = run.get(child.run)
+          expect(before?.phase).toBe('retired')
+          const after = run.get(successor.run)
+          expect(after?.phase).not.toBe('retired')
+          expect(BigInt(after!.last_gen as string)).toBeGreaterThan(BigInt(before!.last_gen as string))
+          expect(await successor.stop()).toBe(true)
+          expect(run.get(successor.run)?.phase).toBe('retired')
+        } finally { db.close() }
+        expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
+        return
       }
       if (cold && variant === 'cold-restore') {
         expect(await child.ready).toBe(true)

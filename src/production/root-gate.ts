@@ -837,7 +837,7 @@ export async function rootRootsView(ctx: Context, context: HostRequestContext): 
     const { key, version, rows } = projection.value
     return ok({
       key, version, primaryRoot: live.value.primaryRoot, effectiveCwd: live.value.effectiveCwd,
-      mode: 'native', sessionMode: live.value.policy.mode, authority: 'available',
+      mode: installed.launch.enhanced ? 'enhanced' : 'native', sessionMode: live.value.policy.mode, authority: 'available',
       rows: rows.map(({ member, path, addedAt, aliasId, skillsEnabled }, index) => ({
         ...member, path, addedAt, skillsEnabled, ordinal: index + 1, effectiveAccess: 'unavailable' as const,
         ...(aliasId === undefined ? {} : { aliasId }),
@@ -1010,7 +1010,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         const after = recheckLiveSession(root, live.value)
         if (!after.ok) return after
         if (!current(connected) || !isDeepStrictEqual(origin, projection.origin) ||
-          !isDeepStrictEqual(invocation, projection.invocation) || projection.mode !== 'native' ||
+          !isDeepStrictEqual(invocation, projection.invocation) || projection.mode !== (managed.launch.enhanced ? 'enhanced' : 'native') ||
           !projection.admission.stamps.some(stamp => stamp.hostRun === origin.hostRun && stamp.gen === host.generation && stamp.registration === held.value)) {
           return fail('authority-changed', 'the execution projection no longer matches the Host')
         }

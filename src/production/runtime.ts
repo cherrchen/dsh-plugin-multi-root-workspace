@@ -16,7 +16,7 @@ import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/do
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { authorizeNativeDispatch, createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { authorizeEnhancedDispatch, authorizeNativeDispatch, createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { PROVIDER_BRAND, PROVIDER_META } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import type { ReviewForkGatePort, ReviewLoaderPort } from '@dsh-plugin-multi-root-workspace/features/review'
 import type { OpsFeature } from '@dsh-plugin-multi-root-workspace/features/ops'
@@ -176,8 +176,10 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     return !installed.retired && installed.identity === identity && host !== undefined &&
       host.profile.run === identity.hostRun && host.generation === identity.generation && host.businessReady
   }
+  const overlay = installed?.launch.enhanced
+  const mode = overlay ? 'enhanced' : 'native'
   const initialSettings = createInitialSettings({
-    effectiveMode: 'native',
+    effectiveMode: mode,
     values: {
       opsCompatibility: false,
       autoReview: false,
@@ -190,12 +192,15 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   // live even for consumers retaining the original settings object.
   const settings: SettingsState = {
     ...initialSettings,
-    get desiredMode() { return root.get('multiRootSkills')?.desiredMode ?? 'native' },
+    get desiredMode() { return root.get('multiRootSkills')?.desiredMode ?? mode },
   }
   const settingsState = () => settings
   const ticket = installed?.launch.ticket
   if (ticket && release !== ticket.release) return fail('invalid-composition', 'the installed DSH release differs from certification')
-  const native = ticket && installed?.launch.nativeEntry
+  const enhanced = overlay && ticket && installed?.launch.supervisedEntry
+    ? (await import('./native.ts')).enhancedBinding(root, ticket.release) : undefined
+  if (overlay && !enhanced) return fail('invalid-composition', 'missing supervised Enhanced entry')
+  const native = !overlay && ticket && installed?.launch.supervisedEntry
     ? (await import('./native.ts')).nativeBinding(root, ticket.release) : undefined
   const managedResult = createManagedHost({
     ...(ticket ? { ticket } : {}),
@@ -205,10 +210,12 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     desired: {
       get mode() { return settings.desiredMode },
       get explicit() { return settings.desiredMode === 'enhanced' },
-      version: settings.version,
+      version: overlay?.version ?? settings.version,
     },
-    mode: 'native',
-    providers: native?.providers ?? { fs: providers.fs, sandbox: providers.sandbox },
+    mode,
+    ...(enhanced && overlay ? { enhanced: enhanced.options, coreDigest: overlay.coreDigest, overlayDigest: overlay.overlayDigest,
+      boot: overlay.boot, activation: overlay.activation, generation: overlay.generation }
+      : { providers: native?.providers ?? { fs: providers.fs, sandbox: providers.sandbox } }),
     ...(native ? { native: native.native } : {}),
     artifact: identity.artifact,
     install: identity.install,
@@ -227,18 +234,19 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   })
   if (!managedResult.ok) return managedResult
   const managedHost = managedResult.value
-  if (native && ticket) {
+  if ((native || enhanced) && ticket) {
     try {
-      const mounted = native.mount(managedHost)
+      const mounted = enhanced ? await enhanced.mount(managedHost) : native!.mount(managedHost)
       if (!mounted.ok) {
         await managedHost.dispose()
         return mounted
       }
-      await authorizeNativeDispatch(ticket, managedHost)
+      if (enhanced) await authorizeEnhancedDispatch(ticket, managedHost)
+      else await authorizeNativeDispatch(ticket, managedHost)
       if (!managedHost.currentState().ready) throw new Error('dispatch unavailable')
     } catch {
       await managedHost.dispose()
-      return fail('invalid-composition', 'Native dispatch installation was not confirmed')
+      return fail('invalid-composition', 'supervised dispatch installation was not confirmed')
     }
   }
   const sharedOps = getSharedOpsFeature(root)
@@ -333,7 +341,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     managedHost,
     composition,
     opsFeature: composition.ops,
-    liveProviders: { fs: providers.liveFs, sandbox: providers.liveSandbox },
+    liveProviders: enhanced ? managedHost.providers : { fs: providers.liveFs, sandbox: providers.liveSandbox },
     sessions,
     rootsView,
     originOf: sessionId => controller.signal.aborted || productionIdentity(root) !== identity

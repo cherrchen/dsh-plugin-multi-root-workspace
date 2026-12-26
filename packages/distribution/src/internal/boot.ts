@@ -13,6 +13,7 @@ export const liveBoots = new WeakMap<object, {
 }>()
 
 type InheritedAuthority = Omit<import('../bootstrap.ts').InstalledAuthority, 'budget'> & {
+  enhanced?: Readonly<{ boot: object; generation: U64; activation: Id; coreDigest: Hash; overlayDigest: Hash; version: U64 }>
   journalDigest?: Hash
   maxAdditionalRoots?: number
   ticket?: ReturnType<typeof import('./launch-evidence.ts').issueEvidence>

@@ -160,7 +160,7 @@ export async function installProfile(ctx: Context, options: Management & {
 
 /** Cold boot cannot reserve, provision, claim a legacy domain or repair missing media. */
 export async function openInstalledSupervisor(options: Management &
-  Pick<SupervisorOptions, 'entry' | 'args' | 'execArgv' | 'confirm'> & {
+  Pick<SupervisorOptions, 'entry' | 'args' | 'execArgv' | 'confirm' | 'desiredEnhancedVersion' | 'confirmRestart'> & {
     dir: string
     budget: Budget
     readVerifiedCatalog(): string
@@ -196,6 +196,8 @@ export async function openInstalledSupervisor(options: Management &
   return openLaunchSupervisor({
     root: journal, profile, host, entry, confirm, readVerifiedCatalog, inspect: inspectCurrent,
     args, execArgv,
+    ...(input.desiredEnhancedVersion && { desiredEnhancedVersion: input.desiredEnhancedVersion }),
+    ...(input.confirmRestart && { confirmRestart: input.confirmRestart }),
     authorityAddress: { program, journalDigest, root, endpointDirectory, config, health, locator, ...limitOption(input) },
   })
 }

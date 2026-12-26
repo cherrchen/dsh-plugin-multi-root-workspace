@@ -20,7 +20,7 @@ async function setup() {
   const path = join(fixture.base, 'additional')
   const id = '1ca05eed-d386-41d9-843e-5f8b3b0dcab7'
   const controller = { host: { precheck: () => ({ ok: true }) }, canOfferWrite: () => true, confirm: vi.fn() }
-  const startup = { launch: { nativeEntry: true }, management: controller, retired: false }
+  const startup = { launch: { supervisedEntry: true }, management: controller, retired: false }
   vi.spyOn(installed, 'installedAuthority').mockReturnValue(startup as never)
   const origin = vi.spyOn(gate, 'rootOriginOf').mockReturnValue({ ok: true, value: { epoch: 1, hostRun: 'run' } } as never)
   const member = { id, state: 'available', access: 'read-write' }

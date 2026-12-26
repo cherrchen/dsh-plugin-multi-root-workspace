@@ -961,7 +961,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     mode: options.mode, profile: binding.profile, hostKind: options.hostKind, install: binding.install, artifact: binding.artifact,
     config: binding.config, connection: binding.connection,
   }) : undefined
-  if (options.ticket && (!attested || options.mode !== 'native' || options.capabilities || options.capabilityCatalog)) {
+  if (options.ticket && (!attested || (options.mode === 'enhanced' && !enhancedProviders) || options.capabilities || options.capabilityCatalog)) {
     return fail('invalid-composition', 'installation evidence is absent, replayed or mixed')
   }
   const originalBinding = binding
@@ -999,8 +999,8 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       try { invalidated = !dispatchCheck() } catch { invalidated = true }
     }
     if (attested) {
-      // A static certificate cannot stand in for the live Native dispatch guard.
-      const attached = attested.approved() && binding === originalBinding && !!nativePlanA && !!dispatchCheck && mountedDispatch.has(hostObject) &&
+      // A static certificate cannot stand in for the live dispatch guard.
+      const attached = attested.approved() && binding === originalBinding && (!!nativePlanA || !!enhancedProviders) && !!dispatchCheck && mountedDispatch.has(hostObject) &&
         !invalidated && !disposed && !retirements.length && connectionAvailable()
       verified = { context: attested.digest, capabilityEpoch: originalBinding.capabilityEpoch,
         enabled: attached ? [...mandatory] : [] }
@@ -1365,6 +1365,12 @@ export function editManagedSettings(state: SettingsState, key: string, value: un
 /** Structural subset shared by both supported DSH dispatch generations. */
 export async function authorizeNativeDispatch(ticket: ReturnType<typeof issueEvidence>, host: ManagedHost) {
   if (!mountedDispatch.has(host) || !host.nativePlanA) throw new Error('invalid-composition')
+  await authorizeLaunch(ticket, host)
+}
+
+export async function authorizeEnhancedDispatch(ticket: ReturnType<typeof issueEvidence>, host: ManagedHost) {
+  if (!mountedDispatch.has(host) || !host.enhanced || host.nativePlanA ||
+    !validateEnhancedPair(host.providers.fs, host.providers.sandbox).ok) throw new Error('invalid-composition')
   await authorizeLaunch(ticket, host)
 }
 

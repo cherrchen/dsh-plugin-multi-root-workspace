@@ -37,7 +37,7 @@ export async function changeInstalledRoot(
   const root = productionRootContext(ctx)
   const startup = installedAuthority(root)
   const host = startup?.host
-  if (!host || !startup.launch.nativeEntry || !startup.launch.ticket || startup.management?.host !== managed || managed.authority?.propose !== host.facade.propose ||
+  if (!host || !startup.launch.supervisedEntry || !startup.launch.ticket || startup.management?.host !== managed || managed.authority?.propose !== host.facade.propose ||
     managed.binding.hostRun !== ref.hostRun || !managed.precheck().ok) return fail('authority-unavailable', 'Host is unavailable')
   if (pending.has(root)) return fail('registry-contended', 'a confirmation is already pending')
   const live = resolveRootLiveSession(root, ref)
