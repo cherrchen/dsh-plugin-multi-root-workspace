@@ -1027,7 +1027,9 @@ function reviewFixture(readReview, root, runs, decisions, finalSigner = 'maintai
   for (const [id, decision] of Object.entries(decide(blob, scope).cases)) {
     const combinations = decision.combinations.map(slot => ({
       kind: slot.kind, targetId: slot.targetId, basis: slot.basis, axes: slot.axes,
-      ...(slot.kind === 'mandatory' ? { verificationClass: slot.verificationClass, variant: run.runtime.variant } : {}),
+      ...(slot.kind === 'mandatory'
+        ? { verificationClass: slot.verificationClass, variant: runs.find(row => row.runId === slot.runId)?.runtime.variant }
+        : slot.exclusionCode ? { exclusionCode: slot.exclusionCode } : {}),
     }))
     cases[id] = { level: decision.level, combinations }
   }
@@ -1350,6 +1352,93 @@ test('RDR-01 limits only the exact Linux Desktop scope with a separately reviewe
     assert.equal(obligationStatus(id, basis, linked.concat({ id: 'another', status: 'NOT_RUN' })), 'UNVERIFIED')
   }
   assert.equal(obligationStatus('VOR-01', basis, linked), 'UNVERIFIED')
+})
+
+test('a formal review pins the entire T1 inventory and its exact UTF-8 bytes before observing results', async t => {
+  const { stage6ProductTrace } = await import('../scripts/lib/stage6-trace.mjs')
+  const { readStage6Inventory, readReview } = await import('../scripts/check-stage6-product.mjs')
+  const { scope } = stage6ProductTrace()
+  const original = JSON.stringify(scope)
+  assert.deepEqual(readStage6Inventory(original).scope, scope)
+  assert.throws(() => readStage6Inventory(original + '\n'), /inventory bytes/)
+  const omitted = structuredClone(scope)
+  omitted.cases['ACC-HOST-002'].combinations.pop()
+  assert.throws(() => readStage6Inventory(JSON.stringify(omitted)), /inventory differs/)
+  const root = rootWith(t)
+  const run = sealedInput(root)
+  const { review, candidate, file } = reviewFixture(readReview, root, [run])
+  const specified = { ...candidate, spec: sha256('acceptance specification') }
+  const body = JSON.stringify({ ...review, candidate: specified })
+  writeFileSync(file, body)
+  assert.throws(() => readReview(file, sha256(body), specified, [run]), /inventory differs/)
+})
+
+// Assemble only the independent verifier's in-memory inputs. These fixtures
+// never append runs to the product registry or supply formal trust.
+function plannedRuns(base, item, plan) {
+  return plan.combinations.filter(slot => slot.kind === 'mandatory').map(slot => {
+    const runId = randomUUID()
+    return { ...base, runId, caseId: item.id, stage: 'stage-6', targetId: slot.targetId, axes: slot.axes,
+      verificationClass: slot.verificationClass,
+      runtime: { ...base.runtime, hostRun: runId, cpuArch: slot.axes.platforms[0] === 'darwin' ? 'arm64' : 'x64',
+        variant: slot.variant, artifactSha256: slot.variant === CERTIFICATION_ARTIFACTS[0] ? 'd'.repeat(64) : sha256('tarball alias') },
+      assertionObjects: item.verification.assertions.map(a => ({ actual: a.expect, result: 'pass' })) }
+  })
+}
+
+test('only HOST-002 and HOST-014 can exclude both missing Linux Desktop modes while retaining the other Desktop runs', async t => {
+  const { stage6ProductTrace } = await import('../scripts/lib/stage6-trace.mjs')
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { readReview, verifyCombinations, verifyScope } = await import('../scripts/check-stage6-product.mjs')
+  const { scope: inventory } = stage6ProductTrace()
+  const root = rootWith(t)
+  const base = sealedInput(root)
+  const followUp = { owner: 'desktop-operator', action: 'repeat on official Linux media when available' }
+  for (const item of loadRegistry().cases.filter(row => ['ACC-HOST-002', 'ACC-HOST-014'].includes(row.id))) {
+    const plan = inventory.cases[item.id]
+    const runs = plannedRuns(base, item, plan)
+    const make = (change, reviewer = 'desktop-auditor') => reviewFixture(readReview, root, runs, (blob, scope) => {
+      let index = 0
+      const combinations = plan.combinations.map(slot => {
+        if (slot.kind === 'mandatory') {
+          const run = runs[index++]
+          return { ...mandatory(run, blob(run.runId)), basis: slot.basis }
+        }
+        const status = 'NOT_RUN'
+        const basisSha256 = blob({ scope, caseId: item.id, targetId: slot.targetId, axes: slot.axes, basis: slot.basis,
+          reviewer, followUp, status, source: 'external inventory', finding: 'no official Linux Desktop package', ...change })
+        return { ...slot, reviewer, followUp, status, basisSha256 }
+      })
+      return { cases: { [item.id]: { level: plan.level, status: 'PASS', combinations } } }
+    })
+    const { cases } = make().verify()
+    const decision = cases[item.id]
+    const slots = decision.combinations
+    const history = runs.map(({ runId }) => ({ caseId: item.id, runId, status: 'PARTIAL' }))
+    const verify = combinations => verifyCombinations(item, { ...decision, combinations }, runs, history)
+    assert.equal(verify(slots), true)
+    const required = { schema: 1, cases: { [item.id]: plan } }
+    assert.equal(verifyScope(required, [item], cases, runs), true)
+    assert.equal(runs.length, 8)
+    assert.deepEqual(slots.filter(row => row.kind === 'excluded').map(row => row.status), ['NOT_RUN', 'NOT_RUN'])
+    for (const slot of slots) {
+      const combinations = slots.filter(row => row !== slot)
+      assert.equal(verifyScope(required, [item], { [item.id]: { ...decision, combinations } }, runs), false)
+      assert.equal(verify(combinations), false)
+    }
+    const first = slots.find(row => row.kind === 'excluded')
+    for (const change of [{ status: 'PASS' }, { exclusionCode: 'no-linux' }, { kind: 'optional' }, { reviewer: 'self' },
+      { followUp: {} }, { runId: runs[0].runId }, { targetId: 'CT-desktop-darwin-rc5' },
+      { basis: 'not selected' }, { axes: { ...first.axes, backends: ['flock'] } }]) {
+      assert.equal(verify(slots.map(row => row === first ? { ...row, ...change } : row)), false)
+    }
+    for (const change of [{ scope: {} }, { caseId: 'ACC-HOST-012' }, { status: 'PASS' }, { source: '' }, { finding: '' },
+      { reviewer: 'unrelated' }, { axes: first.axes }, { followUp: {} }]) {
+      assert.throws(() => make(change).verify(), /Linux Desktop exclusion receipt/)
+    }
+    assert.throws(() => make({}, base.executor).verify(), /executor cannot review/)
+    assert.throws(() => make({}, 'maintainer').verify(), /invalid final signer/)
+  }
 })
 
 test('HOST-019 and HOST-025 require their own exact product observations across each version and target', async () => {

@@ -71,12 +71,14 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 - `ci.evidenceSha256` 固定 GitHub CI 的 databaseId、attempt、headSha、headBranch、event、workflowName、url、status、conclusion 和 jobs。`ci.jobsSha256` 固定对应尝试的完整作业 API 原件，按作业 ID、提交、运行、尝试、名称和镜像核对。只接受 develop 上手动触发的正式 CI，所有必需作业及唯一 gate 均须实际成功。可选 Windows 版本车道不取代三条必需 Windows 作业。
 - `ci.coverageSha256` 固定同次 CI 的 `s66-coverage.json`。每个平台的 `metaSha256` 指向 `s66-meta.json` 原件，须与本次运行、系统、架构、Node、ABI、制品清单和认证登记摘要逐项相符。逐平台核对独立封存的 `dual-manifest.json` 与本地已核验候选的构建、输入、输出和两个包的身份，另核对 11 个认证目标、215 个槽位、六道能力门禁和每项必需能力。制品运行、声明制品或以任一双包名为 `variant` 的运行都须有精确包名与 SHA-256。真正的无包运行保留实际 `variant` 和 `nonArtifactReason`。平台实测的 `runtime.cpuArch` 和 `runtime.build` 分别等于对应平台的 `arch` 和 `osBuild`，DSH 或 TUI 版本另按 `axes.versions` 逐项核对。候选双包来源以 `candidatePair` 返回的完整清单为准，认证汇总的裁剪清单另作一致性核验。`s66` 作业按 `currentDualManifest` 只选本次运行和尝试的 `s66-<runId>-<attempt>.json`，缺件即拒绝。其他作业与离线复算按 `.engineering/build.json` 选择。独立恢复须保留对应 Linux 构建记录、双包及元文件。原始清单及其他人工附件只存于仓库外的私有审查目录。
-- `scopeSha256` 固定独立复核的 T 清单。清单含 schema 1 和 246 个用例的 `cases`。每例含 level、combinations，每项含 kind、basis、targetId、axes。mandatory 另含 verificationClass 和实际 variant，两包分别列项。冻结排除另含 exclusionCode。实际决定须完整匹配清单，必需组合另以 runId、executor、reviewer、适用的 artifactSha256 和逐断言 observations 关联原件。每项观察须有 index、actualSha256、rawSha256，deny 另有 absenceSha256。optional 和 excluded 只给适用性原件 basisSha256。
+- `scopeSha256` 固定独立复核的 T 清单。正式对账从原件重读清单，按[运行前核对程序](../development/stage-6-testing.md#运行前核对组合与测试位置)比对完整投影和 UTF-8 字节。局部附件核对不能代替全量对账。清单含 schema 1 和 246 个用例的 `cases`。每例含 level、combinations，每项含 kind、basis、targetId、axes。mandatory 另含 verificationClass 和实际 variant，两包分别列项。冻结排除另含 exclusionCode。实际决定须完整匹配清单，必需组合另以 runId、executor、reviewer、适用的 artifactSha256 和逐断言 observations 关联原件。每项观察须有 index、actualSha256、rawSha256，deny 另有 absenceSha256。optional 和 excluded 提供适用性原件 basisSha256，不附运行。
 - `identitySha256` 固定外部身份清单。清单含 source、finalSigner、scope 和按历史顺序列出的本次 executions，每行有 runId、executor、reviewer、recordSha256 及外部可核验的 provenance。scope 绑定 candidate、historySha256、ciRunId、ciAttempt、scopeSha256、coverageSha256。四域报告分别绑定 scope、domain、reviewer、status、identitySha256、decisionsSha256 和 finding。决定摘要按 Host 图摘要、用例、义务三项组成的紧凑 JSON 数组计算。四域复核者须相互独立且不得执行对应工作。finalSigner 只指定独立的最终签认人，不代表已签认。
 
 #### 适用性与计数
 
 RDR-01 只允许 HOST-012 的 Linux Desktop rc.5 在无官方制品原件、独立复核和后续验证责任齐全时登记 LIMITED。保留完整适用范围与三条 NOT_RUN。相关 VOR-08、CD-A05 仍须独立核算其他到期责任，不能因此判 PASS。HOST-019 两个精确版本与 HOST-025 开发 pin 逐目标保留独立产品实测，不改变正式认证分母。
+
+维护者另准跳过确无官方制品的 Linux Desktop 组合。HOST-002 与 HOST-014 各自将 `CT-desktop-linux-rc5` 的 Native、Enhanced 分开登记为 excluded，依据为 `no-official-linux-desktop-artifact`。各槽保留 NOT_RUN、独立 reviewer、followUp 的 owner 和 action。basisSha256 对应原件须给出 source 与 finding，同时绑定 scope、caseId、targetId、axes、basis、reviewer、followUp 和 status。这些槽不计实测，其他 Desktop 组合仍须分别完成。
 
 RDR-02 仅适用于 GOV-008。它按原 unit 和 shared-logic 验收，axes 为空对象。用 `node --test --test-reporter=tap tests/check-acceptance.test.mjs` 保存合法登记和十项独立负例的实际诊断。两条治理断言均须关联完整原件与独立复核，不得外推为运行认证。
 

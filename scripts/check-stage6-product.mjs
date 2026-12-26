@@ -11,6 +11,7 @@ import { decisionAxesValidator, historyDigest, identityKey, independent, isGover
 import { MANDATORY_CAPABILITIES } from './lib/capability-catalog.mjs'
 import { planMatrix } from './ci/plan.mjs'
 import { expandMatrix } from './lib/acceptance-matrix.mjs'
+import { assertStage6Scope, stage6ProductTrace } from './lib/stage6-trace.mjs'
 import { CERTIFICATION_ARTIFACTS, checkCertificationRegistry, normalizeDualManifest } from './lib/certification.mjs'
 import { frozenAcceptanceDigest } from './lib/certification-profile.mjs'
 
@@ -70,6 +71,8 @@ const validText = value => typeof value === 'string' && value.trim() !== ''
 const validDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value)
 const governance = 'ACC-GOV-008'
 const limitedHost = 'ACC-HOST-012'
+const mixedDesktop = new Set(['ACC-HOST-002', 'ACC-HOST-014'])
+const desktopBasis = 'no-official-linux-desktop-artifact'
 const limitedAxes = {
   modes: ['native', 'enhanced'], hosts: ['desktop'], platforms: ['linux'],
   versions: ['dsh-0.2.2-rc.5'], artifacts: ['dsh-electron'], backends: ['bwrap', 'landlock', 'sqlite-wal', 'flock', 'unix-socket'],
@@ -332,8 +335,25 @@ function verifyIdentities(review, rows, scope, data) {
     domainReviewers.add(identityKey(receipt.reviewer))
   }
   if (review.cases?.[limitedHost]?.status === 'LIMITED') requireReviewer(review.cases[limitedHost].reviewer)
+  for (const id of mixedDesktop) {
+    for (const slot of review.cases?.[id]?.combinations ?? []) {
+      if (slot.kind === 'excluded') requireReviewer(slot.reviewer)
+    }
+  }
   if (!independent(review.finalSigner) || executors.has(identityKey(review.finalSigner)) ||
     reviewers.has(identityKey(review.finalSigner)) || review.signature !== undefined) throw new Error('invalid final signer assignment')
+}
+
+// Only the two mixed-platform cases have a per-mode unavailability
+// decision. HOST-012 remains a separate whole-case RDR-01 limitation.
+function missingDesktop(slot) {
+  const mode = slot.axes?.modes?.[0]
+  return limitedAxes.modes.includes(mode) && validDigest(slot.basisSha256) && independent(slot.reviewer) &&
+    validText(slot.followUp?.owner) && validText(slot.followUp?.action) && isDeepStrictEqual(slot, {
+      kind: 'excluded', basis: desktopBasis, targetId: 'CT-desktop-linux-rc5',
+      axes: { ...limitedAxes, modes: [mode], backends: ['unix-socket'], architectures: ['host-platform-adapter'] },
+      status: 'NOT_RUN', reviewer: slot.reviewer, followUp: slot.followUp, basisSha256: slot.basisSha256,
+    })
 }
 
 function verifyReceipts(review, rows, scope, data) {
@@ -349,6 +369,13 @@ function verifyReceipts(review, rows, scope, data) {
             scope, caseId: id, ruling: 'RDR-01', targetId: slot.targetId, axes: slot.axes, basis: slot.basis,
             reviewer: item.reviewer, followUp: item.followUp,
           })) throw new Error('invalid HOST-012 limitation receipt')
+        } else if (mixedDesktop.has(id) || slot.basis === desktopBasis) {
+          const { source, finding, ...statement } = JSON.parse(basis)
+          if (!mixedDesktop.has(id) || !missingDesktop(slot) || !validText(source) || !validText(finding) ||
+            !isDeepStrictEqual(statement, {
+              scope, caseId: id, targetId: slot.targetId, axes: slot.axes, basis: slot.basis,
+              reviewer: slot.reviewer, followUp: slot.followUp, status: 'NOT_RUN',
+            })) throw new Error('invalid Linux Desktop exclusion receipt')
         }
         continue
       }
@@ -373,7 +400,17 @@ export function readReview(file, digest, candidate, runs, certification, manifes
     runs.map(run => ({ ...run, recordSha256: sha256(JSON.stringify(run)) })), historyDigest(runs), certification, manifest)
 }
 
-function verifyReview(file, digest, candidate, runs, historySha256, certification, manifest, cases) {
+// The external inventory is fixed before collection. Even if a reviewer
+// and a decision both omit the same slot, the frozen projection still wins.
+export function readStage6Inventory(body, root = process.cwd()) {
+  const inventory = JSON.parse(body)
+  assertStage6Scope(inventory, root)
+  const trace = stage6ProductTrace(root)
+  if (body !== JSON.stringify(trace.scope)) throw new Error('noncanonical Stage 6 inventory bytes')
+  return trace
+}
+
+function verifyReview(file, digest, candidate, runs, historySha256, certification, manifest, cases, root) {
   if (!file && !digest) return
   const body = readBounded(file)
   if (sha256(body) !== digest) throw new Error('independent review digest mismatch')
@@ -383,6 +420,11 @@ function verifyReview(file, digest, candidate, runs, historySha256, certificatio
   if (review.waivers?.length !== 0 || review.openIssues?.length !== 0) throw new Error('open issues or waivers')
   if (!Array.isArray(review.waivers) || !Array.isArray(review.openIssues)) throw new Error('missing issue inventory')
   const data = reviewAttachments(file)
+  // readReview can also inspect individual attachments without a candidate
+  // specification. Reconciliation always supplies the complete registry.
+  const original = data(review.scopeSha256)
+  const inventory = cases || candidate.spec !== undefined || candidate.obligationsSha256 !== undefined
+    ? readStage6Inventory(original, root).scope : JSON.parse(original)
   verifyGateReceipt(review.ci, candidate, data)
   const scope = { candidate, historySha256, ciRunId: review.ci.runId, ciAttempt: review.ci.attempt,
     scopeSha256: review.scopeSha256, coverageSha256: review.ci.coverageSha256 }
@@ -391,7 +433,6 @@ function verifyReview(file, digest, candidate, runs, historySha256, certificatio
   verifyCoverageReceipt(review.ci, candidate, certification, manifest, rows, data, join(dirname(file), 'blobs'))
   verifyIdentities(review, rows, scope, data)
   verifyReceipts(review, rows, scope, data)
-  const inventory = JSON.parse(data(review.scopeSha256))
   const due = cases ?? Object.entries(inventory.cases ?? {}).map(([id, row]) => ({ id, evidence: { level: row.level } }))
   if (!verifyScope(inventory, due, review.cases, rows)) throw new Error('independent combination scope mismatch')
   return review
@@ -461,6 +502,7 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
   if (shared && (decision.level !== 'unit' || item.evidence.scope !== 'shared-logic' ||
     item.verification.assertions.length !== 2 || decision.combinations.length !== 1)) return false
   const exactHost = ['ACC-HOST-019', 'ACC-HOST-025'].includes(item.id)
+  const missingModes = new Set(mixedDesktop.has(item.id) ? limitedAxes.modes : [])
   const witnesses = new Map()
   const matched = new Set()
   const declared = new Set(item.targets ?? [])
@@ -478,6 +520,9 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
     const combination = JSON.stringify([slot.targetId, ...axes.map(key => slot.axes[key][0])])
     const variants = assignments.get(combination) ?? new Set()
     assignments.set(combination, variants)
+    if (mixedDesktop.has(item.id) && (slot.targetId === 'CT-desktop-linux-rc5' || slot.kind !== 'mandatory')) {
+      if (!missingDesktop(slot) || !missingModes.delete(slot.axes.modes[0])) return false
+    } else if (slot.basis === desktopBasis) return false
     if (['excluded', 'optional'].includes(slot.kind)) {
       if (variants.size || slot.runId !== undefined || slot.observations !== undefined) return false
       variants.add('unexecuted')
@@ -508,7 +553,7 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
     matched.add(run.runId)
     accounted.add(slot.targetId)
   }
-  return matched.size > 0 && [...declared].every(id => accounted.has(id)) &&
+  return !missingModes.size && matched.size > 0 && [...declared].every(id => accounted.has(id)) &&
     relevant.every(row => row.caseId !== item.id || matched.has(row.runId))
 }
 
@@ -638,7 +683,7 @@ export async function reconcile(root = process.cwd(), file, digest) {
   if (certification.targets !== 11 || certification.requirements !== 215) throw new Error('profile drift')
   const { runs, historySha256 } = verifiedProductHistory({ root })
   const review = verifyReview(file, digest, candidate, runs, historySha256, certification, manifest,
-    cases.filter(item => item.verification.implementation_stage === 'stage-6'))
+    cases.filter(item => item.verification.implementation_stage === 'stage-6'), root)
   const history = productHistory(runs, candidate, certification, review?.ci)
   const validAxes = decisionAxesValidator(root)
   const byId = new Map(runs.map(run => [run.runId, run]))
@@ -656,6 +701,8 @@ export async function reconcile(root = process.cwd(), file, digest) {
     return { id: item.id, stage, status, level: item.evidence.level, tests: item.evidence.tests,
       applicability: item.applicability, preconditions: item.verification.preconditions,
       ...(status === 'LIMITED' ? { limitation: decision } : {}),
+      ...(mixedDesktop.has(item.id) && status === 'PASS'
+        ? { exclusions: decision.combinations.filter(slot => slot.kind === 'excluded') } : {}),
       ...(item.id === governance ? { governanceOnly: true } : {}),
       assertions: assertionReport(item, status, records, byId),
       refs: ['deltas', 'invariants', 'requirements', 'obligations', 'x_items'].flatMap(key => item[key] ?? []) }
