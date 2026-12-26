@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { parse as parseYaml } from 'yaml'
 import { computeMetafileDigest, METAFILE_FACES } from './build-metafile.mjs'
+import { launcher } from './managed-installation.mjs'
 import { openTarGz } from './tar.mjs'
 
 /** Repository root (this file lives in `scripts/lib/`). */
@@ -641,6 +642,7 @@ function validatePackedExports({
 function readLatestMetafileInventory(metafileRoot, root, failures) {
   const pushFailure = message => { if (!failures.includes(message)) failures.push(message) }
   const inventory = new Map()
+  let host
   for (const face of REQUIRED_METAFILE_FACES) {
     const file = join(resolve(root, metafileRoot), `${face}.json`)
     if (!existsSync(file)) {
@@ -664,6 +666,7 @@ function readLatestMetafileInventory(metafileRoot, root, failures) {
       let expected
       try { expected = computeMetafileDigest(parsed) } catch { expected = undefined }
       if (expected !== parsed.digest) pushFailure(`build metafile ${face}.json digest does not match its payload`)
+      else if (face === 'host' && parsed.schema === 1 && parsed.face === face) host = parsed
     }
     if (parsed.chunks === null || typeof parsed.chunks !== 'object' || Array.isArray(parsed.chunks)) {
       pushFailure(`build metafile ${face}.json has no chunks map`)
@@ -671,7 +674,70 @@ function readLatestMetafileInventory(metafileRoot, root, failures) {
     }
     for (const chunkFile of Object.keys(parsed.chunks)) inventory.set(chunkFile, face)
   }
-  return inventory
+  return { inventory, host }
+}
+
+// The management process imports a pinned file URL outside the package graph.
+// Verify its private Host façade and rendered implementation before adding
+// that one external edge. An orphan with the right name is insufficient.
+function addManagedEntry({ host, pkg, graph, source, runtimeEntries, pushFailure }) {
+  const entry = host?.entries?.['authority-launcher']
+  const facade = host?.chunks?.[launcher]
+  const prefix = `private launcher ${launcher}`
+  const bin = typeof pkg?.bin === 'string' ? [pkg.bin] : Object.values(pkg?.bin ?? {})
+  if (runtimeEntries.has(launcher) || [...graph.values()].some(edges => edges.has(launcher)) ||
+    [pkg?.main, pkg?.module, ...bin].some(path => typeof path === 'string' && posix.normalize(path) === launcher)) {
+    return pushFailure(`${prefix} must not be public or imported from the packed runtime`)
+  }
+  const origin = 'src/production/launcher.ts'
+  if (!source || entry?.file !== launcher || facade?.type !== 'chunk' || facade.isEntry !== true ||
+    facade.isDynamicEntry !== false || facade.facadeModuleId !== origin) {
+    return pushFailure(`${prefix} requires its verified Host entry and source façade`)
+  }
+
+  const edges = graph.get(launcher)
+  const matches = (list, set) => Array.isArray(list) && list.length === set.size && [...set].every(name => list.includes(name))
+  if (![entry, facade].every(row => matches(row.imports, edges) && matches(row.dynamicImports, new Set()))) {
+    return pushFailure(`${prefix} imports differ from the Host build`)
+  }
+
+  // tsdown emits a named-import façade. Follow the bindings, since a
+  // side-effect-only import does not connect the API to its implementation.
+  const sf = ts.createSourceFile(launcher, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const imports = new Map()
+  const exports = new Map()
+  for (const node of sf.statements) {
+    if (!ts.isImportDeclaration(node) || !isStringLiteralValue(node.moduleSpecifier)) continue
+    const bindings = node.importClause?.namedBindings
+    if (!bindings || !ts.isNamedImports(bindings)) continue
+    const file = resolveRelativePacked(launcher, node.moduleSpecifier.text, edges)
+    const provided = host.chunks[file]?.exports
+    for (const item of bindings.elements) {
+      if (file && Array.isArray(provided) && provided.includes((item.propertyName ?? item.name).text)) {
+        imports.set(item.name.text, file)
+      }
+    }
+  }
+  for (const node of sf.statements) {
+    if (ts.isExportDeclaration(node) && !node.moduleSpecifier && node.exportClause && ts.isNamedExports(node.exportClause)) {
+      for (const item of node.exportClause.elements) exports.set(item.name.text, imports.get((item.propertyName ?? item.name).text))
+    }
+  }
+  const names = new Set(exports.keys())
+  if (sf.parseDiagnostics.length || [...exports.values()].includes(undefined) ||
+    ![entry, facade].every(row => matches(row.exports, names)) ||
+    !['inspectHostProgram', 'verifyInstalledModes', 'installProfile', 'openInstalledSupervisor',
+      'serveInheritedHost', 'confirmInstalledMigration'].every(name => names.has(name))) {
+    return pushFailure(`${prefix} does not expose the private management API declared by the Host build`)
+  }
+  for (const [id, method] of [[origin, 'serveInheritedHost'], ['src/production/installer.ts', 'installProfile']]) {
+    if (!Array.isArray(host.modules) || !host.modules.some(row => row?.id === id && row.chunk === exports.get(method) &&
+      Number.isSafeInteger(row.renderedLength) && row.renderedLength > 0 &&
+      Array.isArray(host.chunks[row.chunk]?.moduleIds) && host.chunks[row.chunk].moduleIds.includes(id))) {
+      return pushFailure(`${prefix} lacks a packed edge to rendered ${id}`)
+    }
+  }
+  runtimeEntries.add(launcher)
 }
 
 /**
@@ -825,9 +891,12 @@ export async function auditPackedIsolation({
     for (const failure of analysis.failures) pushFailure(failure)
   }
   const graph = new Map()
+  let launcherSource
   for (const file of executableFiles) {
     const raw = await reader.read(`package/${file}`, { maxBytes: 32 * 1024 * 1024 })
-    const analysis = analyzeExecutableSource(raw.toString('utf8'), { file, optionalPeers })
+    const source = raw.toString('utf8')
+    if (file === launcher) launcherSource = source
+    const analysis = analyzeExecutableSource(source, { file, optionalPeers })
     for (const name of analysis.envNames) envNames.add(name)
     for (const item of analysis.dynamicImports) dynamicImports.push(item)
     for (const failure of analysis.failures) pushFailure(failure)
@@ -850,6 +919,11 @@ export async function auditPackedIsolation({
     graph.set(file, edges)
   }
 
+  const metadata = metafileRoot === undefined ? undefined : readLatestMetafileInventory(metafileRoot, root, failures)
+  if (metadata || graph.has(launcher)) {
+    addManagedEntry({ host: metadata?.host, pkg, graph, source: launcherSource, runtimeEntries, pushFailure })
+  }
+
   const reached = new Set()
   const queue = [...runtimeEntries].filter(entry => EXECUTABLE_LIB_FILE.test(entry) && relFileSet.has(entry)).sort()
   while (queue.length > 0) {
@@ -866,8 +940,8 @@ export async function auditPackedIsolation({
     pushFailure(`unreferenced executable chunk ${file} is not reachable from declared exports, cordis.patch.yml rows or standalone runtime entries`)
   }
 
-  if (metafileRoot !== undefined) {
-    const inventory = readLatestMetafileInventory(metafileRoot, root, failures)
+  if (metadata) {
+    const { inventory } = metadata
     for (const file of executableFiles) {
       if (!file.startsWith('lib/')) continue
       if (!inventory.has(file)) pushFailure(`packed executable chunk ${file} is not attributed by any build metafile`)

@@ -17,7 +17,7 @@ date: 2026-12-26
 
 在干净的 Stage 6 认证检出中，部署方调用 `manageCertifiedProfile`。该入口复用[候选双包校验](../../scripts/check-stage6-product.mjs)和[正式认证检查](../../scripts/check-formal-certification.mjs)，按实际系统、Node、ABI、DSH、Host、构建和包身份逐模式匹配唯一上下文。独立批准中的目录原件和上下文摘要必须一致。确认、安装、恢复及冷启动沿用同一份批准快照，失配不改选另一行。此检查不产生批准、认领或停写证明。
 
-两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`，由 Registry 同步引用并共享启动记录。仅在安装器显式发起确认时加载迁移模块。该文件不在公开 exports 或默认加载行中。[双包消费检查](../../scripts/lib/artifact-parity.mjs)从独立安装目录核对私有方法，并验证无监督通道时在加载 Host 前拒绝，公开子路径导入也须拒绝。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
+两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`。Registry 同步引用共享的启动实现，只有管理进程从已核验的安装目录按文件地址加载这个入口。仅在安装器显式发起确认时加载迁移模块。该文件不在公开 exports 或默认加载行中。[生产隔离检查](../../scripts/lib/production-isolation.mjs)核对管理进程使用的路径、Host 构建图摘要、入口源码、包内方法的导入绑定及实际生成的启动器和安装器模块。缺少依据、暴露入口或存在包内反向引用时均拒绝。[双包消费检查](../../scripts/lib/artifact-parity.mjs)从独立安装目录核对私有方法，并验证无监督通道时在加载 Host 前拒绝，公开子路径导入也须拒绝。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
 
 受信安装检查可同时固定已核验的[能力目录](distribution-certification.md)原件和对应模式认证上下文的 SHA-256，以及安装器实测的包名、版本、DSH、适配器、Provider 和运行摘要。监督器只从独立读取端接收生成器原件。父子进程核对目录、平台、Host、制品和必需能力，父进程在接受 Ready 前再次比对安装与原件。同一受管安装的不同 Host 共享包、能力目录原件和 Authority 地址，各自固定程序与认证上下文。安装器负责核验封存报告和回归审批。可选的 Enhanced 上下文须与 Native 共用同一份目录原件、包、版本、Host、DSH、制品与 Core，分别核对模式、认证行和各自 Provider 摘要。只提供 Native 证据不证明 Enhanced。
 

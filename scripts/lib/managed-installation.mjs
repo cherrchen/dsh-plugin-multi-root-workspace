@@ -12,7 +12,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { inspectTarball } from './packed-lifecycle.mjs'
 import { fileSha256 } from './pack.mjs'
 
-const launcher = 'lib/authority-launcher.js'
+export const launcher = 'lib/authority-launcher.js'
 const names = ['@dsh-electron/dsh-plugin-multi-root-workspace', 'dsh-plugin-multi-root-workspace']
 const digest = /^[0-9a-f]{64}$/u
 function refuse() { throw new Error('installation-continuity-unknown') }

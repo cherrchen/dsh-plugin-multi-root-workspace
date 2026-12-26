@@ -1,9 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { findLatestDualArtifacts } from '../../scripts/lib/artifact-parity.mjs'
 import { computeMetafileDigest } from '../../scripts/lib/build-metafile.mjs'
+import { launcher, manageInstalledProfile } from '../../scripts/lib/managed-installation.mjs'
+import { openTarGz } from '../../scripts/lib/tar.mjs'
 import {
   ALIAS_PACKAGE_NAME, SCOPED_PACKAGE_NAME,
   analyzeExecutableSource, auditBuildMetafiles, auditPackedIsolation,
@@ -448,6 +451,90 @@ function writeMetaFixture(
   return metafileRoot
 }
 
+describe('private managed entry', () => {
+  const implementation = 'lib/launcher-body.js'
+  const modules = ['src/production/launcher.ts', 'src/production/installer.ts']
+  const names = ['inspectHostProgram', 'verifyInstalledModes', 'installProfile', 'openInstalledSupervisor',
+    'serveInheritedHost', 'confirmInstalledMigration']
+  const named = names.join(', ')
+  function media() {
+    const files = fixtureFiles({
+      exports: { '.': './lib/index.js' },
+      lib: {
+        'lib/index.js': "import './client.js'",
+        'lib/client.js': 'export default 1',
+        'lib/wsl-bridge.js': 'export default 1',
+        [launcher]: `import { ${named} } from './launcher-body.js'; export { ${named} }`,
+        [implementation]: names.map(name => `export function ${name}() { throw new Error('refused by ${name}') }`).join('\n'),
+      },
+      extra: { 'cordis.patch.yml': `- insert:\n    - id: root\n      name: '${SCOPED_PACKAGE_NAME}'\n` },
+    })
+    files.delete('lib/compat.js')
+    return files
+  }
+
+  function managedHost(payload: MetaPayload) {
+    const entry = { file: launcher, modules: [], imports: [implementation], dynamicImports: [], exports: names }
+    payload.entries['authority-launcher'] = entry
+    payload.chunks[launcher] = { type: 'chunk', isEntry: true, isDynamicEntry: false, facadeModuleId: modules[0]!,
+      imports: entry.imports, dynamicImports: [], moduleIds: [], exports: names }
+    payload.chunks[implementation] = { type: 'chunk', isEntry: false, isDynamicEntry: false, facadeModuleId: null,
+      imports: [], dynamicImports: [], moduleIds: modules, exports: names }
+    payload.modules.push(...modules.map(id => ({ id, chunk: implementation, renderedLength: 32, moduleType: 'js' })))
+    return payload
+  }
+
+  it('attributes the exact private entry called by the installation verifier and observes its rejection', async () => {
+    expect(launcher).toBe('lib/authority-launcher.js')
+    const root = realpathSync.native(scratchRoot('iso-managed'))
+    const tarball = writeFixtureTarball(root, media())
+    const metafileRoot = writeMetaFixture(root, { host: managedHost })
+    const result = await auditPackedIsolation({ root, tarball, metafileRoot })
+    expect(result.failures).toEqual([])
+    expect(result.chunks.reachable).toContain(launcher)
+    await (await openTarGz(tarball)).extractTo(root)
+    const artifact = createHash('sha256').update(readFileSync(tarball)).digest('hex')
+    const inspect = () => ({ tarball, directory: join(root, 'package'), artifact, install: artifact, program: artifact,
+      overlayDigest: artifact, exclusion: artifact, coreDigest: artifact, evidencePin: { packageName: SCOPED_PACKAGE_NAME, version: '0.1.0' } })
+    const budget = { signal: AbortSignal.timeout(3000), deadlineMonoMs: performance.now() + 3000 }
+    await expect(manageInstalledProfile({ inspect }, { kind: 'open' }, budget)).rejects.toThrow('refused by inspectHostProgram')
+  })
+
+  it.each(['missing', 'tampered', 'renamed', 'wrong-source', 'empty-body', 'disconnected', 'unbound', 'api-drift', 'public',
+    'runtime-import', 'hidden-hook'] as const)('rejects %s launcher evidence', async fault => {
+    const root = scratchRoot('iso-managed-fault')
+    const files = media()
+    const metafileRoot = writeMetaFixture(root, {
+      host: payload => {
+        managedHost(payload)
+        if (fault === 'renamed') payload.entries['authority-launcher']!.file = 'lib/other.js'
+        if (fault === 'wrong-source') payload.chunks[launcher]!.facadeModuleId = 'src/other.ts'
+        if (fault === 'empty-body') payload.modules.at(-1)!.renderedLength = 0
+        return payload
+      },
+    })
+    if (fault === 'tampered') {
+      const path = join(metafileRoot, 'host.json')
+      const document = JSON.parse(readFileSync(path, 'utf8'))
+      writeFileSync(path, JSON.stringify({ ...document, digest: '0'.repeat(64) }))
+    }
+    if (fault === 'disconnected') files.set(launcher, Buffer.from(`export { ${named} }`))
+    if (fault === 'unbound') files.set(launcher, Buffer.from(`import './launcher-body.js'; export { ${named} }`))
+    if (fault === 'api-drift') files.set(launcher, Buffer.from("export { installProfile } from './launcher-body.js'"))
+    if (fault === 'public') {
+      const pkg = JSON.parse(files.get('package.json')!.toString())
+      pkg.exports['./internal'] = './' + launcher
+      files.set('package.json', Buffer.from(JSON.stringify(pkg)))
+    }
+    if (fault === 'runtime-import') files.set('lib/client.js', Buffer.from("import './authority-launcher.js'"))
+    if (fault === 'hidden-hook') files.set(implementation, Buffer.from('export function testHook() {}'))
+    const result = await auditPackedIsolation({ root, tarball: writeFixtureTarball(root, files),
+      metafileRoot: fault === 'missing' ? undefined : metafileRoot })
+    expect(result.ok).toBe(false)
+    expect(result.failures.join('\n')).toContain(fault === 'hidden-hook' ? 'hidden test-hook' : 'private launcher')
+  })
+})
+
 describe('build metafile audit', () => {
   it('accepts deterministic metafiles and reports production/test separation with empty overlap', () => {
     const root = scratchRoot('meta-clean')
@@ -550,7 +637,8 @@ describe('real retained artifacts and metafiles', () => {
       expect(result.ok).toBe(true)
       expect(result.chunks.unreachable).toEqual([])
       expect(result.testModules).toEqual([])
-      expect(result.chunks.reachable.length).toBeGreaterThan(0)
+      expect(result.chunks.reachable).toContain(launcher)
+      expect(Object.values(result.conditions).flatMap(condition => Object.values(condition))).not.toContain('./' + launcher)
       expect(result.envNames.length).toBeGreaterThan(0)
     }
   })
