@@ -271,7 +271,7 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
@@ -295,8 +295,8 @@ describe('S6-4 real activation and migration', () => {
     }
     const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
-      ['write', 'edit', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) &&
-      r.operation !== variant.replace('no-', 'write.'))
+      ['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) &&
+      r.operation !== (variant === 'no-delete' ? 'delete' : variant === 'no-patch' ? 'apply_patch' : variant.replace('no-', 'write.')))
     const requirement = requirements[0]
     const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||
       requirements.some((row: { all: string[] }) => row.all.includes(def.id)) ||
@@ -393,6 +393,12 @@ describe('S6-4 real activation and migration', () => {
         const wrong = { ...context, ...change }
         bytes = stableJson({ ...catalog, contexts: [wrong] })
         evidencePin = { ...pin, catalog: sha256Hex(bytes), certification: sha256Hex(canonicalJson(wrong)) }
+        expect(() => supervisor.start()).toThrow('capability-evidence-invalid')
+      }
+      for (const operation of ['apply_patch', 'delete']) {
+        bytes = stableJson({ ...catalog, requirements: [...requirements.filter((r: { operation: string }) => r.operation !== operation),
+          { ...requirement, operation, extra: [] }] })
+        evidencePin = { ...pin, catalog: sha256Hex(bytes) }
         expect(() => supervisor.start()).toThrow('capability-evidence-invalid')
       }
       for (const invalid of [{ ...catalog, requirements: [{ ...requirement }, { ...requirement, operation: 'write.staging' }] },
@@ -500,9 +506,12 @@ describe('S6-4 real activation and migration', () => {
         expect(observe().counts).toEqual({ rev: approved ? 3 : 0, grants: 0, receipts: approved ? 3 : 0 })
         return
       }
-      if (['no-staging', 'no-residue', 'no-exclusive'].includes(variant)) {
+      if (['no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch'].includes(variant)) {
         expect(await child.ready).toBe(true)
         expect(await child.stop()).toBe(true)
+        if (variant === 'no-delete' || variant === 'no-patch') {
+          expect(readFileSync(join(base, 'primary', 'retain.txt'), 'utf8')).toBe('preserved')
+        }
         expect(existsSync(join(base, 'primary', 'dispatch.txt'))).toBe(false)
         expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
         return

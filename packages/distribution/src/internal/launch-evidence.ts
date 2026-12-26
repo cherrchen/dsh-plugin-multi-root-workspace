@@ -22,6 +22,8 @@ export type LaunchEvidence = Readonly<{
 // effects must use their exact approved requirement if present.
 const writeEffects = new Map([
   ['edit', 'e5edcdc71d58ce7bd273c5713c272a654820023388e16c065b633d25e36715d6'],
+  ['apply_patch', 'c1c61f8708d5e881e77f41a37cedd14c03aedc38103f434ddff65325fdaa4de4'],
+  ['delete', '4a91d235a29fec8428fd1fefc975f98dd670d2060b9854be7fd3a658eef3e079'],
   ['write.staging', '564233996af6c0fe393974a0abcf134b6ff752908712522a8e282212380a030b'],
   ['write.residue', 'f2582d59fef3f1bc00ce9b83abdd59e21e5c058443283af73a3529d6f66895d2'],
   ['write.exclusive', 'e680387ecffba60d4b8e20188e51cae3b2207f14466e0bda1f459ce2c949e2b9'],

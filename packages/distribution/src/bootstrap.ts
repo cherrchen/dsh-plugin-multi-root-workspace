@@ -601,6 +601,9 @@ export type ManagedEnhancedOptions = Readonly<{
 export type ManagedNativeOptions = Readonly<{
   writeDelegate?: NativePlanAOptions['writeDelegate']
   editDelegate?: NativePlanAOptions['editDelegate']
+  patchDelegate?: NativePlanAOptions['patchDelegate']
+  deleteDelegate?: NativePlanAOptions['deleteDelegate']
+  moveDelegate?: NativePlanAOptions['moveDelegate']
   capability?: 'development' | 'rc5' | NativeCapabilityProfile
   resolveLive: NativePlanAOptions['resolveLive']
   resolveInvocation: NativePlanAOptions['resolveInvocation']
@@ -1096,6 +1099,11 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       capability,
       ...(attested && options.native.capability === 'development' && options.native.editDelegate
         ? { editDelegate: options.native.editDelegate } : {}),
+      ...(attested && options.native.capability === 'development' && options.native.patchDelegate &&
+        options.native.deleteDelegate && options.native.moveDelegate ? {
+          patchDelegate: options.native.patchDelegate, deleteDelegate: options.native.deleteDelegate,
+          moveDelegate: options.native.moveDelegate,
+        } : {}),
       ...(attested && options.native.writeDelegate ? { writeDelegate: options.native.writeDelegate } : {}),
       resolveLive: options.native.resolveLive,
       resolveInvocation: options.native.resolveInvocation,

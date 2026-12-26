@@ -17,7 +17,7 @@ import { authorityStorePaths, type ManagedHost } from '@dsh-plugin-multi-root-wo
 import Scope from '../../src/scope.ts'
 import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
-import { checkWriteParents, checkEdits } from './write-parents.ts'
+import { checkWriteParents, checkEdits, checkNativePatch } from './write-parents.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 
 export async function inheritedNativeFixture(base: string) {
@@ -31,12 +31,14 @@ export async function inheritedNativeFixture(base: string) {
   const takeover = process.argv[5] === 'shared-follower-loss' && existsSync(join(base, 'loss-fenced'))
   const recoveringReceipt = takeover || (process.argv[5] === 'index-fault' && existsSync(join(base, 'approved-lookup.json')))
   let phase = 'load-services'
+  const originals = ['patchText', 'deleteFile', 'moveFile'].map(key => [key, Reflect.get(world.fs!, key)] as const)
   const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
     if (['native-fixture', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
+    if (world.fs && originals.some(([key, method]) => Reflect.get(world.fs!, key) !== method)) throw new Error('patch delegate was not restored')
     if (world.fs && ((world.fs as typeof ctx.fs).writeText !== originalWrite || (world.fs as typeof ctx.fs).editText !== originalEdit)) throw new Error('delegate was not restored')
     const marker = process.argv[5] === 'shared-follower-loss' ? 'released-' + process.pid : process.argv[5]?.endsWith('-mode') ? 'restored-' + process.pid
       : process.argv[5] === 'shared-follower' ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'
@@ -53,7 +55,7 @@ export async function inheritedNativeFixture(base: string) {
     await installToolExecutor(ctx)
     ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
     await ctx.plugin(await loadRuntimeModule('@deepseek-ai/dsh-tool-fs') as never, {
-      write: true, read: true, readImage: false, edit: true, applyPatch: false,
+      write: true, read: true, readImage: false, edit: true, applyPatch: true,
     } as never)
     const fs = world.fs as typeof ctx.fs
     const original = fs.writeText
@@ -188,6 +190,23 @@ export async function inheritedNativeFixture(base: string) {
           throw new Error('supervision lost during startup')
         }
         writeFileSync(join(base, 'opening-fenced'), 'yes', { flag: 'wx' })
+        return
+      }
+      if (fault === 'no-delete' || fault === 'no-patch') {
+        const target = join(primary, 'retain.txt')
+        writeFileSync(target, 'preserved', { flag: 'wx' })
+        let entered = false
+        const remove = ctx.on('fs/delete-intent', () => { entered = true; return undefined })
+        try {
+          const result = await executeTool(ctx, {
+            callId: randomUUID(), name: 'apply_patch', agent: { session: world.session } as never,
+            args: { input: ['*** Begin Patch', '*** Delete File: ' + target, '*** End Patch'].join('\n') },
+            signal: AbortSignal.timeout(20_000),
+          }) as { isError?: boolean }
+          const code = ctx.multiRootCompat.release === '0.2.3-alpha.4' ? 'capability-condition-unavailable' : 'native-contract-unsupported'
+          if (!result.isError || !JSON.stringify(result).includes(code) || entered ||
+            readFileSync(target, 'utf8') !== 'preserved') throw new Error('unverified delete')
+        } finally { remove() }
         return
       }
       if (['no-staging', 'no-residue', 'no-exclusive'].includes(fault!)) {
@@ -425,6 +444,7 @@ export async function inheritedNativeFixture(base: string) {
         if (['edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit', 'replace-all'].includes(error.message)) phase = error.message
         throw error
       }) : undefined
+      const patchRevoked = fault === 'native-fixture' ? await checkNativePatch(ctx, extra, world.session, step => { phase = step }) : undefined
       phase = 'independent-after-edit'
       const retained = fs.writeText
       await independent(original)
@@ -453,6 +473,7 @@ export async function inheritedNativeFixture(base: string) {
       if (!removed.ok || removed.value.count || reviewed.join() !== 'add,add,add,add,access,remove') throw new Error('remove failed')
       await independent(retained)
       await checkRevoked?.()
+      await patchRevoked?.()
       const revoked = await write(file, 'revoked')
       phase = 'verify-revocation'
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')

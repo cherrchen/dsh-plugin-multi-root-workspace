@@ -80,3 +80,42 @@ export async function checkEdits(ctx: Context, extra: string, session: unknown,
     if (!(await edit('red', 'revoked', true)).isError || readFileSync(path, 'utf8') !== 'red red') throw new Error('revoked edit')
   }
 }
+
+export async function checkNativePatch(ctx: Context, extra: string, session: unknown, checkpoint: (phase: string) => void) {
+  const path = join(extra, 'patch.txt')
+  const other = join(extra, 'untouched.txt')
+  const patch = async (lines: string[]) => await executeTool(ctx, {
+    callId: randomUUID(), name: 'apply_patch', agent: { session } as never, signal: AbortSignal.timeout(20_000),
+    args: { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') },
+  }) as { isError?: boolean }
+  const add = ['*** Add File: ' + path, '+copper']
+  const update = ['*** Update File: ' + path, '@@', '-copper', '+silver']
+  const remove = ['*** Delete File: ' + path]
+  const absent = async () => {
+    if (!(await patch(add)).isError || existsSync(path)) throw new Error('unexpected patch write')
+  }
+  checkpoint('patch-add')
+  if (readInstalledVersion('@deepseek-ai/dsh-fs-sandbox') !== '0.2.3-alpha.4') {
+    await absent()
+    return absent
+  }
+  if ((await patch(add)).isError || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch add')
+  checkpoint('patch-multi')
+  if (!(await patch([...remove, '*** Add File: ' + other, '+late'])).isError || existsSync(other) ||
+    readFileSync(path, 'utf8') !== 'copper\n') throw new Error('partial patch')
+  checkpoint('patch-move')
+  if (!(await patch([update[0]!, '*** Move to: ' + other, ...update.slice(1)])).isError ||
+    existsSync(other) || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch move')
+  checkpoint('patch-update')
+  if ((await patch(update)).isError || readFileSync(path, 'utf8') !== 'silver\n') throw new Error('patch update')
+  checkpoint('patch-conflict')
+  if (!(await patch(update)).isError || readFileSync(path, 'utf8') !== 'silver\n') throw new Error('patch conflict')
+  checkpoint('patch-stale-delete')
+  const stale = ctx.on('fs/delete-intent', () => ({ version: FsVersion('stale') }))
+  try {
+    if (!(await patch(remove)).isError || readFileSync(path, 'utf8') !== 'silver\n') throw new Error('stale delete')
+  } finally { stale() }
+  checkpoint('patch-delete')
+  if ((await patch(remove)).isError || existsSync(path)) throw new Error('patch delete')
+  return absent
+}
