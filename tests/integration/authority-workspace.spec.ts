@@ -318,9 +318,18 @@ it('projects full origins onto the reference wire and refuses new references aft
   expect(await facade.management(origin, budget)).toMatchObject({ error: { code: 'session-stale' } })
   expect(await facade.list(origin, budget)).toMatchObject({ error: { code: 'session-stale' } })
   expect(follower.authorityHost.connected).toBe(true)
+  const database = inspect(owner)
+  const roster = database.prepare('SELECT phase, version, domains, last_gen, retirement_proof FROM host_run WHERE run=?')
+  const before = roster.get(follower.profile.run)!
+  expect(before.phase).toBe('held')
   await facade.disconnect()
   expect(follower.authorityHost.connected).toBe(false)
   expect(owner.authorityHost.connected).toBe(true)
+  await expect.poll(() => roster.get(follower.profile.run), { timeout: 5000 }).toEqual({
+    ...before, phase: 'uncertain', version: Number(before.version) + 1, retirement_proof: null,
+  })
+  expect(roster.get(owner.profile.run)?.phase).toBe('held')
+  expect(database.prepare('SELECT rev FROM meta').get()?.rev).toBe(0)
   for (const result of [
     await facade.bindCandidate(primary, budget),
     await facade.bindEdit({ kind: 'skills', member: origin.session, skillsEnabled: false }, budget),

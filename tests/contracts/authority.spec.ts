@@ -1101,14 +1101,14 @@ describe('S6-2 Authority shared logic', () => {
       expect(gates.states).toHaveLength(1)
       const accepted = (() => {
         // The owner accepts through acceptBarrier; this pure check proves verifyClosingForCommit refuses unsealed local domains.
-        return verifyClosingForCommit({ registry, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns })
+        return verifyClosingForCommit({ registry, liveChannel: () => input.channelId, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns })
       })()
       expect(accepted.ok ? '' : accepted.error.code).toBe('closing-required')
       const orderedOnlyRuns = hostRuns.map(run => ({
         ...run,
         domains: run.domains.map(entry => ({ ...entry, routes: [{ id: asId('route-ordered'), class: 'ordered' as const }] })),
       }))
-      expect(verifyClosingForCommit({ registry, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns: orderedOnlyRuns }).ok).toBe(true)
+      expect(verifyClosingForCommit({ registry, liveChannel: () => undefined, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns: orderedOnlyRuns }).ok).toBe(true)
     })
   })
 
@@ -1121,6 +1121,51 @@ describe('S6-2 Authority shared logic', () => {
       if (!result.ok) throw new Error(result.error.code + ' ' + result.error.message)
       return result.value
     }
+
+    it.each(['before', 'during'])('invalidates a local seal when its peer disappears %s submit validation', async moment => {
+      const h = await startHarness()
+      const profile = { ...h.profile, run: asId(randomUUID()) }
+      const peer = createAuthorityFollower({ profile, transport: h.transport, health: fakeHash('health') })
+      const b = h.budget()
+      try {
+        const api = h.owner.facade
+        h.physical.add('/folder')
+        requireValue(await applyAdd(h, h.candidates.bind('/folder'), 'read-write'))
+        requireValue(await peer.connect(b))
+        const scope = fakeHash('local-scope')
+        const route = asId('local')
+        const registration = registrationOf(profile, [{ key: h.key, scope, version: ZERO_U64, use: 'both',
+          routes: [{ id: route, class: 'local' }] }])
+        const version = requireValue(await peer.facade.register(registration, b))
+        const member = requireValue(await api.list(h.origin, b)).rows[0]!.id
+        const plan = requireValue(await api.propose({ kind: 'remove', member, origin: originRef(h.origin) }, b))
+        const interaction = requireValue(await api.bindInteraction(plan.id, b))
+        const token = requireValue(await api.approve(plan.id, interaction, b))
+        const { binding } = registration
+        const barrier = { change: plan.id, epoch: h.owner.generation, scope: plan.digest, base: plan.version.rev,
+          roster: computeRoster([...h.store.hostRuns.values()], [h.key]), binding }
+        requireValue(await peer.facade.barrier({ ...barrier, keys: [h.key] }, b))
+        requireValue(await peer.facade.blocked({ ...barrier, sealed: [{ scope, version, binding, routes: [route],
+          entryClosed: fakeHash('closed'), copiesInvalidated: fakeHash('invalid'), queueDisposition: fakeHash('queue') }] }, b))
+        const server = h.transport.accepted[0]!
+        if (moment === 'before') {
+          server.close('lost')
+          await server.closed
+        } else {
+          const pin = h.physical.pin.bind(h.physical)
+          h.physical.pin = async (...args) => {
+            server.close('lost')
+            await server.closed
+            return pin(...args)
+          }
+        }
+        const request = asId(randomUUID())
+        expect(await api.submit(plan.id, token, request, b)).toMatchObject({ error: { code: 'closing-required' } })
+        expect(h.store.receipts.has(request)).toBe(false)
+        expect(h.store.commits).toHaveLength(1)
+        expect(requireValue(await api.list(h.origin, b)).version.rev).toBe(barrier.base)
+      } finally { await peer.dispose(); await h.owner.dispose() }
+    })
 
     it('rejects invalid owner configuration and expired starts before acquiring the lease', async () => {
       for (const options of [{ planTtlMs: 0 }, { maxAdditionalRoots: -1 }]) {
@@ -2129,6 +2174,71 @@ async function protoAccess(harness: Harness, member: Id, access: Access): Promis
 }
 
 describe('Follower over the Owner request dispatcher', () => {
+  it('keeps the original risk record but requires fresh registration on a replacement channel', async () => {
+    const { h, follower, api, b, profile, origin } = await pair()
+    const domain: AdmissionDomain = { key: h.key, scope: fakeHash('scope'), version: ZERO_U64,
+      use: 'grant', routes: [{ id: asId('ordered'), class: 'ordered' }] }
+    try {
+      expect((await follower.connect(b)).ok).toBe(true)
+      expect(await api.register(registrationOf(profile, [domain]), b)).toEqual(ok(asU64('1')))
+      const server = h.transport.accepted[0]!
+      await api.disconnect()
+      expect((await follower.connect(b)).ok).toBe(true)
+      expect((await api.bindOrigin(origin, b)).ok).toBe(true)
+      h.physical.add('/folder')
+      const candidate = await api.bindCandidate('/folder', b)
+      if (!candidate.ok) throw new Error(candidate.error.code)
+      const change: Change = { kind: 'add', origin: originRef(origin), access: 'read-only', candidate: candidate.value }
+      expect(await api.propose(change, b)).toMatchObject({ error: { code: 'registration-required' } })
+      const fresh = registrationOf(profile, [{ ...domain, version: asU64('1') }], asU64('1'))
+      expect(await api.register(fresh, b)).toMatchObject({ error: { code: 'registration-changed' } })
+      server.close('lost')
+      await expect.poll(() => h.store.hostRuns.get(profile.run)?.phase).toBe('uncertain')
+      expect(h.store.hostRuns.get(profile.run)?.domains).toEqual(fresh.domains)
+      expect(await api.register(fresh, b)).toMatchObject({ error: { code: 'stale-registration' } })
+      expect(await api.register({ ...fresh, version: asU64('2') }, b)).toEqual(ok(asU64('3')))
+      expect((await api.propose(change, b)).ok).toBe(true)
+      expect(h.store.commits).toHaveLength(0)
+    } finally { await follower.dispose(); await h.owner.dispose() }
+  })
+
+  it.each(['before', 'after'])('does not publish a registration lost %s its Store mutation', async moment => {
+    const { h, follower, api, b, profile } = await pair()
+    const mutate = h.store.mutate.bind(h.store)
+    try {
+      expect((await follower.connect(b)).ok).toBe(true)
+      const server = h.transport.accepted[0]!
+      h.store.mutate = async (lease, gen, body, budget) => {
+        h.store.mutate = mutate
+        const lose = async () => { server.close('lost'); await server.closed }
+        if (moment === 'before') await lose()
+        const result = await mutate(lease, gen, body, budget)
+        if (moment === 'after') await lose()
+        return result
+      }
+      expect((await api.register(registrationOf(profile, []), b)).ok).toBe(false)
+      const record = h.store.hostRuns.get(profile.run)
+      if (moment === 'before') expect(record).toBeUndefined()
+      else expect(record).toMatchObject({ phase: 'uncertain', version: '2', retirementProof: null })
+      expect(h.store.commits).toHaveLength(0)
+    } finally { await follower.dispose(); await h.owner.dispose() }
+  })
+
+  it('withdraws business readiness if a lost registration cannot be recorded', async () => {
+    const { h, follower, api, b, profile } = await pair()
+    try {
+      expect((await follower.connect(b)).ok).toBe(true)
+      expect(await api.register(registrationOf(profile, []), b)).toEqual(ok(asU64('1')))
+      h.store.mutate = async () => fail('store-unavailable', 'unavailable roster')
+      h.transport.accepted[0]!.close('lost')
+      await expect.poll(() => h.owner.businessReady).toBe(false)
+      expect(h.owner.connected).toBe(true)
+      expect(await registerHost(h, [])).toMatchObject({ error: { code: 'authority-unavailable' } })
+      expect(h.store.hostRuns.get(profile.run)).toMatchObject({ phase: 'held', retirementProof: null })
+      expect(h.store.commits).toHaveLength(0)
+    } finally { await follower.dispose(); await h.owner.dispose() }
+  })
+
   async function pair() {
     const h = await startHarness({ prepare: false })
     const profile = { ...h.profile, run: asId(randomUUID()) }

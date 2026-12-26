@@ -250,7 +250,7 @@ function keyEqualsId(key: Key): string {
   return key.store + '\u0000' + key.primarySpelling
 }
 
-function incrementVersion(version: U64): Result<U64> {
+export function incrementVersion(version: U64): Result<U64> {
   const parsed = BigInt(version)
   if (parsed >= 9223372036854775807n) return fail('counter-overflow', 'the host run version would overflow')
   return ok((parsed + 1n).toString() as U64)
@@ -443,7 +443,7 @@ export function acceptBarrier(registry: BarrierRegistry, input: {
   const existing = registry.states.find(state =>
     state.barrier.change === request.change && state.barrier.binding === request.binding)
   if (existing !== undefined) {
-    if (!barrierFieldsEqual(existing.barrier, request) || !keySetsEqual(existing.keys, request.keys)) {
+    if (existing.channelId !== input.channelId || !barrierFieldsEqual(existing.barrier, request) || !keySetsEqual(existing.keys, request.keys)) {
       return fail('barrier-mismatch', 'a different barrier is already active for this change and binding')
     }
     return ok('barrier-accepted')
@@ -480,6 +480,7 @@ export function acceptBarrier(registry: BarrierRegistry, input: {
  * @returns `block-recorded` or a typed denial.
  */
 export function recordBlocked(registry: BarrierRegistry, input: {
+  channelId: Id
   request: BlockedRequest
   gen: U64
   hostRuns: readonly HostRunRecord[]
@@ -491,7 +492,7 @@ export function recordBlocked(registry: BarrierRegistry, input: {
   }
   const state = registry.states.find(candidate =>
     candidate.barrier.change === request.change && candidate.barrier.binding === request.binding)
-  if (state === undefined) {
+  if (state === undefined || state.channelId !== input.channelId) {
     return fail('barrier-mismatch', 'no accepted barrier matches the blocked frame')
   }
   if (state.status === 'committed') {
@@ -617,6 +618,7 @@ export function markBarrierCommitted(registry: BarrierRegistry, changeId: Id, re
  * @returns `ok(true)` when no local-route domain exists or closure is fully proven.
  */
 export function verifyClosingForCommit(input: {
+  liveChannel(run: Id): Id | undefined
   registry: BarrierRegistry
   generation: U64
   planId: Id
@@ -650,7 +652,7 @@ export function verifyClosingForCommit(input: {
     }
     let covered = false
     for (const state of barriers) {
-      if (state.barrier.binding !== binding) continue
+      if (state.barrier.binding !== binding || run.phase === 'uncertain' || input.liveChannel(run.run) !== state.channelId) continue
       if (state.status !== 'blocked' && state.status !== 'committed') continue
       const roster = computeRoster(input.hostRuns, state.keys)
       if (state.barrier.roster !== roster) continue

@@ -165,6 +165,7 @@ import {
   admittedHostRun,
   createBarrierRegistry,
   evaluateExecution,
+  incrementVersion,
   markBarrierCommitted,
   planRegistration,
   planRetirement,
@@ -568,7 +569,45 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     'the committed Store requires high-water recovery before use', request ? { correlation: request } : {})
 
   // A live scope change fences new work, never the receipt and retirement channel.
-  const policyCurrent = () => !options.policyCurrent || options.policyCurrent()
+  let rosterCurrent = true
+  const policyCurrent = () => rosterCurrent && (!options.policyCurrent || options.policyCurrent())
+  // Barrier ownership uses an Owner-generated identity, not the wire label.
+  const registrations = new Map<Id, { connection: ConnectionState; version: U64; channel: Id }>()
+  const registered = (connection: ConnectionState) =>
+    !connection.closed && registrations.get(connection.hostRun)?.connection === connection
+  const registrationLost = () => fail<never>('registration-changed', 'the registration belongs to another connection')
+
+  // Loss withdraws the runtime immediately. Persist uncertainty without
+  // clearing any domain or overwriting a later registration or retirement.
+  async function markLost(run: Id, version: U64): Promise<Result<true>> {
+    const { store, lease, generation } = o
+    if (!store || !lease) return fail('authority-unavailable', 'the Authority Owner is not started')
+    const result = await store.mutate<true>(lease, generation, tx => {
+      if (tx.meta.gen !== generation || tx.meta.bindingEpoch !== o.profile.bindingEpoch ||
+        tx.meta.store !== o.profile.store || tx.meta.phase !== 'live') return registrationLost()
+      const row = tx.readHostRun(run)
+      if (!row || row.version !== version || row.lastGen !== generation ||
+        row.phase === 'retired' || row.phase === 'uncertain') return ok(true)
+      const next = incrementVersion(row.version)
+      if (!next.ok) return next
+      tx.putHostRun({ ...row, version: next.value, phase: 'uncertain' })
+      return ok(true)
+    }, { signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000 }).catch(() =>
+      fail<never>('authority-unavailable', 'failed to record a lost registration'))
+    if (!result.ok) rosterCurrent = false
+    return result
+  }
+
+  function withdrawRegistration(connection: ConnectionState) {
+    const run = connection.hostRun
+    const prior = registrations.get(run)
+    if (prior?.connection !== connection) return
+    registrations.delete(run)
+    o.runtimes.delete(run)
+    void runQueued('all', () => markLost(run, prior.version)).then(result => {
+      if (!result.ok) rosterCurrent = false
+    })
+  }
   const policyChanged = () => fail<never>('authority-unavailable', 'the installed protection policy changed')
 
   function fetchSnapshot(sealing = false): Result<{ remoteGrants: readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]; meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
@@ -775,7 +814,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (key.store !== o.profile.store) return fail('store-mismatch', 'the origin key belongs to another Store')
     if (origin.hostRun !== connection.hostRun) return fail('session-stale', 'the origin belongs to another Host run')
     const hostRun = hostRuns.find(run => run.run === origin.hostRun)
-    const runtime = o.runtimes.get(origin.hostRun)
+    const runtime = registered(connection) ? o.runtimes.get(origin.hostRun) : undefined
     if (hostRun === undefined || runtime === undefined || hostRun.version === ZERO_U64
       || hostRun.lastGen !== o.generation || hostRun.bindingEpoch !== o.profile.bindingEpoch
       || (hostRun.phase !== 'held' && hostRun.phase !== 'admitted')) {
@@ -1307,7 +1346,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         noteAvailability(reconstruction, key, row.id, row.state === 'available')
       }
       const hostRun = hostRuns.find(run => run.run === bound.value.hostRun)
-      const runtime = o.runtimes.get(bound.value.hostRun)
+      const runtime = registered(connection) ? o.runtimes.get(bound.value.hostRun) : undefined
       const stamp: Stamp = {
         hostRun: bound.value.hostRun,
         composition: runtime?.composition ?? ZERO_HASH,
@@ -1654,6 +1693,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     if (isTighteningChange(record.change, keyAggregates)) {
       const closing = verifyClosingForCommit({
+        liveChannel: run => registrations.get(run)?.channel,
         registry: o.barriers,
         generation: o.generation,
         planId: record.plan.id,
@@ -2142,10 +2182,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       return fail('binding-stale', 'the registration binding epoch does not match the Profile binding epoch')
     }
     const keys = registration.domains.map(domain => domain.key)
-    const scope: QueueScope = keys.length > 0 ? keys : 'all'
-    return runQueued(scope, async () => {
+    // The same run can be presented on another channel with disjoint keys.
+    const available = () => !connection.closed && (!registrations.has(connection.hostRun) || registered(connection))
+    return runQueued('all', async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
+      if (!available()) return registrationLost()
       if (!policyCurrent()) return policyChanged()
       // The receipt channel remains live for lookup and retirement only.
       if (unanchored) return pendingAnchor()
@@ -2159,6 +2201,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
       const result = await store.mutate(lease, o.generation, tx => {
+        if (!available()) return registrationLost()
         if (!policyCurrent()) return policyChanged()
         if (unanchored) return pendingAnchor()
         if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store
@@ -2178,6 +2221,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return ok(planned.value.record.version)
       }, b)
       if (!result.ok) return result
+      if (!available()) {
+        await markLost(connection.hostRun, result.value)
+        return registrationLost()
+      }
+      registrations.set(connection.hostRun, { connection, version: result.value, channel: randomUUID() as Id })
       o.runtimes.set(registration.runtime.run, cloneRuntime(registration.runtime))
       return ok(result.value)
     })
@@ -2199,6 +2247,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!preview.ok) return preview
     const existingPreview = preview.value.hostRuns.find(run => run.run === connection.hostRun) ?? null
     if (existingPreview === null) return fail('registration-required', 'the host run is not registered and cannot be retired')
+    if (!registered(connection)) return registrationLost()
     const keys = existingPreview.domains.map(domain => domain.key)
     const scope: QueueScope = keys.length > 0 ? keys : 'all'
     return runQueued(scope, async () => {
@@ -2211,6 +2260,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         })
       }
       const result = await store.mutate(lease, o.generation, tx => {
+        if (!registered(connection)) return registrationLost()
         if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
           return fail('authority-changed', 'the Store header is no longer live for this Authority term')
         }
@@ -2222,7 +2272,15 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return ok(planned.value)
       }, b)
       if (!result.ok) return result
-      if (result.value.phase === 'retired') o.runtimes.delete(connection.hostRun)
+      if (result.value.phase === 'retired') {
+        registrations.delete(connection.hostRun)
+        o.runtimes.delete(connection.hostRun)
+      } else if (registered(connection)) {
+        registrations.get(connection.hostRun)!.version = result.value.version
+      } else {
+        await markLost(connection.hostRun, result.value.version)
+        return registrationLost()
+      }
       return ok(result.value.version)
     })
   }
@@ -2242,13 +2300,14 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!running.ok) return running
       const snapshot = fetchSnapshot()
       if (!snapshot.ok) return snapshot
+      if (!registered(connection)) return registrationLost()
       return acceptBarrier(o.barriers, {
         request,
         gen: o.generation,
         meta: snapshot.value.meta,
         hostRuns: snapshot.value.hostRuns,
         connectionHostRun: connection.hostRun,
-        channelId: connection.id,
+        channelId: registrations.get(connection.hostRun)!.channel,
       })
     })
   }
@@ -2270,7 +2329,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!running.ok) return running
       const snapshot = fetchSnapshot()
       if (!snapshot.ok) return snapshot
+      if (!registered(connection)) return registrationLost()
       return recordBlocked(o.barriers, {
+        channelId: registrations.get(connection.hostRun)!.channel,
         request,
         gen: o.generation,
         hostRuns: snapshot.value.hostRuns,
@@ -2299,12 +2360,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const store = o.store
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
+      if (!registered(connection)) return registrationLost()
       return resumeBarrier(o.barriers, {
         request,
         gen: o.generation,
         meta: snapshot.value.meta,
         hostRuns: snapshot.value.hostRuns,
-        channelId: connection.id,
+        channelId: registrations.get(connection.hostRun)!.channel,
         commitRecord: (requestId: Id) => store.commitRecord(lease, requestId),
       })
     })
@@ -2371,7 +2433,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!primary.ok) return primary
       const classified = classifyFor(keyAggregates, key, observationsResult.value, primary.value)
       const hostRun = hostRuns.find(run => run.run === origin.hostRun)
-      const runtime = o.runtimes.get(origin.hostRun)
+      const runtime = registered(connection) ? o.runtimes.get(origin.hostRun) : undefined
       if (hostRun === undefined || runtime === undefined) {
         return fail('registration-required', 'the host run must be registered in the current Authority generation before admission')
       }
@@ -2400,6 +2462,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         const lease = o.lease
         if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
         const flipped = await store.mutate(lease, o.generation, tx => {
+          if (!registered(connection)) return registrationLost()
           if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
             return fail('authority-changed', 'the Store header is no longer live for this Authority term')
           }
@@ -2676,6 +2739,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const connection = o.channels.get(channel)
     if (connection === undefined) return
     connection.closed = true
+    withdrawRegistration(connection)
     for (const planId of [...connection.plans.keys()]) dropPlan(connection, planId)
     connection.tokens.clear()
     connection.interactions.clear()
@@ -2746,6 +2810,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     current.origins.clear()
     current.tombstones.clear()
     current.closed = true
+    withdrawRegistration(current)
     o.selfConnection = createConnectionState({
       id: asId('owner-self:' + profile.id + ':' + profile.run),
       role: 'owner',
@@ -2885,6 +2950,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       o.reconstruction = reconstruction.value
       o.barriers = createBarrierRegistry()
       o.runtimes = new Map<Id, HostRuntime>()
+      registrations.clear()
       o.started = true
       try {
         options.onGeneration?.(gen)
@@ -2967,6 +3033,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       o.disposing = false
       o.reconstruction = null
       o.committedPlans.clear()
+      registrations.clear()
       o.runtimes = new Map<Id, HostRuntime>()
       o.barriers = createBarrierRegistry()
       if (failures.length) throw new AggregateError(failures, 'Authority cleanup incomplete')
