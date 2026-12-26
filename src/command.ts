@@ -31,7 +31,7 @@
 
 import { DEFAULT_MAX_ADDITIONAL_ROOTS } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { ManagementView, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { changeInstalledRoot, cancelRootChange, type Intent } from './production/managed-change.ts'
+import { changeInstalledRoot, queryInstalledChange, cancelRootChange, type Intent } from './production/managed-change.ts'
 import { installedAuthority } from './production/installed-authority.ts'
 import { readInstalledRoots, rootOriginOf } from './production/root-gate.ts'
 import { sshTarget } from './remote/ssh-location.ts'
@@ -343,6 +343,18 @@ function installTuiSettingsSection(ctx: Context): void {
 async function runCommand(ctx: Context, invocation: CommandInvocation, config: CommandConfig): Promise<CommandResult> {
   let parsed: FoldersCommand
   try {
+    const managed = installedAuthority(ctx)
+    if (managed?.launch.supervisedEntry && managed.management?.lookupApproved) {
+      const lookup = /^receipt\s+([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/u.exec(invocation.rawInput.trim())
+      if (lookup) {
+        const session = invocation.agent.session
+        const ref = rootOriginOf(ctx, session.id)
+        if (!ref.ok || ctx.get('sessions')?.get(session.id) !== session) return { kind: 'error', text: 'session-not-found' }
+        const result = await queryInstalledChange(ctx, ref.value, lookup[1] as Id, invocation.signal)
+        return result.ok ? { kind: 'success', text: `Request ${result.value.request} committed at revision ${result.value.rev}.` }
+          : { kind: 'error', text: `${result.error.code} ${lookup[1]}` }
+      }
+    }
     parsed = parseFoldersCommand(invocation.rawInput)
   } catch (error: unknown) {
     return { kind: 'error', text: failureText(error) }
@@ -896,7 +908,10 @@ async function nativeRequest(
 }
 
 async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed: FoldersCommand): Promise<CommandResult> {
-  if (parsed.verb === 'help') return { kind: 'success', text: `/${COMMAND_NAME} ${nativeHint}\nChanges require Host confirmation.` }
+  if (parsed.verb === 'help') {
+    const lookup = installedAuthority(ctx)?.management?.lookupApproved ? `\n/${COMMAND_NAME} receipt <request>` : ''
+    return { kind: 'success', text: `/${COMMAND_NAME} ${nativeHint}${lookup}\nChanges require Host confirmation.` }
+  }
   const session = invocation.agent.session
   const reject = (code: string) => ({ kind: 'error' as const, text: `/${COMMAND_NAME}: ${code}` })
   if (ctx.get('sessions')?.get(session.id) !== session) return reject('session-not-found')

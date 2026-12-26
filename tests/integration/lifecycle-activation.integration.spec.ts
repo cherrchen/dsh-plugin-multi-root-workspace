@@ -604,6 +604,12 @@ describe('S6-4 real activation and migration', () => {
           index.exec('DROP TRIGGER fail_anchor')
           expect(index.prepare('SELECT rev FROM high_water').get()?.rev).toBe(0)
         } finally { index.close() }
+        const next = supervisor.start()
+        expect(next.run).not.toBe(child.run)
+        expect(await next.ready).toBe(true)
+        expect(await next.stop()).toBe(true)
+        expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
+        expect(existsSync(join(fixture.outside, 'once.txt'))).toBe(false)
       } else if (variant === 'native-fixture' || installed) {
         const ready = await child.ready
         if (!ready) {

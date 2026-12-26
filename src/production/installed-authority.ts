@@ -59,6 +59,7 @@ type Startup = {
   management?: {
     host: import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').ManagedHost
     confirm?: import('./managed-change.ts').ConfirmRoots
+    lookupApproved?: import('./managed-change.ts').LookupApproved
     canOfferWrite(sessionId: string): boolean
   }
   limit?: number

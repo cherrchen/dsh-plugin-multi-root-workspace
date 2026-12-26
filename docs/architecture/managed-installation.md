@@ -49,6 +49,12 @@ date: 2026-12-26
 
 [私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在 Native 子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，尚未接通 Enhanced 的品牌绑定时拒绝该切换。
 
+### 查询未确认的变更
+
+受信 Host 可在交互确认时保留[只读查证信息](../../src/production/managed-change.ts)，含原请求号、计划摘要、变更前修订和范围摘要。范围绑定 Profile、绑定代次、安装及 WorkspaceKey。受管命令仅在 Host 提供原批准记录读取端时支持 `receipt <request>`，普通命令和面板协议不变。
+
+新 HostRun 须使用当前活会话重新绑定来源，核对相同范围，读取当前管理投影和原回执。只在修订已追平、请求与摘要匹配、回执修订等于原修订加一且连接仍有效时确认历史提交。记录缺失或不符时保留未知结果，不重新提案、提交或恢复写权限。查证记录由可信管理方保管，不能作为授权。
+
 ### 受管模式切换
 
 [监督器](../../packages/distribution/src/internal/supervisor.ts)只对已核验的安装提供增强重启。管理方提供持久化的 Desired 版本读取端，变更遵循[冻结的激活协议](../target/architecture/activation-v1.md)。重启确认绑定原运行实例、Host、安装、版本、过期时间及 overlay。确认后重验版本与安装，原进程正常退役后才可消费一次 intent。派生、装配及启动握手期间再核验，失败不回放。

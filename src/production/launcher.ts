@@ -58,6 +58,7 @@ type LoadWorld = (mode: 'native' | 'enhanced') => Promise<{
   ctx: Context
   legacyRoot: string
   confirmRoots?: import('./managed-change.ts').ConfirmRoots
+  lookupApproved?: import('./managed-change.ts').LookupApproved
   start(
     host: Awaited<ReturnType<typeof openInheritedHost>>['host'],
     originOf: Awaited<ReturnType<typeof openInheritedHost>>['originOf'],
@@ -82,7 +83,8 @@ export async function serveInheritedHost(load: LoadWorld) {
         if (world.ctx.get('commands')) {
           const startup = installedAuthority(world.ctx)
           if (!startup || startup.retired || world.ctx.get('multiRootRegistry')) throw new Error('invalid-composition')
-          startup.management = { host: instance.host, canOfferWrite: instance.canOfferWrite, ...(world.confirmRoots ? { confirm: world.confirmRoots } : {}) }
+          startup.management = { host: instance.host, canOfferWrite: instance.canOfferWrite, ...(world.confirmRoots ? { confirm: world.confirmRoots } : {}),
+            ...(world.lookupApproved && { lookupApproved: world.lookupApproved }) }
           const { apply } = await import('../command.ts')
           await world.ctx.plugin({ name: 'managed-supervised-roots', inject: ['commands', 'sandboxPolicy'], apply })
         }

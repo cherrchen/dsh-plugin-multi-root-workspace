@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { fail, ok, type Access, type Budget, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
 import { productionRootContext } from './root-context.ts'
@@ -14,7 +14,16 @@ export type Intent =
   | { kind: 'restore'; member: Id }
   | { kind: 'access'; member: Id; access: Access }
 
+export type ReceiptLookup = Readonly<{ request: Id; digest: Plan['digest']; rev: Plan['version']['rev']; scope: Plan['digest'] }>
+export type LookupApproved = (request: Id, signal: AbortSignal) => Promise<ReceiptLookup | undefined>
+
+function receiptScope(managed: ManagedHost, key: ManagementView['key']) {
+  const { id, bindingEpoch } = managed.profile
+  return sha256Hex(canonicalJson({ id, bindingEpoch, install: managed.binding.install, key }))
+}
+
 export type ConfirmRoots = (review: {
+  lookup: ReceiptLookup
   origin: OriginRef; primary: string; intent: Intent; view: ManagementView; plan: Plan; request: Id
   sessions: ReturnType<typeof rootHostSessions>; limitations: readonly string[]
 }, signal: AbortSignal) => Promise<Pick<Plan, 'id' | 'digest'> & { request: Id } | null>
@@ -87,7 +96,8 @@ export async function changeInstalledRoot(
     active.plan = plan.id
     if (!valid() || canonicalJson(plan.version) !== canonicalJson(view.version)) return fail('revision-conflict', 'the view changed')
     const sessions = rootHostSessions(root).filter(session => session.header.cwd === origin.key.primarySpelling)
-    const review = structuredClone({ origin: ref, primary: origin.key.primarySpelling, intent, view, plan, request, sessions,
+    const lookup = { request, digest: plan.digest, rev: view.version.rev, scope: receiptScope(managed, view.key) }
+    const review = structuredClone({ lookup, origin: ref, primary: origin.key.primarySpelling, intent, view, plan, request, sessions,
       limitations: [
         'Affects this workspace across sessions and Hosts. Only local live sessions are listed.',
         'A session, policy, binding, revision or target change can invalidate this plan.',
@@ -147,4 +157,39 @@ export async function changeInstalledRoot(
     } catch { await api.disconnect().catch(() => undefined) }
     finally { pending.delete(root) }
   }
+}
+
+
+/** The original confirmation supplies correlation data only. An old Origin,
+ * token, grant or installation address is never accepted from the caller. */
+export async function queryInstalledChange(ctx: Context, ref: OriginRef, request: Id, external: AbortSignal): Promise<Result<Receipt>> {
+  const root = productionRootContext(ctx)
+  const startup = installedAuthority(root)
+  const host = startup?.host
+  const controller = startup?.management
+  const unresolved = () => fail<never>('outcome-unknown', 'the original result is unconfirmed', { correlation: request })
+  if (!host || !controller?.lookupApproved || !startup.launch.supervisedEntry || !startup.launch.ticket ||
+    controller.host.binding.hostRun !== ref.hostRun || controller.host.authority?.receipt !== host.facade.receipt) return unresolved()
+  const live = resolveRootLiveSession(root, ref)
+  if (!live.ok) return live
+  const origin = managedSessionOrigin(root, live.value)
+  const current = host.captureConnection()
+  const signal = AbortSignal.any([external, AbortSignal.timeout(5000)])
+  const budget = { signal, deadlineMonoMs: performance.now() + 5000 }
+  const valid = () => !signal.aborted && performance.now() < budget.deadlineMonoMs &&
+    !startup.retired && startup.host === host && startup.management === controller && host.connected &&
+    current() && controller.host.precheck().ok && recheckLiveSession(root, live.value).ok
+  try {
+    if (!valid()) return unresolved()
+    const cancelled = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
+    const record = structuredClone(await Promise.race([controller.lookupApproved(request, signal), cancelled]))
+    if (!valid() || !record || record.request !== request || record.scope !== receiptScope(controller.host, origin.key) ||
+      !/^[0-9a-f]{64}$/u.test(record.digest) || !/^(0|[1-9][0-9]{0,19})$/u.test(record.rev)) return unresolved()
+    const view = await readInstalledRoots(root, ref, budget, 'management')
+    if (!valid() || !view.ok || BigInt(view.value.version.rev) <= BigInt(record.rev)) return unresolved()
+    const result = await host.facade.receipt(origin, request, budget)
+    if (!valid() || !result.ok || !result.value || result.value.request !== request ||
+      result.value.digest !== record.digest || BigInt(result.value.rev) !== BigInt(record.rev) + 1n) return unresolved()
+    return ok(result.value)
+  } catch { return unresolved() }
 }

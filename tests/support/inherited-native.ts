@@ -5,7 +5,7 @@ import type { rootOriginOf } from '../../src/production/root-gate.ts'
 import Commands from '@deepseek-ai/dsh-commands'
 import { installedAuthority } from '../../src/production/installed-authority.ts'
 import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
-import type { ConfirmRoots } from '../../src/production/managed-change.ts'
+import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -27,6 +27,7 @@ export async function inheritedNativeFixture(base: string) {
   const primary = join(base, 'primary')
   const world = await mountDshNativeWorld(primary)
   const { ctx } = world
+  const recoveringReceipt = process.argv[5] === 'index-fault' && existsSync(join(base, 'approved-lookup.json'))
   let phase = 'load-services'
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
@@ -34,7 +35,7 @@ export async function inheritedNativeFixture(base: string) {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
-    writeFileSync(join(base, process.argv[5] === 'shared-follower' ? 'peer-restored' : 'delegate-restored'), 'yes', { flag: 'wx' })
+    writeFileSync(join(base, process.argv[5] === 'shared-follower' ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'), 'yes', { flag: 'wx' })
     await world.dispose()
     await ctx.fiber.dispose()
   }
@@ -67,10 +68,16 @@ export async function inheritedNativeFixture(base: string) {
       return response.result
     }
     const reviewed: string[] = []
-    const confirmRoots: ConfirmRoots = async ({ plan, request, intent, origin, view, limitations }, signal) => {
+    const approvedFile = join(base, 'approved-lookup.json')
+    let mismatch: Partial<ReceiptLookup> = {}
+    const lookupApproved: LookupApproved = async () => ({ ...JSON.parse(readFileSync(approvedFile, 'utf8')), ...mismatch })
+    const confirmRoots: ConfirmRoots = async ({ plan, request, intent, origin, view, limitations, lookup }, signal) => {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
       reviewed.push(intent.kind)
+      if (process.argv[5] === 'index-fault' && reviewed.length === 4) {
+        writeFileSync(approvedFile, JSON.stringify(lookup), { flag: 'wx', mode: 0o600 })
+      }
       if (process.argv[5] === 'cold-restore') {
         if (intent.kind === 'restore' && (view.rows.filter(row => row.restoreRequired).length !== 2 ||
           view.rows[0]?.member.id !== intent.member)) throw new Error('restore selection changed')
@@ -88,6 +95,28 @@ export async function inheritedNativeFixture(base: string) {
     phase = 'attach-authority'
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>) {
       const fault = process.argv[5]
+      if (recoveringReceipt) {
+        const { request } = JSON.parse(readFileSync(approvedFile, 'utf8'))
+        const api = installedAuthority(ctx)!.host!.facade
+        const { submit, propose } = api
+        let replayed = false
+        api.submit = api.propose = async () => { replayed = true; throw new Error('unexpected replay') }
+        try {
+          const query = () => command('receipt ' + request)
+          for (const diff of [{ scope: '0'.repeat(64) }, { rev: '1' }, { digest: '0'.repeat(64) },
+            { request: randomUUID() }]) {
+            mismatch = diff as Partial<ReceiptLookup>
+            const result = await query()
+            if (result.kind !== 'error' || !result.text.includes('outcome-unknown')) throw new Error('wrong receipt accepted')
+          }
+          mismatch = {}
+          const result = await query()
+          if (result.kind !== 'success' || !result.text.includes(request + ' committed at revision 1.') ||
+            reviewed.length || replayed) throw new Error('receipt reconciliation failed')
+          phase = 'complete'
+          return
+        } finally { api.submit = submit; api.propose = propose }
+      }
       if (fault === 'activation-loss' || fault?.endsWith('-mode')) return
       if (fault === 'journal-loss') {
         const timer = setInterval(() => {
@@ -296,7 +325,7 @@ export async function inheritedNativeFixture(base: string) {
         if (readBack.kind !== 'error' || !readBack.text.includes('authority-unavailable')) throw new Error('CLI list first refusal wrong')
         if (host.precheck().ok || host.currentState().ready || confirmedReceipts !== 1 ||
           !installedAuthority(ctx)!.host!.connected) throw new Error('incorrect receipt or readiness after Index failure')
-        if (addedRoot.kind !== 'error' || !addedRoot.text.includes('outcome-unknown') ||
+        if (addedRoot.kind !== 'error' || !addedRoot.text.includes('outcome-unknown ' + JSON.parse(readFileSync(approvedFile, 'utf8')).request) ||
           view.ok || view.error.code !== 'authority-unavailable' || !(await write(file, 'unanchored')).isError) {
           throw new Error('unanchored commit became available')
         }
@@ -342,7 +371,8 @@ export async function inheritedNativeFixture(base: string) {
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')
       phase = 'complete'
     }
-    return { ctx, legacyRoot: join(base, 'legacy'), start, release, confirmRoots }
+    return { ctx, legacyRoot: join(base, 'legacy'), start, release, confirmRoots,
+      ...(process.argv[5] === 'index-fault' && { lookupApproved }) }
   } catch (error) {
     await release()
     throw error
