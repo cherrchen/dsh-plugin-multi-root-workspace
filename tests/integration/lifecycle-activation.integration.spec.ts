@@ -376,7 +376,7 @@ describe('S6-4 real activation and migration', () => {
         const peerProgram = sha256Hex(canonicalJson({ entry: launch.entry, args, execArgv: launch.execArgv,
           content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
         const webPin = { ...evidencePin, runtime: web.runtime, certification: sha256Hex(canonicalJson(web)) }
-        const peerOptions = { ...cold, host: 'web' as const, args,
+        const peerOptions = { ...cold, host: 'web' as const, args, confirm: async () => true,
           inspect: () => ({ ...cold.inspect(), program: peerProgram, evidencePin: webPin }) }
         await expect(openInstalledSupervisor({ ...peerOptions, inspect: () => ({ ...cold.inspect(), program: peerProgram }) }))
           .rejects.toThrow('capability-evidence-invalid')
@@ -397,9 +397,33 @@ describe('S6-4 real activation and migration', () => {
             const changed = await openInstalledSupervisor({ ...cold, args, inspect: () => ({ ...cold.inspect(), program: peerProgram }) })
             try { expect(() => changed.start()).toThrow('installation-continuity-unknown') }
             finally { await changed.close() }
-            expect(await second.stop()).toBe(true)
+            const removal = asId(randomUUID())
+            await expect(peer.uninstall(removal)).rejects.toThrow('retirement-incomplete')
+            expect(await second.exited).toBe(true)
+            expect(supervisor.removal()).toMatchObject({ plan: removal, phase: 'closing', receipt: null })
+            expect(() => supervisor.start()).toThrow('installation-inert')
+            await expect(peer.resumeUninstall(removal)).rejects.toThrow('retirement-incomplete')
+            writeFileSync(join(base, 'check-closing'), '')
+            await expect.poll(() => existsSync(join(base, 'closing-fenced')), { timeout: 5000 }).toBe(true)
             expect(await child.stop()).toBe(true)
             expect(roster.all(child.run, second.run).every(row => row.phase === 'retired')).toBe(true)
+            await peer.close()
+            const resumed = await openInstalledSupervisor(peerOptions)
+            try {
+              await expect(resumed.resumeUninstall(asId(randomUUID()))).rejects.toThrow('retirement-incomplete')
+              await expect(supervisor.resumeUninstall(removal)).rejects.toThrow('retirement-incomplete')
+              const parallel = await openInstalledSupervisor(peerOptions)
+              try {
+                const attempts = await Promise.allSettled([resumed.resumeUninstall(removal), parallel.resumeUninstall(removal)])
+                expect(attempts.filter(item => item.status === 'rejected')).toHaveLength(1)
+                const receipt = attempts.find(item => item.status === 'fulfilled')!.value
+                const digest = sha256Hex([child.run, second.run].map(run => JSON.stringify(run) + '\n').join(''))
+                expect(JSON.parse(receipt)).toMatchObject({ plan: removal, reconciled: { count: 2, digest } })
+                await expect(resumed.resumeUninstall(removal)).rejects.toThrow('retirement-incomplete')
+                expect(supervisor.removal()).toMatchObject({ phase: 'uninstalled', receipt })
+              } finally { await parallel.close() }
+              expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
+            } finally { await resumed.close() }
           } finally { db.close() }
         } finally { await peer.close() }
         return
@@ -439,6 +463,7 @@ describe('S6-4 real activation and migration', () => {
         const planId = asId(randomUUID())
         await expect(supervisor.uninstall(planId)).rejects.toThrow('retirement-incomplete')
         expect(await child.exited).toBe(false)
+        await expect(supervisor.resumeUninstall(planId)).rejects.toThrow('retirement-incomplete')
         expect(supervisor.removal()).toMatchObject({ phase: 'closing', plan: planId, receipt: null })
         expect(() => supervisor.start()).toThrow('installation-inert')
         const activation = new DatabaseSync(authorityStorePaths(join(base, 'activation-v1'), plan.profile.store).database, { readOnly: true })

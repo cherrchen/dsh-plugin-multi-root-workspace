@@ -138,6 +138,18 @@ export async function inheritedNativeFixture(base: string) {
         if (owner) {
           const add = await command('add "' + extra + '" --read-write')
           if (add.kind !== 'success') throw new Error('shared grant refused')
+          const closing = setInterval(() => {
+            if (!existsSync(join(base, 'check-closing'))) return
+            clearInterval(closing)
+            void (async () => {
+              const view = await list()
+              if (!view.ok && view.error.code === 'authority-unavailable' && !host.currentState().ready &&
+                !host.precheck().ok && installedAuthority(ctx)?.host?.connected) {
+                writeFileSync(join(base, 'closing-fenced'), 'yes', { flag: 'wx' })
+              }
+            })().catch(() => { process.exitCode = 1 })
+          }, 25)
+          host.ownDispatch(() => clearInterval(closing))
           const timer = setInterval(() => {
             if (!existsSync(join(base, 'removed-by-follower'))) return
             clearInterval(timer)

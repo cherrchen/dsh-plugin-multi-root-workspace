@@ -5,6 +5,7 @@ import {
   type AuthorityHost,
   type InstalledAuthority,
 } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { installedRunCurrent, readInstallationPlan, pinInstallationPlan } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 import { canonicalJson, sha256Hex, parseRootLimit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ProtectedBoundary } from '@dsh-plugin-multi-root-workspace/domain'
@@ -160,13 +161,15 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   if (!legacyRoot) return 'legacy-writer-not-isolated'
   const boundaries = managedBoundaries(ctx, startup.launch, legacyRoot, configuredLimit)
   if (boundaries && startup.launch.journalDigest) {
-    const { readInstallationPlan, pinInstallationPlan } = await import('@dsh-plugin-multi-root-workspace/distribution/launcher')
+    const { hostKind, journalDigest } = startup.launch
     const journal = installerDirectory(legacyRoot)
     const record = readInstallationPlan(journal)
     if (sha256Hex(canonicalJson(record)) !== startup.launch.journalDigest) return 'installation-continuity-unknown'
     const intact = pinInstallationPlan(journal, record)
     const directories = boundaries.current
     boundaries.current = () => intact() && directories()
+    const policy = boundaries.options.policyCurrent
+    boundaries.options.policyCurrent = () => policy() && intact() && installedRunCurrent(journal, profile, hostKind, journalDigest)
   }
   if (!boundaries) return 'config-invalid'
   startup.limit = boundaries.options.maxAdditionalRoots
