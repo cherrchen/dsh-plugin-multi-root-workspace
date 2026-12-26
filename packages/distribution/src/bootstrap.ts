@@ -158,6 +158,7 @@ export type AuthorityHostOptions = {
   }
   readonly profileOperation?: Parameters<typeof createAuthorityOwner>[0]['profileOperation']
   readonly migrationSource?: Parameters<typeof createAuthorityOwner>[0]['migrationSource']
+  readonly bindClosureLookup?: Parameters<typeof createAuthorityOwner>[0]['bindClosureLookup']
   readonly profile: Profile
   /** Protected root directory that owns the store layout. */
   readonly root: string
@@ -481,6 +482,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     locator: options.locator,
     ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
     ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
+    ...(options.bindClosureLookup ? { bindClosureLookup: options.bindClosureLookup } : {}),
     profile,
     leaseProvider,
     openStore,

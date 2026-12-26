@@ -167,6 +167,7 @@ import {
   evaluateExecution,
   incrementVersion,
   markBarrierCommitted,
+  matchesClosure,
   planRegistration,
   planRetirement,
   recordBlocked,
@@ -174,6 +175,9 @@ import {
   resumeBarrier,
   verifyClosingForCommit,
   type BarrierRegistry,
+  type ClosureLookup,
+  type ClosurePeer,
+  type VerifyClosure,
 } from './admission.ts'
 import { prepareProfileOperation, type ProfileOperation, type PreparedProfile } from './profile-plan.ts'
 import { createStoreQueue, QueueClosedError, QueueReentrancyError, type QueueScope, type StoreQueue } from './queue.ts'
@@ -197,6 +201,8 @@ export type AuthorityOwnerOptions = {
   readonly locator?: Hash
   readonly policyCurrent?: () => boolean
   readonly mediumCurrent?: () => boolean
+  /** Private Adapter read port, bound after authenticated registration. */
+  readonly bindClosureLookup?: (peer: ClosurePeer) => ClosureLookup | undefined
   profileOperation?: (selection: Opaque) => ProfileOperation | undefined
   migrationSource?: (op: Id) => MigrationSource | undefined
   profile: Profile
@@ -573,12 +579,47 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   let rosterCurrent = true
   const policyCurrent = () => rosterCurrent && (!options.policyCurrent || options.policyCurrent())
   // Barrier ownership uses an Owner-generated identity, not the wire label.
-  const registrations = new Map<Id, { connection: ConnectionState; record: HostRunRecord; channel: Id }>()
+  type LiveRegistration = {
+    connection: ConnectionState
+    record: HostRunRecord
+    channel: Id
+    peer: ClosurePeer
+    lookup: ClosureLookup | undefined
+  }
+  const registrations = new Map<Id, LiveRegistration>()
+  const authenticatedPeers = new WeakMap<ConnectionState, NonNullable<ClosurePeer['transport']>>()
+  const bindClosureLookup = options.bindClosureLookup
+  function bindRegistration(connection: ConnectionState, record: HostRunRecord): LiveRegistration {
+    const channel = randomUUID() as Id
+    const peer = Object.freeze({
+      channel, transport: authenticatedPeers.get(connection) ?? null,
+      profile: connection.profile.id, store: connection.profile.store, gen: o.generation,
+      run: record.run, bindingEpoch: record.bindingEpoch, binding: record.bindingDigest!,
+      processInstance: record.processInstance, install: record.install,
+    })
+    let lookup: ClosureLookup | undefined
+    // A failed reader can never prove closure. Keep the durable risk row.
+    if (connection.role === 'owner' || peer.transport) {
+      try { lookup = bindClosureLookup?.(peer) } catch { lookup = undefined }
+    }
+    return { connection, record, channel, peer, lookup }
+  }
   const stampVersion = (run: HostRunRecord, key: Key) =>
     run.domains.find(domain => workspaceKeyEquals(domain.key, key))?.version ?? run.version
   const registered = (connection: ConnectionState) =>
     !connection.closed && registrations.get(connection.hostRun)?.connection === connection
   const registrationLost = () => fail<never>('registration-changed', 'the registration belongs to another connection')
+
+  const verifyClosure: VerifyClosure = (run, domain, seal, claim) => {
+    const live = registrations.get(run.run)
+    if (!live?.lookup || !registered(live.connection) || run.phase === 'retired' || run.phase === 'uncertain' ||
+      run.lastGen !== o.generation || run.bindingEpoch !== o.profile.bindingEpoch || live.record.version !== run.version) return false
+    const { peer } = live
+    if (peer.gen !== run.lastGen || peer.binding !== run.bindingDigest || peer.bindingEpoch !== run.bindingEpoch ||
+      peer.install !== run.install || peer.processInstance !== run.processInstance || peer.store !== domain.key.store) return false
+    return matchesClosure(peer, live.lookup, domain, seal, claim) &&
+      registrations.get(run.run) === live && registered(live.connection)
+  }
 
   // Loss withdraws the runtime immediately. Persist uncertainty without
   // clearing any domain or overwriting a later registration or retirement.
@@ -1697,6 +1738,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     if (isTighteningChange(record.change, keyAggregates)) {
       const closing = verifyClosingForCommit({
+        verifyClosure,
         liveChannel: run => registrations.get(run)?.channel,
         registry: o.barriers,
         generation: o.generation,
@@ -2248,12 +2290,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return ok(planned.value.record)
       }, b)
       if (!result.ok) return result
+      const live = unchangedBinding ? { ...prior, record: result.value } : bindRegistration(connection, result.value)
       if (!available()) {
         await markLost(connection.hostRun, result.value.version)
         return registrationLost()
       }
-      registrations.set(connection.hostRun, { connection, record: result.value,
-        channel: unchangedBinding ? prior.channel : randomUUID() as Id })
+      registrations.set(connection.hostRun, live)
       o.runtimes.set(registration.runtime.run, cloneRuntime(registration.runtime))
       return ok(result.value.version)
     })
@@ -2295,6 +2337,14 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         if (existing?.version !== existingPreview.version) return fail('stale-registration', 'the queued retirement roster changed')
         const planned = planRetirement({ retirement, connectionHostRun: connection.hostRun, existing })
         if (!planned.ok) return planned
+        for (const seal of retirement.sealed) {
+          const domain = existing.domains.find(candidate => candidate.scope === seal.scope)!
+          if (domain.routes.some(route => route.class === 'local') &&
+            !verifyClosure(existing, domain, seal, { kind: 'retire', version: existing.version, retirement: retirement.retirement })) {
+            return fail('retirement-incomplete', 'the selected domain lacks a live Adapter retirement record')
+          }
+        }
+        if (!registered(connection)) return registrationLost()
         tx.putHostRun(planned.value)
         return ok(planned.value)
       }, b)
@@ -2322,6 +2372,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const within = checkBudget(b)
     if (!within.ok) return within
     if (request.keys.length === 0) return fail('invalid-ref', 'a barrier must reserve at least one workspace key')
+    request = structuredClone(request)
     return runQueued(request.keys, async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
@@ -2348,6 +2399,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     if (!started.ok) return started
     const within = checkBudget(b)
     if (!within.ok) return within
+    request = structuredClone(request)
     const existing = o.barriers.states.find(state =>
       state.barrier.change === request.change && state.barrier.binding === request.binding)
     const scope: QueueScope = existing !== undefined && existing.keys.length > 0 ? existing.keys : 'all'
@@ -2358,6 +2410,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!snapshot.ok) return snapshot
       if (!registered(connection)) return registrationLost()
       return recordBlocked(o.barriers, {
+        verifyClosure,
         channelId: registrations.get(connection.hostRun)!.channel,
         request,
         gen: o.generation,
@@ -2737,6 +2790,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           profile: { ...o.profile, run: request.hostRun },
           hostRun: request.hostRun,
         })
+        if (peer) authenticatedPeers.set(connection, Object.freeze({
+          binding: peer.binding, processInstance: peer.processInstance,
+        }))
         o.connections.add(connection)
         o.channels.set(channel, connection)
       } else {

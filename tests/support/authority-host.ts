@@ -35,6 +35,7 @@ import type {
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { ensureWindowsUserOwner } from './windows.ts'
+import { AdapterClosures } from './authority-closures.ts'
 import { FakePhysical } from './authority-owner-fakes.ts'
 import {
   addRootCommand,
@@ -111,6 +112,7 @@ export type AuthorityTestHostOptions = {
 
 /** One started Authority test host plus its application-level helpers. */
 export type AuthorityTestHost = {
+  readonly closures: AdapterClosures
   readonly authorityHost: AuthorityHost
   readonly hostContext: MemoryHostContext
   readonly references: AuthorityReferences
@@ -193,7 +195,9 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     })
     if (!provisioned.ok) throw new Error(provisioned.error.code + ': ' + provisioned.error.message)
   }
+  const closures = new AdapterClosures()
   const started = await startAuthorityHost({
+    bindClosureLookup: closures.bind,
     locator,
     ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
     ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
@@ -231,6 +235,7 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
   const origin = hostContext.currentOrigin
   let registration: U64 = '0' as U64
   const host: AuthorityTestHost = {
+    closures,
     authorityHost,
     hostContext,
     references,

@@ -461,10 +461,32 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
       sealed: [{ scope, version: '1' as never, routes: [asId('other-route')], binding, entryClosed: sha256Hex('e'), copiesInvalidated: sha256Hex('c'), queueDisposition: sha256Hex('q') }],
     }, owner.budget)
     expect(badSeal.ok ? '' : badSeal.error.code).toBe('seal-invalid')
-    expectOk(await owner.facade.blocked({
-      ...barrier,
-      sealed: [{ scope, version: '1' as never, routes: [routeLocal], binding, entryClosed: sha256Hex('e'), copiesInvalidated: sha256Hex('c'), queueDisposition: sha256Hex('q') }],
-    }, owner.budget))
+    const claimed = { scope, version: expectOk(registration), routes: [routeLocal], binding,
+      entryClosed: sha256Hex('e'), copiesInvalidated: sha256Hex('c'), queueDisposition: sha256Hex('q') }
+    expect(await owner.facade.blocked({ ...barrier, sealed: [claimed] }, owner.budget))
+      .toMatchObject({ error: { code: 'seal-invalid' } })
+    const seal = owner.closures.close(owner.profile.run, { ...domain, version: claimed.version }, { kind: 'blocked', barrier })
+    for (const field of ['entryClosed', 'copiesInvalidated', 'queueDisposition'] as const) {
+      const mismatch = { ...seal, [field]: claimed[field] }
+      expect(await owner.facade.blocked({ ...barrier, sealed: [mismatch] }, owner.budget))
+        .toMatchObject({ error: { code: 'seal-invalid' } })
+    }
+    expectOk(await owner.facade.blocked({ ...barrier, sealed: [seal] }, owner.budget))
+    const database = authorityStorePaths(hostRoot(owner), owner.profile.store).database
+    const before = readRows(database)
+    // The same immutable record must still resolve both before and inside
+    // BEGIN IMMEDIATE. Neither denial may consume the request or free the key.
+    for (const unavailableAt of [1, 2]) {
+      let reads = 0
+      owner.closures.read = row => ++reads === unavailableAt ? undefined : row
+      expect(await owner.facade.submit(plan.id, token, request, owner.budget))
+        .toMatchObject({ error: { code: 'closing-required' } })
+      expect(reads).toBe(unavailableAt)
+      expect(readRows(database)).toEqual(before)
+      expect(await owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget))
+        .toMatchObject({ error: { code: 'closing-required' } })
+    }
+    owner.closures.read = row => row
     const committed = expectOk(await owner.facade.submit(plan.id, token, request, owner.budget))
     expect((await owner.facade.admit({ ...owner.invocation([{ member: memberB, components: [] }]), kind: 'read' }, owner.budget)).ok).toBe(false)
     expect(await owner.facade.resume({ ...barrier, revision: committed.rev, decision: 'committed' }, owner.budget)).toEqual({ ok: true, value: committed.rev })
@@ -611,7 +633,18 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     }, budget)
     expect(await retire(first)).toMatchObject({ error: { code: 'seal-invalid' } })
     expect(row()).toEqual(held)
-    const partial = expectOk(await retire(rebound))
+    expect(await retire(rebound)).toMatchObject({ error: { code: 'retirement-incomplete' } })
+    expect(row()).toEqual(held)
+    const retirement = sha256Hex('retirement')
+    const fresh = owner.closures.close(profile.run, { ...domain, version: rebound }, {
+      kind: 'retire', version: rebound, retirement, protection: 'handed-off', nativeClean: true,
+    })
+    const commit = (digest = retirement) => facade.retire({
+      version: rebound, keys: [domain.key], sealed: [fresh], retirement: digest,
+    }, budget)
+    expect(await commit(sha256Hex('unrelated'))).toMatchObject({ error: { code: 'retirement-incomplete' } })
+    expect(row()).toEqual(held)
+    const partial = expectOk(await commit())
     expect(row().versions).toEqual({ [other.scope]: rebound })
     const reduced = expectOk(await register(partial, [{ ...domain, use: 'grant' }, { ...other, version: rebound }]))
     expect(BigInt(reduced)).toBe(BigInt(partial) + 1n)

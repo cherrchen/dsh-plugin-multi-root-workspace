@@ -345,7 +345,7 @@ describe('S6-4 real composition across two live Hosts', () => {
     expect(peerAdmit.ok).toBe(false)
     if (!peerAdmit.ok) expect(peerAdmit.error.code).toBe('closing-required')
 
-    const sealed = await baseHost.facade.blocked({
+    const unproven = await baseHost.facade.blocked({
       ...barrier,
       sealed: [{
         scope: domain.scope,
@@ -357,6 +357,9 @@ describe('S6-4 real composition across two live Hosts', () => {
         queueDisposition: sha256Hex('queue'),
       }],
     }, baseHost.budget)
+    expect(unproven).toMatchObject({ error: { code: 'seal-invalid' } })
+    const seal = baseHost.closures.close(baseHost.profile.run, { ...domain, version: registeredVersion }, { kind: 'blocked', barrier })
+    const sealed = await baseHost.facade.blocked({ ...barrier, sealed: [seal] }, baseHost.budget)
     expect(sealed).toEqual({ ok: true, value: 'block-recorded' })
 
     // Simulated takeover: dispose owner and start a fresh owner on the same Store.

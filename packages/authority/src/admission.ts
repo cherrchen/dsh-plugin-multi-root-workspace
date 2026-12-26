@@ -268,6 +268,67 @@ function sealCoversDomain(seal: Seal, domain: AdmissionDomain, binding: Hash): b
   return local.every((route, index) => route === sealed[index])
 }
 
+/** Bound once to a live authenticated registration, never parsed from a frame. */
+export type ClosurePeer = Readonly<{
+  channel: Id
+  /** Kernel-attested Follower connection, distinct from the Host's runtime id. */
+  transport: Readonly<{ binding: Hash; processInstance: Hash }> | null
+  profile: Id
+  store: Key['store']
+  gen: U64
+  run: Id
+  bindingEpoch: U64
+  binding: Hash
+  processInstance: Hash
+  install: Hash
+}>
+
+/** Independent Adapter observation. The three seal digests only correlate it. */
+export type ClosureRecord = Readonly<{
+  peer: ClosurePeer
+  domain: AdmissionDomain
+  seal: Seal
+  entryClosed: true
+  copiesInvalidated: true
+  pendingWithdrawn: true
+  issuanceStopped: true
+  proof: Readonly<
+    | { kind: 'blocked'; barrier: Barrier }
+    | { kind: 'retire'; version: U64; retirement: Hash; protection: 'ended' | 'handed-off'; nativeClean: true }
+  >
+}>
+
+/** Synchronous, read-only lookup. No caller-provided proof is given to the reader. */
+export type ClosureLookup = (key: Readonly<{ scope: Hash; version: U64; change?: Id }>) => ClosureRecord | undefined
+
+type ClosureClaim = Pick<Extract<ClosureRecord['proof'], { kind: 'retire' }>, 'kind' | 'version' | 'retirement'>
+  | Extract<ClosureRecord['proof'], { kind: 'blocked' }>
+
+export type VerifyClosure = (run: HostRunRecord, domain: AdmissionDomain, seal: Seal, claim: ClosureClaim) => boolean
+
+/** Snapshot before comparison. Missing, ambiguous or stale facts never count as closure. */
+export function matchesClosure(peer: ClosurePeer, lookup: ClosureLookup, domain: AdmissionDomain, seal: Seal, claim: ClosureClaim): boolean {
+  try {
+    const row = structuredClone(lookup(Object.freeze({
+      scope: domain.scope, version: domain.version, ...(claim.kind === 'blocked' ? { change: claim.barrier.change } : {}),
+    })))
+    if (!row || row.entryClosed !== true || row.copiesInvalidated !== true || row.pendingWithdrawn !== true ||
+      row.issuanceStopped !== true || canonicalJson(row.peer) !== canonicalJson(peer)) return false
+    const hashes = [row.seal.entryClosed, row.seal.copiesInvalidated, row.seal.queueDisposition]
+    if (claim.kind === 'retire') hashes.push(claim.retirement)
+    if (hashes.some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/u.test(value))) return false
+    if (!Array.isArray(row.seal.routes) || !Array.isArray(row.domain.routes) ||
+      !keyEquals(row.domain.key, domain.key) || row.domain.use !== domain.use || row.domain.version !== domain.version ||
+      row.domain.scope !== domain.scope || !routeSetEqual(row.domain.routes, domain.routes) ||
+      !sealCoversDomain(row.seal, domain, peer.binding) || row.seal.entryClosed !== seal.entryClosed ||
+      row.seal.copiesInvalidated !== seal.copiesInvalidated || row.seal.queueDisposition !== seal.queueDisposition) return false
+    const proof = row.proof
+    if (claim.kind === 'blocked') return proof.kind === 'blocked' && barrierFieldsEqual(proof.barrier, claim.barrier)
+    return proof.kind === 'retire' && proof.version === claim.version && proof.retirement === claim.retirement &&
+      (proof.protection === 'ended' || proof.protection === 'handed-off') && proof.nativeClean === true
+  } catch { return false }
+}
+
 function checkClosure(existing: HostRunRecord, selected: readonly Key[], sealed: readonly Seal[]): Result<Set<AdmissionDomain>> {
   const ids = new Set(selected.map(keyEqualsId))
   const targets = existing.domains.filter(domain => ids.has(keyEqualsId(domain.key)))
@@ -480,6 +541,7 @@ export function acceptBarrier(registry: BarrierRegistry, input: {
  * @returns `block-recorded` or a typed denial.
  */
 export function recordBlocked(registry: BarrierRegistry, input: {
+  verifyClosure: VerifyClosure
   channelId: Id
   request: BlockedRequest
   gen: U64
@@ -505,17 +567,24 @@ export function recordBlocked(registry: BarrierRegistry, input: {
   if (requester === undefined) {
     return fail('registration-required', 'the blocked binding does not match a registered host run on this connection')
   }
+  const required = requester.domains.filter(domain =>
+    localRoutesOf(domain).length > 0 && state.keys.some(key => keyEquals(key, domain.key)))
+  if (!required.length || request.sealed.length !== required.length || computeRoster(input.hostRuns, state.keys) !== state.barrier.roster) {
+    return fail('seal-invalid', 'closure must cover the current local domains of this barrier')
+  }
   const merged = new Map<string, Seal>()
-  for (const seal of state.seals) merged.set(sealKey(seal), seal)
   for (const seal of request.sealed) {
-    const domain = requester.domains.find(candidate => candidate.scope === seal.scope && candidate.version === seal.version)
-    if (domain === undefined || localRoutesOf(domain).length === 0) {
+    const domain = required.find(candidate => candidate.scope === seal.scope && candidate.version === seal.version)
+    if (domain === undefined || merged.has(sealKey(seal))) {
       return fail('seal-invalid', 'a closure seal does not match a registered local-route domain version')
     }
     if (!sealCoversDomain(seal, domain, request.binding)) {
       return fail('seal-invalid', 'a closure seal must cover every registered local route with the registered binding')
     }
-    const existing = merged.get(sealKey(seal))
+    if (!input.verifyClosure(requester, domain, seal, { kind: 'blocked', barrier: state.barrier })) {
+      return fail('seal-invalid', 'no matching live Adapter closure record for this barrier')
+    }
+    const existing = state.seals.find(prior => sealKey(prior) === sealKey(seal))
     if (existing !== undefined && canonicalJson(existing) !== canonicalJson(seal)) {
       return fail('seal-invalid', 'a conflicting closure seal was already recorded for the same domain version')
     }
@@ -618,6 +687,7 @@ export function markBarrierCommitted(registry: BarrierRegistry, changeId: Id, re
  * @returns `ok(true)` when no local-route domain exists or closure is fully proven.
  */
 export function verifyClosingForCommit(input: {
+  verifyClosure: VerifyClosure
   liveChannel(run: Id): Id | undefined
   registry: BarrierRegistry
   generation: U64
@@ -656,7 +726,8 @@ export function verifyClosingForCommit(input: {
       if (state.status !== 'blocked' && state.status !== 'committed') continue
       const roster = computeRoster(input.hostRuns, state.keys)
       if (state.barrier.roster !== roster) continue
-      if (state.seals.some(seal => sealCoversDomain(seal, domain, binding))) {
+      if (state.seals.some(seal => sealCoversDomain(seal, domain, binding) &&
+        input.verifyClosure(run, domain, seal, { kind: 'blocked', barrier: state.barrier }))) {
         covered = true
         break
       }

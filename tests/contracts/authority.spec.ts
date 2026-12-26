@@ -23,6 +23,7 @@ import type {
   Reply,
   Result,
   RootEdit,
+  Seal,
   Stamp,
   U64,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -37,6 +38,7 @@ import {
   planRetirement,
   verifyClosingForCommit,
   type BarrierRegistry,
+  type ClosureRecord,
 } from '../../packages/authority/src/admission.ts'
 import { createAuthorityFollower } from '../../packages/authority/src/follower.ts'
 import { createAuthorityOwner, type AuthorityOwner } from '../../packages/authority/src/owner.ts'
@@ -83,6 +85,8 @@ import {
   type FakeStoreSeed,
 } from '../support/authority-owner-fakes.ts'
 
+import { AdapterClosures } from '../support/authority-closures.ts'
+
 const STORE = 'store-contract' as Key['store']
 
 function keyOf(primary = '/primary'): Key {
@@ -120,6 +124,7 @@ function baseProfile(overrides: Partial<Profile> = {}): Profile {
 }
 
 type Harness = {
+  closures: AdapterClosures
   owner: AuthorityOwner
   store: FakeAuthorityStore
   physical: FakePhysical
@@ -137,6 +142,7 @@ type Harness = {
 }
 
 function createHarness(options: {
+  closureSource?: 'missing' | 'unavailable'
   seed?: FakeStoreSeed
   profile?: Partial<Profile>
   primary?: string
@@ -163,7 +169,11 @@ function createHarness(options: {
   const clock = { ms: Date.parse('2026-12-16T00:00:00.000Z') }
   const holder: { owner: AuthorityOwner | null } = { owner: null }
   const transport = new FakeTransport(() => holder.owner?.generation ?? ZERO_U64)
+  const closures = new AdapterClosures()
   const owner = createAuthorityOwner({
+    ...(options.closureSource === 'missing' ? {} : {
+      bindClosureLookup: options.closureSource === 'unavailable' ? () => { throw new Error('unavailable') } : closures.bind,
+    }),
     profile,
     leaseProvider,
     openStore: async (resolveProof) => {
@@ -185,6 +195,7 @@ function createHarness(options: {
   holder.owner = owner
   const origin = originOf(profile, key)
   const harness: Harness = {
+    closures,
     owner,
     store,
     physical,
@@ -1122,8 +1133,10 @@ describe('S6-2 Authority shared logic', () => {
       }
       const seal = { scope: domain().scope, version: asU64('1'), routes: [asId('route-local')], binding: barrier.binding,
         entryClosed: fakeHash('closed'), copiesInvalidated: fakeHash('invalid'), queueDisposition: fakeHash('queue') }
+      const verifyClosure = (_run: HostRunRecord, _domain: AdmissionDomain, actual: Seal) =>
+        actual.entryClosed === seal.entryClosed
       const block = (patch: Partial<Barrier> = {}, sealed = [seal]) =>
-        recordBlocked(gates, { ...input, request: { ...barrier, sealed, ...patch } })
+        recordBlocked(gates, { ...input, verifyClosure, request: { ...barrier, sealed, ...patch } })
       const resume = (decision: 'aborted' | 'committed', revision = meta.rev, patch: Partial<Barrier> = {}) =>
         resumeBarrier(gates, { ...input, request: { ...barrier, revision, decision, ...patch }, commitRecord: () => ok(null) })
       expect(block().ok).toBe(false)
@@ -1136,6 +1149,8 @@ describe('S6-2 Authority shared logic', () => {
         expect(block(patch).ok).toBe(false)
         expect(resume('aborted', meta.rev, patch).ok).toBe(false)
       }
+      expect(block({}, []).ok).toBe(false)
+      expect(block({}, [seal, seal]).ok).toBe(false)
       expect(block({}, [{ ...seal, routes: [] }]).ok).toBe(false)
       expect(block({}, [{ ...seal, version: ZERO_U64 }]).ok).toBe(false)
       expect(block().ok).toBe(true)
@@ -1152,14 +1167,14 @@ describe('S6-2 Authority shared logic', () => {
       expect(gates.states).toHaveLength(1)
       const accepted = (() => {
         // The owner accepts through acceptBarrier; this pure check proves verifyClosingForCommit refuses unsealed local domains.
-        return verifyClosingForCommit({ registry, liveChannel: () => input.channelId, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns })
+        return verifyClosingForCommit({ registry, verifyClosure, liveChannel: () => input.channelId, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns })
       })()
       expect(accepted.ok ? '' : accepted.error.code).toBe('closing-required')
       const orderedOnlyRuns = hostRuns.map(run => ({
         ...run,
         domains: run.domains.map(entry => ({ ...entry, routes: [{ id: asId('route-ordered'), class: 'ordered' as const }] })),
       }))
-      expect(verifyClosingForCommit({ registry, liveChannel: () => undefined, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns: orderedOnlyRuns }).ok).toBe(true)
+      expect(verifyClosingForCommit({ registry, verifyClosure, liveChannel: () => undefined, generation: asU64('1'), planId: barrier.change, planDigest: barrier.scope, baseRev: barrier.base, keys: [key], hostRuns: orderedOnlyRuns }).ok).toBe(true)
     })
   })
 
@@ -1192,6 +1207,56 @@ describe('S6-2 Authority shared logic', () => {
       } finally { await h.owner.dispose() }
     })
 
+    it.each(['missing', 'unavailable'] as const)('retains local risk when the Adapter read port is %s', async closureSource => {
+      const h = await startHarness({ prepare: false, closureSource })
+      try {
+        const scope = fakeHash('local-scope')
+        const route = asId('local')
+        const registration = registrationOf(h.profile, [{ key: h.key, scope, version: ZERO_U64,
+          use: 'protect', routes: [{ id: route, class: 'local' }] }])
+        const version = requireValue(await h.owner.facade.register(registration, h.budget()))
+        const sealed = [{ scope, version, binding: registration.binding, routes: [route],
+          entryClosed: fakeHash('closed'), copiesInvalidated: fakeHash('copies'), queueDisposition: fakeHash('queue') }]
+        const before = structuredClone(h.store.hostRuns.get(h.profile.run))
+        expect(await h.owner.facade.retire({ version, retirement: fakeHash('retired'), sealed }, h.budget()))
+          .toMatchObject({ error: { code: 'retirement-incomplete' } })
+        expect(h.store.hostRuns.get(h.profile.run)).toEqual(before)
+      } finally { await h.owner.dispose() }
+    })
+
+    it('retrieves closure by live channel and domain, preserving the original row until all facts match', async () => {
+      const h = await startHarness({ prepare: false })
+      try {
+        const domain: AdmissionDomain = { key: h.key, scope: fakeHash('scope'), version: ZERO_U64, use: 'both',
+          routes: [{ id: asId('local'), class: 'local' }, { id: asId('ordered'), class: 'ordered' }] }
+        const version = requireValue(await registerHost(h, [domain]))
+        const retirement = fakeHash('retirement')
+        const proof = { kind: 'retire', version, retirement, nativeClean: true, protection: 'ended' } as const
+        const seal = h.closures.close(h.profile.run, { ...domain, version }, proof)
+        const original = h.closures.records[0]!
+        const before = structuredClone(h.store.hostRuns.get(h.profile.run))
+        const submit = () => h.owner.facade.retire({ version, retirement, sealed: [seal] }, h.budget())
+        const partials = [
+          ...Object.keys(original.peer).map(field => ({ peer: { ...original.peer, [field]: 'stale' } })),
+          ...['entryClosed', 'copiesInvalidated', 'pendingWithdrawn', 'issuanceStopped'].map(field => ({ [field]: false })),
+          ...['nativeClean', 'protection', 'version', 'retirement', 'kind'].map(field => ({ proof: { ...proof, [field]: null } })),
+          ...['scope', 'key', 'use', 'version', 'routes'].map(field => ({ domain: { ...original.domain, [field]: null } })),
+          { domain: { ...original.domain, routes: domain.routes.slice(0, 1) } },
+          { seal: { ...seal, routes: [] } }, { seal: null },
+        ]
+        for (const patch of partials) {
+          h.closures.read = row => ({ ...row, ...patch }) as ClosureRecord
+          expect(await submit()).toMatchObject({ error: { code: 'retirement-incomplete' } })
+          expect(h.store.hostRuns.get(h.profile.run)).toEqual(before)
+        }
+        h.closures.read = () => { throw new Error('reader unavailable') }
+        expect(await submit()).toMatchObject({ error: { code: 'retirement-incomplete' } })
+        h.closures.read = row => row
+        expect(await submit()).toEqual(ok(asU64('2')))
+        expect(h.store.hostRuns.get(h.profile.run)).toMatchObject({ phase: 'retired', retirementProof: retirement, domains: [] })
+      } finally { await h.owner.dispose() }
+    })
+
     it.each(['before', 'during'])('invalidates a local seal when its peer disappears %s submit validation', async moment => {
       const h = await startHarness()
       const profile = { ...h.profile, run: asId(randomUUID()) }
@@ -1215,9 +1280,12 @@ describe('S6-2 Authority shared logic', () => {
         const barrier = { change: plan.id, epoch: h.owner.generation, scope: plan.digest, base: plan.version.rev,
           roster: computeRoster([...h.store.hostRuns.values()], [h.key]), binding }
         requireValue(await peer.facade.barrier({ ...barrier, keys: [h.key] }, b))
-        requireValue(await peer.facade.blocked({ ...barrier, sealed: [{ scope, version, binding, routes: [route],
-          entryClosed: fakeHash('closed'), copiesInvalidated: fakeHash('invalid'), queueDisposition: fakeHash('queue') }] }, b))
+        const seal = h.closures.close(profile.run, { ...registration.domains[0]!, version }, { kind: 'blocked', barrier })
+        requireValue(await peer.facade.blocked({ ...barrier, sealed: [seal] }, b))
         const server = h.transport.accepted[0]!
+        const peerIdentity = h.closures.peers.get(profile.run)!
+        expect(peerIdentity.transport).toEqual({ binding: server.peer!.binding, processInstance: server.peer!.processInstance })
+        expect(Object.isFrozen(peerIdentity) && Object.isFrozen(peerIdentity.transport)).toBe(true)
         if (moment === 'before') {
           server.close('lost')
           await server.closed
@@ -2125,21 +2193,28 @@ describe('S6-2 Authority shared logic', () => {
         sealed: [{ scope, version: asU64('1'), routes: [asId('wrong-route')], binding, entryClosed: fakeHash('e'), copiesInvalidated: fakeHash('c'), queueDisposition: fakeHash('q') }],
       }, harness.budget())
       expect(badSeal.ok ? '' : badSeal.error.code).toBe('seal-invalid')
-      const blocked = await harness.owner.facade.blocked({
-        ...barrier,
-        sealed: [{ scope, version: asU64('1'), routes: [asId('route-local')], binding, entryClosed: fakeHash('e'), copiesInvalidated: fakeHash('c'), queueDisposition: fakeHash('q') }],
-      }, harness.budget())
+      const seal = harness.closures.close(harness.profile.run, normalizedDomains[0]!, { kind: 'blocked', barrier })
+      const report = () => harness.owner.facade.blocked({ ...barrier, sealed: [seal] }, harness.budget())
+      for (const field of Object.keys(barrier)) {
+        harness.closures.read = row => ({ ...row, proof: { kind: 'blocked', barrier: { ...barrier, [field]: 'stale' } } })
+        expect(await report()).toMatchObject({ error: { code: 'seal-invalid' } })
+      }
+      harness.closures.read = row => row
+      const blocked = await report()
       expect(blocked.ok).toBe(true)
+      // Mutating the sender's frame cannot mutate the Owner's recorded proof.
+      seal.entryClosed = ZERO_HASH
       const other = { ...domain, key: { ...domain.key, primarySpelling: '/unrelated' }, scope: fakeHash('other') }
       const expanded = [{ ...normalizedDomains[0]!, routes: [...domain.routes].reverse() }, other]
       const changed = { ...registrationOf(harness.profile, expanded, asU64('1')), binding: fakeHash('changed') }
       expect(await harness.owner.facade.register(changed, harness.budget())).toMatchObject({ error: { code: 'closing-required' } })
       expect(await registerHost(harness, expanded, asU64('1'))).toEqual(ok(asU64('2')))
       expect(requireValue(await harness.owner.facade.management(harness.origin, harness.budget())).version.registration).toBe('1')
+      const otherSeal = harness.closures.close(harness.profile.run, { ...other, version: asU64('2') }, {
+        kind: 'retire', version: asU64('2'), retirement: fakeHash('other-retired'), nativeClean: true, protection: 'ended',
+      })
       expect(await harness.owner.facade.retire({
-        version: asU64('2'), keys: [other.key], retirement: fakeHash('other-retired'),
-        sealed: [{ scope: other.scope, version: asU64('2'), routes: [asId('route-local')], binding,
-          entryClosed: fakeHash('other-closed'), copiesInvalidated: fakeHash('other-copies'), queueDisposition: fakeHash('other-queue') }],
+        version: asU64('2'), keys: [other.key], retirement: fakeHash('other-retired'), sealed: [otherSeal],
       }, harness.budget())).toEqual(ok(asU64('3')))
       expect(requireValue(await harness.owner.facade.list(harness.origin, harness.budget())).version.registration).toBe('1')
       const committed = await harness.owner.facade.submit(plan.value.id, token.value, request, harness.budget())
