@@ -40,7 +40,7 @@ date: 2026-12-22
 
 [受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。普通兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。
 
-受控运行时每次读取生命周期都核对当前 HostRun 和任期。Owner 检查活动绑定及租约，Follower 检查已认证通道与断连状态。旧 Registry 停写不决定这条连接的健康。连接存活后仍按[强制能力](../target/architecture/capabilities-v1.md)检查上下文、能力 epoch 和逐项启用状态。缺证时报告 capability-missing，不能发布 Ready。
+受控运行时每次读取生命周期都核对当前 HostRun 和任期。Owner 检查活动绑定及租约，Follower 检查已认证通道与断连状态。传输连接可用只保证可尝试查询原请求回执。Owner 的高水位未能落盘时立即撤下业务 Ready，Follower 在收到同一通道经验证的未知结果后停止报告该任期业务就绪。未收到该结果的其他 Follower 仍须取得 Owner 实时准入。该 Owner 拒绝新登记和登记更新，仍允许退役。查询回执不恢复就绪，接管后重新核验绑定和高水位。旧 Registry 停写不决定这条连接的健康。连接存活后仍按[强制能力](../target/architecture/capabilities-v1.md)检查上下文、能力 epoch 和逐项启用状态。缺证时报告 capability-missing，不能发布 Ready。
 
 [能力解析器](../../packages/adapters/src/dsh.ts)按绑定上下文缓存静态证书上限。每次收窄重新读取本次探针事实，返回独立集合。操作要求与绑定上下文不一致时拒绝，一致时仅返回本次六关计算出的集合。已配置目录的 Host 固定目录、基线和批准项快照，操作前后使用同一绑定核验，缺少操作要求或探针已过期时拒绝。绑定更换、退役或卸载时旧解析器永久失效，保留的引用不能再次收窄或准入。
 

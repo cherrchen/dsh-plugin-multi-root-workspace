@@ -172,7 +172,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
     const host = installed.host
     return !installed.retired && installed.identity === identity && host !== undefined &&
-      host.profile.run === identity.hostRun && host.generation === identity.generation && host.connected
+      host.profile.run === identity.hostRun && host.generation === identity.generation && host.businessReady
   }
   const initialSettings = createInitialSettings({
     effectiveMode: 'native',

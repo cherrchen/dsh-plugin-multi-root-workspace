@@ -88,6 +88,8 @@ export type AuthorityFollowerOptions = {
 /** Running Authority Follower handle. */
 export type AuthorityFollower = Owned & {
   readonly facade: AuthorityControlFacade
+  /** Business readiness is independent of transport availability for receipt queries. */
+  readonly businessReady: boolean
   readonly connected: boolean
   captureConnection(): () => boolean
   readonly generation: U64
@@ -180,6 +182,7 @@ function clonePlan(plan: Plan): Plan {
  * @returns the Follower handle exposing the facade, generation, connect and dispose.
  */
 export function createAuthorityFollower(options: AuthorityFollowerOptions): AuthorityFollower {
+  let uncertainGeneration: U64 | undefined
   const profile: Profile = {
     id: options.profile.id,
     store: options.profile.store,
@@ -357,6 +360,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       const error = decoded.value.error
       if (error.code === 'authority-changed' || error.code === 'binding-stale') onChannelFenced(channel)
       if (decoded.value.outcome === 'unknown') {
+        if (f.channel === channel) uncertainGeneration = f.generation
         return fail('outcome-unknown', error.message)
       }
       return { ok: false, error }
@@ -848,6 +852,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       const channel = f.channel
       return () => channel !== null && f.channel === channel && !f.fenced
     },
+    get businessReady() { return this.connected && uncertainGeneration !== f.generation },
     get connected() { return f.connected && !f.fenced && f.channel !== null && !f.disposePromise },
     get generation(): U64 {
       return f.generation

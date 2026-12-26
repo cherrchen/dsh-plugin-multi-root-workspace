@@ -217,6 +217,8 @@ export type AuthorityOwnerOptions = {
 export type AuthorityOwner = Owned & {
   readonly facade: AuthorityControlFacade
   proposeMigration(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
+  /** Business readiness is independent of transport availability for receipt queries. */
+  readonly businessReady: boolean
   readonly connected: boolean
   captureConnection(): () => boolean
   readonly generation: U64
@@ -2095,6 +2097,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return runQueued(scope, async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
+      // The receipt channel remains live for lookup and retirement only.
+      if (unanchored) return pendingAnchor()
       const barrier = activeBarriersFor(o.barriers, keys)
       if (barrier.length > 0) {
         return fail('closing-required', 'a closing barrier holds an affected workspace key; registration cannot proceed', {
@@ -2105,6 +2109,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
       const result = await store.mutate(lease, o.generation, tx => {
+        if (unanchored) return pendingAnchor()
         if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store
           || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
           return fail('authority-changed', 'the Store header is no longer live for this Authority term')
@@ -2919,6 +2924,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const connection = o.selfConnection
       return () => o.selfConnection === connection && !connection.closed
     },
+    get businessReady() { return !unanchored && this.connected },
     get connected() { return ready().ok && o.lease?.assertHeld().ok === true },
     get generation(): U64 {
       return o.generation

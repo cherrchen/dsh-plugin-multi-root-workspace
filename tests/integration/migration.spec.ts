@@ -479,6 +479,8 @@ describe('legacy JSON migration on real SQLite', () => {
       attempts.mockRestore()
       expect(new Set(plans).size).toBe(4)
       expect(take(await api.receipt(bound, receipt.request, b))).toEqual(receipt)
+      expect(installedAuthority(active.ctx)?.host?.connected).toBe(true)
+      expect(installedAuthority(active.ctx)?.host?.businessReady).toBe(!blockedIndex)
       if (blockedIndex) expect(await view()).toMatchObject({ error: { code: 'outcome-unknown' } })
       else expect(take(await view()).version.rev).toBe(receipt.rev)
       expect(readFileSync(file, 'utf8')).toBe(local)
@@ -488,6 +490,7 @@ describe('legacy JSON migration on real SQLite', () => {
       const recovered = await open(true)
       try {
         expect(installedAuthority(recovered.ctx)?.host?.role, recovered.registry.unavailable).toBe('owner')
+        expect(installedAuthority(recovered.ctx)?.host?.businessReady).toBe(true)
         const ref = take(rootOriginOf(recovered.ctx, 'installer'))
         expect(take(await readInstalledRoots(recovered.ctx, ref, b, 'management')).version.rev).toBe('1')
         expect(plans).toHaveLength(4)

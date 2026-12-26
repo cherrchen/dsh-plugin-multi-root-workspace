@@ -189,6 +189,8 @@ export type AuthorityHost = {
   readonly profile: Profile
   readonly facade: AuthorityControlFacade
   readonly proposeMigration?: OwnerInstance['proposeMigration'] | undefined
+  /** Receipt transport may remain connected after business use is fenced. */
+  readonly businessReady: boolean
   readonly connected: boolean
   captureConnection(): () => boolean
   readonly generation: U64
@@ -358,6 +360,10 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
       if (!peer) return () => false
       const current = peer.captureConnection()
       return () => peer === (state.owner ?? state.follower) && current()
+    },
+    get businessReady() {
+      const peer = state.owner ?? state.follower
+      return peer !== undefined && peer.generation === state.generation && peer.businessReady
     },
     get connected() {
       const peer = state.owner ?? state.follower

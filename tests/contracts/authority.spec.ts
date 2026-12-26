@@ -2291,6 +2291,58 @@ describe('Follower over the Owner request dispatcher', () => {
       await h.owner.dispose()
     }
   })
+  it('keeps receipt transport while fencing a generation after an unanchored commit', async () => {
+    const { h, follower, api, b, origin, profile } = await pair()
+    function value<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+      return result.value
+    }
+    const observer = () => {
+      const other = { ...h.profile, run: asId(randomUUID()) }
+      const peer = createAuthorityFollower({ profile: other, transport: h.transport, health: fakeHash('health') })
+      return { peer, other, source: originOf(other, h.key) }
+    }
+    const existing = observer()
+    const late = observer()
+    try {
+      value(await existing.peer.connect(b))
+      value(await existing.peer.facade.register(registrationOf(existing.other, []), b))
+      value(await existing.peer.facade.bindOrigin(existing.source, b))
+      h.physical.add('/root')
+      const ref = originRef(origin)
+      const candidate = value(await api.bindCandidate('/root', b))
+      const change: Change = { kind: 'add', candidate, access: 'read-only', origin: ref }
+      value(await follower.connect(b))
+      value(await api.register(registrationOf(profile, []), b))
+      value(await api.bindOrigin(origin, b))
+      const plan = value(await api.propose(change, b))
+      const interaction = value(await api.bindInteraction(plan.id, b))
+      const token = value(await api.approve(plan.id, interaction, b))
+      const request = asId(randomUUID())
+      expect(follower.businessReady).toBe(true)
+      expect(h.owner.businessReady).toBe(true)
+      h.store.identity.advanceHighWater = () => fail('store-unavailable', 'index unavailable')
+      expect(await api.submit(plan.id, token, request, b)).toMatchObject({ error: { code: 'outcome-unknown' } })
+      expect(h.owner.businessReady).toBe(false)
+      expect(h.owner.connected).toBe(true)
+      expect(follower.businessReady).toBe(false)
+      expect(follower.connected).toBe(true)
+      expect(value(await api.receipt(origin, request, b))?.request).toBe(request)
+      expect(follower.businessReady).toBe(false)
+      expect(await existing.peer.facade.list(existing.source, b)).toMatchObject({ error: { code: 'outcome-unknown' } })
+      expect(existing.peer.businessReady).toBe(false)
+      value(await late.peer.connect(b))
+      expect(await late.peer.facade.register(registrationOf(late.other, []), b)).toMatchObject({ error: { code: 'outcome-unknown' } })
+      expect(late.peer.businessReady).toBe(false)
+      expect(h.store.commits).toHaveLength(1)
+    } finally {
+      await existing.peer.dispose()
+      await late.peer.dispose()
+      await follower.dispose()
+      await h.owner.dispose()
+    }
+  })
+
   it('translates local references, verifies plan copies and forgets consumed and cancelled plans', async () => {
     const { h, follower, api, b, origin, profile } = await pair()
     function value<T>(result: Result<T>): T {

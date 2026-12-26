@@ -159,6 +159,12 @@ export async function inheritedNativeFixture(base: string) {
           index.exec("CREATE TRIGGER fail_anchor BEFORE UPDATE ON high_water WHEN NEW.rev=1 BEGIN SELECT RAISE(ABORT, 'index offline'); END")
         } finally { index.close() }
       }
+      let confirmedReceipts = 0
+      api.receipt = async (...args) => {
+        const row = await receipt(...args)
+        if (row.ok && row.value?.request === args[1]) confirmedReceipts++
+        return row
+      }
       let attempts = 0
       api.submit = async (...args) => {
         attempts++
@@ -166,13 +172,15 @@ export async function inheritedNativeFixture(base: string) {
         if (result.ok) throw new Error('fixture lost response')
         return result
       }
-      const addedRoot = await add().finally(() => { api.submit = submit })
+      const addedRoot = await add().finally(() => { api.submit = submit; api.receipt = receipt })
       if (attempts !== 1) throw new Error('submission replayed')
       const view = await list()
       if (process.argv[5] === 'index-fault') {
         phase = 'unanchored-' + addedRoot.kind + '-' + (view.ok ? 'view' : view.error.code)
+        if (host.precheck().ok || host.currentState().ready || confirmedReceipts !== 1 ||
+          !installedAuthority(ctx)!.host!.connected) throw new Error('incorrect receipt or readiness after Index failure')
         if (addedRoot.kind !== 'error' || !addedRoot.text.includes('outcome-unknown') ||
-          view.ok || view.error.code !== 'outcome-unknown' || !(await write(file, 'unanchored')).isError) {
+          view.ok || view.error.code !== 'authority-unavailable' || !(await write(file, 'unanchored')).isError) {
           throw new Error('unanchored commit became available')
         }
         phase = 'complete'
