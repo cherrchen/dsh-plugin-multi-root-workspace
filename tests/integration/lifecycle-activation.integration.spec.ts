@@ -305,7 +305,8 @@ describe('S6-4 real activation and migration', () => {
     }
     const overlay = { ...context, id: randomUUID(), mode: 'enhanced', provider: sha256Hex('overlay') }
     const switching = variant.endsWith('-mode')
-    if (switching) {
+    const hasOverlay = switching || variant === 'shared-owner-first'
+    if (hasOverlay) {
       catalog.contexts.push(overlay)
       proof.contexts.push(overlay.id)
       for (const rule of catalog.rules) rule.contexts.push(overlay.id)
@@ -352,13 +353,13 @@ describe('S6-4 real activation and migration', () => {
     let successorChecks = 0
     let revokeAtOpening = false
     const cold = installed && {
-      ...(switching && {
+      ...(hasOverlay && {
         desiredEnhancedVersion: () => revokeAtOpening && ++successorChecks === 4 ? undefined : version,
         confirmRestart: async () => confirmed,
       }),
       ...installed.options, entry: launch.entry, args: launch.args, execArgv: launch.execArgv, confirm: launch.confirm,
       inspect: () => ({ ...installed.options.inspect(), evidencePin, program,
-        ...(switching && { enhancedEvidencePin: { ...evidencePin, provider: overlay.provider,
+        ...(hasOverlay && { enhancedEvidencePin: { ...evidencePin, provider: overlay.provider,
           certification: sha256Hex(canonicalJson(overlay)) } }) }), readVerifiedCatalog: launch.readVerifiedCatalog,
     }
     if (cold) {
@@ -466,7 +467,7 @@ describe('S6-4 real activation and migration', () => {
           content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
         const webPin = { ...evidencePin, runtime: web.runtime, certification: sha256Hex(canonicalJson(web)) }
         const peerOptions = { ...cold, host: 'web' as const, args, confirm: async () => true,
-          inspect: () => ({ ...cold.inspect(), program: peerProgram, evidencePin: webPin }) }
+          inspect: () => ({ ...installed!.options.inspect(), program: peerProgram, evidencePin: webPin }) }
         await expect(openInstalledSupervisor({ ...peerOptions, inspect: () => ({ ...cold.inspect(), program: peerProgram }) }))
           .rejects.toThrow('capability-evidence-invalid')
         const peer = await openInstalledSupervisor(peerOptions)
@@ -488,7 +489,14 @@ describe('S6-4 real activation and migration', () => {
             finally { await changed.close() }
             const removal = asId(randomUUID())
             if (variant === 'shared-owner-first') {
+              confirmed = true
+              await expect(supervisor.activateEnhanced(child.run, version, Date.now() + 60_000)).rejects.toThrow('retirement-incomplete')
+              expect(await child.stop()).toBe(false)
+              await expect(supervisor.close()).rejects.toThrow('retirement-incomplete')
+              expect(supervisor.removal()).toBeUndefined()
+              expect(roster.all(child.run, second.run).every(row => row.phase !== 'retired')).toBe(true)
               await expect(supervisor.uninstall(removal)).rejects.toThrow('retirement-incomplete')
+              await expect(supervisor.close()).rejects.toThrow('retirement-incomplete')
               await expect(supervisor.resumeUninstall(removal)).rejects.toThrow('retirement-incomplete')
               expect(peer.removal()).toMatchObject({ plan: removal, phase: 'closing', receipt: null })
               writeFileSync(join(base, 'check-closing'), '')

@@ -355,6 +355,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   }
   const sessions = new Map<Id, Session>()
   const followers = new Set<Id>()
+  const activePeer = (run: Id) => db.prepare(`SELECT run FROM runs WHERE owner=? AND run!=?
+    AND phase IN ('starting','active','stopping') LIMIT 1`).get(owner, run)
   const requireDesired = (version: U64) => {
     if (!parseCanonicalU64(version).ok || options.desiredEnhancedVersion?.() !== version) throw new Error('desired-version-changed')
   }
@@ -371,6 +373,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       ...(address ? { authorityAddress: address } : {}), profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
     transaction(() => {
       checkActive(snapshot)
+      if (address?.journalDigest && db.prepare("SELECT run FROM runs WHERE owner=? AND phase='stopping'").get(owner)) {
+        throw new Error('retirement-incomplete')
+      }
       if (!intent && db.prepare(`SELECT id FROM intents WHERE state='pending' AND expires>?
         AND predecessor IN (SELECT run FROM runs WHERE owner=? AND host=?)`).get(Date.now(), owner, host)) {
         throw new Error('pending-activation')
@@ -418,6 +423,16 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       run, ready: ready.promise, exited: exited.promise,
       stop() {
         if (!stopping && child.connected) {
+          // Reserve the exit before sending stop. A concurrent start either
+          // owns a run already or observes the pending Owner exit.
+          if (address?.journalDigest && active && approved && !failed && !followers.has(run)) {
+            const reserved = transaction(() => {
+              if (activePeer(run)) return false
+              return db.prepare("UPDATE runs SET phase='stopping' WHERE run=? AND owner=? AND phase='active'")
+                .run(run, owner).changes === 1
+            })
+            if (!reserved) return Promise.resolve(false)
+          }
           stopping = true
           child.send({ stop: run }, error => { if (error) ready.resolve(false) })
         }
@@ -579,6 +594,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         const row = db.prepare("SELECT run FROM runs WHERE run=? AND owner=? AND host=? AND phase='active' AND installation=?")
           .get(run, owner, host, snapshot)
         if (!row || !sessions.has(run) || expires <= Date.now()) throw new Error('invalid-intent')
+        if (address?.journalDigest && !followers.has(run) && activePeer(run)) throw new Error('retirement-incomplete')
         db.prepare("UPDATE intents SET state='cancelled' WHERE predecessor=? AND state='pending'").run(run)
         db.prepare("INSERT INTO intents(id,predecessor,version,expires,installation,state) VALUES(?,?,?,?,?,'pending')")
           .run(id, run, version, expires, snapshot)
@@ -663,7 +679,10 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       })
     },
     async close() {
-      await Promise.all([...sessions.values()].map(session => session.stop()))
+      if (!db.isOpen) return
+      const local = [...sessions.values()]
+      if (address?.journalDigest && local.length) await drain(local)
+      else await Promise.all(local.map(session => session.stop()))
       if (db.isOpen) db.close()
     },
   }
