@@ -125,7 +125,7 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
   const matched = new Set()
   const declared = new Set(item.targets ?? [])
   const accounted = new Set()
-  const assignments = new Set()
+  const assignments = new Map()
   for (const slot of decision.combinations) {
     if (!slot.basis?.trim() || !validAxes(item, slot)) return false
     if (declared.size && !declared.has(slot.targetId)) return false
@@ -134,11 +134,12 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
       !Array.isArray(slot.axes[key]) || slot.axes[key].length !== 1 ||
       typeof slot.axes[key][0] !== 'string' || !slot.axes[key][0].trim())) return false
     const combination = JSON.stringify([slot.targetId, ...axes.map(key => slot.axes[key][0])])
-    if (assignments.has(combination)) return false
-    assignments.add(combination)
+    const variants = assignments.get(combination) ?? new Set()
+    assignments.set(combination, variants)
     accounted.add(slot.targetId)
     if (['excluded', 'optional'].includes(slot.kind)) {
-      if (slot.runId !== undefined || slot.observations !== undefined) return false
+      if (variants.size || slot.runId !== undefined || slot.observations !== undefined) return false
+      variants.add('unexecuted')
       continue
     }
     if (slot.kind !== 'mandatory' || matched.has(slot.runId)) return false
@@ -149,6 +150,9 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
       run.targetId !== slot.targetId || !isDeepStrictEqual(run.axes, slot.axes) ||
       slot.verificationClass !== run.verificationClass || run.runtime.artifactSha256 !== slot.artifactSha256 ||
       history.find(row => row.runId === slot.runId)?.status !== 'PARTIAL') return false
+    const variant = JSON.stringify([run.verificationClass, run.runtime.variant, run.runtime.artifactSha256 ?? null])
+    if (variants.has('unexecuted') || variants.has(variant)) return false
+    variants.add(variant)
     if (!Array.isArray(slot.observations) || slot.observations.length !== item.verification.assertions.length) return false
     for (const [i, assertion] of item.verification.assertions.entries()) {
       const evidence = slot.observations[i]
@@ -164,15 +168,37 @@ export function verifyCombinations(item, decision, runs, history, validAxes = de
 
 // Only a reviewed same-combination retry can resolve its own ancestors.
 // checkEvidence validates ordering and identities before this projection.
-export function outstandingHistory(records) {
+function openHistory(records) {
   const resolved = new Set()
   for (const row of [...records].reverse()) {
     if ((row.status === 'PARTIAL' || resolved.has(row.runId)) && row.retryOf) resolved.add(row.retryOf)
   }
-  const open = records.filter(row => !resolved.has(row.runId))
+  return records.filter(row => !resolved.has(row.runId))
+}
+
+export function outstandingHistory(records) {
+  const open = openHistory(records)
   if (open.some(row => row.status === 'FAIL')) return 'FAIL'
   if (open.some(row => row.status === 'UNVERIFIED')) return 'UNVERIFIED'
   return undefined
+}
+
+// Retain individual observations even when a different assertion failed.
+// Only a reviewed case can carry PASS. Superseded observations stay visible.
+export function assertionReport(item, status, records, byId) {
+  const open = new Set(openHistory(records).map(row => row.runId))
+  return item.verification.assertions.map((assertion, index) => {
+    const observations = records.map(row => {
+      const actual = byId.get(row.runId).assertionObjects[index]
+      return { runId: row.runId, result: actual.result, actualSha256: sha256(actual.actual),
+        current: open.has(row.runId), runStatus: row.status }
+    })
+    const current = observations.filter(row => row.current)
+    const result = current.some(row => row.runStatus === 'FAIL' && row.result === 'fail') ? 'FAIL'
+      : status === 'FAIL' ? current.some(row => row.runStatus === 'PARTIAL') ? 'PARTIAL' : 'UNVERIFIED'
+        : status
+    return { index, ...assertion, status: result, observations }
+  })
 }
 
 // Bind the observed graph to the clean pair, including the archive bytes,
@@ -238,6 +264,7 @@ export async function reconcile(root = process.cwd(), file, digest) {
     review: run.review.status, evidence: run.evidenceSha256, status: assessRun(run, candidate, certification),
   }))
   const validAxes = decisionAxesValidator(root)
+  const byId = new Map(runs.map(run => [run.runId, run]))
   const detail = cases.map(item => {
     const stage = item.verification.implementation_stage
     const records = history.filter(run => run.caseId === item.id)
@@ -249,7 +276,7 @@ export async function reconcile(root = process.cwd(), file, digest) {
         : records.length || stage === '5f' ? 'UNVERIFIED' : 'NOT_RUN')
     return { id: item.id, stage, status, level: item.evidence.level, tests: item.evidence.tests,
       applicability: item.applicability, preconditions: item.verification.preconditions,
-      assertions: item.verification.assertions.map((assertion, index) => ({ index, ...assertion, status })),
+      assertions: assertionReport(item, status, records, byId),
       refs: ['deltas', 'invariants', 'requirements', 'obligations', 'x_items'].flatMap(key => item[key] ?? []) }
   })
   const links = obligations.map(({ id, kind }) => ({

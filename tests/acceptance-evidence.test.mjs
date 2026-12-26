@@ -111,6 +111,64 @@ test('deny assertions require an explicit zero-side-effect observation', async t
   assert.throws(() => recordEvidence({ root, input: run }), /zero-side-effect/)
 })
 
+test('retains an independently observed denial side effect as failure only', async t => {
+  const root = rootWith(t)
+  const run = input(root, { review: { status: 'rejected' }, negativePathAbsence: 'write observed',
+    observation: 'The independent file scan found a new file.' })
+  const lines = readFileSync(join(root, run.evidencePath), 'utf8').trim().split('\n').map(JSON.parse)
+  const actual = 'write observed'
+  Object.assign(lines[2], { zeroSideEffect: false, output: 'write scan: present', result: 'fail', actual })
+  Object.assign(run.assertionObjects[1], { actual, result: 'fail' })
+  run.assertions[1] = 'EXPECTED: deny mutation => ACTUAL: ' + actual
+  const hash = value => createHash('sha256').update(value).digest('hex')
+  const transcript = lines.map(line => JSON.stringify(line)).join('\n')
+  const envelope = JSON.parse(readFileSync(join(root, run.envelopePath), 'utf8'))
+  const body = JSON.stringify({ ...envelope, sha256: hash(transcript) }) + '\n'
+  writeFileSync(join(root, run.evidencePath), transcript + '\n')
+  writeFileSync(join(root, run.envelopePath), body)
+  run.evidenceSha256 = hash(transcript + '\n')
+  run.envelopeSha256 = hash(body)
+  assert.throws(() => recordEvidence({ root, input: { ...run, review: { status: 'accepted' } } }), /failed assertions/)
+  const failed = recordEvidence({ root, input: run })
+  const { summary, errors } = checkEvidence({ root })
+  assert.deepEqual(errors, [])
+  assert.equal(summary.failedAssertions, 1)
+  assert.equal(summary.accepted, 0)
+  const { assessRun, assertionReport } = await import('../scripts/check-stage6-product.mjs')
+  assert.equal(assessRun(failed, { commit: run.testedCommit, tree: run.runtime.testedTree },
+    { artifactManifest: { artifacts: [{ name: run.runtime.variant, tarballSha256: run.runtime.artifactSha256 }] } }), 'FAIL')
+  const item = JSON.parse(readFileSync(join(root, 'scripts/acceptance/cases/case.json')))[0]
+  const history = [{ runId: failed.runId, status: 'FAIL' }]
+  const byId = new Map([[failed.runId, failed]])
+  const report = assertionReport(item, 'FAIL', history, byId)
+  assert.deepEqual(report.map(row => row.status), ['UNVERIFIED', 'FAIL'])
+  assert.equal(report[1].observations[0].actualSha256, hash(actual))
+  const retry = record(root, { retryOf: failed.runId })
+  history.push({ runId: retry.runId, retryOf: failed.runId, status: 'PARTIAL' })
+  byId.set(retry.runId, retry)
+  const next = assertionReport(item, 'PARTIAL', history, byId)
+  assert.equal(next[1].status, 'PARTIAL')
+  assert.deepEqual(next[1].observations.map(row => [row.current, row.result]), [[false, 'fail'], [true, 'pass']])
+})
+
+test('serializes evidence writers and only resumes byte-identical immutable copies', t => {
+  const root = rootWith(t)
+  const run = input(root)
+  const lock = join(root, '.engineering/acceptance/.record-lock')
+  const copy = join(root, '.engineering/acceptance/runs', run.runId + '-run.json')
+  mkdirSync(lock)
+  assert.throws(() => recordEvidence({ root, input: run }), /writer is busy/)
+  rmSync(lock, { recursive: true })
+  const body = JSON.stringify(run, null, 2) + '\n'
+  writeFileSync(copy, body, { flag: 'wx' })
+  assert.throws(() => recordEvidence({ root, input: { ...run, observation: 'changed' } }), /immutable runId/)
+  assert.equal(readFileSync(copy, 'utf8'), body)
+  assert.deepEqual(recordEvidence({ root, input: run }), run)
+  assert.equal(checkEvidence({ root }).summary.accepted, 1)
+  writeFileSync(copy, '{}')
+  assert.throws(() => record(root, { review: { status: 'pending' } }), /immutable run file differ/)
+})
+
 test('static and fixture evidence is isolated and never certified', async t => {
   const root = rootWith(t)
   const run = input(root)
@@ -646,6 +704,14 @@ test('product review rejects mixed identities, self review, unobserved denials a
     { caseId: item.id, runId: randomUUID(), status: 'PARTIAL' }]
   assert.equal(verifyCombinations(item, { status: 'PASS', level: item.evidence.level, combinations: [slot] },
     [run], reviewed, validAxes), false)
+  const paired = { ...run, runId: reviewed[1].runId, runtime: { ...run.runtime, variant: 'alias', artifactSha256: hash('alias') } }
+  const alias = { ...slot, runId: paired.runId, artifactSha256: paired.runtime.artifactSha256 }
+  const pair = (rows, slots) => verifyCombinations(item,
+    { status: 'PASS', level: item.evidence.level, combinations: slots }, rows, reviewed, validAxes)
+  assert.equal(pair([run, paired], [slot, alias]), true)
+  assert.equal(pair([run, paired], [slot, { ...alias, artifactSha256: slot.artifactSha256 }]), false)
+  assert.equal(pair([run, { ...paired, runtime: run.runtime }], [slot, { ...alias, artifactSha256: slot.artifactSha256 }]), false)
+  assert.equal(pair([run, paired], [{ ...optional, axes: slot.axes }, slot, alias]), false)
   for (const combinations of [[], [slot, slot],
     [slot, { kind: 'excluded', basis: 'conflicting', targetId: slot.targetId, axes: slot.axes }],
     [slot, { kind: 'optional', basis: 'missing axes', targetId: slot.targetId, axes: {} }],

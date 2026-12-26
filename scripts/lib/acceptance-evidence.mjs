@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { expandMatrix, readSupportVersions } from './acceptance-matrix.mjs'
 import { VERIFICATION_CLASSES } from './acceptance-migration.mjs'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 export const EVIDENCE_SCHEMA = 1
@@ -321,7 +321,10 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
     const actual = run.assertionObjects[index]
     const events = entries.filter(event => event.kind === assertion.kind && event.expect === assertion.expect)
     if (events.length !== 1 || events[0].actual !== actual.actual || events[0].result !== actual.result) fail('runtime assertion mismatch: ' + assertion.expect)
-    if (assertion.kind === 'deny' && (events[0].effect !== assertion.effect || events[0].zeroSideEffect !== true)) fail('deny record lacks zero-side-effect absence for: ' + assertion.expect)
+    if (assertion.kind === 'deny' && (events[0].effect !== assertion.effect ||
+      typeof events[0].zeroSideEffect !== 'boolean' || (actual.result === 'pass' && !events[0].zeroSideEffect))) {
+      fail('deny record lacks zero-side-effect observation for: ' + assertion.expect)
+    }
   }
   const review = run.review
   if (!object(review) || !['pending', 'accepted', 'rejected'].includes(review.status)) fail('invalid review')
@@ -330,22 +333,46 @@ function validateRun(run, registry, model, certification, caseById, root, { chec
 
 export function recordEvidence({ root = process.cwd(), input }) {
   root = resolve(root)
+  const directory = join(root, '.engineering/acceptance')
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const lock = join(directory, '.record-lock')
+  try { mkdirSync(lock, { mode: 0o700 }) } catch (error) {
+    if (error.code === 'EEXIST') fail('evidence writer is busy or interrupted')
+    throw error
+  }
+  try { return appendEvidence(root, input) } finally { rmdirSync(lock) }
+}
+
+function appendEvidence(root, input) {
   const run = structuredClone(input)
   if (input.axes && run.axes) run.axes = structuredClone(input.axes)
   const registry = readEvidenceRegistry(root)
   const { model, caseById } = loadModelAndCases(root)
   const certification = loadCertification(root)
   validateRun(run, registry, model, certification, caseById, root, { checkNewRunId: true })
+  // Retained records can span specifications. Only a retry depends on
+  // its predecessors' full validation against the current specification.
+  if (run.retryOf !== null) verifiedEvidenceRuns({ root })
+  else for (const prior of registry.runs) {
+    if (!ID.test(prior.runId)) fail('invalid retained run id')
+    const stored = JSON.parse(readBounded(join(root, DEFAULT_RUNS, prior.runId + '-run.json')))
+    if (!isDeepStrictEqual(stored, prior)) fail('index and immutable run file differ')
+  }
   if (run.review.status === 'accepted') {
     const key = combinationKey(run)
     const conflict = registry.runs.find(other => other.review?.status === 'accepted' && combinationKey(other) === key)
     if (conflict) fail('duplicate accepted run for combination (existing ' + conflict.runId + ')')
   }
   const runFile = join(root, DEFAULT_RUNS, run.runId + '-run.json')
-  if (existsSync(runFile)) fail('immutable runId already exists: ' + run.runId)
   const next = { schema: EVIDENCE_SCHEMA, runs: [...registry.runs, run] }
   if (Buffer.byteLength(JSON.stringify(next, null, 2) + '\n') > MAX_INDEX_BYTES) fail('evidence index would exceed limit')
-  atomicJson(runFile, run)
+  // An interrupted index publication may leave a complete immutable copy.
+  // Only that exact copy can be indexed, never overwrite or truncate it.
+  const body = JSON.stringify(run, null, 2) + '\n'
+  if (Buffer.byteLength(body) > MAX_EVIDENCE_BYTES) fail('immutable evidence run would exceed limit')
+  if (existsSync(runFile)) {
+    if (!lstatSync(runFile).isFile() || readBounded(runFile) !== body) fail('immutable runId already exists: ' + run.runId)
+  } else writeFileSync(runFile, body, { flag: 'wx', mode: 0o600 })
   atomicJson(registry.file, next)
   return run
 }
