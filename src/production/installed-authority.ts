@@ -131,7 +131,15 @@ function managedBoundaries(ctx: Context, launch: Launch, legacy: string, configu
     })
   } else if (!protect(root, 'registry-medium')) return
   return {
-    options: { primaryDirectory, protectedPaths, maxAdditionalRoots: limit.value },
+    options: { primaryDirectory, protectedPaths, maxAdditionalRoots: limit.value,
+      policyCurrent() {
+        try {
+          const live = ctx.get('multiRootScope')?.dshHomeConfig
+          return home?.kind === 'configured' ? live?.kind === 'configured' && live.path === home.path
+            : live?.kind === home?.kind
+        } catch { return false }
+      },
+    },
     current() {
       try { return checks.every(check => check()) } catch { return false }
     },

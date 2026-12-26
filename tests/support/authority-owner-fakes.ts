@@ -335,7 +335,8 @@ export class FakeAuthorityStore implements AuthorityStore {
     const remoteGrants = new Map(this.remoteGrants)
     const hostRuns = new Map(this.hostRuns)
     const meta: StoreMeta = { ...this.meta }
-    const tx: RegistryTransaction = {
+    const tx: RegistryTransaction & { readHostRuns(): readonly HostRunRecord[] } = {
+      readHostRuns: () => [...hostRuns.values()],
       meta,
       readAggregates: (key) => {
         const aggregates: RegistryAggregate[] = []

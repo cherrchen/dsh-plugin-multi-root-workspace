@@ -179,6 +179,7 @@ export type AuthorityHostOptions = {
   readonly now?: () => number
   readonly newId?: () => Id
   readonly protectedPaths?: readonly ProtectedBoundary[]
+  readonly policyCurrent?: () => boolean
   readonly boundariesCurrent?: () => boolean
   readonly primaryDirectory?: (spelling: string) => Result<string>
   readonly maxAdditionalRoots?: number
@@ -269,7 +270,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   legacy?: Parameters<typeof provisionAuthorityStore>[0]['legacy']
   verify(): boolean
 }, mediumGuard?: AuthorityHostOptions['mediumGuard'],
-  boundaries?: Required<Pick<AuthorityHostOptions, 'protectedPaths' | 'primaryDirectory' | 'maxAdditionalRoots' | 'boundariesCurrent'>>,
+  boundaries?: Required<Pick<AuthorityHostOptions, 'protectedPaths' | 'primaryDirectory' | 'maxAdditionalRoots' | 'boundariesCurrent' | 'policyCurrent'>>,
 ): Promise<Result<AuthorityHost>> {
   const { profile, locator, root, endpointDirectory, budget, artifact, install, health, activation } = launch
   const observed = await inspectProfileDirectory(dir, budget)
@@ -310,7 +311,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
     profile, locator, root, endpointDirectory, budget, artifact, install, health, activation,
     ...(legacy ? { migrationSource: legacy.read } : {}),
     ...(mediumGuard ? { mediumGuard } : {}),
-    ...(boundaries && { boundariesCurrent: boundaries.boundariesCurrent, protectedPaths: boundaries.protectedPaths, primaryDirectory: boundaries.primaryDirectory,
+    ...(boundaries && { policyCurrent: boundaries.policyCurrent, boundariesCurrent: boundaries.boundariesCurrent, protectedPaths: boundaries.protectedPaths, primaryDirectory: boundaries.primaryDirectory,
       maxAdditionalRoots: boundaries.maxAdditionalRoots }),
   })
   if (!attached.ok) return installation && !verified() ? invalidate() : attached
@@ -374,7 +375,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     },
     get businessReady() {
       const peer = state.owner ?? state.follower
-      return peer !== undefined && peer.generation === state.generation && peer.businessReady && valid()
+      return peer !== undefined && peer.generation === state.generation && peer.businessReady && valid() && (!options.policyCurrent || options.policyCurrent())
     },
     get connected() {
       const peer = state.owner ?? state.follower
@@ -488,6 +489,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     newId,
     ...(options.maxAdditionalRoots === undefined ? {} : { maxAdditionalRoots: options.maxAdditionalRoots }),
     ...(options.primaryDirectory ? { primaryDirectory: options.primaryDirectory } : {}),
+    ...(options.policyCurrent ? { policyCurrent: options.policyCurrent } : {}),
     ...(options.protectedPaths === undefined ? {} : { protectedPaths: options.protectedPaths }),
     ...(options.planTtlMs === undefined ? {} : { planTtlMs: options.planTtlMs }),
     platform,

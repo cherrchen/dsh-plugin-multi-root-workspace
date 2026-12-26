@@ -192,6 +192,7 @@ export const MAX_COMMITTED_PLANS = 4096
 export type AuthorityOwnerOptions = {
   /** Launcher-resolved locator for a persistent Profile. */
   readonly locator?: Hash
+  readonly policyCurrent?: () => boolean
   readonly mediumCurrent?: () => boolean
   profileOperation?: (selection: Opaque) => ProfileOperation | undefined
   migrationSource?: (op: Id) => MigrationSource | undefined
@@ -564,7 +565,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   const pendingAnchor = (request?: Id) => fail<never>('outcome-unknown',
     'the committed Store requires high-water recovery before use', request ? { correlation: request } : {})
 
+  // A live scope change fences new work, never the receipt and retirement channel.
+  const policyCurrent = () => !options.policyCurrent || options.policyCurrent()
+  const policyChanged = () => fail<never>('authority-unavailable', 'the installed protection policy changed')
+
   function fetchSnapshot(sealing = false): Result<{ remoteGrants: readonly import('@dsh-plugin-multi-root-workspace/application/ports').RemoteGrantRecord[]; meta: StoreMeta; aggregates: readonly RegistryAggregate[]; hostRuns: readonly HostRunRecord[] }> {
+    if (!policyCurrent()) return policyChanged()
     if (unanchored) return pendingAnchor()
     const store = o.store
     const lease = o.lease
@@ -1120,6 +1126,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   // Origin lifecycle events do not wait for the Store queue. Recheck the exact
   // binding after asynchronous work, before publishing a view, plan or grant.
   function recheckBinding(connection: ConnectionState, origin: Origin, b: Budget, record?: PlanRecord): Result<true> {
+    if (!policyCurrent()) return policyChanged()
     const live = recheckOrigin(connection, origin, b, record)
     return live.ok && unanchored ? pendingAnchor() : live
   }
@@ -1634,6 +1641,29 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
   }
 
+  function checkClosing(record: PlanRecord, key: Key, keyAggregates: readonly RootAggregate[], hostRuns: readonly HostRunRecord[]): Result<true> {
+    const barriers = activeBarriersFor(o.barriers, [key])
+    const conflicting = barriers.filter(state => state.barrier.change !== record.plan.id)
+    if (conflicting.length > 0) {
+      return fail('closing-required', 'another closing barrier holds this workspace key', {
+        missing: conflicting.map(state => state.barrier.change),
+      })
+    }
+    if (isTighteningChange(record.change, keyAggregates)) {
+      const closing = verifyClosingForCommit({
+        registry: o.barriers,
+        generation: o.generation,
+        planId: record.plan.id,
+        planDigest: record.plan.digest,
+        baseRev: record.version.rev,
+        keys: [key],
+        hostRuns,
+      })
+      if (!closing.ok) return closing
+    }
+    return ok(true)
+  }
+
   function executeMutation(
     tx: RegistryTransaction,
     ctx: { mutation: MutationPlan; record: PlanRecord; key: Key; observations: ReadonlyMap<Id, RootObservation> },
@@ -1646,15 +1676,32 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const reconstruction = o.reconstruction
     if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
-    if (mutation.kind === 'migrate') {
-      if (!record.binding) return fail('confirmation-required', 'migration requires a confirmed plan')
-      return mutation.seal(tx, record.plan.id, sha256Hex(canonicalJson(record.binding)))
+    if (!policyCurrent()) return policyChanged()
+    // The registration roster has its own version, independent of Store rev.
+    // Read it under the same write transaction as the grant and receipt.
+    const actor = tx.readHostRun(record.origin.hostRun)
+    if (!actor || actor.version !== record.version.registration || actor.lastGen !== tx.meta.gen ||
+      actor.bindingEpoch !== tx.meta.bindingEpoch || (actor.phase !== 'held' && actor.phase !== 'admitted')) {
+      return fail('stale-registration', 'the submitting Host changed during validation')
     }
     const rawAggregates = tx.readAggregates(key)
     const decorated = decorateAggregates(rawAggregates, reconstruction)
     const aggregates = [...decorated]
       .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
       .map(aggregate => aggregate.aggregate)
+    let roster: readonly HostRunRecord[] = []
+    if (isTighteningChange(record.change, aggregates)) {
+      if (!('readHostRuns' in tx) || typeof tx.readHostRuns !== 'function') {
+        return fail('authority-unavailable', 'the transactional Host roster is unavailable')
+      }
+      roster = tx.readHostRuns()
+    }
+    const closing = checkClosing(record, key, aggregates, roster)
+    if (!closing.ok) return closing
+    if (mutation.kind === 'migrate') {
+      if (!record.binding) return fail('confirmation-required', 'migration requires a confirmed plan')
+      return mutation.seal(tx, record.plan.id, sha256Hex(canonicalJson(record.binding)))
+    }
     const primary = primaryDirectory(key)
     if (!primary.ok) return primary
     const classified = classifyFor(decorated, key, observations, primary.value)
@@ -1921,30 +1968,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const built = rebuilt.value
     const key = record.key
-    const barriers = activeBarriersFor(o.barriers, [key])
-    const conflicting = barriers.filter(state => state.barrier.change !== record.plan.id)
-    if (conflicting.length > 0) {
-      return fail('closing-required', 'another closing barrier holds this workspace key', {
-        missing: conflicting.map(state => state.barrier.change),
-      })
-    }
     const reconstruction = o.reconstruction
     if (reconstruction === null) return fail('authority-unavailable', 'the Authority Owner is not started')
     const keyAggregates = decorateAggregates(snapshot.value.aggregates, reconstruction)
       .filter(aggregate => workspaceKeyEquals(aggregate.aggregate.membership.key, key))
       .map(aggregate => aggregate.aggregate)
-    if (isTighteningChange(record.change, keyAggregates)) {
-      const closing = verifyClosingForCommit({
-        registry: o.barriers,
-        generation: o.generation,
-        planId: record.plan.id,
-        planDigest: record.plan.digest,
-        baseRev: record.version.rev,
-        keys: [key],
-        hostRuns: snapshot.value.hostRuns,
-      })
-      if (!closing.ok) return closing
-    }
+    const closing = checkClosing(record, key, keyAggregates, snapshot.value.hostRuns)
+    if (!closing.ok) return closing
     const newRevResult = nextU64(record.version.rev)
     if (!newRevResult.ok) return newRevResult
     const newRev = newRevResult.value
@@ -2113,6 +2143,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return runQueued(scope, async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
+      if (!policyCurrent()) return policyChanged()
       // The receipt channel remains live for lookup and retirement only.
       if (unanchored) return pendingAnchor()
       const barrier = activeBarriersFor(o.barriers, keys)
@@ -2125,6 +2156,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const lease = o.lease
       if (store === null || lease === null) return fail('authority-unavailable', 'the Authority Owner is not started')
       const result = await store.mutate(lease, o.generation, tx => {
+        if (!policyCurrent()) return policyChanged()
         if (unanchored) return pendingAnchor()
         if (tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store
           || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
@@ -2942,7 +2974,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const connection = o.selfConnection
       return () => o.selfConnection === connection && !connection.closed
     },
-    get businessReady() { return !unanchored && this.connected },
+    get businessReady() { return !unanchored && policyCurrent() && this.connected },
     get connected() { return ready().ok && o.lease?.assertHeld().ok === true },
     get generation(): U64 {
       return o.generation

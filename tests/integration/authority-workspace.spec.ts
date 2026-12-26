@@ -5,9 +5,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { nativeTransportAvailability } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
 import { createPlatformLeaseProvider, prepareProtectedStore, createPhysicalIdentity } from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import { ok, type Result, type Profile, type Id } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { ok, type Result, type Profile, type Id, type U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex, setRootAccessCommand } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { openSqliteIdentityIndex } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import { encodeAdmissionDomains, openSqliteIdentityIndex } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import { attachInstalledAuthority, authorityStorePaths, planProfileInstallation, provisionAuthorityStore, startAuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { createEnhancedFileSystem } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import { createEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
@@ -97,6 +97,41 @@ it.each(['list', 'propose', 'approve', 'submit', 'admit', 'execution'] as const)
   expect(ended).toBe(true)
   expect(snapshot()).toEqual(before)
   expect(result).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+})
+
+it.each(['actor', 'local-route'])('rechecks the SQLite roster after the last asynchronous observation (%s)', async variant => {
+  let inject: (() => void) | undefined
+  const primary = directory('primary')
+  const owner = await start(primary, undefined, async () => { inject?.() })
+  const peer = await start(primary, owner)
+  must(await owner.addRoot(directory('extra'), 'read-write'))
+  const member = must(await owner.list()).rows[0]!.id
+  const plan = must(await owner.propose(setRootAccessCommand(member, 'read-only')))
+  const token = must(await owner.approve(plan))
+  const store = inspect(owner)
+  const effects = () => ['access_grant', 'meta', 'consumption', 'commits', 'receipt'].map(table =>
+    store.prepare('SELECT * FROM ' + table).all())
+  const before = effects()
+  // Fault injection on a second connection. No normal writer bypasses the queue.
+  inject = () => {
+    inject = undefined
+    const other = new DatabaseSync(authorityStorePaths(join(base, 'authority'), owner.profile.store).database)
+    try {
+      if (variant === 'actor') {
+        expect(other.prepare('UPDATE host_run SET version=version+1 WHERE run=?').run(owner.profile.run).changes).toBe(1)
+      } else {
+        const domains = must(encodeAdmissionDomains([{
+          key: peer.key, scope: sha256Hex(primary), use: 'grant', version: '2' as U64,
+          routes: [{ id: 'local' as Id, class: 'local' }],
+        }]))
+        expect(other.prepare('UPDATE host_run SET domains=?,version=version+1 WHERE run=?').run(domains, peer.profile.run).changes).toBe(1)
+      }
+    } finally { other.close() }
+  }
+  const result = await owner.submit(plan, token)
+  expect(inject).toBeUndefined()
+  expect(result).toMatchObject({ error: { code: variant === 'actor' ? 'stale-registration' : 'closing-required' } })
+  expect(effects()).toEqual(before)
 })
 
 it('preserves one Follower binding across concurrent implicit and explicit first use', async () => {

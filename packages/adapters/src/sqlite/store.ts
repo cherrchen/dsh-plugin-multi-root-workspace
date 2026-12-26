@@ -1280,6 +1280,11 @@ class RegistryTransactionImpl implements RegistryTransaction {
     runSql(this.db, 'DELETE FROM member WHERE s = ? AND p = ? AND m = ?', [this.store, normalized.p, member])
   }
 
+  /** Private Owner commit projection. Never exposed through ports-v1. */
+  readHostRuns(): readonly HostRunRecord[] {
+    return allRows(this.db, `${HOST_RUN_SELECT} ORDER BY run`).map(row => decodeHostRunRow(row, this.store))
+  }
+
   readHostRun(run: Id): HostRunRecord | null {
     const runId = inputId(run, 'host run id')
     const row = oneRow(this.db, `${HOST_RUN_SELECT} WHERE run = ?`, [runId])

@@ -496,6 +496,29 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
         expect(await api.propose({ kind: 'add', candidate, access: 'read-write', origin: ref }, budget))
           .toMatchObject({ error: { code: 'equals-primary' } })
       } finally { leaveAlias(); spy.mockRestore() }
+      const liveOrigin = managedSessionOrigin(concurrent.ctx, must(resolveRootLiveSession(concurrent.ctx, ref)))
+      must(await peer!.facade.bindOrigin(liveOrigin, budget))
+      const changedHome = vi.spyOn(Object.getPrototypeOf(cold.ctx.multiRootScope), 'dshHomeConfig', 'get')
+        .mockReturnValue({ kind: 'configured', path: dir })
+      try {
+        expect(owner!.connected).toBe(true)
+        expect(owner!.businessReady).toBe(false)
+        expect(peer!.businessReady).toBe(false)
+        expect(await peer!.facade.list(liveOrigin, budget))
+          .toMatchObject({ error: { code: 'authority-unavailable' } })
+      } finally { changedHome.mockRestore() }
+      expect(owner!.businessReady).toBe(true)
+      const moved = join(base, 'moved-home')
+      renameSync(home, moved)
+      mkdirSync(home, { mode: 0o700 })
+      try {
+        expect(peer!.businessReady).toBe(false)
+        expect(owner!.businessReady).toBe(false)
+      } finally {
+        rmSync(home, { recursive: true })
+        renameSync(moved, home)
+      }
+      expect(peer!.businessReady).toBe(true)
       const control = peer!.facade
       const management = control.management.bind(control)
       const read = vi.spyOn(control, 'management')
@@ -535,16 +558,6 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       } finally {
         read.mockRestore()
         leave()
-      }
-      const moved = join(base, 'moved-home')
-      renameSync(home, moved)
-      mkdirSync(home, { mode: 0o700 })
-      try {
-        expect(peer!.businessReady).toBe(false)
-        expect(owner!.businessReady).toBe(false)
-      } finally {
-        rmSync(home, { recursive: true })
-        renameSync(moved, home)
       }
     } finally { await concurrent.dispose() }
     expect(owner?.connected).toBe(true)

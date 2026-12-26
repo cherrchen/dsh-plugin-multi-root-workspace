@@ -381,6 +381,7 @@ export async function readInstalledRoots(
   const currentHost = (): Result<true> => {
     const remaining = checkBudget(budget)
     if (!remaining.ok) return remaining
+    if (!host.businessReady && host.connected && sameConnection()) return fail('authority-unavailable', 'the managed Host is not ready')
     if (startup.retired || startup.host !== host || startup.identity !== identity ||
       productionIdentity(root) !== identity || host.profile.run !== identity.hostRun ||
       host.generation !== identity.generation || !host.connected || !sameConnection()) {
