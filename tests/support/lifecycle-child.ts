@@ -25,7 +25,7 @@ if (process.argv[3] === 'native-fixture') {
   if (process.argv[5]?.endsWith('-mode')) {
     const { serveInheritedHost } = await import('../../src/production/launcher.ts')
     const { inheritedEnhancedFixture } = await import('./inherited-enhanced.ts')
-    await serveInheritedHost(mode => mode === 'enhanced' && process.argv[5] === 'switch-mode'
+    await serveInheritedHost(mode => mode === 'enhanced' && process.argv[5] !== 'mixed-mode'
       ? inheritedEnhancedFixture(base) : inheritedNativeFixture(base))
   } else await serveInheritedNative(() => inheritedNativeFixture(base))
 } else await serveManagedChild(async input => {

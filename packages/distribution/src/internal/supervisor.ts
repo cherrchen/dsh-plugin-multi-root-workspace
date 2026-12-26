@@ -25,7 +25,7 @@ type Launch = Installation & {
   desiredVersion?: U64
   claim?: StartupClaim
 }
-type Receipt = { follower?: boolean; run: Id; pid: number; phase: 'prepared' | 'assembled' | 'started' | 'ready' | 'clean' | 'failed' }
+type Receipt = { follower?: boolean; run: Id; pid: number; phase: 'prepared' | 'assembled' | 'opening' | 'started' | 'ready' | 'clean' | 'failed' }
 type Session = {
   run: Id
   ready: Promise<boolean>
@@ -128,7 +128,7 @@ export async function serveManagedChild(
     if ((catalogBytes !== undefined) !== (launch.evidencePin !== undefined) || (launch.evidencePin && !address)) {
       throw new Error('capability-evidence-invalid')
     }
-    const authorize = async (phase: 'prepared' | 'assembled' | 'ready' = 'prepared') => {
+    const authorize = async (phase: 'prepared' | 'assembled' | 'ready' | 'opening' = 'prepared') => {
       const answer = Promise.withResolvers<boolean>()
       const receive = (m: { approved?: Id; phase?: string }) => { if (m?.approved === run && m.phase === phase) answer.resolve(true) }
       const timeout = setTimeout(() => answer.resolve(false), 15_000)
@@ -185,6 +185,8 @@ export async function serveManagedChild(
         await authorize('assembled')
         await authorize('ready')
         if (!instance.host.currentState().ready) throw new Error('assembly-lost')
+        await authorize('opening')
+        if (!instance.host.currentState().ready || !process.connected) throw new Error('assembly-lost')
         await instance.start?.()
         await report('started', instance.host.authority?.role === 'follower')
       } else await report('ready')
@@ -409,6 +411,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     let stopping = false
     let pending: 'prepared' | 'assembled' | undefined = 'prepared'
     let active = false
+    let approved = false
     let failed = false
     let cleaned = false
     const session: Session = {
@@ -459,18 +462,26 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
           if (error) { failed = true; ready.resolve(false); void session.stop() }
         })
       }
-      if (message.phase === 'started' && active && !failed && !stopping && installation.evidencePin) {
+      // Final veto before publishing commands or letting the Host serve.
+      // A successful start notification cannot retroactively veto business.
+      if (message.phase === 'opening' && active && !approved && !failed && !stopping && installation.evidencePin) {
         try {
           if (JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes) throw new Error('installation-changed')
           checkActive(snapshot)
           if (intent) requireDesired(intent.version)
-          if (message.follower === true) followers.add(run)
-          ready.resolve(true)
+          approved = true
+          child.send({ approved: run, phase: 'opening' }, error => {
+            if (error) { failed = true; ready.resolve(false); void session.stop() }
+          })
         } catch {
           failed = true
           ready.resolve(false)
           void session.stop()
         }
+      }
+      if (message.phase === 'started' && active && approved && !failed && !stopping && installation.evidencePin) {
+        if (message.follower === true) followers.add(run)
+        ready.resolve(true)
       }
       if (message.phase === 'clean' && active && stopping) cleaned = true
       if (message.phase === 'failed') failed = true

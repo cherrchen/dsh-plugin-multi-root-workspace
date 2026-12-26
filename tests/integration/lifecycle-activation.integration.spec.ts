@@ -264,8 +264,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -349,8 +349,13 @@ describe('S6-4 real activation and migration', () => {
       content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
     const version = asU64('3')
     let confirmed = false
+    let successorChecks = 0
+    let revokeAtOpening = false
     const cold = installed && {
-      ...(switching && { desiredEnhancedVersion: () => version, confirmRestart: async () => confirmed }),
+      ...(switching && {
+        desiredEnhancedVersion: () => revokeAtOpening && ++successorChecks === 4 ? undefined : version,
+        confirmRestart: async () => confirmed,
+      }),
       ...installed.options, entry: launch.entry, args: launch.args, execArgv: launch.execArgv, confirm: launch.confirm,
       inspect: () => ({ ...installed.options.inspect(), evidencePin, program,
         ...(switching && { enhancedEvidencePin: { ...evidencePin, provider: overlay.provider,
@@ -410,9 +415,13 @@ describe('S6-4 real activation and migration', () => {
         const successor = supervisor.start(intent)
         expect(successor.run).not.toBe(child.run)
         expect(() => supervisor.start(intent)).toThrow('intent-not-claimable')
+        // The synchronous claim is complete. The parent still checks the
+        // prepared, assembled, ready and opening phases before dispatch.
+        revokeAtOpening = variant === 'loss-mode'
         const ready = await successor.ready
         const path = join(fixture.outside, 'enhanced.txt')
-        if (variant === 'mixed-mode') {
+        if (variant === 'mixed-mode' || variant === 'loss-mode') {
+          if (variant === 'loss-mode') expect(successorChecks).toBe(4)
           expect(ready).toBe(false)
           expect(await successor.exited).toBe(false)
           expect(existsSync(path)).toBe(false)

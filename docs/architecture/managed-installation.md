@@ -57,7 +57,7 @@ date: 2026-12-26
 
 ### 受管模式切换
 
-[监督器](../../packages/distribution/src/internal/supervisor.ts)只对已核验的安装提供增强重启。管理方提供持久化的 Desired 版本读取端，变更遵循[冻结的激活协议](../target/architecture/activation-v1.md)。重启确认绑定原运行实例、Host、安装、版本、过期时间及 overlay。确认后重验版本与安装，原进程正常退役后才可消费一次 intent。派生、装配及启动握手期间再核验，失败不回放。
+[监督器](../../packages/distribution/src/internal/supervisor.ts)只对已核验的安装提供增强重启。管理方提供持久化的 Desired 版本读取端，变更遵循[冻结的激活协议](../target/architecture/activation-v1.md)。重启确认绑定原运行实例、Host、安装、版本、过期时间及 overlay。确认后重验版本与安装，原进程正常退役后才可消费一次 intent。派生、装配及启动握手期间再核验，失败不回放。最后一次可否决的检查在进入 Host 业务回调前完成，未收到批准不得安装命令、接收业务或进入文件引擎。
 
 [受管入口](../../src/production/launcher.ts)的 `serveInheritedHost` 按继承通道指定的模式构造空闲宿主。Native 仍要求精确原生服务，单模式入口拒绝 Enhanced。Enhanced 要求两原生行均未挂载，组合根核对同一 boot、代次、激活标识、Core、overlay 及安装，在原 SQLite Authority 上以新 HostRun 和实际模式登记。双品牌服务须同时通过私有配对检查和插件品牌门。
 
@@ -65,7 +65,7 @@ date: 2026-12-26
 
 ### 跨 Host 卸载
 
-[监督器](../../packages/distribution/src/internal/supervisor.ts)在 `started` 时再次核对程序、安装、目录及卸载状态。受管进程在本地策略检查中只读核验原 HostRun 与激活记录。任一监督器确认卸载并提交 `closing` 后，其他 Host 在下一次业务检查拒绝新操作，保留原连接的退役与回执查询。发起方只能停止自己持有的进程。监督器按已启动子进程的实际 Authority 角色先退役 Follower。其余进程的退出尚未全部证实时，Owner 发起卸载也保留退役连接，原监督器可在其他进程正常退出后以原计划重新确认并续办。角色回报只决定退出顺序，不代替退出证明。
+[监督器](../../packages/distribution/src/internal/supervisor.ts)在 `opening` 时再次核对程序、安装、目录及卸载状态。`started` 只报告业务回调已启动及退出调度所需的角色。受管进程在本地策略检查中只读核验原 HostRun 与激活记录。任一监督器确认卸载并提交 `closing` 后，其他 Host 在下一次业务检查拒绝新操作，保留原连接的退役与回执查询。发起方只能停止自己持有的进程。监督器按已启动子进程的实际 Authority 角色先退役 Follower。其余进程的退出尚未全部证实时，Owner 发起卸载也保留退役连接，原监督器可在其他进程正常退出后以原计划重新确认并续办。角色回报只决定退出顺序，不代替退出证明。
 
 其他进程仍活跃时不出具回执。各方完成退役后，原 Host 可从相同安装重新打开监督器，调用 `resumeUninstall`。须再次确认已消费的原卸载计划，在同一事务复查所有运行记录为 `clean` 并按原计划和阶段条件更新。续办回执记录该 Profile 和 Store 的完整退出历史条数与顺序摘要，普通卸载回执保留原批次清单。并发续办只有一次可写入。崩溃、丢失退役回包及 `uncertain` 不据此恢复。
 
