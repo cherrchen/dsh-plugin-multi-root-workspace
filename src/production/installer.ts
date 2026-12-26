@@ -6,7 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { canonicalJson, parseRootLimit, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Budget, Hash, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { inspectProfileDirectory, planProfileInstallation, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyLaunchEvidence,
+import { inspectHostProgram, openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyLaunchEvidence,
   type SupervisorOptions } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 import { existingStoreIdentity } from '../authority/native.ts'
 import { isMultiRootProvider } from '../providers.ts'
@@ -17,6 +17,8 @@ import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthori
 type Inspection = NonNullable<ReturnType<SupervisorOptions['inspect']>> & {
   /** Digest of independently verified writer retirement and future exclusion. */
   exclusion: Hash
+  /** Expected executable entry, content and argv from the verified launch manifest. */
+  program?: Hash
 }
 type Management = Readonly<{
   legacyRoot: string
@@ -161,18 +163,23 @@ export async function openInstalledSupervisor(options: Management &
   const input = Object.freeze({ ...options })
   const { dir, budget, root, endpointDirectory, config, health, legacyRoot, host, entry, confirm, readVerifiedCatalog } = input
   requireLive(budget)
+  const args = [...(input.args ?? [])]
+  const execArgv = [...(input.execArgv ?? [])]
+  const program = inspectHostProgram(entry, args, execArgv)
   const journal = installerDirectory(legacyRoot)
   const record = readInstallationPlan(journal)
+  const journalDigest = sha256Hex(canonicalJson(record))
+  const pinned = pinInstallationPlan(journal, record)
   const { reservation } = record
   const { locator, profile } = reservation
   const actual = await inspectProfileDirectory(dir, budget)
   if (!actual.ok || actual.value.locator !== locator || actual.value.anchor !== profile.anchor) reject()
   const inspectCurrent = () => {
-    if (coordinates(input) !== record.coordinates || realpathSync.native(root) !== root ||
+    if (!pinned() || coordinates(input) !== record.coordinates || realpathSync.native(root) !== root ||
       canonicalJson(readInstallationPlan(journal)) !== canonicalJson(record) ||
       observeInstallationMedium(legacyRoot).digest !== record.medium) reject()
     const { value, digest } = inspect(input, reservation)
-    if (digest !== record.inspection || !value.evidencePin) reject()
+    if (digest !== record.inspection || value.program !== program || !value.evidencePin) reject()
     verifyLaunchEvidence(value.evidencePin, readVerifiedCatalog(), { ...value, host })
     const { install, coreDigest, artifact, overlayDigest, evidencePin } = value
     return { install, coreDigest, artifact, overlayDigest, evidencePin }
@@ -181,7 +188,7 @@ export async function openInstalledSupervisor(options: Management &
   requireLive(budget)
   return openLaunchSupervisor({
     root: journal, profile, host, entry, confirm, readVerifiedCatalog, inspect: inspectCurrent,
-    ...(input.args && { args: [...input.args] }), ...(input.execArgv && { execArgv: [...input.execArgv] }),
-    authorityAddress: { root, endpointDirectory, config, health, locator, ...limitOption(input) },
+    args, execArgv,
+    authorityAddress: { program, journalDigest, root, endpointDirectory, config, health, locator, ...limitOption(input) },
   })
 }

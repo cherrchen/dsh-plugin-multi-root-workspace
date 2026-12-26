@@ -873,6 +873,6 @@ export function evaluateColdRecovery(input: ColdRecoveryInput): Result<Readonly<
   return ok({ accepted: true, explicit: true })
 }
 
-export { openLaunchSupervisor, serveManagedChild, type SupervisorOptions } from './internal/supervisor.ts'
+export { inspectHostProgram, openLaunchSupervisor, serveManagedChild, type SupervisorOptions } from './internal/supervisor.ts'
 export { sealRequest, type SealRequest, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, type InstallationPlan } from './internal/installation-plan.ts'
 export { verifyLaunchEvidence } from './internal/launch-evidence.ts'

@@ -1,11 +1,12 @@
 /** Private launcher state, separate from both Registry and identity databases. */
 import { fork } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { closeSync, fstatSync, openSync, lstatSync, realpathSync, readSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import type { Hash, Id, Profile, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { HostKind, StartupClaim } from '../launcher.ts'
 import type { ManagedHost } from '../bootstrap.ts'
 import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
@@ -15,7 +16,7 @@ import { inheritedAuthorityConsumed, liveBoots, receiveAuthority } from './boot.
 import { checkedPin, issueEvidence, matchesEvidence, verifyLaunchEvidence, type EvidencePin } from './launch-evidence.ts'
 
 type Installation = Readonly<{ evidencePin?: EvidencePin; install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
-type AuthorityAddress = Readonly<{ root: string; endpointDirectory: string; locator: Hash; config: Hash; health: Hash; maxAdditionalRoots?: number }>
+type AuthorityAddress = Readonly<{ journalDigest?: Hash; program?: Hash; root: string; endpointDirectory: string; locator: Hash; config: Hash; health: Hash; maxAdditionalRoots?: number }>
 type Launch = Installation & {
   authorityAddress?: AuthorityAddress
   profile: Profile
@@ -52,6 +53,33 @@ export type SupervisorOptions = {
   }>): Promise<boolean>
   /** A trusted management callback, never the panel's confirmation flag. */
   confirm(action: 'uninstall' | 'reinstall', plan: Id): Promise<boolean>
+}
+
+// The management verifier supplies the expected digest independently. No
+// program arguments are written to the activation journal or to diagnostics.
+export function inspectHostProgram(entry: string, args: readonly string[], execArgv: readonly string[]) {
+  try {
+    if (![...args, ...execArgv].every(item => typeof item === 'string' && !item.includes('\0')) ||
+      realpathSync.native(entry) !== entry || !lstatSync(entry).isFile()) throw new Error()
+    const fd = openSync(entry, 'r')
+    try {
+      const pinned = fstatSync(fd, { bigint: true })
+      if (!pinned.isFile()) throw new Error()
+      const digest = createHash('sha256')
+      const buffer = Buffer.alloc(64 * 1024)
+      let total = 0n
+      while (total < pinned.size) {
+        const size = readSync(fd, buffer)
+        if (!size) throw new Error()
+        digest.update(buffer.subarray(0, size))
+        total += BigInt(size)
+      }
+      const after = lstatSync(entry, { bigint: true })
+      if (!after.isFile() || after.dev !== pinned.dev || after.ino !== pinned.ino || total !== pinned.size ||
+        after.ctimeNs !== pinned.ctimeNs || after.size !== total || realpathSync.native(entry) !== entry) throw new Error()
+      return sha256Hex(canonicalJson({ entry, content: digest.digest('hex'), args, execArgv, executable: process.execPath }))
+    } finally { closeSync(fd) }
+  } catch { throw new Error('installation-continuity-unknown') }
 }
 
 let received = false
@@ -93,6 +121,9 @@ export async function serveManagedChild(
       })
     }
     const address = launch.authorityAddress
+    if (address?.program && address.program !== inspectHostProgram(process.argv[1]!, process.argv.slice(2), process.execArgv)) {
+      throw new Error('installation-continuity-unknown')
+    }
     if ((catalogBytes !== undefined) !== (launch.evidencePin !== undefined) || (launch.evidencePin && !address)) {
       throw new Error('capability-evidence-invalid')
     }
@@ -120,6 +151,7 @@ export async function serveManagedChild(
       if (launch.mode !== 'native') throw new Error('managed-provider-binding-required')
       receiveAuthority({
         ...(ticket ? { ticket } : {}),
+        ...(address.journalDigest && { journalDigest: address.journalDigest }),
         ...(address.maxAdditionalRoots !== undefined && { maxAdditionalRoots: address.maxAdditionalRoots }),
         root: address.root, endpointDirectory: address.endpointDirectory, locator: address.locator,
         config: address.config, health: address.health, hostKind: launch.host, profile: launch.profile,
@@ -172,6 +204,15 @@ export async function serveManagedChild(
 export async function openLaunchSupervisor(options: SupervisorOptions) {
   const { host } = options
   const address = options.authorityAddress ? Object.freeze({ ...options.authorityAddress }) : undefined
+  const entry = options.entry
+  const args = [...(options.args ?? [])]
+  const execArgv = [...(options.execArgv ?? [])]
+  const checkProgram = () => {
+    if (address?.program && address.program !== inspectHostProgram(entry, args, execArgv)) {
+      throw new Error('installation-continuity-unknown')
+    }
+  }
+  checkProgram()
   const profile = Object.freeze({ ...options.profile })
   const paths = await prepareProtectedStore({ root: join(options.root, 'activation-v1'), store: profile.store })
   if (!paths.ok) throw new Error(paths.error.code)
@@ -209,6 +250,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   }
   const inspect = () => {
     const current = options.inspect()
+    checkProgram()
     if (!current) throw new Error('installation-continuity-unknown')
     const { install, coreDigest, overlayDigest, artifact } = current
     const pin = current.evidencePin
@@ -216,6 +258,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       throw new Error('capability-evidence-invalid')
     }
     return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch,
+      ...(address?.program && { program: address.program, journalDigest: address.journalDigest }),
       ...(pin !== undefined ? { evidencePin: checkedPin(pin) } : {}),
       ...(address ? { authorityDigest: sha256Hex(JSON.stringify([address.root, address.endpointDirectory, address.locator, address.config,
         ...(address.maxAdditionalRoots === undefined ? [] : [address.maxAdditionalRoots])])) } : {}) }
@@ -270,8 +313,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     })
     let child
     try {
-      child = fork(options.entry, [...(options.args ?? [])], {
-        execArgv: [...(options.execArgv ?? [])], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      checkProgram()
+      child = fork(entry, args, {
+        execArgv, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       })
     } catch (error) {
       db.prepare("UPDATE runs SET phase='uncertain' WHERE run=?").run(run)

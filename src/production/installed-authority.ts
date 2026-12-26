@@ -5,7 +5,7 @@ import {
   type AuthorityHost,
   type InstalledAuthority,
 } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { parseRootLimit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { canonicalJson, sha256Hex, parseRootLimit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ProtectedBoundary } from '@dsh-plugin-multi-root-workspace/domain'
 import { lstatSync, realpathSync, statSync } from 'node:fs'
@@ -13,7 +13,7 @@ import { isAbsolute, join } from 'node:path'
 import { existingStoreIdentity } from '../authority/native.ts'
 import { isWindowsNetworkOrDevicePath } from '../windows-runner-contract.ts'
 import { RegistryAuthorityLease } from '../registry-lease.ts'
-import { lockLegacySource, observeInstallationMedium } from './legacy-source.ts'
+import { installerDirectory, lockLegacySource, observeInstallationMedium } from './legacy-source.ts'
 import { type Hash, type Id } from '@dsh-plugin-multi-root-workspace/domain'
 import { installProductionIdentity, profileDirectory, retireProductionIdentity, type ProductionIdentity } from './identity.ts'
 import { productionRootContext } from './root-context.ts'
@@ -37,6 +37,7 @@ export type Installation =
       confirm?: (decision: MigrationDecision, signal: AbortSignal) => Promise<{ plan: Id; digest: Hash; request: Id } | null> }
 
 type Launch = InstalledAuthority & {
+  journalDigest?: Hash
   maxAdditionalRoots?: number
   nativeEntry?: true
   ticket?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').takeInheritedAuthority>>['ticket']
@@ -158,6 +159,15 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   const { installation, profile, install, reservation } = startup.launch
   if (!legacyRoot) return 'legacy-writer-not-isolated'
   const boundaries = managedBoundaries(ctx, startup.launch, legacyRoot, configuredLimit)
+  if (boundaries && startup.launch.journalDigest) {
+    const { readInstallationPlan, pinInstallationPlan } = await import('@dsh-plugin-multi-root-workspace/distribution/launcher')
+    const journal = installerDirectory(legacyRoot)
+    const record = readInstallationPlan(journal)
+    if (sha256Hex(canonicalJson(record)) !== startup.launch.journalDigest) return 'installation-continuity-unknown'
+    const intact = pinInstallationPlan(journal, record)
+    const directories = boundaries.current
+    boundaries.current = () => intact() && directories()
+  }
   if (!boundaries) return 'config-invalid'
   startup.limit = boundaries.options.maxAdditionalRoots
   startup.policyCurrent = boundaries.options.policyCurrent

@@ -3,11 +3,11 @@ import { installProfile, openInstalledSupervisor } from '../../src/production/la
 import { mountRegistryStack } from '../support/registry-stack.ts'
 import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
-import { observeInstallationMedium } from '../../src/production/legacy-source.ts'
+import { installerDirectory, observeInstallationMedium } from '../../src/production/legacy-source.ts'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { renameSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { join } from 'node:path'
@@ -215,8 +215,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = variant === 'installed' ? await installCli() : undefined
+  it.each(['installed', 'journal-loss', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'journal-loss'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -266,10 +266,21 @@ describe('S6-4 real activation and migration', () => {
       readVerifiedCatalog: () => bytes,
       confirm: async () => variant.startsWith('retire-'),
     }
-    const supervisor = installed ? await openInstalledSupervisor({
+    const program = sha256Hex(canonicalJson({ entry: launch.entry, args: launch.args, execArgv: launch.execArgv,
+      content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
+    const cold = installed && {
       ...installed.options, entry: launch.entry, args: launch.args, execArgv: launch.execArgv, confirm: launch.confirm,
-      inspect: () => ({ ...installed.options.inspect(), evidencePin }), readVerifiedCatalog: launch.readVerifiedCatalog,
-    }) : await openLaunchSupervisor(launch)
+      inspect: () => ({ ...installed.options.inspect(), evidencePin, program }), readVerifiedCatalog: launch.readVerifiedCatalog,
+    }
+    if (cold) {
+      const replacement = join(base, 'unverified.mjs')
+      writeFileSync(replacement, 'throw new Error()')
+      for (const change of [{ entry: replacement }, { args: [...launch.args, 'other'] }, { execArgv: [] },
+        { inspect: () => ({ ...cold.inspect(), program: sha256Hex('changed') }) }]) {
+        await expect(openInstalledSupervisor({ ...cold, ...change })).rejects.toThrow('installation-continuity-unknown')
+      }
+    }
+    const supervisor = cold ? await openInstalledSupervisor(cold) : await openLaunchSupervisor(launch)
     try {
       const valid = bytes
       const pin = evidencePin
@@ -302,6 +313,17 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (variant === 'journal-loss') {
+        expect(await child.ready).toBe(true)
+        const journal = authorityStorePaths(installerDirectory(legacy), 'profile-reservation-v1' as typeof plan.profile.store)
+        renameSync(journal.database, journal.database + '.moved')
+        writeFileSync(join(base, 'check-journal'), '')
+        await expect.poll(() => existsSync(join(base, 'fenced')), { timeout: 5000 }).toBe(true)
+        expect(await child.stop()).toBe(false)
+        expect(observe()).toMatchObject({ run: { proof: null }, counts: { rev: 0, grants: 0, receipts: 0 } })
+        expect(existsSync(journal.database)).toBe(false)
+        return
       }
       if (variant.startsWith('retire-')) {
         expect(await child.ready).toBe(true)

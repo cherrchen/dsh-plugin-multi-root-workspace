@@ -8,7 +8,7 @@ import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ConfirmRoots } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -81,6 +81,17 @@ export async function inheritedNativeFixture(base: string) {
     phase = 'attach-authority'
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>) {
       const fault = process.argv[5]
+      if (fault === 'journal-loss') {
+        const timer = setInterval(() => {
+          if (!existsSync(join(base, 'check-journal'))) return
+          clearInterval(timer)
+          if (!host.precheck().ok && !host.currentState().ready && !installedAuthority(ctx)!.host!.connected) {
+            writeFileSync(join(base, 'fenced'), 'yes', { flag: 'wx' })
+          }
+        }, 25)
+        host.ownDispatch(() => clearInterval(timer))
+        return
+      }
       if (fault === 'retire-disconnect') {
         await installedAuthority(ctx)!.host!.facade.disconnect()
         return
