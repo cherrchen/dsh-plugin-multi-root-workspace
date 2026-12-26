@@ -362,6 +362,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     throw new Error('authority host is not started')
   }
   const valid = () => !options.boundariesCurrent || options.boundariesCurrent()
+  let shutdown: Promise<void> | undefined
   const host = (): AuthorityHost => ({
     get role() { return stateView().role },
     profile,
@@ -383,13 +384,13 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     },
     get generation() { return state.generation },
     references,
-    dispose: async (): Promise<void> => {
-      const owner = state.owner
-      const follower = state.follower
+    dispose(): Promise<void> {
+      if (shutdown) return shutdown
+      const peer = state.owner ?? state.follower
       state.owner = undefined
       state.follower = undefined
-      if (owner !== undefined) await disposeQuietly(() => owner.dispose())
-      if (follower !== undefined) await disposeQuietly(() => follower.dispose())
+      shutdown = Promise.resolve().then(() => peer?.dispose())
+      return shutdown
     },
   })
 

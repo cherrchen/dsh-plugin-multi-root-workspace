@@ -1154,13 +1154,7 @@ export class SqliteIdentityIndex implements IdentityIndex {
     this.closed = true
     const db = this.db
     this.db = null
-    if (db !== null) {
-      try {
-        db.close()
-      } catch (error) {
-        void error // closing an already failed handle is best effort
-      }
-    }
+    db?.close()
   }
 }
 

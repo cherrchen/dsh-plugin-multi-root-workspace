@@ -2937,31 +2937,36 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (o.startPromise !== null) {
         try { await o.startPromise } catch { /* start resolves Result; be defensive */ }
       }
+      const failures: unknown[] = []
+      const close = async (owned: Owned) => {
+        try { await owned.dispose() } catch (error) { failures.push(error) }
+      }
       const listener = o.listener
       o.listener = null
-      if (listener !== null) await safeDispose(listener)
+      if (listener !== null) await close(listener)
       o.queue.close()
       await o.queue.drain()
       for (const connection of [...o.connections]) {
         connection.closed = true
         for (const planId of [...connection.plans.keys()]) dropPlan(connection, planId)
       }
-      for (const channel of [...o.channelList]) await safeDispose(channel)
+      for (const channel of [...o.channelList]) await close(channel)
       o.channelList.clear()
       o.channels.clear()
       o.connections.clear()
       const store = o.store
       o.store = null
-      if (store !== null) await safeDispose(store)
+      if (store !== null) await close(store)
       const lease = o.lease
       o.lease = null
-      if (lease !== null) await safeDispose(lease)
+      if (lease !== null) await close(lease)
       o.started = false
       o.disposing = false
       o.reconstruction = null
       o.committedPlans.clear()
       o.runtimes = new Map<Id, HostRuntime>()
       o.barriers = createBarrierRegistry()
+      if (failures.length) throw new AggregateError(failures, 'Authority cleanup incomplete')
     })()
     o.disposePromise = promise
     return promise

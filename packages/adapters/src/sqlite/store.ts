@@ -2327,14 +2327,7 @@ export class SqliteRegistryStore implements AuthorityStore {
     this.disposed = true
     const db = this.db
     this.db = null
-    if (db !== null) {
-      try {
-        db.close()
-      } catch (error) {
-        void error // clean disposal is best effort once the handle is unusable
-      }
-    }
-    await this.identity.dispose()
+    try { db?.close() } finally { await this.identity.dispose() }
   }
 }
 

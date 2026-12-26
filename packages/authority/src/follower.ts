@@ -767,13 +767,16 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     }
   }
 
+  let closeFailed = false
   async function disconnect(): Promise<void> {
     const channel = f.channel
     f.channel = null
     f.connected = false
     f.fenced = true
     clearOwnerSide()
-    if (channel !== null) await safeDispose(channel)
+    if (channel !== null) {
+      try { await channel.dispose() } catch { closeFailed = true }
+    }
   }
 
   function dispose(): Promise<void> {
@@ -785,6 +788,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
         try { await f.connecting } catch { /* connect resolves Result; be defensive */ }
       }
       await disconnect()
+      if (closeFailed) throw new Error('Authority cleanup incomplete')
     })()
     f.disposePromise = promise
     return promise

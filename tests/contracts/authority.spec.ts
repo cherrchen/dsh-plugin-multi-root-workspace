@@ -2136,6 +2136,23 @@ describe('Follower over the Owner request dispatcher', () => {
     return { h, profile, origin, follower, b, api }
   }
 
+  it('retains channel and store closure failures and still releases the lease', async () => {
+    const { h, follower, b } = await pair()
+    expect((await follower.connect(b)).ok).toBe(true)
+    const failClose = async () => { throw new Error('fixture close failed') }
+    h.transport.channels[0]!.dispose = failClose
+    h.transport.accepted[0]!.dispose = failClose
+    h.store.dispose = failClose
+    const remote = follower.dispose()
+    expect(follower.dispose()).toBe(remote)
+    await expect(remote).rejects.toThrow('Authority cleanup incomplete')
+    const local = h.owner.dispose()
+    expect(h.owner.dispose()).toBe(local)
+    await expect(local).rejects.toMatchObject({ errors: [expect.any(Error), expect.any(Error)] })
+    expect(h.leaseProvider.lease?.disposed).toBe(true)
+    expect(h.owner.connected).toBe(false)
+  })
+
   it('commits remote grants through the Owner and rejects stale replacements and foreign keys', async () => {
     const { h, follower, api, b, origin, profile } = await pair()
     function value<T>(result: Result<T>): T {

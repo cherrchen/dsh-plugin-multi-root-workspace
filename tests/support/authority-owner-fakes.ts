@@ -660,6 +660,7 @@ export class FakeTransport implements AuthorityTransport {
     server.generation = this.nextGeneration ?? this.generation()
     server.peer = { profile, binding: fakeHash('binding:' + profile.run), health, processInstance: fakeHash('process:' + profile.run) }
     handlerAccept(server)
+    this.accepted.push(server)
     const client = new FakeChannel()
     client.generation = server.generation
     client.request = async (msg: Request, b: Budget): Promise<Result<Reply>> => {

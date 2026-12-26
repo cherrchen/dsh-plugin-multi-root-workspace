@@ -648,7 +648,8 @@ class NativeTransport implements AuthorityTransport {
         for (const abort of [...runtime.handshakeAborters]) abort()
         runtime.handshakeAborters.clear()
         const channels = [...runtime.channels]
-        await Promise.allSettled(channels.map(channel => channel.dispose()))
+        const closed = await Promise.allSettled(channels.map(channel => channel.dispose()))
+        if (closed.some(result => result.status === 'rejected')) throw new Error('Authority channel cleanup incomplete')
       })()
       return disposePromise
     }
