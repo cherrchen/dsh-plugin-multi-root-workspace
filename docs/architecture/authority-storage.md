@@ -68,6 +68,8 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **同一业务入口。** `AuthorityControlFacade` 扩展 `AuthorityFacade`，Owner 自用连接与 Follower 连接使用同一组 `refresh/bindOrigin/admit/propose/bindInteraction/approve/submit/cancel/receipt/register/retire/barrier/blocked/resume/bindCandidate/bindEdit/bindSelection` 方法。Application 的根管理用例不知道本地/远端角色差异；角色只决定请求经进程内连接还是认证 IPC 到达 Owner。Follower 在本地请求校验和编码成功后才推进发送序号。`list`、`refresh` 和 `receipt` 复用连接上的 Origin 时核对完整绑定，同一引用的工作区、Agent、cwd 或策略不一致时返回 `session-stale`，由 Host 显式重新绑定。
 
+**受管目录与限额。** [安装桥接](../../src/production/installed-authority.ts)固定启动时的附加根上限和保护目录（已配置的 DSH Home、旧域锁目录、Store 与 IPC 目录），Owner 与 Follower 在握手时核对同一组边界。显式限额同时绑定安装计划和受管启动地址。Owner 在列举、提案、事务和执行投影中用主根当前物理目录判定重叠，WorkspaceKey 仍取会话主根原拼写。主根无法解析时拒绝判定。退役期间继续复核目录，不依赖已卸载的 Scope 行。
+
 **写入与幂等。** 每个变更在 Store 顺序器中运行：读取最新快照与观察、在事务外固定物理锚、在事务内重新分类与复核限制、确认目标、生成规范计划与摘要；确认 token 一次性消费并与计划/Profile/Store/代际/操作/目标绑定。提交在同一 BEGIN IMMEDIATE 事务内重读并复核版本、授权、几何、受保护边界与风险域，写 `commits`、`consumption`、`receipt` 并 CAS 推进 rev；回执只存脱敏摘要与主体绑定。Owner 路径提交后再次提交同一已消费 token/请求返回 `capability-used`，按 request id 查询回执返回原回执；直接存储层请求幂等要求规范计划字节一致（含同一 incarnation），带新 incarnation 的再次提交返回 `request-conflict`。旧 generation、旧 lease 主体或旧 nonce 的请求返回 `authority-changed`/`lease-lost`，不写入。`refresh` 只重算分类与发布，不写数据库。
 
 **成员顺序。** 删除或撤销成员后，位置可能不连续。Owner 追加新成员时，在同一事务中按当前工作区的既有顺序依次编号，只更新位置发生变化的成员，再将新成员放到末尾。显式排序复用 `persistOrder`，保留原成员身份与授权代次。

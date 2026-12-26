@@ -175,7 +175,7 @@ describe('S6-4 real activation and migration', () => {
     const ctx = new Context()
     ctx.provide('profileContext', { dir } as never)
     const options = {
-      host: 'cli' as const, dir, root, legacyRoot: legacy, endpointDirectory,
+      host: 'cli' as const, dir, root, legacyRoot: legacy, endpointDirectory, maxAdditionalRoots: 2,
       config: sha256Hex('config'), health: sha256Hex('health'),
       budget: { signal: AbortSignal.timeout(60_000), deadlineMonoMs: performance.now() + 60_000 },
       inspect: () => ({ install, coreDigest, overlayDigest, artifact: sha256Hex('cli'), exclusion: sha256Hex('controlled') }),
@@ -203,6 +203,7 @@ describe('S6-4 real activation and migration', () => {
     const ctx = new Context()
     ctx.provide('profileContext', { dir: options.dir } as never)
     try {
+      await expect(installProfile(ctx, { ...options, recover: plan.operation, maxAdditionalRoots: 3 })).rejects.toThrow('installation-continuity-unknown')
       await expect(installProfile(ctx, options)).rejects.toThrow('installation-continuity-unknown')
       await expect(installProfile(ctx, { ...options, recover: asId(randomUUID()) })).rejects.toThrow('installation-continuity-unknown')
       await expect(installProfile(ctx, { ...options, recover: plan.operation,
@@ -256,7 +257,7 @@ describe('S6-4 real activation and migration', () => {
     const launch = {
       root: base, profile: plan.profile, host: 'cli' as const,
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
-      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, installed ? 'native-fixture' : variant],
+      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, variant],
       // Keep Node's require(ESM) cache shared with the real DSH imports. The
       // full tsx CJS hook produces different constructors for the same service.
       execArgv: [...NODE_CHILD_WARNING_ARGS, '--import', 'tsx/esm', '--import', pathToFileURL(SOURCE_LOADER_PATH).href],

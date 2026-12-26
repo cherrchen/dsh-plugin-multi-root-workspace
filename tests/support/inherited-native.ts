@@ -30,7 +30,7 @@ export async function inheritedNativeFixture(base: string) {
   let phase = 'load-services'
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
-    if (['native-fixture', 'index-fault'].includes(process.argv[5]!) && phase !== 'complete') {
+    if (['native-fixture', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
@@ -137,6 +137,7 @@ export async function inheritedNativeFixture(base: string) {
       for (const step of [1, 2]) {
         const refused = await add()
         const view = await list()
+        if (process.argv[5] === 'installed' && (!view.ok || view.value.limit !== 2)) throw new Error('incorrect managed limit')
         if (refused.kind !== 'error' || !refused.text.includes('cancelled') ||
           reviewed.length !== step || !view.ok || view.value.count !== 0) throw new Error('unexpected confirmation')
       }

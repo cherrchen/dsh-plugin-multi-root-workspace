@@ -5,9 +5,13 @@ import {
   type AuthorityHost,
   type InstalledAuthority,
 } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { lstatSync } from 'node:fs'
-import { join } from 'node:path'
+import { parseRootLimit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { ProtectedBoundary } from '@dsh-plugin-multi-root-workspace/domain'
+import { lstatSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { existingStoreIdentity } from '../authority/native.ts'
+import { isWindowsNetworkOrDevicePath } from '../windows-runner-contract.ts'
 import { RegistryAuthorityLease } from '../registry-lease.ts'
 import { lockLegacySource, observeInstallationMedium } from './legacy-source.ts'
 import { type Hash, type Id } from '@dsh-plugin-multi-root-workspace/domain'
@@ -33,6 +37,7 @@ export type Installation =
       confirm?: (decision: MigrationDecision, signal: AbortSignal) => Promise<{ plan: Id; digest: Hash; request: Id } | null> }
 
 type Launch = InstalledAuthority & {
+  maxAdditionalRoots?: number
   nativeEntry?: true
   ticket?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').takeInheritedAuthority>>['ticket']
   installation?: Installation
@@ -51,6 +56,7 @@ type Startup = {
     confirm?: import('./managed-change.ts').ConfirmRoots
     canOfferWrite(sessionId: string): boolean
   }
+  limit?: number
   identity?: ProductionIdentity
   launch: Launch
   retired?: boolean
@@ -78,7 +84,61 @@ export function installedAuthority(ctx: Context): Startup | undefined {
   return starts.get(productionRootContext(ctx))
 }
 
-export async function activateInstalledAuthority(ctx: Context, startup: Startup, legacyRoot: string | undefined): Promise<string | undefined> {
+function primaryDirectory(spelling: string) {
+  try {
+    const local = (path: string) => process.platform !== 'win32' || !isWindowsNetworkOrDevicePath(path)
+    if (isAbsolute(spelling) && local(spelling)) {
+      const real = realpathSync.native(spelling)
+      if (local(real) && statSync(real).isDirectory()) return ok(real)
+    }
+  } catch { /* A missing primary cannot establish the overlap boundary. */ }
+  return fail<never>('identity-unverified', 'the primary directory is unavailable')
+}
+
+function managedBoundaries(ctx: Context, launch: Launch, legacy: string, configuredLimit?: number) {
+  const limit = parseRootLimit(configuredLimit ?? launch.maxAdditionalRoots)
+  if (!limit.ok || (launch.maxAdditionalRoots !== undefined && launch.maxAdditionalRoots !== limit.value)) return
+  // Pin the launch policy independently of row teardown. Cordis can remove
+  // Scope while the Owner is still acknowledging retirement.
+  const home = ctx.get('multiRootScope')?.dshHomeConfig
+  if (home?.kind === 'invalid') return
+  const protectedPaths: ProtectedBoundary[] = []
+  const checks: Array<() => boolean> = []
+  function protect(path: string, kind: ProtectedBoundary['kind']) {
+    const pinned = primaryDirectory(path)
+    if (!pinned.ok) return false
+    protectedPaths.push({ kind, path: pinned.value })
+    if (path !== pinned.value) protectedPaths.push({ kind, path })
+    const identity = existingStoreIdentity(path)
+    if (identity.root !== pinned.value) return false
+    checks.push(() => {
+      const current = existingStoreIdentity(path)
+      return current.root === pinned.value && current.id === identity.id
+    })
+    return true
+  }
+  if (home?.kind === 'configured' && !protect(home.path, 'dsh-home')) return
+  if (!protect(legacy, 'registry-lease') || !protect(launch.endpointDirectory, 'registry-medium')) return
+  const root = launch.root
+  if (launch.installation && !lstatSync(root, { throwIfNoEntry: false })) {
+    protectedPaths.push({ kind: 'registry-medium', path: root })
+    let created: string | undefined
+    checks.push(() => {
+      if (!created && !lstatSync(root, { throwIfNoEntry: false })) return true
+      const current = existingStoreIdentity(root)
+      created ??= current.id
+      return current.root === root && created === current.id
+    })
+  } else if (!protect(root, 'registry-medium')) return
+  return {
+    options: { primaryDirectory, protectedPaths, maxAdditionalRoots: limit.value },
+    current() {
+      try { return checks.every(check => check()) } catch { return false }
+    },
+  }
+}
+
+export async function activateInstalledAuthority(ctx: Context, startup: Startup, legacyRoot: string | undefined, configuredLimit?: number): Promise<string | undefined> {
   if (startup.retired || startup.consumed) return 'authority-launch-consumed'
   startup.consumed = true
   if (startup.launch.ticket && ctx.get('multiRootCompat')?.release !== startup.launch.ticket.release) return 'invalid-composition'
@@ -86,6 +146,9 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
   if (!dir) return 'profile-mismatch'
   const { installation, profile, install, reservation } = startup.launch
   if (!legacyRoot) return 'legacy-writer-not-isolated'
+  const boundaries = managedBoundaries(ctx, startup.launch, legacyRoot, configuredLimit)
+  if (!boundaries) return 'config-invalid'
+  startup.limit = boundaries.options.maxAdditionalRoots
   const medium = installation && legacyRoot ? existingStoreIdentity(legacyRoot) : undefined
   let legacy: LockedLegacy | undefined
   let freshLease: RegistryAuthorityLease | undefined
@@ -113,7 +176,7 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
     const observed = observeInstallationMedium(legacyRoot)
     const current = () => {
       try {
-        return !startup.retired && observed.current() && (legacy?.current() ?? freshLease?.isCurrent() ?? false)
+        return !startup.retired && boundaries.current() && observed.current() && (legacy?.current() ?? freshLease?.isCurrent() ?? false)
       } catch { return false }
     }
     if (reservation) {
@@ -131,7 +194,7 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
         }
         return current()
       },
-    })
+    }, { ...boundaries.options, boundariesCurrent: boundaries.current })
     if (!result.ok) return result.error.code
     return await publish(ctx, startup, dir, result.value, legacy, freshLease)
   } finally {

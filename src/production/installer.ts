@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { canonicalJson, parseRootLimit, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Budget, Hash, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { inspectProfileDirectory, planProfileInstallation, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, verifyLaunchEvidence,
@@ -23,6 +23,7 @@ type Management = Readonly<{
   root: string
   endpointDirectory: string
   config: Hash
+  maxAdditionalRoots?: number
   health: Hash
   host: SupervisorOptions['host']
   /** Trusted installation verifier. Approval is scoped to this exact reservation. */
@@ -34,12 +35,17 @@ function requireLive(budget: Budget) {
   if (budget.signal.aborted || !Number.isFinite(budget.deadlineMonoMs) ||
     performance.now() >= budget.deadlineMonoMs) throw new Error('cancelled')
 }
+function limitOption(input: Management) {
+  const limit = parseRootLimit(input.maxAdditionalRoots)
+  if (!limit.ok) reject()
+  return input.maxAdditionalRoots === undefined ? {} : { maxAdditionalRoots: limit.value }
+}
 function coordinates(input: Management) {
   const { root, legacyRoot, endpointDirectory, config } = input
   if (![root, legacyRoot, endpointDirectory].every(path => isAbsolute(path) && resolve(path) === path) ||
     realpathSync.native(legacyRoot) !== legacyRoot || realpathSync.native(endpointDirectory) !== endpointDirectory ||
     new Set([root, legacyRoot, endpointDirectory]).size !== 3) reject()
-  return sha256Hex(canonicalJson({ root, legacyRoot, endpointDirectory, config, medium: existingStoreIdentity(legacyRoot).id }))
+  return sha256Hex(canonicalJson({ root, legacyRoot, endpointDirectory, config, ...limitOption(input), medium: existingStoreIdentity(legacyRoot).id }))
 }
 
 function inspect(input: Management, plan: ProfileReservation) {
@@ -96,7 +102,7 @@ export async function installProfile(ctx: Context, options: Management & {
     ? { ...approval, verifyNoLegacy: () => current() && approval.verifyNoLegacy() === true }
     : { ...approval, verify: claim => current() && approval.verify(claim) === true }
   stageAuthorityLaunch(ctx, {
-    root, endpointDirectory, profile: { ...profile, run: randomUUID() as Id }, locator, config, health, budget,
+    ...limitOption(input), root, endpointDirectory, profile: { ...profile, run: randomUUID() as Id }, locator, config, health, budget,
     activation: profile.bindingEpoch, hostKind: input.host, artifact: value.artifact, install: value.install,
     connection: sha256Hex(randomUUID()), installation,
     reservation: {
@@ -162,6 +168,6 @@ export async function openInstalledSupervisor(options: Management &
   return openLaunchSupervisor({
     root: journal, profile, host, entry, confirm, readVerifiedCatalog, inspect: inspectCurrent,
     ...(input.args && { args: [...input.args] }), ...(input.execArgv && { execArgv: [...input.execArgv] }),
-    authorityAddress: { root, endpointDirectory, config, health, locator },
+    authorityAddress: { root, endpointDirectory, config, health, locator, ...limitOption(input) },
   })
 }

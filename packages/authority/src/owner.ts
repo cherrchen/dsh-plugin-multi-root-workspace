@@ -208,6 +208,7 @@ export type AuthorityOwnerOptions = {
   newId?: () => Id
   maxAdditionalRoots?: number
   protectedPaths?: readonly ProtectedBoundary[]
+  primaryDirectory?: (spelling: string) => Result<string>
   planTtlMs?: number
   platform?: Platform
   onGeneration?: (generation: U64) => void
@@ -660,10 +661,17 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return ok(observations)
   }
 
+  // Identity is lexical. Geometry is re-resolved at each decision, including
+  // the synchronous commit, without changing the WorkspaceKey.
+  function primaryDirectory(key: Key): Result<string> {
+    return options.primaryDirectory ? options.primaryDirectory(key.primarySpelling) : ok(key.primarySpelling)
+  }
+
   function classifyFor(
     aggregates: readonly RegistryAggregate[],
     key: Key,
     observations: ReadonlyMap<Id, RootObservation>,
+    primaryRoot: string,
   ): readonly ClassifiedRoot[] {
     const domainAggregates = aggregates
       .filter(aggregate => workspaceKeyEquals(aggregate.aggregate.membership.key, key))
@@ -671,7 +679,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return classifyRoots({
       key,
       observations: observationRecord(observations),
-      primaryRoot: key.primarySpelling,
+      primaryRoot,
       protectedPaths: o.protectedPaths,
       platform: o.platform,
       aggregates: domainAggregates,
@@ -679,7 +687,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   }
 
   function validateAddAgainstState(
-    key: Key,
+    primaryRoot: string,
     canonical: string,
     aggregates: readonly RootAggregate[],
     classified: readonly ClassifiedRoot[],
@@ -712,7 +720,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const geometry = validateRootGeometry({
       candidate: { canonical, exists: true, isDirectory: true },
-      primaryRoot: key.primarySpelling,
+      primaryRoot,
       existingBoundaries,
       protectedPaths: o.protectedPaths,
       platform: o.platform,
@@ -775,7 +783,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const observationsResult = await observeAggregates(keyAggregatesDecorated, budget)
     if (!observationsResult.ok) return observationsResult
     const observations = observationsResult.value
-    const classified = classifyFor(keyAggregatesDecorated, key, observations)
+    const primary = primaryDirectory(key)
+    if (!primary.ok) return primary
+    const classified = classifyFor(keyAggregatesDecorated, key, observations, primary.value)
     const incarnations = aggregates.map(aggregate => aggregate.grant.incarnation)
     const version: Stamp = {
       hostRun: origin.hostRun,
@@ -858,7 +868,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         const anchored = pinned.value
         try {
           const anchor = plannedAnchorOf(anchored)
-          const checked = validateAddAgainstState(key, anchor.canonical, aggregates, classified)
+          const primary = primaryDirectory(key)
+          if (!primary.ok) return primary
+          const checked = validateAddAgainstState(primary.value, anchor.canonical, aggregates, classified)
           if (!checked.ok) return checked
           const revive = checked.value.revive
           const beforeAccess = revive?.grant.access ?? null
@@ -1279,7 +1291,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const live = recheckBinding(connection, bound.value, b)
       if (!live.ok) return live
       const observations = observationsResult.value
-      const classified = classifyFor(keyAggregates, key, observations)
+      const primary = primaryDirectory(key)
+      if (!primary.ok) return primary
+      const classified = classifyFor(keyAggregates, key, observations, primary.value)
       for (const row of classified) {
         noteAvailability(reconstruction, key, row.id, row.state === 'available')
       }
@@ -1641,7 +1655,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const aggregates = [...decorated]
       .sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
       .map(aggregate => aggregate.aggregate)
-    const classified = classifyFor(decorated, key, observations)
+    const primary = primaryDirectory(key)
+    if (!primary.ok) return primary
+    const classified = classifyFor(decorated, key, observations, primary.value)
     switch (mutation.kind) {
       case 'remote-bind': {
         const next = mutation.record
@@ -1659,7 +1675,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return ok({ summary: ['remote-bind', next.environmentId, next.rootId, next.state] })
       }
       case 'add': {
-        const checked = validateAddAgainstState(key, mutation.anchor.canonical, aggregates, classified)
+        const checked = validateAddAgainstState(primary.value, mutation.anchor.canonical, aggregates, classified)
         if (!checked.ok) return checked
         const reviveMember = checked.value.revive?.membership.memberId ?? null
         if (reviveMember !== mutation.reviveMemberId) {
@@ -2316,7 +2332,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!observationsResult.ok) return observationsResult
       const live = recheckBinding(connection, origin, b)
       if (!live.ok) return live
-      const classified = classifyFor(keyAggregates, key, observationsResult.value)
+      const primary = primaryDirectory(key)
+      if (!primary.ok) return primary
+      const classified = classifyFor(keyAggregates, key, observationsResult.value, primary.value)
       const hostRun = hostRuns.find(run => run.run === origin.hostRun)
       const runtime = o.runtimes.get(origin.hostRun)
       if (hostRun === undefined || runtime === undefined) {

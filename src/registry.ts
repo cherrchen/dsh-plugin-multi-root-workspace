@@ -2839,7 +2839,7 @@ export class MultiRootRegistry extends Service {
         // Supervised installation owns this Context even on failure. A legacy
         // caller has no live origin or confirmation port and cannot use it.
         try {
-          const failure = await activateInstalledAuthority(this.authorityStorageContext, startup, this.sharedStorageRoot)
+          const failure = await activateInstalledAuthority(this.authorityStorageContext, startup, this.sharedStorageRoot, this.maxRoots)
           this.enterStorageFailed(failure ?? 'legacy registry disabled for managed Authority', 'config')
           if (!failure && startup.host && this.ctx.get('fs') && this.ctx.get('sandbox')) {
             const { getProductionRuntime } = await import('./production/runtime.ts')

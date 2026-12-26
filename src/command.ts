@@ -984,7 +984,7 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
         ...(badge === undefined ? {} : { worktree: badge }),
       }
     }),
-    limit: registry?.limit ?? DEFAULT_MAX_ADDITIONAL_ROOTS,
+    limit: managed?.limit ?? registry?.limit ?? DEFAULT_MAX_ADDITIONAL_ROOTS,
     count: statuses.length,
     ...(unavailable === undefined ? {} : { unavailable }),
     primaryState: primaryStateOf(primaryRoot),

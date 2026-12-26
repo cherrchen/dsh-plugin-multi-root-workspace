@@ -2,13 +2,13 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import * as CommandModule from '../../src/command.ts'
 import { PANEL_CHANNEL } from '../../src/contract.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
-import { readFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, existsSync, symlinkSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { authorityStorePaths, planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
-import { createRootAuthorityFacade, readInstalledRoots, rootRootsView } from '../../src/production/root-gate.ts'
+import { createRootAuthorityFacade, managedSessionOrigin, readInstalledRoots, rootRootsView } from '../../src/production/root-gate.ts'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
@@ -201,7 +201,10 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
   const budget = { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 60_000 }
   const plan = must(await planProfileInstallation(dir, budget))
 
-  const open = async (run: string) => mountRegistryStack(join(base, 'legacy'), {}, {
+  const home = join(base, 'protected-home')
+  mkdirSync(home, { mode: 0o700 })
+  const open = async (run: string) => mountRegistryStack(join(base, 'legacy'), { maxAdditionalRoots: 1 }, {
+    scopeConfig: { dshHome: home },
     beforeGate: async ctx => {
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SessionStore)
@@ -292,12 +295,26 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       mkdirSync(additional, { mode: 0o700 })
       const oldLock = join(first.storeRoot, 'multi_root_workspace.lock')
       await expect(RegistryAuthorityLease.acquire(oldLock)).rejects.toMatchObject({ code: 'registry-contended' })
+      const before = must(await facade.list(ref, budget))
+      expect(first.registry.limit).toBe(1)
+      for (const path of [home, root, first.storeRoot, endpointDirectory, base]) {
+        const blocked = must(await facade.bindCandidate(path, budget))
+        const result = await facade.propose({ kind: 'add', candidate: blocked, access: 'read-write', origin: ref }, budget)
+        expect(result, result.ok ? 'allowed' : result.error.message.replaceAll(base, '<fixture>'))
+          .toMatchObject({ error: { code: 'protected-path' } })
+      }
+      expect(must(await facade.list(ref, budget))).toEqual(before)
       const candidate = must(await facade.bindCandidate(additional, budget))
       const intent = must(await facade.propose({ kind: 'add', candidate, access: 'read-write', origin: ref }, budget))
       const interaction = must(await facade.bindInteraction(intent.id, budget))
       const token = must(await facade.approve(intent.id, interaction, budget))
       const receipt = must(await facade.submit(intent.id, token, asId('request'), budget))
       expect(registration).toHaveBeenCalledTimes(1)
+      const extra = join(base, 'over-limit')
+      mkdirSync(extra, { mode: 0o700 })
+      const over = must(await facade.bindCandidate(extra, budget))
+      expect(await facade.propose({ kind: 'add', candidate: over, access: 'read-write', origin: ref }, budget))
+        .toMatchObject({ error: { code: 'root-limit-reached' } })
       const member = must(await facade.list(ref, budget)).rows[0]!.id
       const invocation = testInvocation({ origin: ref, targets: [{ member, components: ['file'] }] })
       expect(await unguarded.admit(invocation, budget)).toMatchObject({ error: { code: 'authority-unavailable' } })
@@ -456,6 +473,25 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       const leave = concurrent.ctx.sessions.enter(session)
       concurrent.ctx.sessions.announce(session)
       const ref = must(rootOriginOf(concurrent.ctx, id))
+      const alias = join(base, 'primary-link')
+      symlinkSync(dir, alias, 'dir')
+      const aliasSession = prepareTestSession(concurrent.ctx.sessions, SessionId('alias-primary'), { meta: { cwd: alias } })
+      const leaveAlias = concurrent.ctx.sessions.enter(aliasSession)
+      const spy = vi.spyOn(peer!.facade, 'register')
+      concurrent.ctx.sessions.announce(aliasSession)
+      try {
+        await vi.waitFor(() => expect(spy.mock.calls.some(([request]) => request.domains.some(d => d.key.primarySpelling === alias))).toBe(true))
+        must(await spy.mock.results.at(-1)!.value)
+        const ref = must(rootOriginOf(concurrent.ctx, aliasSession.id))
+        const live = must(resolveRootLiveSession(concurrent.ctx, ref))
+        const origin = managedSessionOrigin(concurrent.ctx, live)
+        expect(origin.key.primarySpelling).toBe(alias)
+        const api = peer!.facade
+        must(await api.bindOrigin(origin, budget))
+        const candidate = must(await api.bindCandidate(dir, budget))
+        expect(await api.propose({ kind: 'add', candidate, access: 'read-write', origin: ref }, budget))
+          .toMatchObject({ error: { code: 'equals-primary' } })
+      } finally { leaveAlias(); spy.mockRestore() }
       const control = peer!.facade
       const management = control.management.bind(control)
       const read = vi.spyOn(control, 'management')
@@ -495,6 +531,16 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       } finally {
         read.mockRestore()
         leave()
+      }
+      const moved = join(base, 'moved-home')
+      renameSync(home, moved)
+      mkdirSync(home, { mode: 0o700 })
+      try {
+        expect(peer!.businessReady).toBe(false)
+        expect(owner!.businessReady).toBe(false)
+      } finally {
+        rmSync(home, { recursive: true })
+        renameSync(moved, home)
       }
     } finally { await concurrent.dispose() }
     expect(owner?.connected).toBe(true)

@@ -824,11 +824,9 @@ export async function rootRootsView(ctx: Context, context: HostRequestContext): 
   if (context.primaryRoot !== live.value.sessionCwd) {
     return fail('session-stale', 'the Host request primary root does not match the live Session origin')
   }
-  const registry = registryOf(root)
-  if (registry === undefined) {
-    return fail('authority-unavailable', 'the multi-root registry service is unavailable')
-  }
-  if (installedAuthority(root)) {
+  const installed = installedAuthority(root)
+  if (installed) {
+    if (!installed.limit) return fail('authority-unavailable', 'the managed root limit is unavailable')
     const projection = await readInstalledRoots(root, origin, {
       signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
     }, 'management')
@@ -841,8 +839,12 @@ export async function rootRootsView(ctx: Context, context: HostRequestContext): 
         ...member, path, addedAt, skillsEnabled, ordinal: index + 1, effectiveAccess: 'unavailable' as const,
         ...(aliasId === undefined ? {} : { aliasId }),
       })),
-      writableRoots: [], deniedRoots: [], limit: registry.limit, count: rows.length,
+      writableRoots: [], deniedRoots: [], limit: installed.limit, count: rows.length,
     })
+  }
+  const registry = registryOf(root)
+  if (registry === undefined) {
+    return fail('authority-unavailable', 'the multi-root registry service is unavailable')
   }
   let snapshot: RegistrySnapshotView
   try {

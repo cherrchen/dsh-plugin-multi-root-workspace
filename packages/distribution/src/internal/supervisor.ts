@@ -15,7 +15,7 @@ import { inheritedAuthorityConsumed, liveBoots, receiveAuthority } from './boot.
 import { checkedPin, issueEvidence, matchesEvidence, verifyLaunchEvidence, type EvidencePin } from './launch-evidence.ts'
 
 type Installation = Readonly<{ evidencePin?: EvidencePin; install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
-type AuthorityAddress = Readonly<{ root: string; endpointDirectory: string; locator: Hash; config: Hash; health: Hash }>
+type AuthorityAddress = Readonly<{ root: string; endpointDirectory: string; locator: Hash; config: Hash; health: Hash; maxAdditionalRoots?: number }>
 type Launch = Installation & {
   authorityAddress?: AuthorityAddress
   profile: Profile
@@ -120,6 +120,7 @@ export async function serveManagedChild(
       if (launch.mode !== 'native') throw new Error('managed-provider-binding-required')
       receiveAuthority({
         ...(ticket ? { ticket } : {}),
+        ...(address.maxAdditionalRoots !== undefined && { maxAdditionalRoots: address.maxAdditionalRoots }),
         root: address.root, endpointDirectory: address.endpointDirectory, locator: address.locator,
         config: address.config, health: address.health, hostKind: launch.host, profile: launch.profile,
         install: launch.install, artifact: launch.artifact, activation: launch.profile.bindingEpoch,
@@ -216,7 +217,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     }
     return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch,
       ...(pin !== undefined ? { evidencePin: checkedPin(pin) } : {}),
-      ...(address ? { authorityDigest: sha256Hex(JSON.stringify([address.root, address.endpointDirectory, address.locator, address.config])) } : {}) }
+      ...(address ? { authorityDigest: sha256Hex(JSON.stringify([address.root, address.endpointDirectory, address.locator, address.config,
+        ...(address.maxAdditionalRoots === undefined ? [] : [address.maxAdditionalRoots])])) } : {}) }
   }
   const removal = () => db.prepare('SELECT * FROM removal WHERE owner=?').get(owner)
   const checkActive = (installation: string) => {

@@ -179,6 +179,8 @@ export type AuthorityHostOptions = {
   readonly now?: () => number
   readonly newId?: () => Id
   readonly protectedPaths?: readonly ProtectedBoundary[]
+  readonly boundariesCurrent?: () => boolean
+  readonly primaryDirectory?: (spelling: string) => Result<string>
   readonly maxAdditionalRoots?: number
   readonly planTtlMs?: number
 }
@@ -266,7 +268,9 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   recover?: boolean
   legacy?: Parameters<typeof provisionAuthorityStore>[0]['legacy']
   verify(): boolean
-}, mediumGuard?: AuthorityHostOptions['mediumGuard']): Promise<Result<AuthorityHost>> {
+}, mediumGuard?: AuthorityHostOptions['mediumGuard'],
+  boundaries?: Required<Pick<AuthorityHostOptions, 'protectedPaths' | 'primaryDirectory' | 'maxAdditionalRoots' | 'boundariesCurrent'>>,
+): Promise<Result<AuthorityHost>> {
   const { profile, locator, root, endpointDirectory, budget, artifact, install, health, activation } = launch
   const observed = await inspectProfileDirectory(dir, budget)
   if (!observed.ok) return observed
@@ -306,6 +310,8 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
     profile, locator, root, endpointDirectory, budget, artifact, install, health, activation,
     ...(legacy ? { migrationSource: legacy.read } : {}),
     ...(mediumGuard ? { mediumGuard } : {}),
+    ...(boundaries && { boundariesCurrent: boundaries.boundariesCurrent, protectedPaths: boundaries.protectedPaths, primaryDirectory: boundaries.primaryDirectory,
+      maxAdditionalRoots: boundaries.maxAdditionalRoots }),
   })
   if (!attached.ok) return installation && !verified() ? invalidate() : attached
   const current = await inspectProfileDirectory(dir, budget)
@@ -345,6 +351,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
   const profileBinding = sha256Hex(canonicalJson({
     profile: profile.id, epoch: profile.bindingEpoch, locator: options.locator, anchor: profile.anchor, store: profile.store,
     ...(options.mediumGuard ? { medium: options.mediumGuard.digest } : {}),
+    ...(options.primaryDirectory ? { protectedPaths: options.protectedPaths, limit: options.maxAdditionalRoots } : {}),
   }))
   const state: HostState = { owner: undefined, follower: undefined, generation: ZERO_U64 }
 
@@ -353,6 +360,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     if (state.follower !== undefined) return { role: 'follower', facade: state.follower.facade }
     throw new Error('authority host is not started')
   }
+  const valid = () => !options.boundariesCurrent || options.boundariesCurrent()
   const host = (): AuthorityHost => ({
     get role() { return stateView().role },
     profile,
@@ -362,15 +370,15 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
       const peer = state.owner ?? state.follower
       if (!peer) return () => false
       const current = peer.captureConnection()
-      return () => peer === (state.owner ?? state.follower) && current()
+      return () => peer === (state.owner ?? state.follower) && current() && valid()
     },
     get businessReady() {
       const peer = state.owner ?? state.follower
-      return peer !== undefined && peer.generation === state.generation && peer.businessReady
+      return peer !== undefined && peer.generation === state.generation && peer.businessReady && valid()
     },
     get connected() {
       const peer = state.owner ?? state.follower
-      return peer !== undefined && peer.generation === state.generation && peer.connected
+      return peer !== undefined && peer.generation === state.generation && peer.connected && valid()
     },
     get generation() { return state.generation },
     references,
@@ -479,6 +487,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     now,
     newId,
     ...(options.maxAdditionalRoots === undefined ? {} : { maxAdditionalRoots: options.maxAdditionalRoots }),
+    ...(options.primaryDirectory ? { primaryDirectory: options.primaryDirectory } : {}),
     ...(options.protectedPaths === undefined ? {} : { protectedPaths: options.protectedPaths }),
     ...(options.planTtlMs === undefined ? {} : { planTtlMs: options.planTtlMs }),
     platform,
