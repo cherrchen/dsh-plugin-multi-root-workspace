@@ -5,6 +5,8 @@ import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { installerDirectory, observeInstallationMedium } from '../../src/production/legacy-source.ts'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Worker } from 'node:worker_threads'
+import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { renameSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -20,7 +22,7 @@ import { type, release } from 'node:os'
 import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
-  openLaunchSupervisor, verifyInstalledModes,
+  openLaunchSupervisor, verifyInstalledModes, installedRunCurrent, readInstallationPlan,
   applyMigration,
   checkNativeEquivalence,
   checkRollbackCompatibility,
@@ -463,7 +465,8 @@ describe('S6-4 real activation and migration', () => {
           }
           return
         }
-        expect(ready).toBe(true)
+        const checkpoint = join(base, 'enhanced-phase')
+        expect(ready, existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : 'Enhanced startup').toBe(true)
         expect(readFileSync(path, 'utf8')).toBe('enhanced')
         const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
         try {
@@ -509,7 +512,9 @@ describe('S6-4 real activation and migration', () => {
           const second = peer.start()
           expect(await second.ready).toBe(true)
           expect(second.run).not.toBe(child.run)
-          await expect.poll(() => existsSync(join(base, 'owner-rechecked')), { timeout: 10_000 }).toBe(true)
+          const recheck = join(base, 'owner-rechecked')
+          await expect.poll(() => existsSync(recheck) && readFileSync(recheck, 'utf8').length > 0, { timeout: 10_000 }).toBe(true)
+          expect(readFileSync(recheck, 'utf8')).toBe('revoked')
           expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
           expect(readFileSync(join(fixture.outside, 'shared.txt'), 'utf8')).toBe('peer')
           const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
@@ -578,9 +583,35 @@ describe('S6-4 real activation and migration', () => {
       }
       if (cold && variant === 'activation-loss') {
         expect(await child.ready).toBe(true)
+        const journal = installerDirectory(legacy)
+        const digest = sha256Hex(canonicalJson(readInstallationPlan(journal)))
+        const current = () => installedRunCurrent(journal, { ...plan.profile, run: child.run }, 'cli', digest)
+        expect(current()).toBe(true)
+        const path = authorityStorePaths(join(journal, 'activation-v1'), plan.profile.store).database
+        const writer = new Worker(`
+          const { parentPort, workerData } = require('node:worker_threads')
+          const db = new (require('node:sqlite').DatabaseSync)(workerData)
+          db.exec('BEGIN EXCLUSIVE')
+          parentPort.once('message', () => setTimeout(() => {
+            db.exec('ROLLBACK')
+            db.close()
+            parentPort.postMessage('released')
+          }, 20))
+          parentPort.postMessage('locked')
+        `, { workerData: path, eval: true, execArgv: [] })
+        try {
+          expect(await once(writer, 'message')).toEqual(['locked'])
+          expect(current()).toBe(false)
+          const released = once(writer, 'message')
+          writer.postMessage('release')
+          const duringCommit = current()
+          expect(await released).toEqual(['released'])
+          expect(duringCommit).toBe(true)
+        } finally { await writer.terminate() }
         const id = asId(randomUUID())
         expect(JSON.parse(await supervisor.uninstall(id))).toMatchObject({ plan: id, runs: [child.run] })
         expect(await child.exited).toBe(true)
+        expect(current()).toBe(false)
         const directory = join(installerDirectory(legacy), 'activation-v1')
         expect(() => supervisor.start()).toThrow('installation-inert')
         await supervisor.close()

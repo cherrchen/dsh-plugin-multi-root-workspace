@@ -266,7 +266,9 @@ export function installedRunCurrent(root: string, profile: Profile, host: HostKi
     const paths = protectedStorePaths({ root: join(root, 'activation-v1'), store: profile.store })
     const db = new DatabaseSync(paths.database, { readOnly: true })
     try {
-      db.exec('PRAGMA trusted_schema=OFF')
+      // A peer may be publishing its startup receipt. Wait only for a
+      // short SQLite lock handoff, never reuse an earlier policy decision.
+      db.exec('PRAGMA busy_timeout=100; PRAGMA trusted_schema=OFF')
       const row = db.prepare(`SELECT installation FROM runs
         WHERE run=? AND owner=? AND host=? AND phase IN ('starting','active')
         AND NOT EXISTS (SELECT 1 FROM removal WHERE owner=runs.owner AND phase!='confirmed')`)

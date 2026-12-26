@@ -235,10 +235,14 @@ export async function inheritedNativeFixture(base: string) {
             void (async () => {
               const view = await list()
               const refused = await write(file, 'revoked')
-              if (view.ok && !view.value.count && refused.isError && readFileSync(file, 'utf8') === 'peer') {
-                writeFileSync(join(base, 'owner-rechecked'), 'revoked', { flag: 'wx' })
-              }
-            })().catch(() => { process.exitCode = 1 })
+              const result = !view.ok ? 'list-failed' : view.value.count ? 'member-visible'
+                : !refused.isError ? 'write-accepted' : readFileSync(file, 'utf8') !== 'peer' ? 'content-changed'
+                  : !JSON.stringify(refused).includes('admission-denied') ? 'wrong-refusal' : 'revoked'
+              writeFileSync(join(base, 'owner-rechecked'), result, { flag: 'wx' })
+            })().catch(() => {
+              process.exitCode = 1
+              writeFileSync(join(base, 'owner-rechecked'), 'unexpected-error', { flag: 'wx' })
+            })
           }, 25)
           host.ownDispatch(() => clearInterval(timer))
         } else {

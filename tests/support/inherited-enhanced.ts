@@ -7,7 +7,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { SessionStore, createTestSession } from './session.ts'
 import { mountCompat } from './compat.ts'
 import { checkWriteParents, checkEdits } from './write-parents.ts'
@@ -36,7 +36,7 @@ export async function inheritedEnhancedFixture(base: string) {
     ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
     await ctx.plugin(Commands)
     const confirmRoots: ConfirmRoots = async ({ plan, request }) => ({ id: plan.id, digest: plan.digest, request })
-    async function start(host: ManagedHost) {
+    async function exercise(host: ManagedHost) {
       const raw = (o: object) => Reflect.get(o, symbols.original) ?? o
       const fs = raw(ctx.fs)
       const sandbox = raw(ctx.sandbox)
@@ -74,6 +74,17 @@ export async function inheritedEnhancedFixture(base: string) {
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
       await checkRevoked()
+    }
+    async function start(host: ManagedHost) {
+      try { await exercise(host) }
+      catch (error) {
+        const known = ['pair', 'before', 'unexpected sandbox capability', 'add', 'direct', 'write', 'revoke',
+          'parent publication failed', 'parent replacement not refused', 'exclusive write contention',
+          'edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit', 'replace-all', 'revoked edit']
+        const phase = error instanceof Error && known.includes(error.message) ? error.message : 'unexpected-error'
+        writeFileSync(join(base, 'enhanced-phase'), phase, { flag: 'wx' })
+        throw error
+      }
     }
     return { ctx, legacyRoot: join(base, 'legacy'), release, start, confirmRoots }
   } catch (error) { await release(); throw error }
