@@ -12,7 +12,7 @@
  */
 
 import { assessCertificationCoverage } from '../../packages/distribution/src/internal/certification.ts'
-import { REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
+import { recordArtifactMatchesManifest, REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
 import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
 import { resolveCertificationProfile, targetsForProfile } from '../lib/certification-profile.mjs'
 import { loadCapabilityInputs, readCapabilitySurfaces } from '../lib/capability-inputs.mjs'
@@ -1391,12 +1391,9 @@ export function aggregateSealedEvidence(directories, sha, tree, options = {}) {
         !matchesTuiBackend(record, plan.supportMatrix, dshBaseline)) {
         throw new Error(platform + ': sealed TUI backend mismatch ' + record.runId)
       }
-      const entry = pair.artifacts.find(item => item.name === record.artifact.name)
-      if (record.testedCommit !== sha || record.testedTree !== tree || record.environment.platform !== platform
-        || record.artifact.sourceCommit !== sha || record.artifact.sourceTree !== tree
-        || record.build.inputDigest !== pair.inputDigest || record.build.libDigest !== pair.libDigest
-        || entry?.tarballSha256 !== record.artifact.tarballSha256 || entry.bytes !== record.artifact.bytes
-        || entry.version !== record.artifact.version) {
+      if (record.specCommit !== sha || record.testedCommit !== sha || record.testedTree !== tree ||
+        record.environment.platform !== platform || record.artifact.sourceCommit !== sha ||
+        record.artifact.sourceTree !== tree || !recordArtifactMatchesManifest(record, pair)) {
         throw new Error(platform + ': sealed record identity mismatch ' + record.runId)
       }
     }

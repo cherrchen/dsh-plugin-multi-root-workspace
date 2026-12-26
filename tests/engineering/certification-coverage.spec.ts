@@ -16,6 +16,7 @@ import {
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import {
   checkCertificationRegistry,
+  normalizeDualManifest,
   persistCertificationRecord,
   readValidatedCertificationRecords,
 } from '../../scripts/lib/certification.mjs'
@@ -482,6 +483,27 @@ describe('certification persistence and registry validation', () => {
     const result = checkCertificationRegistry(root, { targets: [tuiTarget], supportMatrix: ['0.2.2-rc.5'], manifest })
     expect(result.mismatchedBackends ?? []).toEqual(backend === '0.2.2-rc.5' ? [] : [record.runId])
     expect(result.certification).toBe(false)
+  })
+
+  it('binds the sealed Core to normalized provenance separately from the build lib digest', () => {
+    const root = scratchRepo()
+    const base = manifestFixture()
+    const coreDigest = HASH('c')
+    const raw = { ...base, provenance: { normalized: { coreDigest, comparisonDigest: coreDigest } } }
+    const pair = normalizeDualManifest(root, raw)
+    expect(pair.artifacts.map(row => row.coreDigest)).toEqual([coreDigest, coreDigest])
+    expect(() => normalizeDualManifest(root, { ...raw, coreDigest: base.libDigest })).toThrow(/Core fingerprint/u)
+    const manifest = { ...base, artifacts: pair.artifacts }
+    const record = persistFixture(root, manifest)
+    expect(record.artifact.coreDigest).toBe(coreDigest)
+    expect(record.build.libDigest).toBe(base.libDigest)
+    for (const change of [{ libDigest: coreDigest }, { inputDigest: coreDigest },
+      { artifacts: pair.artifacts.map(row => ({ ...row, coreDigest: base.libDigest })) }]) {
+      const result = checkCertificationRegistry(root, { targets: [target], requirements: strictRequirements(),
+        supportMatrix: ['0.2.2-rc.5'], manifest: { ...manifest, ...change } })
+      expect(result.certification).toBe(false)
+      expect(result.staleArtifacts).toEqual([record.runId])
+    }
   })
 
   it('seals a clean record, validates immutable evidence and certifies only exact coverage', () => {

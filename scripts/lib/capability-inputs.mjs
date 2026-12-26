@@ -243,7 +243,8 @@ export function deriveCapabilityInputs({
       errors.push(`${label}: missing sealed digest or archive sha256`)
       return
     }
-    if (record.testedCommit !== currentIdentity?.testedCommit || record.testedTree !== currentIdentity?.testedTree) {
+    if (record.specCommit !== currentIdentity?.testedCommit || record.testedCommit !== currentIdentity?.testedCommit ||
+      record.testedTree !== currentIdentity?.testedTree) {
       errors.push(`${label}: stale commit/tree (${String(record.testedCommit)}/${String(record.testedTree)}) does not match current ${currentIdentity?.testedCommit}/${currentIdentity?.testedTree}`)
       return
     }

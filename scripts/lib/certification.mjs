@@ -152,13 +152,19 @@ export function normalizeDualManifest(directory, raw) {
       throw new Error(`dual artifact ${name} has no sealed tarball sha256`)
     }
     const tarball = found.tarball ?? found.path ?? found.file
+    const core = raw.provenance?.normalized?.coreDigest
+    if (core !== undefined && (!/^[0-9a-f]{64}$/u.test(core) ||
+      [found.coreDigest, raw.coreDigest, raw.normalized?.comparisonDigest, raw.provenance.normalized.comparisonDigest,
+        raw.provenance.normalized.normalizedDigest].some(value => value !== undefined && value !== core))) {
+      throw new Error('conflicting dual artifact Core fingerprint')
+    }
     return {
       name,
       version: String(found.version ?? ''),
       tarballSha256: digest,
       bytes: Number(found.bytes ?? found.size ?? 0),
       tarball: tarball === undefined ? undefined : resolve(directory, tarball),
-      coreDigest: found.coreDigest ?? raw.coreDigest,
+      coreDigest: core ?? found.coreDigest ?? raw.coreDigest,
       packageDigest: found.packageDigest ?? raw.packageDigest,
     }
   })
@@ -326,13 +332,17 @@ function artifactEntries(manifest) {
   return []
 }
 
-function recordArtifactMatchesManifest(record, manifest) {
+export function recordArtifactMatchesManifest(record, manifest) {
   if (manifest === undefined || manifest === null) return true
   const entry = artifactEntries(manifest).find(item => item.name === record.artifact.name)
   if (entry === undefined) return false
   if (typeof entry.version !== 'string' || entry.version.trim() === '' || entry.version === 'undefined' || entry.version !== record.artifact.version) return false
   const digest = entry.tarballSha256 ?? entry.sha256
   if (typeof digest !== 'string' || digest !== record.artifact.tarballSha256) return false
+  if ((entry.coreDigest !== undefined && entry.coreDigest !== record.artifact.coreDigest) ||
+    (entry.packageDigest !== undefined && entry.packageDigest !== record.artifact.packageDigest) ||
+    (manifest.libDigest !== undefined && manifest.libDigest !== record.build.libDigest) ||
+    (manifest.inputDigest !== undefined && manifest.inputDigest !== record.build.inputDigest)) return false
   const rawBytes = entry.bytes ?? entry.size
   if (rawBytes !== undefined) {
     const bytes = Number(rawBytes)

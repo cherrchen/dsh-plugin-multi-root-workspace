@@ -169,6 +169,7 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
       const registryProfile = profile?.id ?? options.profile
       check = checkCertificationRegistry(root, {
         manifest,
+        specCommit: identity?.testedCommit,
         ...(options.identity === undefined ? {} : { identity: options.identity }),
         ...(registryProfile === undefined ? {} : { profile: registryProfile }),
       })

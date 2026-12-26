@@ -455,7 +455,7 @@ describe('certification execution', () => {
     expect(report.reasons.join('\n')).toMatch(/unexecuted|no executable/u)
   }, 30_000)
 
-  it('keeps TUI source mapping unverified and never certified', async () => {
+  it.each([true, false])('keeps TUI mapping unverified and requires a backend observation (present %s)', async observed => {
     const tuiTarget = {
       id: 'CT-tui-fixture', host: 'tui', platform: process.platform, dshVersion: 'tui-0.20.2',
       artifact: 'tui-npm', modes: ['native'], backends: ['seatbelt'],
@@ -480,7 +480,7 @@ describe('certification execution', () => {
           { targetId: tuiTarget.id, backend: 'seatbelt' },
         ],
         targets: [tuiTarget],
-        supportMatrix: ['0.20.2'],
+        supportMatrix: ['0.2.2-rc.5'],
         errors: [],
       }),
       loadDriver: async () => ({
@@ -489,7 +489,8 @@ describe('certification execution', () => {
         preflight: async () => ({ ok: true, reasons: [], details: {} }),
         runCase: async context => ({
           status: 'pass',
-          checks: testChecks(context.caseId),
+          checks: [...testChecks(context.caseId), ...(observed ? [{ id: 'tui-dsh-backend', kind: 'artifact',
+            assertion: 'DSH CLI', expected: 'measured', actual: '0.2.2-rc.5', result: 'pass' }] : [])],
           events: [],
           observation: 'TUI observed',
           cleanup: { ok: true },
@@ -499,6 +500,12 @@ describe('certification execution', () => {
         }),
       }),
     })
+    if (!observed) {
+      expect(report.status).toBe('BLOCKED')
+      expect(report.certified).toBe(false)
+      expect(report.coverage.mismatchedBackends).toHaveLength(2)
+      return
+    }
     expect(report.status).toBe('PASS')
     expect(report.certified).toBe(false)
     expect(report.records).toHaveLength(2)
