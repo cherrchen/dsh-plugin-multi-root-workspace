@@ -22,8 +22,12 @@ export async function inheritedNativeFixture(base: string) {
   const primary = join(base, 'primary')
   const world = await mountDshNativeWorld(primary)
   const { ctx } = world
+  let phase = 'load-services'
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
+    if (process.argv[5] === 'native-fixture' && phase !== 'complete') {
+      process.stderr.write('Native fixture stopped during ' + phase + '\n')
+    }
     if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
     writeFileSync(join(base, 'delegate-restored'), 'yes', { flag: 'wx' })
     await world.dispose()
@@ -43,11 +47,13 @@ export async function inheritedNativeFixture(base: string) {
     const fs = world.fs as typeof ctx.fs
     const original = fs.writeText
     const prototype = Object.getPrototypeOf(fs)
+    phase = 'attach-authority'
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>) {
       if (process.argv[5] === 'cleanup-error') {
         host.ownDispatch(() => { throw new Error('fixture cleanup failure') })
         return
       }
+      phase = 'check-providers'
       const targetPath = join(primary, 'dispatch.txt')
       const wrong = host.precheck({ need: { operation: 'write', contract: 'TGT-CAPABILITY', all: [], extra: [], denialScope: 'operation' } })
       if (wrong.ok || wrong.error.code !== 'capability-condition-unavailable') throw new Error('requirement substitution')
@@ -57,8 +63,10 @@ export async function inheritedNativeFixture(base: string) {
         callId: randomUUID(), name: 'write', agent: { session: world.session } as never,
         args: { file_path, content }, signal: AbortSignal.timeout(20_000),
       }) as { isError?: boolean }
+      phase = 'primary-write'
       const primaryWrite = await write(targetPath, 'isolated')
       if (primaryWrite.isError || readFileSync(targetPath, 'utf8') !== 'isolated') throw new Error('primary write failed')
+      phase = 'primary-read'
       const read = await executeTool(ctx, { callId: randomUUID(), name: 'read', agent: { session: world.session } as never,
         args: { file_path: targetPath }, signal: AbortSignal.timeout(20_000) }) as { isError?: boolean }
       if (read.isError || !JSON.stringify(read).includes('isolated')) throw new Error('native read failed')
@@ -74,6 +82,7 @@ export async function inheritedNativeFixture(base: string) {
         const approved = must(await api.approve(id, interaction, budget))
         must(await api.submit(id, approved, randomUUID() as Id, budget))
       }
+      phase = 'independent-denial'
       const extra = process.argv[4]!
       assertOutsideTempGrants(extra)
       const file = join(extra, 'once.txt')
@@ -85,19 +94,24 @@ export async function inheritedNativeFixture(base: string) {
         throw new Error('direct write was not denied by the native sandbox')
       }
       await independent(original)
+      phase = 'add-member'
       const candidate = must(await api.bindCandidate(extra, budget))
       await submit(must(await api.propose({ kind: 'add', candidate, access: 'read-write', origin }, budget)).id)
       const member = must(await api.list(origin, budget)).rows[0]!.id
+      phase = 'extra-write'
       const added = await write(file, 'one-shot')
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
       const retained = fs.writeText
       await independent(original)
       await independent(retained)
+      phase = 'remove-member'
       await submit(must(await api.propose({ kind: 'remove', member, origin }, budget)).id)
       await independent(retained)
       const revoked = await write(file, 'revoked')
+      phase = 'verify-revocation'
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')
+      phase = 'complete'
     }
     return { ctx, legacyRoot: join(base, 'legacy'), start, release }
   } catch (error) {

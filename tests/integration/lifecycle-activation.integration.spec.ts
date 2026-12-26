@@ -1,7 +1,7 @@
 import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { observeInstallationMedium } from '../../src/production/legacy-source.ts'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,7 +31,7 @@ import {
   type StartupClaimRequest,
 } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 import { asHash, asId, asU64 } from '../support/application-memory.ts'
-import { NODE_SOURCE_ARGS } from '../support/node-ts.ts'
+import { NODE_CHILD_WARNING_ARGS, NODE_SOURCE_ARGS, SOURCE_LOADER_PATH } from '../support/node-ts.ts'
 import { startLifecycleAuthority, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
 
 const hosts: LifecycleAuthorityHost[] = []
@@ -164,9 +164,12 @@ describe('S6-4 real activation and migration', () => {
 
   it.each(['native-fixture', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const { plan, root, endpointDirectory, legacy } = await provisionCli()
-    const fixture = process.platform === 'darwin' ? { outside: join(base, 'additional'), dispose() {} }
+    const dedicated = process.platform === 'darwin' ||
+      (process.platform === 'linux' && !!process.env.DSH_CI_AUTHORITY_VOLUME &&
+        process.env.DSH_CI_AUTHORITY_VOLUME === process.env.DSH_AUTHORITY_FIXTURE_ROOT)
+    const fixture = dedicated ? { outside: join(base, 'additional'), dispose() {} }
       : createFixtureWorkspace('supervised-native')
-    if (process.platform === 'darwin') mkdirSync(fixture.outside, { mode: 0o700 })
+    if (dedicated) mkdirSync(fixture.outside, { mode: 0o700 })
     cleanups.push(fixture.dispose)
     const artifact = sha256Hex('cli')
     const dsh = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')!
@@ -197,7 +200,10 @@ describe('S6-4 real activation and migration', () => {
     const supervisor = await openLaunchSupervisor({
       root: base, profile: plan.profile, host: 'cli',
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
-      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, variant], execArgv: NODE_SOURCE_ARGS,
+      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, variant],
+      // Keep Node's require(ESM) cache shared with the real DSH imports. The
+      // full tsx CJS hook produces different constructors for the same service.
+      execArgv: [...NODE_CHILD_WARNING_ARGS, '--import', 'tsx/esm', '--import', pathToFileURL(SOURCE_LOADER_PATH).href],
       authorityAddress: { root, endpointDirectory, locator: plan.locator, config: sha256Hex('config'), health: sha256Hex('health') },
       inspect: () => ({ install: changeOnApproval && ++inspected >= changeAt ? sha256Hex('changed') : install, coreDigest, overlayDigest, artifact, evidencePin }),
       readVerifiedCatalog: () => bytes,
