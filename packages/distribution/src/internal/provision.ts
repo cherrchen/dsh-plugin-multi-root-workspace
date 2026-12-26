@@ -138,10 +138,9 @@ export async function provisionAuthorityStore(input: {
       const bound = index.value.bind(reservation)
       if (!bound.ok) return bound
     } else if (canonicalJson(current.value) === canonicalJson(published)) {
-      // The original installation may have reached Owner startup before a
-      // cancelled migration. Reattach via the normal strict recovery path.
-      // Never provision or advance the checkpoint of an already used Store.
-      if (input.recover && legacy && proofCurrent()) return ok(published)
+      // A journaled install can lose its reply after the Owner has started.
+      // Leave the live checkpoint to strict attachment, never initialize it again.
+      if (input.recover && (legacy || input.reserve) && proofCurrent()) return ok(published)
       replay = true
     } else if (canonicalJson(current.value) !== canonicalJson(reservation)) {
       return fail('profile-mismatch', 'installation requires the exact pending reservation')

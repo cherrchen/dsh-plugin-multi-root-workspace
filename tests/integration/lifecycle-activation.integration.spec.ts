@@ -266,8 +266,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -521,7 +521,7 @@ describe('S6-4 real activation and migration', () => {
       if (cold && variant.startsWith('shared-owner')) {
         expect(await child.ready).toBe(true)
         expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
-        const args = [...launch.args.slice(0, -1), 'shared-follower']
+        const args = [...launch.args.slice(0, -1), variant === 'shared-owner-crash' ? 'shared-follower-loss' : 'shared-follower']
         const peerProgram = sha256Hex(canonicalJson({ entry: launch.entry, args, execArgv: launch.execArgv,
           content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
         const webPin = { ...evidencePin, runtime: web.runtime, certification: sha256Hex(canonicalJson(web)) }
@@ -534,6 +534,54 @@ describe('S6-4 real activation and migration', () => {
           const second = peer.start()
           expect(await second.ready).toBe(true)
           expect(second.run).not.toBe(child.run)
+          if (variant === 'shared-owner-crash') {
+            const check = async (name: string) => {
+              const marker = join(base, name)
+              await expect.poll(() => existsSync(marker) && readFileSync(marker, 'utf8'), { timeout: 10_000 }).toBe('fenced')
+            }
+            const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+            try {
+              const run = db.prepare('SELECT phase, last_gen, retirement_proof FROM host_run WHERE run=?')
+              const gen = run.get(second.run)!.last_gen
+              expect(run.get(child.run)?.last_gen).toBe(gen)
+              writeFileSync(join(base, 'terminate-owner'), '')
+              expect(await child.exited).toBe(false)
+              await check('loss-fenced')
+              const successor = peer.start()
+              expect([child.run, second.run]).not.toContain(successor.run)
+              expect(await successor.ready).toBe(true)
+              expect(BigInt(run.get(successor.run)!.last_gen as string)).toBeGreaterThan(BigInt(gen as string))
+              writeFileSync(join(base, 'check-old'), '')
+              await check('rechecked-old')
+              expect(await second.stop()).toBe(false)
+              expect(await successor.stop()).toBe(true)
+              expect(run.get(successor.run)?.phase).toBe('retired')
+              for (const old of [child.run, second.run]) {
+                expect(run.get(old)).toMatchObject({ phase: 'uncertain', retirement_proof: null })
+              }
+              expect(readFileSync(join(fixture.outside, 'shared.txt'), 'utf8')).toBe('peer')
+              expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
+              expect(peer.removal()).toBeUndefined()
+              // A lost installer reply is recoverable even after the first
+              // Owner has served requests. It must not reset the checkpoint.
+              const ctx = new Context()
+              ctx.provide('profileContext', { dir: installed!.options.dir } as never)
+              const index = new DatabaseSync(authorityStorePaths(root, plan.profile.store).identityDatabase, { readOnly: true })
+              try {
+                const mark = index.prepare('SELECT gen, rev, hex(receipt_digest) AS digest FROM high_water WHERE store=?')
+                const before = mark.get(plan.profile.store)!
+                const receipt = db.prepare('SELECT * FROM receipt')
+                const original = receipt.all()
+                const recovered = await installProfile(ctx, { ...installed!.options, recover: plan.operation,
+                  budget: { signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 } })
+                expect(recovered.reservation).toEqual(plan)
+                expect(mark.get(plan.profile.store)).toEqual({ ...before, gen: Number(before.gen) + 1, rev: 1 })
+                expect(receipt.all()).toEqual(original)
+                expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
+              } finally { index.close(); await ctx.fiber.dispose() }
+            } finally { db.close() }
+            return
+          }
           const recheck = join(base, 'owner-rechecked')
           await expect.poll(() => existsSync(recheck) && readFileSync(recheck, 'utf8').length > 0, { timeout: 10_000 }).toBe(true)
           expect(readFileSync(recheck, 'utf8')).toBe('revoked')

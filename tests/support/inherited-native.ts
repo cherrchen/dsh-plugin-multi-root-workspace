@@ -28,7 +28,8 @@ export async function inheritedNativeFixture(base: string) {
   const primary = join(base, 'primary')
   const world = await mountDshNativeWorld(primary)
   const { ctx } = world
-  const recoveringReceipt = process.argv[5] === 'index-fault' && existsSync(join(base, 'approved-lookup.json'))
+  const takeover = process.argv[5] === 'shared-follower-loss' && existsSync(join(base, 'loss-fenced'))
+  const recoveringReceipt = takeover || (process.argv[5] === 'index-fault' && existsSync(join(base, 'approved-lookup.json')))
   let phase = 'load-services'
   const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
@@ -37,7 +38,7 @@ export async function inheritedNativeFixture(base: string) {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && ((world.fs as typeof ctx.fs).writeText !== originalWrite || (world.fs as typeof ctx.fs).editText !== originalEdit)) throw new Error('delegate was not restored')
-    const marker = process.argv[5]?.endsWith('-mode') ? 'restored-' + process.pid
+    const marker = process.argv[5] === 'shared-follower-loss' ? 'released-' + process.pid : process.argv[5]?.endsWith('-mode') ? 'restored-' + process.pid
       : process.argv[5] === 'shared-follower' ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'
     writeFileSync(join(base, marker), 'yes', { flag: 'wx' })
     await world.dispose()
@@ -79,7 +80,7 @@ export async function inheritedNativeFixture(base: string) {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
       reviewed.push(intent.kind)
-      if (process.argv[5] === 'index-fault' && reviewed.length === 4) {
+      if ((process.argv[5] === 'index-fault' && reviewed.length === 4) || process.argv[5] === 'shared-owner-crash') {
         writeFileSync(approvedFile, JSON.stringify(lookup), { flag: 'wx', mode: 0o600 })
       }
       if (process.argv[5] === 'cold-restore') {
@@ -117,6 +118,16 @@ export async function inheritedNativeFixture(base: string) {
           const result = await query()
           if (result.kind !== 'success' || !result.text.includes(request + ' committed at revision 1.') ||
             reviewed.length || replayed) throw new Error('receipt reconciliation failed')
+          if (takeover) {
+            const file = join(process.argv[4]!, 'shared.txt')
+            const origin = originOf(world.session.id)
+            if (!origin.ok || installedAuthority(ctx)?.host?.role !== 'owner' || host.hostKind !== 'web') throw new Error('no takeover')
+            const denied = await executeTool(ctx, {
+              callId: randomUUID(), name: 'write', agent: { session: world.session } as never,
+              args: { file_path: file, content: 'implicit restore' }, signal: AbortSignal.timeout(20_000),
+            }) as { isError?: boolean }
+            if (!denied.isError || readFileSync(file, 'utf8') !== 'peer') throw new Error('grant automatically restored')
+          }
           phase = 'complete'
           return
         } finally { api.submit = submit; api.propose = propose }
@@ -202,7 +213,7 @@ export async function inheritedNativeFixture(base: string) {
         if ((await command('restore 1')).kind !== 'error' || reviewed.length !== 2) throw new Error('restore replay')
         return
       }
-      if (fault?.startsWith('shared-owner') || fault === 'shared-follower') {
+      if (fault?.startsWith('shared-owner') || fault?.startsWith('shared-follower')) {
         const owner = fault?.startsWith('shared-owner')
         if (installedAuthority(ctx)?.host?.role !== (owner ? 'owner' : 'follower') ||
           host.hostKind !== (owner ? 'cli' : 'web') || !host.currentState().ready) throw new Error('incorrect shared attachment')
@@ -217,6 +228,13 @@ export async function inheritedNativeFixture(base: string) {
         if (owner) {
           const add = await command('add "' + extra + '" --read-write')
           if (add.kind !== 'success') throw new Error('shared grant refused')
+          if (fault === 'shared-owner-crash') {
+            const timer = setInterval(() => {
+              if (existsSync(join(base, 'terminate-owner'))) process.exit(47)
+            }, 25)
+            host.ownDispatch(() => clearInterval(timer))
+            return
+          }
           const closing = setInterval(() => {
             if (!existsSync(join(base, 'check-closing'))) return
             clearInterval(closing)
@@ -249,6 +267,28 @@ export async function inheritedNativeFixture(base: string) {
           const view = await list()
           if (!view.ok || view.value.roots[0]?.path !== extra || view.value.roots[0].effectiveAccess !== 'read-write' ||
             (await write(file, 'peer')).isError || readFileSync(file, 'utf8') !== 'peer') throw new Error('shared grant unavailable')
+          if (fault === 'shared-follower-loss') {
+            const connection = installedAuthority(ctx)!.host!
+            const current = connection.captureConnection()
+            let checkpoint = 'loss-fenced'
+            const timer = setInterval(() => {
+              if (connection.connected || (checkpoint !== 'loss-fenced' && !existsSync(join(base, 'check-old')))) return
+              if (checkpoint === 'pending') return
+              const name = checkpoint
+              checkpoint = 'pending'
+              void (async () => {
+                const refused = await write(file, 'disconnected')
+                const observed = await list()
+                if (current() || host.currentState().ready || host.precheck().ok || observed.ok || !refused.isError ||
+                  readFileSync(file, 'utf8') !== 'peer') throw new Error('old dispatch became live')
+                writeFileSync(join(base, name), 'fenced', { flag: 'wx' })
+                if (name === 'loss-fenced') checkpoint = 'rechecked-old'
+                else clearInterval(timer)
+              })().catch(() => { process.exitCode = 1 })
+            }, 25)
+            host.ownDispatch(() => clearInterval(timer))
+            return
+          }
           const removed = await panel('remove', { sessionId, id: view.value.roots[0].id }, AbortSignal.timeout(10_000))
           if (!removed.ok || removed.value.count || !(await write(file, 'revoked')).isError) throw new Error('peer revocation failed')
           writeFileSync(join(base, 'removed-by-follower'), 'yes', { flag: 'wx' })
@@ -402,7 +442,7 @@ export async function inheritedNativeFixture(base: string) {
       phase = 'complete'
     }
     return { ctx, legacyRoot: join(base, 'legacy'), start, release, confirmRoots,
-      ...(process.argv[5] === 'index-fault' && { lookupApproved }) }
+      ...((process.argv[5] === 'index-fault' || takeover) && { lookupApproved }) }
   } catch (error) {
     await release()
     throw error
