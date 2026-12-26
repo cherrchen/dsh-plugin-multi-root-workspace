@@ -266,8 +266,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -410,6 +410,13 @@ describe('S6-4 real activation and migration', () => {
             BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`)
         } finally { db.close() }
       }
+      if (cold && variant.startsWith('pid-')) {
+        const db = new DatabaseSync(activationPath)
+        const action = variant === 'pid-ignored' ? 'IGNORE' : "ABORT, 'pid unavailable'"
+        try {
+          db.exec(`CREATE TRIGGER refuse_pid BEFORE UPDATE OF pid ON runs BEGIN SELECT RAISE(${action}); END`)
+        } finally { db.close() }
+      }
       const child = supervisor.start()
       if (cold && variant === 'shared-owner-first') {
         const concurrent = await openInstalledSupervisor(cold)
@@ -424,6 +431,29 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (cold && variant.startsWith('pid-')) {
+        expect(await child.ready).toBe(false)
+        expect(await child.exited).toBe(false)
+        const db = new DatabaseSync(activationPath, { readOnly: true })
+        try {
+          expect(db.prepare('SELECT phase, pid FROM runs WHERE run=?').get(child.run)).toEqual({ phase: 'uncertain', pid: null })
+        } finally { db.close() }
+        expect(observe().run).toBeUndefined()
+        expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
+        expect(existsSync(join(base, 'primary', 'dispatch.txt'))).toBe(false)
+        return
+      }
+      if (cold && variant.startsWith('opening-')) {
+        const stop = variant === 'opening-stop'
+        await expect.poll(() => existsSync(join(base, 'opening')), { timeout: 20_000 }).toBe(true)
+        if (stop) expect(await child.stop()).toBe(true)
+        expect(await child.ready).toBe(false)
+        expect(await child.exited).toBe(stop)
+        expect(readFileSync(join(base, 'opening-fenced'), 'utf8')).toBe('yes')
+        expect(existsSync(join(base, 'primary', 'dispatch.txt'))).toBe(false)
+        expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
+        return
       }
       if (cold && (variant === 'activation-write-loss' || variant === 'peer-release-loss')) {
         const approved = variant === 'peer-release-loss'

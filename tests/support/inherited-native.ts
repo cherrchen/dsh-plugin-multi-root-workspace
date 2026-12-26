@@ -173,6 +173,23 @@ export async function inheritedNativeFixture(base: string) {
         callId: randomUUID(), name: 'write', agent: { session: world.session } as never,
         args: { file_path, content }, signal: AbortSignal.timeout(20_000),
       }) as { isError?: boolean }
+      if (fault?.startsWith('opening-')) {
+        const authority = installedAuthority(ctx)!.host!
+        if (!host.currentState().ready || !authority.businessReady) throw new Error('not live before stop')
+        const stopped = Promise.withResolvers<void>()
+        if (fault === 'opening-stop') process.once('message', () => stopped.resolve())
+        else process.once('disconnect', () => stopped.resolve())
+        writeFileSync(join(base, 'opening'), 'yes', { flag: 'wx' })
+        if (fault === 'opening-loss') process.disconnect()
+        await stopped.promise
+        const result = await write(targetPath, 'late')
+        if (host.currentState().ready || host.precheck().ok || authority.businessReady ||
+          !authority.connected || !result.isError || existsSync(targetPath) || (await command('list')).kind !== 'error') {
+          throw new Error('supervision lost during startup')
+        }
+        writeFileSync(join(base, 'opening-fenced'), 'yes', { flag: 'wx' })
+        return
+      }
       if (['no-staging', 'no-residue', 'no-exclusive'].includes(fault!)) {
         let entered = false
         const remove = ctx.on('fs/write-intent', () => { entered = true; return { kind: 'createIfAbsent' as const } })
@@ -253,7 +270,7 @@ export async function inheritedNativeFixture(base: string) {
             void (async () => {
               const view = await list()
               const refused = await write(file, 'revoked')
-              const result = !view.ok ? 'list-failed' : view.value.count ? 'member-visible'
+              const result = !view.ok ? 'list-failed-' + view.error.code : view.value.count ? 'member-visible'
                 : !refused.isError ? 'write-accepted' : readFileSync(file, 'utf8') !== 'peer' ? 'content-changed'
                   : !JSON.stringify(refused).includes('admission-denied') ? 'wrong-refusal' : 'revoked'
               writeFileSync(join(base, 'owner-rechecked'), result, { flag: 'wx' })

@@ -141,6 +141,7 @@ function managedBoundaries(ctx: Context, launch: Launch, legacy: string, configu
     options: { primaryDirectory, protectedPaths, maxAdditionalRoots: limit.value,
       policyCurrent() {
         try {
+          if (launch.ticket && !launch.ticket.supervised()) return false
           const live = ctx.get('multiRootScope')?.dshHomeConfig
           return home?.kind === 'configured' ? live?.kind === 'configured' && live.path === home.path
             : live?.kind === home?.kind

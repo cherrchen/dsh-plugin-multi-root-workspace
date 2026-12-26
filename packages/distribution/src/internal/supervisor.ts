@@ -106,11 +106,13 @@ export async function serveManagedChild(
     process.send!({ phase, run, pid: process.pid, follower }, (error: Error | null) => error ? reject(error) : resolve())
   })
   const stop = Promise.withResolvers<void>()
-  const onStop = (message: { stop?: Id }) => { if (message?.stop === run) stop.resolve() }
-  const lost = () => stop.resolve()
+  let stopped = false
+  const supervised = () => !stopped && process.connected
+  const lost = () => { stopped = true; stop.resolve() }
+  const onStop = (message: { stop?: Id }) => { if (message?.stop === run) lost() }
   process.on('message', onStop)
   process.once('disconnect', lost)
-  if (!process.connected) stop.resolve()
+  if (!process.connected) lost()
   try {
     const claim = launch.claim
     if ((launch.mode === 'enhanced') !== Boolean(claim)) throw new Error('claim-mode-mismatch')
@@ -135,7 +137,7 @@ export async function serveManagedChild(
       process.on('message', receive)
       try {
         await report(phase)
-        if (!await Promise.race([answer.promise, stop.promise.then(() => false)]) || !process.connected) {
+        if (!await Promise.race([answer.promise, stop.promise.then(() => false)]) || !supervised()) {
           throw new Error('installation-changed')
         }
       } finally {
@@ -147,7 +149,7 @@ export async function serveManagedChild(
     const ticket = launch.evidencePin && address ? issueEvidence({
       mode: launch.mode, profile: launch.profile, hostKind: launch.host, install: launch.install, artifact: launch.artifact,
       config: address.config, connection,
-    }, verifyLaunchEvidence(launch.evidencePin, catalogBytes, launch), authorize) : undefined
+    }, verifyLaunchEvidence(launch.evidencePin, catalogBytes, launch), authorize, supervised) : undefined
     if (address) {
       if (claim && (!ticket || !address.journalDigest || !address.program || !launch.desiredVersion ||
         !parseCanonicalU64(launch.desiredVersion).ok)) throw new Error('managed-provider-binding-required')
@@ -186,9 +188,9 @@ export async function serveManagedChild(
         await authorize('ready')
         if (!instance.host.currentState().ready) throw new Error('assembly-lost')
         await authorize('opening')
-        if (!instance.host.currentState().ready || !process.connected) throw new Error('assembly-lost')
+        if (!instance.host.currentState().ready || !supervised()) throw new Error('assembly-lost')
         await instance.start?.()
-        await report('started', instance.host.authority?.role === 'follower')
+        if (supervised()) await report('started', instance.host.authority?.role === 'follower')
       } else await report('ready')
       await stop.promise
     } finally {
@@ -557,8 +559,18 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       exited.resolve(clean)
     })
     if (child.pid) {
-      db.prepare('UPDATE runs SET pid=? WHERE run=?').run(child.pid, run)
-      child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes })
+      try {
+        const saved = db.prepare(`UPDATE runs SET pid=? WHERE run=? AND owner=? AND host=?
+          AND installation=? AND phase='starting' AND pid IS NULL`).run(child.pid, run, owner, host, snapshot)
+        if (saved.changes !== 1) throw new Error('activation-state-lost')
+        child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes })
+      } catch {
+        // No launch was handed off. A stop message would be interpreted as
+        // the initial launch. Keep the handle tracked through its close event.
+        failed = stopping = true
+        ready.resolve(false)
+        child.kill()
+      }
     }
     return session
   }

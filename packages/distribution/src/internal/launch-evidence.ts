@@ -110,11 +110,11 @@ export function verifyInstalledModes(primary: EvidencePin, overlay: EvidencePin 
 }
 
 // Do not expose the mutable wire document to the Host. A copied ticket is inert.
-type Ticket = Readonly<{ release: string }>
+type Ticket = Readonly<{ release: string; supervised(): boolean }>
 type LaunchIdentity = { mode: 'native' | 'enhanced'; profile: Profile; hostKind: HostKind; install: Hash; artifact: Hash; config: Hash; connection: Hash }
 const tickets = new WeakMap<Ticket, { authorize: () => Promise<void>; approved: boolean; identity: string; evidence: LaunchEvidence; claimed: boolean; host?: object }>()
-export function issueEvidence(selection: LaunchIdentity, evidence: LaunchEvidence, authorize: () => Promise<void>): Ticket {
-  const ticket = Object.freeze({ release: evidence.release })
+export function issueEvidence(selection: LaunchIdentity, evidence: LaunchEvidence, authorize: () => Promise<void>, supervised: () => boolean): Ticket {
+  const ticket = Object.freeze({ release: evidence.release, supervised })
   tickets.set(ticket, { authorize, approved: false, identity: canonicalJson(selection), evidence, claimed: false })
   return ticket
 }
@@ -122,7 +122,7 @@ export function claimEvidence(ticket: Ticket, selection: LaunchIdentity) {
   const record = tickets.get(ticket)
   if (!record || record.claimed || record.identity !== canonicalJson(selection)) return undefined
   record.claimed = true
-  return { ...record.evidence, approved: () => record.approved, attach(host: object) { record.host = host } }
+  return { ...record.evidence, approved: () => record.approved && ticket.supervised(), attach(host: object) { record.host = host } }
 }
 export function matchesEvidence(ticket: Ticket, host: object) {
   return tickets.get(ticket)?.host === host
