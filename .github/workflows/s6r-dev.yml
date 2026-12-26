@@ -22,6 +22,7 @@ jobs:
             files: >-
               tests/contracts/authority.spec.ts
               tests/contracts/authority-follower.spec.ts
+              tests/e2e/authority-process.e2e.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/authority-workspace.spec.ts
               tests/integration/ipc-protocol.spec.ts
@@ -39,12 +40,14 @@ jobs:
           - lane: native-macos
             os: macos-latest
             files: >-
+              tests/e2e/authority-process.e2e.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/production-identity.spec.ts
           - lane: authority-windows
             os: windows-2025
             files: >-
+              tests/e2e/authority-process.e2e.ts
               tests/integration/windows-authority.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/authority-workspace.spec.ts
@@ -96,8 +99,12 @@ jobs:
               export DSH_EXT4_ACCEPTANCE=1
             fi
           fi
-          if [[ "$LANE" == authority-windows ]]; then
+          if [[ "$LANE" == authority || "$LANE" == native-macos || "$LANE" == authority-windows ]]; then
             export DSH_NATIVE_AUTHORITY=1
+          fi
+          if [[ "$LANE" == authority-windows ]]; then
+            DSH_AUTHORITY_FIXTURE_ROOT=$(node -p "require('node:os').homedir()")
+            export DSH_AUTHORITY_FIXTURE_ROOT
           fi
           read -r -a files <<< "$FILES"
           pnpm exec vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results.json"
@@ -124,6 +131,10 @@ jobs:
           const registration = owner?.assertionResults.filter(t =>
             t.title === 'keeps surviving domain versions and refuses retired keys until fresh registration'
           ).map(t => t.status)
+          const processes = result.testResults.find(r => fileName(r) === 'tests/e2e/authority-process.e2e.ts')
+          const recovery = processes?.assertionResults.filter(t =>
+            t.title === 'orders a three-process revoke before fresh admission and recovers its receipt without replay'
+          ).map(t => t.status)
           const git = ref => execFileSync('git', ['rev-parse', ref], { encoding: 'utf8' }).trim()
           assert.equal(git('HEAD'), GITHUB_SHA)
           assert.match(GITHUB_RUN_ID, /^[1-9][0-9]*$/)
@@ -133,7 +144,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, certification: false,
+            rows, registration, recovery, certification: false,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -142,6 +153,7 @@ jobs:
           ].join('\n'))
           if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.deepEqual(registration, ['passed'], 'Owner registration regression must run exactly once')
+            assert.deepEqual(recovery, ['passed'], 'Three-process recovery must run exactly once')
           }
           assert.ok(result.success === true && rows.every(r => r.passed > 0 && r.failed === 0))
           NODE

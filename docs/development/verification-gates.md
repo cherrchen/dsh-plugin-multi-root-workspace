@@ -52,7 +52,9 @@ pnpm coverage:denominator # 独立复核合并覆盖率分母与静态排除（�
 
 Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.yml)。在 develop 推送的最后一条提交消息中写入 `[s6r-test]`，或在 Actions 已列出该工作流时选 develop 手动触发。七个独立作业并行验证 Authority、迁移、Linux 与 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。Linux 的独立 ext4 卷、macOS 和 `windows-2025` 均运行 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)，核对同代幸存域与接管后的重新登记。该项跳过、重复或未通过均阻断作业。
 
-各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数和登记回归结果。开发结果只供定位问题，完整验收仍需同提交 CI。移除该工作流时同步删除这两段。
+上述三个系统还启用严格的本机对端校验，要求[三进程撤权与接管](../../tests/e2e/authority-process.e2e.ts)恰好通过一次。观察顺序可在作业日志按 `authority-recovery` 定位。各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数及两项回归的结果。开发结果只供定位问题，完整验收仍需同提交 CI。移除该工作流时同步删除这两段。
+
+[原生 Authority 作业](../../.github/workflows/authority-runtime.yml)除核对原有登记项，还[逐项检查](../../scripts/ci/check-authority-runtime.mjs)三进程撤权与接管。一个 Follower 撤权后，旁观的 Follower 不刷新列表即再次请求准入。检查首个拒绝、换代前后的风险域、提交与消费记录、回执、高水位及选择性恢复。旧连接不能恢复准入，原撤权请求在接管后只查询一次回执。
 
 Linux 完整覆盖率车道为 Authority 夹具单独挂载具有唯一 UUID 的临时 ext4 卷，运行真实 Owner、Facade 和物理身份用例。在 CI 的 `/var/tmp` 下为该卷创建独立挂载点，避免经过账户主目录的继承 ACL，受管 Native 的主根与附加根都使用此卷，且附加根必须位于 DSH 自动临时写权限之外。该子进程只预加载 tsx/esm，避免 CommonJS 转译器为同一 Provider 建立不同构造器。其他测试沿用原临时目录。Windows CI 的受管写入夹具将主根和附加根放到同一专用目录，避免把工作区临时盘当作具备连续 USN 日志的卷。两者仍须独立通过物理身份核验。Windows 夹具先拒绝默认组所有者生成的 sidecar，再以隔离测试进程的实际用户作为新对象默认所有者验证正例，结束时恢复。工程资源测试的 Git 夹具准备使用与用例相同的 30 秒预算，进程回收和超时断言保持原值。Windows [进程回收](../../scripts/lib/process-supervisor.mjs)在根 PID 探测明确返回 ESRCH 时直接结束，避免对已退出的根重新枚举进程树。权限不足或探测结果不明仍走原有进程快照核验。
 

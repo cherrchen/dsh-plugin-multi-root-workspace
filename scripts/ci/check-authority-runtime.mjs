@@ -21,6 +21,10 @@ const lifecycleTitles = [
 for (const title of lifecycleTitles) {
   assert.deepEqual(lifecycle?.assertionResults.filter(test => test.title === title).map(test => test.status), ['passed'], title)
 }
+const recoveryTitle = 'orders a three-process revoke before fresh admission and recovers its receipt without replay'
+const recovery = report.testResults.filter(suite => suite.name.replaceAll('\\', '/').endsWith('/tests/e2e/authority-process.e2e.ts'))
+assert.equal(recovery.length, 1, 'Expected one native Authority process suite')
+assert.deepEqual(recovery[0].assertionResults.filter(test => test.title === recoveryTitle).map(test => test.status), ['passed'], recoveryTitle)
 const registry = JSON.parse(readFileSync('scripts/acceptance/stage-6.json', 'utf8'))
 const stage = registry.stagePlan.stages['S6-2']
 const required = stage.nativeObservations.filter(row => row.platforms.includes(process.platform))
@@ -37,5 +41,5 @@ for (const { obligation, testFile, title } of required) {
 // An observation can support one clause without satisfying the full case.
 writeFileSync('runtime-results/native-observations.json', JSON.stringify({
   commit, tree, runtime: JSON.parse(runtime), run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
-  observedAt: new Date().toISOString(), certification: false, observations: required, lifecycleTitles,
+  observedAt: new Date().toISOString(), certification: false, observations: required, lifecycleTitles, recoveryTitle,
 }, null, 2))

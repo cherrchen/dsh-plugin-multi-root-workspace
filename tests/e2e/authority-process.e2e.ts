@@ -4,9 +4,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { Admission, Receipt, StoreId } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { decodeAdmissionDomains } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
+import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { NODE_SOURCE_ARGS } from '../support/node-ts.ts'
 
 /**
@@ -90,6 +94,12 @@ class ChildHost {
     })
   }
 
+  async exitNormally(): Promise<void> {
+    expect(expectOk(await this.send('stop'))).toBe('stopped')
+    this.child.stdin.end()
+    expect(await this.exited).toBe(0)
+  }
+
   async kill(): Promise<void> {
     if (this.child.exitCode === null) this.child.kill('SIGKILL')
     await this.exited
@@ -110,7 +120,7 @@ let base: string
 let children: ChildHost[] = []
 
 beforeEach(() => {
-  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-process-')))
+  base = realpathSync.native(mkdtempSync(join(process.env.DSH_AUTHORITY_FIXTURE_ROOT ?? tmpdir(), 'mrw-process-')))
   children = []
   mkdirSync(join(base, 'endpoints'), { recursive: true, mode: 0o700 })
 })
@@ -185,6 +195,38 @@ function rowsOf(result: JsonResult): Row[] {
   return value.rows
 }
 
+/** Independent, read-only test observer. Exclude paths, secrets and nonce values. */
+function persisted(config: HostConfig) {
+  const paths = authorityStorePaths(config.root, config.store as StoreId)
+  const db = new DatabaseSync(paths.database, { readOnly: true })
+  try {
+    const index = new DatabaseSync(paths.identityDatabase, { readOnly: true })
+    try {
+      const meta = db.prepare('SELECT gen, rev FROM meta WHERE singleton = 1').get()!
+      const water = index.prepare('SELECT gen, rev, lower(hex(receipt_digest)) AS digest FROM high_water WHERE store = ?')
+        .get(config.store)
+      const grants = db.prepare('SELECT m, access, incarnation FROM access_grant ORDER BY m').all()
+      const runs = db.prepare('SELECT run, last_gen, phase, version, domains FROM host_run ORDER BY run').all().map(row => {
+        const domains = decodeAdmissionDomains(row.domains)
+        if (!domains.ok) throw new Error(domains.error.code)
+        return {
+          run: row.run, gen: row.last_gen, phase: row.phase, version: row.version,
+          domains: domains.value.map(domain => ({ scope: domain.scope, version: domain.version })),
+        }
+      })
+      const ledger = db.prepare(`SELECT c.gen, c.kind, c.request, c.rev, r.id, lower(hex(r.result_digest)) AS digest
+        FROM commits c JOIN receipt r ON c.request=r.request AND c.rev=r.rev
+        JOIN consumption x ON x.request=c.request ORDER BY c.rev`).all()
+      for (const table of ['commits', 'receipt', 'consumption']) {
+        expect(db.prepare('SELECT count(*) AS n FROM ' + table).get()?.n).toBe(ledger.length)
+      }
+      expect(meta.rev).toBe(ledger.length)
+      expect(water).toEqual({ gen: meta.gen, rev: meta.rev, digest: ledger.at(-1)?.digest })
+      return { meta, water, grants, runs, ledger }
+    } finally { index.close() }
+  } finally { db.close() }
+}
+
 describe('S6-2 Authority multi-process', () => {
   nativeHost('serves a follower process through the authenticated transport with one Authority', async () => {
     const primary = directory('primary')
@@ -212,6 +254,143 @@ describe('S6-2 Authority multi-process', () => {
     const followerAfter = rowsOf(await follower.send('list'))
     expect(followerAfter.map(row => row.id).sort()).toEqual(ownerView.map(row => row.id).sort())
     expect(followerAfter.every(row => row.state === 'available')).toBe(true)
+  })
+
+  nativeHost('orders a three-process revoke before fresh admission and recovers its receipt without replay', async () => {
+    const ident = identity(directory('primary'))
+    const config = configFor(ident)
+    const owner = await startReady(config, 'owner')
+    const writer = await startReady(configFor(ident), 'writer')
+    const observerConfig = configFor(ident)
+    const observer = await startReady(observerConfig, 'observer')
+    const hosts = [owner, writer, observer]
+    const generation = (await owner.ready).generation!
+    const started = performance.now()
+    let sequence = 0
+    const record = (event: string, value: unknown) => {
+      // Preserve the observation order even on failure. Only send selected
+      // database columns, fixture identities, receipt digests and outcomes.
+      const elapsedMs = Math.round(performance.now() - started)
+      console.info('authority-recovery ' + JSON.stringify({ sequence: ++sequence, elapsedMs, event, value }))
+    }
+    const snapshot = (event: string) => {
+      const state = persisted(config)
+      record(event, state)
+      return state
+    }
+    const roles = await Promise.all(hosts.map(host => host.ready))
+    record('processes', roles.map((ready, i) => ({ pid: hosts[i]!.child.pid, role: ready.role, gen: ready.generation })))
+    expect(roles.map(row => row.role)).toEqual(['owner', 'follower', 'follower'])
+    expect(roles.every(row => row.generation === generation)).toBe(true)
+    expect(new Set(hosts.map(host => host.child.pid)).size).toBe(3)
+    const bindOrdered = async (host: ChildHost) => {
+      const key = { store: ident.store, primarySpelling: ident.primaryRoot }
+      const domains = [{ key, scope: sha256Hex(ident.primaryRoot), version: '0', use: 'grant',
+        routes: [{ id: 'ordered', class: 'ordered' }] }]
+      const registration = expectOk(await host.send('register', { domains }))
+      expectOk(await host.send('bindOrigin'))
+      return registration
+    }
+    const registrations = await Promise.all(hosts.map(bindOrdered))
+    const receipts: Receipt[] = []
+    for (const name of ['withdrawn', 'selected', 'unselected']) {
+      receipts.push(expectOk(await owner.send('add', { path: directory(name), access: 'read-write' })) as Receipt)
+    }
+    const rows = rowsOf(await observer.send('list'))
+    const member = (alias: string) => rows.find(row => row.alias === alias)!.id
+    const withdrawn = member('withdrawn')
+    const selected = member('selected')
+    const unselected = member('unselected')
+    const admit = (host: ChildHost, id: string) => host.send('admit', { targets: [{ member: id, components: [] }] })
+    const refused = async (event: string, host: ChildHost, id: string, code: string) => {
+      const result = await admit(host, id)
+      record(event, { member: id, ok: result.ok, code: result.error?.code })
+      expect(result).toMatchObject({ ok: false, error: { code } })
+    }
+    const stamp = (admission: Admission, run: string) => {
+      const { gen, rev, registration } = admission.stamps.find(row => row.hostRun === run)!
+      return { gen, rev, registration }
+    }
+    const checkRoster = (admission: Admission, state: ReturnType<typeof persisted>) => {
+      // Stamps describe every non-retired domain on this key, even after takeover.
+      const observed = admission.stamps.map(({ hostRun, gen, rev, registration }) => ({ hostRun, gen, rev, registration }))
+      expect(observed).toEqual(state.runs.map(row => ({
+        hostRun: row.run, gen: String(state.meta.gen), rev: String(state.meta.rev), registration: row.domains[0]!.version,
+      })))
+    }
+    const receipt = (result: Receipt) => {
+      const { request, id, rev, digest } = result
+      return { request, id, rev, digest }
+    }
+    const granted = expectOk(await admit(observer, withdrawn)) as Admission
+    const admitted = stamp(granted, observerConfig.run)
+    record('admitted', { member: withdrawn, stamp: admitted })
+    expect(granted.rights).toEqual([{ target: { member: withdrawn, components: [] }, access: 'write' }])
+    expect(admitted).toEqual({ gen: generation, rev: receipts.at(-1)!.rev, registration: registrations[2] })
+    const before = snapshot('before-revoke')
+    checkRoster(granted, before)
+    expect(before.runs).toHaveLength(3)
+    expect(before.grants).toHaveLength(3)
+    expect(before.grants.find(row => row.m === withdrawn)?.access).toBe('read-write')
+    expect(before.ledger).toEqual(receipts.map(row => ({ ...row, gen: Number(generation), kind: 'add', rev: Number(row.rev) })))
+
+    // No list, refresh, or notification handling between the two admissions.
+    const revoked = expectOk(await writer.send('revoke', { member: withdrawn })) as Receipt
+    record('revoke-receipt', receipt(revoked))
+    await refused('observer-refused', observer, withdrawn, 'admission-denied')
+    const committed = snapshot('after-revoke')
+    expect(committed.grants).toEqual(before.grants.filter(row => row.m !== withdrawn))
+    expect(committed.ledger).toEqual([...before.ledger, { ...revoked, gen: Number(generation), kind: 'revoke', rev: Number(revoked.rev) }])
+
+    await owner.exitNormally()
+    const drained = snapshot('after-normal-exit')
+    expect(drained.ledger).toEqual(committed.ledger)
+    expect(drained.grants).toEqual(committed.grants)
+    expect(drained.water).toEqual(committed.water)
+    // A peer closed before the queue drained can already be uncertain.
+    // Only that disconnect, never recovery itself, advances its row CAS.
+    expect(drained.runs).toEqual(committed.runs.map((row, i) => drained.runs[i]?.phase === 'uncertain'
+      ? { ...row, phase: 'uncertain', version: Number(row.version) + 1 } : row))
+    const successorConfig = configFor(ident)
+    const successor = await startReady(successorConfig, 'successor')
+    const next = (await successor.ready).generation!
+    expect((await successor.ready).role).toBe('owner')
+    expect(BigInt(next)).toBe(BigInt(generation) + 1n)
+    record('successor', { pid: successor.child.pid, role: (await successor.ready).role, gen: next })
+    const recovered = snapshot('after-takeover')
+    expect(recovered.ledger).toEqual(committed.ledger)
+    expect(recovered.grants).toEqual(committed.grants)
+    expect(recovered.runs).toEqual(drained.runs.map(row => ({ ...row, gen: Number(next), phase: 'uncertain' })))
+    expect(recovered.water).toEqual({ ...committed.water, gen: Number(next) })
+
+    await refused('stale-observer', observer, selected, 'authority-changed')
+    const current = await bindOrdered(successor)
+    const queried = expectOk(await successor.send('receipt', { request: revoked.request }))
+    expect(queried).toEqual(revoked)
+    record('queried-receipt', receipt(queried as Receipt))
+    await refused('revoked-before-restore', successor, withdrawn, 'admission-denied')
+    await refused('pending-restore', successor, selected, 'restore-required')
+    const checked = snapshot('after-lookup')
+    expect(checked.ledger).toEqual(committed.ledger)
+    expect(checked.grants).toEqual(committed.grants)
+    expect(checked.water).toEqual(recovered.water)
+
+    const selection = { kind: 'restore', members: [{ member: selected, access: 'read-write' }] }
+    const restored = expectOk(await successor.send('restore', { selection })) as Receipt
+    const allowed = expectOk(await admit(successor, selected)) as Admission
+    const confirmed = stamp(allowed, successorConfig.run)
+    expect(confirmed).toEqual({ gen: next, rev: restored.rev, registration: current })
+    expect(allowed.rights).toEqual([{ target: { member: selected, components: [] }, access: 'write' }])
+    record('restored', { member: selected, receipt: receipt(restored), stamp: confirmed })
+    await refused('unselected', successor, unselected, 'restore-required')
+    await refused('revoked-after-restore', successor, withdrawn, 'admission-denied')
+    const final = snapshot('after-restore')
+    checkRoster(allowed, final)
+    expect(final.ledger).toEqual([...committed.ledger, { ...restored, gen: Number(next), kind: 'restore', rev: Number(restored.rev) }])
+    expect(final.grants.map(row => row.m)).toEqual(committed.grants.map(row => row.m))
+    expect(final.grants.find(row => row.m === unselected)).toEqual(committed.grants.find(row => row.m === unselected))
+    expect(final.grants.find(row => row.m === selected)?.incarnation)
+      .not.toBe(committed.grants.find(row => row.m === selected)?.incarnation)
   })
 
   nativeHost('takes over after the owner dies and fences the stale follower connection', async () => {
