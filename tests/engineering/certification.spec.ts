@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { aggregateSealedEvidence } from '../../scripts/ci/verify-s66-evidence.mjs'
-import { normalizeDualManifest } from '../../scripts/lib/certification.mjs'
+import { normalizeTarball, rowsDigest } from '../../scripts/lib/certification-artifact.mjs'
+import { archiveFixture, dualFixture } from '../support/certification-artifact.ts'
+import { certificationFlagsDigest, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import { describe, expect, it } from 'vitest'
 import {
@@ -106,16 +108,29 @@ const target: CertificationTarget = {
 }
 
 describe('certification records', () => {
-  it('recomputes cross-platform coverage and rejects changed archives and unsupported claims', () => {
+  it('recomputes cross-platform coverage and rejects changed archives and unsupported claims', async () => {
     const root = mkdtempSync(join(tmpdir(), 'shards-'))
     const dirs = new Map<string, string>()
     const plan = buildCertificationRequirements(undefined, { profile: 'full' })
     const digest = (text: string) => createHash('sha256').update(text).digest('hex')
     const row = input()
-    const packages = [row.artifact.name, 'dsh-plugin-multi-root-workspace' as const].map((name, i) => ({
-      name, version: row.artifact.version, tarball: i ? 'alias.tgz' : 'scoped.tgz', sha256: digest(name), bytes: name.length,
-    }))
+    const workflow = { runId: '123456', attempt: 3 }
+    const packages = [row.artifact.name, 'dsh-plugin-multi-root-workspace' as const].map((name, i) => {
+      const tarball = i ? 'alias.tgz' : 'scoped.tgz'
+      const version = row.artifact.version
+      const bytes = archiveFixture({
+        'package/package.json': JSON.stringify({ name, version }),
+        'package/cordis.patch.yml': '- name: ' + name,
+        'package/lib/client.js': 'const plugin = ' + JSON.stringify(name),
+        'package/lib/core.js': 'export const value = 1',
+      })
+      writeFileSync(join(root, tarball), bytes)
+      return { name, version, tarball, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length }
+    })
     try {
+      const scopedRows = await normalizeTarball(join(root, 'scoped.tgz'))
+      const aliasRows = await normalizeTarball(join(root, 'alias.tgz'))
+      const core = rowsDigest(scopedRows.filter(entry => entry.path === 'package/lib/core.js'))
       let archive = ''
       for (const platform of ['darwin', 'linux', 'win32'] as const) {
         const dir = join(root, platform)
@@ -123,17 +138,23 @@ describe('certification records', () => {
         const runs = join(dir, 'certification/runs')
         mkdirSync(runs, { recursive: true })
         const save = (file: string, value: unknown) => writeFileSync(join(dir, file), JSON.stringify(value))
-        const pair = { build: { key: HASH('1'), libDigest: row.build.libDigest, inputDigest: row.build.inputDigest }, packages }
+        const pair = dualFixture(COMMIT, TREE, packages, {
+          core, scoped: rowsDigest(scopedRows), alias: rowsDigest(aliasRows),
+          libDigest: row.build.libDigest, inputDigest: row.build.inputDigest, lockfileSha256: row.build.lockfileSha256,
+        })
         save('dual-manifest.json', pair)
+        const { arch, osBuild, node, abi } = row.environment
         const records = [false, true].flatMap(registry => packages.map(pkg => {
-          writeFileSync(join(dir, pkg.tarball), pkg.name)
+          writeFileSync(join(dir, pkg.tarball), readFileSync(join(root, pkg.tarball)))
           const runId = randomUUID()
           const record = createCertificationRecord(input({
             runId, targetId: 'CT-cli-' + platform + '-rc5',
             obligations: registry || platform === 'darwin' ? [] : [platform === 'linux' ? 'VOR-06' : 'VOR-07'],
             caseId: registry ? 'ACC-HOST-005' : { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform],
             environment: { ...row.environment, host: 'cli', platform, backend: { darwin: 'seatbelt', linux: 'bwrap', win32: 'windows-acl' }[platform] },
-            artifact: { ...row.artifact, name: pkg.name, bytes: pkg.bytes, tarballSha256: pkg.sha256 },
+            build: { ...row.build, flagsDigest: certificationFlagsDigest(pair.build, { ...row.environment, platform }) },
+            artifact: { ...row.artifact, coreDigest: core, name: pkg.name, bytes: pkg.bytes, tarballSha256: pkg.sha256,
+              packageDigest: pkg.name === row.artifact.name ? pair.normalized.scopedDigest : pair.normalized.aliasDigest },
             archive: { path: `.engineering/certification/runs/${runId}.jsonl`, sha256: digest('{}\n'), bytes: 3 },
           }))
           archive = join(runs, runId + '.jsonl')
@@ -143,29 +164,66 @@ describe('certification records', () => {
         }))
         save('certification-lanes.json', { results: [{ targetId: 'CT-cli-' + platform + '-rc5', records: records.slice(2) }] })
         save('certification/index.json', { schema: 1, records })
+        save('s66-meta.json', {
+          schema: 1, sha: COMMIT, tree: TREE, platform, arch, osBuild, node, abi, ...workflow,
+          manifestSha256: digest(JSON.stringify(pair)), registrySha256: digest(JSON.stringify({ schema: 1, records })),
+        })
         save('cli-rc5.json', { records: records.slice(0, 2) })
         save('certification-check.json', {
           currentRecords: 4, records: 4,
           verdicts: assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) }),
         })
       }
-      const aggregate = aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })
-      expect(aggregate).toMatchObject({ records: 12, certified: 0, targets: 19, covered: 18 })
+      const aggregate = await aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow, attempt: 1 }))
+        .rejects.toThrow('meta attempt mismatch')
+      const runnerFile = join(root, 'darwin', 's66-meta.json')
+      const runner = readFileSync(runnerFile, 'utf8')
+      writeFileSync(runnerFile, JSON.stringify({ ...JSON.parse(runner), abi: '140' }))
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+        .rejects.toThrow('sealed record identity mismatch')
+      writeFileSync(runnerFile, runner)
+      expect(aggregate).toMatchObject({ ...workflow, profile: 'full', records: 12, certified: 0, targets: 19, covered: 18 })
       expect(aggregate.formal).toMatchObject({ ok: false, certified: 0, targets: 19 })
       expect(aggregate.capability.ok).toBe(false)
+      for (const shard of aggregate.shards) {
+        const manifest = readFileSync(join(root, shard.platform, 'dual-manifest.json'), 'utf8')
+        expect(shard.manifestSha256).toBe(digest(manifest))
+        expect(shard.artifacts.map(entry => entry.coreDigest)).toEqual([core, core])
+        expect(shard.artifacts.map(entry => entry.packageDigest)).toEqual([rowsDigest(scopedRows), rowsDigest(aliasRows)])
+        expect(shard.artifacts.some(entry => 'tarball' in entry)).toBe(false)
+      }
+      const firstManifest = join(root, 'darwin', 'dual-manifest.json')
+      const originalManifest = readFileSync(firstManifest, 'utf8')
+      const changed = JSON.parse(originalManifest)
+      changed.provenance.normalized.scopedDigest = changed.normalized.scopedDigest = HASH('5')
+      writeFileSync(firstManifest, JSON.stringify(changed))
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+        .rejects.toThrow('conflicts with this workflow attempt')
+      writeFileSync(runnerFile, JSON.stringify({ ...JSON.parse(runner), manifestSha256: digest(JSON.stringify(changed)) }))
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+        .rejects.toThrow('package fingerprint mismatch')
+      writeFileSync(firstManifest, originalManifest)
+      writeFileSync(runnerFile, runner)
+      const index = join(root, 'darwin', 'certification/index.json')
+      const retained = readFileSync(index, 'utf8')
+      writeFileSync(index, retained + '\n')
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+        .rejects.toThrow('conflicts with this workflow attempt')
+      writeFileSync(index, retained)
       const lane = join(root, 'linux', 'certification-lanes.json')
       const original = readFileSync(lane)
       writeFileSync(lane, JSON.stringify({ results: [] }))
-      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toThrow('missing sealed Registry lane')
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })).rejects.toThrow('missing sealed Registry lane')
       writeFileSync(lane, original)
       writeFileSync(archive, '[]\n')
-      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toThrow('archive sha256 mismatch')
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })).rejects.toThrow('archive sha256 mismatch')
       writeFileSync(archive, '{}\n')
       const file = join(root, 'linux', 'certification-check.json')
       const forged = JSON.parse(readFileSync(file, 'utf8'))
       forged.verdicts[0].certified = true
       writeFileSync(file, JSON.stringify(forged))
-      expect(() => aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full' })).toThrow('Invalid shard verdict')
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })).rejects.toThrow('Invalid shard verdict')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 

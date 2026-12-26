@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { archiveFixture, installFixtureToolchain, stageFixture } from '../support/certification-artifact.ts'
 import { persistCertificationRecord } from '../../scripts/lib/certification.mjs'
 import {
   normalizeVersion,
@@ -45,29 +45,8 @@ function scratch(prefix = 'cert-exec-'): string {
   return root
 }
 
-function tarHeader(name: string, size: number): Buffer {
-  const header = Buffer.alloc(512)
-  header.write(name, 0, 100, 'utf8')
-  header.write('0000644\0', 100, 'ascii')
-  header.write('0000000\0', 108, 'ascii')
-  header.write('0000000\0', 116, 'ascii')
-  header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 'ascii')
-  header.write('00000000000\0', 136, 'ascii')
-  header.fill(0x20, 148, 156)
-  header.write('0', 156, 'ascii')
-  header.write('ustar\0', 257, 'ascii')
-  header.write('00', 263, 'ascii')
-  let sum = 0
-  for (const byte of header) sum += byte
-  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii')
-  return header
-}
-
 function createTgz(packageJson: Record<string, unknown>): Buffer {
-  const content = Buffer.from(`${JSON.stringify(packageJson)}\n`, 'utf8')
-  const padded = Buffer.alloc(Math.ceil(content.length / 512) * 512)
-  content.copy(padded)
-  return gzipSync(Buffer.concat([tarHeader('package/package.json', content.length), padded, Buffer.alloc(1024)]))
+  return archiveFixture({ 'package/package.json': JSON.stringify(packageJson) + '\n' })
 }
 
 function initGit(root: string): void {
@@ -99,31 +78,16 @@ function certificationFixture(options: FixtureOptions = {}) {
   }
   mkdirSync(join(root, 'scripts/acceptance'), { recursive: true })
   mkdirSync(join(root, 'scripts/certification'), { recursive: true })
-  mkdirSync(join(root, '.engineering/artifacts/dual/fixture'), { recursive: true })
+  installFixtureToolchain(root)
   mkdirSync(join(root, 'src/compat'), { recursive: true })
   writeFileSync(join(root, 'package.json'), `${JSON.stringify({ name: SCOPED, version: VERSION }, null, 2)}\n`)
-  writeFileSync(join(root, '.gitignore'), '/.engineering/certification/\n/node_modules/\n')
+  writeFileSync(join(root, '.gitignore'), '/.engineering/\n/node_modules/\n')
   writeFileSync(join(root, 'scripts/acceptance/certification.json'), `${JSON.stringify({ schema: 1, targets: [target] }, null, 2)}\n`)
 
   const scopedTgz = createTgz({ name: SCOPED, version: VERSION })
   const aliasTgz = createTgz({ name: ALIAS, version: VERSION })
-  const artifactDir = join(root, '.engineering/artifacts/dual/fixture')
-  writeFileSync(join(artifactDir, 'scoped.tgz'), scopedTgz)
-  writeFileSync(join(artifactDir, 'alias.tgz'), aliasTgz)
   const scopedSha = createHash('sha256').update(scopedTgz).digest('hex')
   const aliasSha = createHash('sha256').update(aliasTgz).digest('hex')
-  const manifest = {
-    schema: 1,
-    buildKey: HASH('b'),
-    libDigest: HASH('d'),
-    inputDigest: HASH('e'),
-    packages: [
-      { name: SCOPED, version: VERSION, tarball: 'scoped.tgz', sha256: options.wrongHash === true ? HASH('0') : scopedSha, bytes: scopedTgz.length },
-      { name: ALIAS, version: VERSION, tarball: 'alias.tgz', sha256: aliasSha, bytes: aliasTgz.length },
-    ],
-  }
-  writeFileSync(join(artifactDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-
   if (options.noRuntime !== true) {
     const cliPackage = join(root, 'node_modules/@deepseek-ai/dsh')
     mkdirSync(join(cliPackage, 'lib'), { recursive: true })
@@ -140,8 +104,12 @@ function certificationFixture(options: FixtureOptions = {}) {
   cpSync('src/compat/auto-review-contract.ts', join(root, 'src/compat/auto-review-contract.ts'))
 
   initGit(root)
+  const { raw: manifest, directory } = stageFixture(root, [
+    { name: SCOPED, version: VERSION, tarball: 'scoped.tgz', sha256: options.wrongHash === true ? HASH('0') : scopedSha, bytes: scopedTgz.length },
+    { name: ALIAS, version: VERSION, tarball: 'alias.tgz', sha256: aliasSha, bytes: aliasTgz.length },
+  ], [scopedTgz, aliasTgz])
   if (options.dirty === true) writeFileSync(join(root, 'package.json'), `${JSON.stringify({ name: SCOPED, version: VERSION, dirty: true }, null, 2)}\n`)
-  return { root, target, manifest, scopedSha, aliasSha }
+  return { root, target, manifest, directory, scopedSha, aliasSha }
 }
 
 function defaultRequirements(target: Record<string, unknown>) {
@@ -547,7 +515,8 @@ describe('certification execution', () => {
       gitIdentity: () => {
         identityCalls += 1
         return identityCalls === 1
-          ? { testedCommit: '1'.repeat(40), testedTree: '2'.repeat(40), dirty: false }
+          ? { testedCommit: fixture.manifest.provenance.source.commit,
+            testedTree: fixture.manifest.provenance.source.tree, dirty: false }
           : { testedCommit: '3'.repeat(40), testedTree: '4'.repeat(40), dirty: false }
       },
       buildRequirements: () => ({
@@ -644,10 +613,10 @@ describe('certification lane execution', () => {
     const root = scratch('cert-lanes-')
     mkdirSync(join(root, 'scripts/acceptance'), { recursive: true })
     mkdirSync(join(root, 'scripts/certification'), { recursive: true })
-    mkdirSync(join(root, '.engineering/artifacts/dual/fixture'), { recursive: true })
+    installFixtureToolchain(root)
     mkdirSync(join(root, 'src/compat'), { recursive: true })
     writeFileSync(join(root, 'package.json'), `${JSON.stringify({ name: 'fixture', version: VERSION }, null, 2)}\n`)
-    writeFileSync(join(root, '.gitignore'), '/.engineering/certification/\n/node_modules/\n')
+    writeFileSync(join(root, '.gitignore'), '/.engineering/\n/node_modules/\n')
     for (const file of ['model.json', 'certification.json', 'stage-6.json', 'obligations.json', 'certification-profiles.json']) {
       cpSync(join('scripts/acceptance', file), join(root, 'scripts/acceptance', file))
     }
@@ -655,13 +624,6 @@ describe('certification lane execution', () => {
     cpSync('src/compat/dsh-version.ts', join(root, 'src/compat/dsh-version.ts'))
     cpSync('src/compat/auto-review-contract.ts', join(root, 'src/compat/auto-review-contract.ts'))
     const targets = JSON.parse(readFileSync(join(root, 'scripts/acceptance/certification.json'), 'utf8')).targets as Record<string, unknown>[]
-    writeFileSync(join(root, '.engineering/artifacts/dual/fixture/manifest.json'), `${JSON.stringify({
-      schema: 1, buildKey: HASH('b'), libDigest: HASH('d'), inputDigest: HASH('e'),
-      packages: [
-        { name: SCOPED, version: VERSION, tarball: 'scoped.tgz', sha256: HASH('1'), bytes: 1 },
-        { name: ALIAS, version: VERSION, tarball: 'alias.tgz', sha256: HASH('2'), bytes: 1 },
-      ],
-    }, null, 2)}\n`)
     const laneFor = (target: Record<string, unknown>, status = 'PASS') => {
       const lane: Record<string, unknown> = {
         id: `lane-${String(target.id)}`,
@@ -686,6 +648,11 @@ describe('certification lane execution', () => {
     const lanesDocument = { schema: 1, lanes: targets.map(target => laneFor(target)) }
     writeFileSync(join(root, 'scripts/certification/lanes.json'), `${JSON.stringify(lanesDocument, null, 2)}\n`)
     initGit(root)
+    const archives = [SCOPED, ALIAS].map(name => createTgz({ name, version: VERSION }))
+    stageFixture(root, [SCOPED, ALIAS].map((name, i) => ({
+      name, version: VERSION, tarball: i ? 'alias.tgz' : 'scoped.tgz',
+      sha256: createHash('sha256').update(archives[i]!).digest('hex'), bytes: archives[i]!.length,
+    })), archives)
 
     const capture = async (args: string[]) => {
       const lines: string[] = []
@@ -818,7 +785,7 @@ describe('certification driver helpers', () => {
     const fixture = certificationFixture({ wrongHash: true })
     await expect(validateArtifact({ root: fixture.root, manifest: {
       artifacts: fixture.manifest.packages.map(item => ({
-        name: item.name, version: item.version, tarball: join(fixture.root, '.engineering/artifacts/dual/fixture', item.tarball),
+        name: item.name, version: item.version, tarball: join(fixture.directory, item.tarball),
         tarballSha256: item.sha256, bytes: item.bytes,
       })),
     }, artifactName: SCOPED })).rejects.toThrow(/sha256 mismatch/u)

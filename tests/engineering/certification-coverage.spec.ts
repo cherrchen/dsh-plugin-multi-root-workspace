@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { release, tmpdir, type as osType } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -13,9 +14,12 @@ import {
   type CertificationRecordInput,
   type CertificationTarget,
 } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { installFixtureToolchain, stageFixture } from '../support/certification-artifact.ts'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import {
+  certificationFlagsDigest,
   checkCertificationRegistry,
+  recordArtifactMatchesManifest,
   normalizeDualManifest,
   persistCertificationRecord,
   readValidatedCertificationRecords,
@@ -137,7 +141,8 @@ function git(root: string, args: string[]): string {
 function scratchRepo(): string {
   const root = mkdtempSync(join(tmpdir(), 'certification-core-'))
   roots.push(root)
-  writeFileSync(join(root, '.gitignore'), '/.engineering/\n')
+  writeFileSync(join(root, '.gitignore'), '/.engineering/\n/node_modules/\n')
+  installFixtureToolchain(root)
   writeFileSync(join(root, 'package.json'), `${JSON.stringify({ name: 'fixture', version: '0.1.26' })}\n`)
   git(root, ['init', '-q'])
   git(root, ['config', 'user.email', 'fixture@example.invalid'])
@@ -147,35 +152,23 @@ function scratchRepo(): string {
   return root
 }
 
-interface ManifestFixture {
-  directory: string
-  buildKey: string
-  inputDigest: string
-  libDigest: string
-  artifacts: Array<{
-    name: string
-    version: string
-    tarballSha256: string
-    bytes: number
-    tarball: string
-  }>
+const localTarget = { ...target, id: `CT-web-${process.platform}-rc5`, platform: process.platform }
+const localRequirements = () => strictRequirements().map(item => ({ ...item, targetId: localTarget.id }))
+const localEnvironment = () => ({
+  ...input().environment, platform: process.platform, arch: process.arch, osBuild: osType() + ' ' + release(),
+  node: process.versions.node, abi: process.versions.modules,
+})
+
+function manifestFixture(root: string) {
+  const archives = CERTIFICATION_ARTIFACTS.map(name => Buffer.from(name))
+  const { raw, directory } = stageFixture(root, CERTIFICATION_ARTIFACTS.map((name, i) => ({
+    name, version: '0.1.26', tarball: i ? 'alias.tgz' : 'scoped.tgz',
+    bytes: archives[i]!.length, sha256: createHash('sha256').update(archives[i]!).digest('hex'),
+  })), archives)
+  return normalizeDualManifest(directory, raw)
 }
 
-function manifestFixture(hashA = HASH('a')): ManifestFixture {
-  return {
-    directory: '.',
-    buildKey: HASH('7'),
-    inputDigest: HASH('0'),
-    libDigest: HASH('f'),
-    artifacts: CERTIFICATION_ARTIFACTS.map((name, index) => ({
-      name,
-      version: '0.1.26',
-      tarballSha256: index === 0 ? hashA : HASH('1'),
-      bytes: 4096 + index,
-      tarball: `${name}.tgz`,
-    })),
-  }
-}
+type ManifestFixture = ReturnType<typeof manifestFixture>
 
 function persistFixture(root: string, manifest: ManifestFixture, overrides: Record<string, unknown> = {}) {
   return persistCertificationRecord({
@@ -183,10 +176,10 @@ function persistFixture(root: string, manifest: ManifestFixture, overrides: Reco
     manifest,
     input: { runId: RUN_ID, time: EVENT_TIME },
     status: 'PASS',
-    targetId: target.id,
+    targetId: localTarget.id,
     caseId: 'ACC-HOST-010',
     obligations: ['VOR-08'],
-    environment: input().environment,
+    environment: localEnvironment(),
     checks,
     observation: input().observation,
     archiveLines: [{
@@ -470,11 +463,11 @@ describe('certification requirements builder', () => {
 describe('certification persistence and registry validation', () => {
   it.each(['0.2.2-rc.5', '0.2.3-alpha.4', 'missing'])('rechecks TUI backend %s when reopening a shard', backend => {
     const root = scratchRepo()
-    const manifest = manifestFixture()
-    const tuiTarget = { ...target, id: 'CT-tui-darwin-0202', host: 'tui', dshVersion: 'tui-0.20.2', artifact: 'tui-npm' }
+    const manifest = manifestFixture(root)
+    const tuiTarget = { ...localTarget, id: `CT-tui-${process.platform}-0202`, host: 'tui', dshVersion: 'tui-0.20.2', artifact: 'tui-npm' }
     const record = persistFixture(root, manifest, {
       targetId: tuiTarget.id, sourceMapping: 'SOURCE_MAPPING_UNVERIFIED',
-      environment: { ...input().environment, host: 'tui', dshVersion: '0.20.2', hostArtifact: 'tui-npm',
+      environment: { ...localEnvironment(), host: 'tui', dshVersion: '0.20.2', hostArtifact: 'tui-npm',
         tui: { name: '@deepseek-harness-tui/dsh-tui', version: '0.20.2', tarballSha256: HASH('8'),
           integrity: 'sha512-exact', sourcePin: 'cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0', source: 'SOURCE_MAPPING_UNVERIFIED' } },
       checks: backend === 'missing' ? checks : [...checks, { id: 'tui-dsh-backend', kind: 'artifact',
@@ -487,19 +480,34 @@ describe('certification persistence and registry validation', () => {
 
   it('binds the sealed Core to normalized provenance separately from the build lib digest', () => {
     const root = scratchRepo()
-    const base = manifestFixture()
-    const coreDigest = HASH('c')
-    const raw = { ...base, provenance: { normalized: { coreDigest, comparisonDigest: coreDigest } } }
-    const pair = normalizeDualManifest(root, raw)
+    const base = manifestFixture(root)
+    const raw = JSON.parse(readFileSync(join(base.directory, 'manifest.json'), 'utf8'))
+    const pair = normalizeDualManifest(base.directory, raw)
+    const coreDigest = raw.provenance.normalized.coreDigest
     expect(pair.artifacts.map(row => row.coreDigest)).toEqual([coreDigest, coreDigest])
     expect(() => normalizeDualManifest(root, { ...raw, coreDigest: base.libDigest })).toThrow(/Core fingerprint/u)
-    const manifest = { ...base, artifacts: pair.artifacts }
+    expect(() => normalizeDualManifest(root, { ...raw, outputs: [] })).toThrow(/ambiguous/u)
+    expect(() => normalizeDualManifest(root, { ...raw, packages: [raw.packages[0], raw.packages[0]] })).toThrow(/ambiguous/u)
+    const manifest = pair
     const record = persistFixture(root, manifest)
     expect(record.artifact.coreDigest).toBe(coreDigest)
     expect(record.build.libDigest).toBe(base.libDigest)
+    expect(record.artifact.packageDigest).toBe(raw.provenance.normalized.scopedDigest)
+    expect(pair.artifacts[1]?.packageDigest).toBe(raw.provenance.normalized.aliasDigest)
+    expect(recordArtifactMatchesManifest(record, undefined)).toBe(false)
+    for (const change of [{ flagsDigest: HASH('a') }, { lockfileSha256: HASH('e') }, { compiler: 'typescript@unknown' }]) {
+      expect(recordArtifactMatchesManifest({ ...record, build: { ...record.build, ...change } }, pair)).toBe(false)
+    }
+    const other = { ...record.environment, abi: '999' }
+    expect(recordArtifactMatchesManifest({ ...record, environment: other }, pair)).toBe(false)
+    expect(recordArtifactMatchesManifest({ ...record, environment: other,
+      build: { ...record.build, flagsDigest: certificationFlagsDigest(pair, other) } }, pair)).toBe(true)
+    expect(recordArtifactMatchesManifest({ ...record, artifact: {
+      ...record.artifact, packageDigest: raw.provenance.normalized.aliasDigest,
+    } }, pair)).toBe(false)
     for (const change of [{ libDigest: coreDigest }, { inputDigest: coreDigest },
       { artifacts: pair.artifacts.map(row => ({ ...row, coreDigest: base.libDigest })) }]) {
-      const result = checkCertificationRegistry(root, { targets: [target], requirements: strictRequirements(),
+      const result = checkCertificationRegistry(root, { targets: [localTarget], requirements: localRequirements(),
         supportMatrix: ['0.2.2-rc.5'], manifest: { ...manifest, ...change } })
       expect(result.certification).toBe(false)
       expect(result.staleArtifacts).toEqual([record.runId])
@@ -508,15 +516,15 @@ describe('certification persistence and registry validation', () => {
 
   it('seals a clean record, validates immutable evidence and certifies only exact coverage', () => {
     const root = scratchRepo()
-    const manifest = manifestFixture()
+    const manifest = manifestFixture(root)
     const record = persistFixture(root, manifest)
-    expect(record.targetId).toBe(target.id)
+    expect(record.targetId).toBe(localTarget.id)
     const validated = readValidatedCertificationRecords(root)
     expect(validated).toHaveLength(1)
     expect(validated[0].digest).toBe(record.digest)
     const result = checkCertificationRegistry(root, {
-      targets: [target],
-      requirements: strictRequirements(),
+      targets: [localTarget],
+      requirements: localRequirements(),
       supportMatrix: ['0.2.2-rc.5'],
       manifest,
     })
@@ -526,7 +534,7 @@ describe('certification persistence and registry validation', () => {
     expect(result.conflicts).toEqual([])
     expect(result.staleArtifactRecords).toBe(0)
     expect(result.verdicts).toEqual([{
-      targetId: target.id,
+      targetId: localTarget.id,
       status: 'PASS',
       certified: true,
       recordRunId: record.runId,
@@ -539,36 +547,56 @@ describe('certification persistence and registry validation', () => {
     mkdirSync(newer, { recursive: true })
     writeFileSync(join(newer, 'manifest.json'), JSON.stringify(manifest))
     const unavailable = checkCertificationRegistry(root, {
-      targets: [target], requirements: strictRequirements(), supportMatrix: ['0.2.2-rc.5'], manifest: null,
+      targets: [localTarget], requirements: localRequirements(), supportMatrix: ['0.2.2-rc.5'], manifest: null,
     })
     expect(unavailable.certification).toBe(false)
     expect(unavailable.artifactManifest).toBeNull()
     expect(unavailable.staleArtifactRecords).toBe(1)
     const stale = checkCertificationRegistry(root, {
-      targets: [target],
-      requirements: strictRequirements(),
+      targets: [localTarget],
+      requirements: localRequirements(),
       supportMatrix: ['0.2.2-rc.5'],
-      manifest: manifestFixture(HASH('e')),
+      manifest: { ...manifest, artifacts: manifest.artifacts.map(item => ({ ...item, tarballSha256: HASH('e') })) },
     })
     expect(stale.certification).toBe(false)
     expect(stale.certified).toBe(0)
     expect(stale.staleArtifactRecords).toBe(1)
     expect(stale.staleArtifacts).toEqual([RUN_ID])
     expect(stale.verdicts[0]).toMatchObject({ status: 'NOT_RUN', certified: false, covered: 0 })
-    expect(stale.missing).toEqual([target.id])
+    expect(stale.missing).toEqual([localTarget.id])
     expect(stale.missingRequirements).toHaveLength(4)
+    writeFileSync(manifest.artifacts[1]!.tarball, Buffer.alloc(manifest.artifacts[1]!.bytes))
+    const changed = checkCertificationRegistry(root, {
+      targets: [localTarget], requirements: localRequirements(), supportMatrix: ['0.2.2-rc.5'], manifest,
+    })
+    expect(changed.certification).toBe(false)
+    expect(changed.manifestIssue).toMatch(/sha256 mismatch/u)
+    expect(changed.staleArtifacts).toEqual([record.runId])
+  })
+
+  it('rejects changes to either retained file, its toolchain or the observed runner before sealing', () => {
+    const root = scratchRepo()
+    const manifest = manifestFixture(root)
+    expect(() => persistFixture(root, manifest, { environment: { ...localEnvironment(), arch: 'other' } })).toThrow(/runner/u)
+    const compiler = join(root, 'node_modules/typescript/package.json')
+    writeFileSync(compiler, '{}')
+    expect(() => persistFixture(root, manifest)).toThrow(/compiler/u)
+    installFixtureToolchain(root)
+    writeFileSync(manifest.artifacts[1]!.tarball, 'other bytes')
+    expect(() => persistFixture(root, manifest)).toThrow(/tarball bytes/u)
+    expect(existsSync(join(root, '.engineering/certification'))).toBe(false)
   })
 
   it('rejects tampered immutable archives during registry validation', () => {
     const root = scratchRepo()
-    const record = persistFixture(root, manifestFixture())
+    const record = persistFixture(root, manifestFixture(root))
     writeFileSync(join(root, record.archive.path), 'tampered\n')
     expect(() => readValidatedCertificationRecords(root)).toThrowError(/sha256 mismatch/u)
   })
 
   it('writes canonical immutable run, archive and append-only index entries', () => {
     const root = scratchRepo()
-    const manifest = manifestFixture()
+    const manifest = manifestFixture(root)
     const record = persistFixture(root, manifest)
     const archivePath = join(root, record.archive.path)
     const runFile = join(root, `.engineering/certification/runs/${RUN_ID}.json`)
@@ -598,14 +626,14 @@ describe('certification persistence and registry validation', () => {
 
   it('rejects dirty trees even with the removed bypass variable and rejects runId traversal', () => {
     const root = scratchRepo()
-    const manifest = manifestFixture()
+    const manifest = manifestFixture(root)
     expect(() => persistFixture(root, manifest, { input: { runId: '../../escape', time: EVENT_TIME } }))
       .toThrowError(/UUID v4/u)
     expect(() => persistFixture(root, manifest, { input: { runId: '00000000-0000-1000-8000-000000000001', time: EVENT_TIME } }))
       .toThrowError(/UUID v4/u)
     expect(() => persistFixture(root, manifest, { checks: [] })).toThrowError(/at least one check/u)
     expect(() => persistFixture(root, manifest, { archiveLines: [] })).toThrowError(/at least one event line/u)
-    expect(existsSync(join(root, '.engineering'))).toBe(false)
+    expect(existsSync(join(root, '.engineering/certification'))).toBe(false)
     writeFileSync(join(root, 'dirty.txt'), 'dirty\n')
     const previous = process.env.DSH_CERTIFICATION_ALLOW_DIRTY
     process.env.DSH_CERTIFICATION_ALLOW_DIRTY = '1'

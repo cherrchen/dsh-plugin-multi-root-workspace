@@ -1,3 +1,4 @@
+import { artifactKey } from '../../scripts/lib/artifact-store.mjs'
 import { privateLauncherFixture } from '../support/packed-launcher.ts'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -338,7 +339,7 @@ describe('packed consumer hardening', () => {
     }, null, 2)}\n`
     writeFileSync(join(buildRoot, '.engineering', 'metafile', 'host.json'), metafileText)
     const build = {
-      key: sha256('build-key'),
+      key: artifactKey(sha256('input-digest')),
       inputDigest: sha256('input-digest'),
       libDigest: sha256('lib-digest'),
       platform: process.platform,

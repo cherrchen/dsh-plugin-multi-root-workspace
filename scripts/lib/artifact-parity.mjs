@@ -9,7 +9,6 @@
  * @module scripts/lib/artifact-parity
  */
 
-import { createHash } from 'node:crypto'
 import {
   chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
   realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
@@ -20,6 +19,14 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { parse as parseYaml } from 'yaml'
 import { ensureTarball, retainArtifact } from './artifact-store.mjs'
+import {
+  ALLOWED_DIFF_MEMBERS, MAX_ARCHIVE_BYTES, artifactBuildIssue, artifactFlagsDigest, compareNormalizedMembers,
+  currentDualManifest, failureError, readJsonSafe, rowsDigest, sha256Hex,
+} from './certification-artifact.mjs'
+export {
+  ALLOWED_DIFF_MEMBERS, artifactBuildIssue, artifactFlagsDigest, compareNormalizedMembers,
+  currentDualManifest, normalizeTarball, sharedStageFile,
+} from './certification-artifact.mjs'
 import { ENGINEERING_ROOT, recordEngineeringEvent } from './engineering-ledger.mjs'
 import { fileSha256, packTarball } from './pack.mjs'
 import { resolveResourcePolicy } from './resource-policy.mjs'
@@ -36,12 +43,6 @@ export const ALIAS_PACKAGE_NAME = 'dsh-plugin-multi-root-workspace'
 
 const PACKAGE_NAMES = Object.freeze([SCOPED_PACKAGE_NAME, ALIAS_PACKAGE_NAME])
 export const DUAL_ARTIFACT_ROOT = join(ENGINEERING_ROOT, 'artifacts', 'dual')
-export const ALLOWED_DIFF_MEMBERS = Object.freeze([
-  'package/package.json',
-  'package/cordis.patch.yml',
-  'package/lib/client.js',
-])
-
 /** Public export subpaths allowed in a distribution manifest. */
 export const ALLOWED_EXPORT_SUBPATHS = Object.freeze([
   '.', './compat', './fs', './sandbox', './scope', './registry', './providers',
@@ -55,8 +56,6 @@ export const ALLOWED_EXPORT_SUBPATHS = Object.freeze([
 export const ALLOWED_EXPORT_CONDITIONS = Object.freeze(['types', 'default', 'import'])
 
 const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u
-
-const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 
 /** Members every bundle must ship — mirrors `scripts/check-pack.mjs` REQUIRED. */
 export const REQUIRED_MEMBERS = Object.freeze([
@@ -77,10 +76,6 @@ const ALLOWED_EXTENSIONS = Object.freeze([
   '.js', '.d.ts', '.json', '.md', '.svg', '.yml', '.cjs', '.exe', '.cs', '.ps1', '.mjs', '.lock',
 ])
 
-function sha256Hex(value) {
-  return createHash('sha256').update(value).digest('hex')
-}
-
 function toBuffer(value) {
   if (Buffer.isBuffer(value)) return value
   if (typeof value === 'string') return Buffer.from(value, 'utf8')
@@ -90,12 +85,6 @@ function toBuffer(value) {
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-}
-
-function failureError(prefix, failures) {
-  const error = new Error(`${prefix}:\n${failures.map(failure => `  - ${failure}`).join('\n')}`)
-  error.failures = failures
-  return error
 }
 
 function relativeMember(name) {
@@ -329,88 +318,6 @@ function normalizeMapEntry(path, raw) {
   }
   if (raw === null || typeof raw !== 'object') throw new Error(`[artifact-parity] invalid entry for ${path}`)
   return memberRowFromEntry(path, raw)
-}
-
-/**
- * Normalize a tarball into sorted rows with header-derived mode/type/size/sha.
- * @param tarball - path to the `.tgz`.
- * @returns sorted `{ path, type, mode, size, sha256 }` rows.
- */
-export async function normalizeTarball(tarball) {
-  const reader = await openTarGz(tarball, { maxArchiveBytes: MAX_ARCHIVE_BYTES })
-  const rows = []
-  for await (const { entry, content } of reader.contents({ maxBytes: MAX_ARCHIVE_BYTES })) {
-    rows.push({
-      path: entry.name,
-      type: entry.type === '5' ? 'directory' : 'file',
-      mode: entry.mode ?? (entry.type === '5' ? 0o755 : 0o644),
-      size: entry.size,
-      sha256: sha256Hex(content),
-    })
-  }
-  rows.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
-  return rows
-}
-
-function rowsDigest(rows) {
-  const hash = createHash('sha256')
-  for (const row of rows) {
-    hash.update(`${row.path}\0${row.type}\0${row.mode}\0${row.size}\0${row.sha256}\n`)
-  }
-  return hash.digest('hex')
-}
-
-/**
- * Compare two normalized member maps.
- *
- * Member sets must match; every member outside `allowedDiffMembers` must have
- * identical type, mode, size and SHA-256; allowed members may differ in
- * size/SHA-256 only (type and mode must still match).
- * @param scopedRows - normalized scoped rows.
- * @param aliasRows - normalized alias rows.
- * @param options - `{ allowedDiffMembers }`.
- * @returns `{ differences, checked }`; throws with every violation.
- */
-export function compareNormalizedMembers(scopedRows, aliasRows, {
-  allowedDiffMembers = ALLOWED_DIFF_MEMBERS,
-} = {}) {
-  const allowed = new Set(allowedDiffMembers)
-  const scoped = new Map()
-  const alias = new Map()
-  for (const row of scopedRows) {
-    if (scoped.has(row.path)) throw new Error(`[artifact-parity] duplicate scoped member ${row.path}`)
-    scoped.set(row.path, row)
-  }
-  for (const row of aliasRows) {
-    if (alias.has(row.path)) throw new Error(`[artifact-parity] duplicate alias member ${row.path}`)
-    alias.set(row.path, row)
-  }
-  const failures = []
-  const missingInAlias = [...scoped.keys()].filter(path => !alias.has(path)).sort()
-  const extraInAlias = [...alias.keys()].filter(path => !scoped.has(path)).sort()
-  if (missingInAlias.length > 0) failures.push(`missing from alias: ${missingInAlias.join(', ')}`)
-  if (extraInAlias.length > 0) failures.push(`extra in alias: ${extraInAlias.join(', ')}`)
-
-  const differences = []
-  const common = [...scoped.keys()].filter(path => alias.has(path)).sort()
-  for (const path of common) {
-    const left = scoped.get(path)
-    const right = alias.get(path)
-    if (left.type !== right.type) failures.push(`${path} type differs (${left.type} != ${right.type})`)
-    if (left.mode !== right.mode) failures.push(`${path} mode differs (${left.mode.toString(8)} != ${right.mode.toString(8)})`)
-    if (!allowed.has(path)) {
-      if (left.size !== right.size) failures.push(`${path} size differs (${left.size} != ${right.size})`)
-      if (left.sha256 !== right.sha256) failures.push(`${path} sha256 differs (${left.sha256} != ${right.sha256})`)
-    } else if (left.size !== right.size || left.sha256 !== right.sha256) {
-      differences.push({
-        path,
-        scoped: { type: left.type, mode: left.mode, size: left.size, sha256: left.sha256 },
-        alias: { type: right.type, mode: right.mode, size: right.size, sha256: right.sha256 },
-      })
-    }
-  }
-  if (failures.length > 0) throw failureError('[artifact-parity] normalized member comparison failed', failures)
-  return { differences, checked: common.length }
 }
 
 // ---------------------------------------------------------------------------
@@ -928,11 +835,14 @@ export function artifactFreshnessIssue(manifest, currentIdentity) {
   if (source.dirty !== false) {
     return `stale dual artifacts: built from dirty checkout ${commit}/${tree}; run build:artifacts`
   }
-  if (!GIT_HEX_PATTERN.test(commit) || !GIT_HEX_PATTERN.test(tree)) {
+  if (source.complete !== true || !GIT_HEX_PATTERN.test(commit) || !GIT_HEX_PATTERN.test(tree)) {
     return `stale dual artifacts: built from incomplete source identity ${commit}/${tree}; run build:artifacts`
   }
   if (currentIdentity === null || typeof currentIdentity !== 'object' || Array.isArray(currentIdentity)) {
     return 'stale dual artifacts: current checkout identity is unavailable; run build:artifacts'
+  }
+  if (currentIdentity.dirty !== false || currentIdentity.complete !== true) {
+    return 'stale dual artifacts: current checkout is dirty or incomplete; run build:artifacts'
   }
   const currentCommit = typeof currentIdentity.commit === 'string' ? currentIdentity.commit : ''
   const currentTree = typeof currentIdentity.tree === 'string' ? currentIdentity.tree : ''
@@ -941,6 +851,9 @@ export function artifactFreshnessIssue(manifest, currentIdentity) {
   }
   if (commit !== currentCommit || tree !== currentTree) {
     return `stale dual artifacts: built from ${commit}/${tree} but checkout is ${currentCommit}/${currentTree}; run build:artifacts`
+  }
+  if (source.sourceDigest !== currentIdentity.sourceDigest) {
+    return 'stale dual artifacts: current checkout snapshot digest mismatch; run build:artifacts'
   }
   return undefined
 }
@@ -1165,13 +1078,9 @@ export function buildArtifactProvenance({
   const dependencyGraph = dependencyGraphSummary(rootAbs)
   dependencyGraph.moduleCount = moduleIds.size > 0 ? moduleIds.size : dependencyGraph.count
   dependencyGraph.testModules = new Set(testModuleIds).size
-  const flagsDigest = sha256Hex(JSON.stringify({
-    node: process.versions.node,
-    abi: process.versions.modules,
-    platform: process.platform,
-    arch: process.arch,
-    buildKey: build.key,
-  }))
+  const flagsDigest = artifactFlagsDigest(build.key, {
+    node: process.versions.node, abi: process.versions.modules, platform: process.platform, arch: process.arch,
+  })
   return {
     schema: 1,
     source: {
@@ -1265,6 +1174,8 @@ function validateProvenanceObject({ manifest, provenance, verification, failures
 
   const build = provenance.build
   const manifestBuild = manifest.build ?? {}
+  const buildIssue = artifactBuildIssue(build, toolchain)
+  if (buildIssue) failures.push(buildIssue)
   if (build === null || typeof build !== 'object' || Array.isArray(build)) {
     failures.push('provenance.build is missing')
   } else {
@@ -1704,63 +1615,29 @@ function writeJsonAtomic(file, value) {
   }
 }
 
-function readJsonSafe(file) {
-  if (!existsSync(file)) return undefined
-  try {
-    return JSON.parse(readFileSync(file, 'utf8'))
-  } catch {
-    return undefined
-  }
-}
-
 function packageEntryFromManifest(manifest, name) {
   const packages = Array.isArray(manifest?.packages) ? manifest.packages : []
   return packages.find(entry => entry?.name === name)
 }
 
-/**
- * Find the most recent retained dual-artifact directory and require its
- * provenance to match the current checkout. The newest retained manifest is
- * authoritative: stale or dirty provenance is rejected instead of silently
- * falling back to an older directory.
- * @param options - `{ root, sourceIdentity }`.
- * @returns resolved artifact metadata or undefined.
- */
-export function findLatestDualArtifacts({ root = REPO_ROOT, sourceIdentity: sourceIdentityOverride } = {}) {
+/** Retained API name. File timestamps never select the active pair. */
+export function findLatestDualArtifacts({ root = REPO_ROOT, sourceIdentity: sourceIdentityOverride, env = process.env } = {}) {
   const rootAbs = resolve(root)
-  const dualRoot = join(rootAbs, '.engineering', 'artifacts', 'dual')
-  if (!existsSync(dualRoot)) return undefined
-  let entries
-  try {
-    entries = readdirSync(dualRoot, { withFileTypes: true })
-  } catch {
-    return undefined
-  }
-  const rows = []
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const dir = join(dualRoot, entry.name)
-    const manifestFile = join(dir, 'manifest.json')
-    if (!existsSync(manifestFile)) continue
-    let mtime = 0
-    try {
-      mtime = statSync(manifestFile).mtimeMs
-    } catch {
-      continue
-    }
-    const manifest = readJsonSafe(manifestFile)
-    if (manifest === undefined) continue
-    rows.push({ dir, manifestFile, manifest, mtime })
-  }
-  rows.sort((left, right) => right.mtime - left.mtime)
-  const latest = rows[0]
+  const latest = currentDualManifest(rootAbs, env)
   if (latest === undefined) return undefined
   const freshnessIssue = artifactFreshnessIssue(latest.manifest, resolveSourceIdentity(rootAbs, sourceIdentityOverride))
   if (freshnessIssue !== undefined) throw new Error(`[artifact-parity] ${freshnessIssue}`)
   const scopedEntry = packageEntryFromManifest(latest.manifest, SCOPED_PACKAGE_NAME)
   const aliasEntry = packageEntryFromManifest(latest.manifest, ALIAS_PACKAGE_NAME)
-  if (scopedEntry === undefined || aliasEntry === undefined) return undefined
-  const resolveEntryPath = entry => entry.path ?? join(latest.dir, entry.tarball ?? `${entry.name === SCOPED_PACKAGE_NAME ? 'scoped' : 'alias'}.tgz`)
+  if (!scopedEntry || !aliasEntry || latest.manifest.packages.length !== 2) throw new Error('ambiguous retained artifact pair')
+  const resolveEntryPath = entry => {
+    const file = entry.name === SCOPED_PACKAGE_NAME ? 'scoped.tgz' : 'alias.tgz'
+    const path = join(latest.dir, file)
+    if (entry.tarball !== file || (entry.path !== undefined && entry.path !== path) || !lstatSync(path).isFile()) {
+      throw new Error('invalid retained artifact path for ' + entry.name)
+    }
+    return path
+  }
   return {
     dir: latest.dir,
     manifestFile: latest.manifestFile,

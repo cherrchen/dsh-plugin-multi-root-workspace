@@ -10,8 +10,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
+import { release as osRelease, type as osType } from 'node:os'
+import { isDeepStrictEqual } from 'node:util'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -22,6 +24,8 @@ import {
   createCertificationRecord,
   verifyCertificationRecord,
 } from '../../packages/distribution/src/internal/certification.ts'
+import { toolchainIdentity } from './source-identity.mjs'
+import { artifactBuildIssue, artifactFlagsDigest, currentDualManifest } from './certification-artifact.mjs'
 import { matchesTuiBackend } from './capability-catalog.mjs'
 import { resolveResourcePolicy } from './resource-policy.mjs'
 import { buildCertificationRequirements } from './certification-requirements.mjs'
@@ -100,128 +104,146 @@ export function readBuildManifest(root = REPO_ROOT) {
   return JSON.parse(readFileSync(file, 'utf8'))
 }
 
-function readJsonIfPresent(path) {
-  if (!existsSync(path)) return undefined
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    return undefined
-  }
-}
-
-/** Locate the latest dual-artifact build manifest and normalize its identities. */
+/** Locate only the manifest selected by the active local or shared CI build. */
 export function readDualArtifactManifest(root = REPO_ROOT) {
-  const directory = join(root, '.engineering/artifacts/dual')
-  if (!existsSync(directory)) return undefined
-  const entries = readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory())
-    .map(entry => {
-      const manifestPath = join(directory, entry.name, 'manifest.json')
-      const stat = existsSync(manifestPath) ? statSync(manifestPath) : undefined
-      return { dir: join(directory, entry.name), manifestPath, mtime: stat?.mtimeMs ?? 0 }
-    })
-    .filter(entry => entry.mtime > 0)
-    .sort((left, right) => right.mtime - left.mtime)
-  if (entries.length === 0) return undefined
-  const latest = entries[0]
-  const raw = JSON.parse(readFileSync(latest.manifestPath, 'utf8'))
-  return normalizeDualManifest(latest.dir, raw)
+  const current = currentDualManifest(root)
+  return current && normalizeDualManifest(current.dir, current.manifest)
 }
 
-export function normalizeDualManifest(directory, raw) {
-  const candidates = raw.artifacts ?? raw.packages ?? raw.outputs ?? []
-  const byName = new Map()
-  if (Array.isArray(candidates)) {
-    for (const item of candidates) {
-      if (item !== null && typeof item === 'object' && typeof item.name === 'string') byName.set(item.name, item)
-    }
-  } else if (candidates !== null && typeof candidates === 'object') {
-    for (const [key, item] of Object.entries(candidates)) {
-      if (item !== null && typeof item === 'object') {
-        const name = typeof item.name === 'string' ? item.name : key
-        byName.set(name, item)
-      }
+const LABELS = ['scoped', 'alias']
+const isDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value)
+const isExactVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+$/u.test(value)
+
+function cleanSourceIssue(source) {
+  if (!source) return 'manifest provenance source is missing'
+  if (source.dirty !== false) return 'manifest provenance source dirty must be false'
+  if (source.version !== 1 || source.complete !== true ||
+    ![source.commit, source.tree].every(value => typeof value === 'string' && /^[0-9a-f]{40}$/u.test(value))) {
+    return 'manifest provenance source is incomplete'
+  }
+  // Recompute source-identity.mjs's clean snapshot. A clean tree has no diff
+  // bytes and no untracked paths, including when replayed on another platform.
+  if (source.sourceDigest !== sha256(`snapshot-v1\0${source.commit}\0${source.tree}\0diff\0`)) {
+    return 'manifest provenance source snapshot mismatch'
+  }
+}
+
+function manifestIdentityIssue(manifest) {
+  const p = manifest?.provenance
+  if (p?.schema !== 1) return 'manifest has no provenance source identity'
+  const issue = cleanSourceIssue(p.source) ?? artifactBuildIssue(p.build, p.toolchain)
+  if (issue) return issue
+  if (manifest.buildKey !== p.build.key || manifest.inputDigest !== p.build.inputDigest ||
+    manifest.libDigest !== p.build.libDigest) return 'manifest build identity mismatch'
+  if (!isDigest(p.toolchain.lockfileSha256) || !isExactVersion(p.toolchain.compiler)) {
+    return 'manifest lockfile or compiler identity is missing'
+  }
+  const normalized = p.normalized
+  if (!isDigest(normalized?.coreDigest) || normalized.coreDigest !== normalized.comparisonDigest ||
+    normalized.coreDigest !== normalized.normalizedDigest || normalized.coreDigest !== p.normalizedDigest ||
+    !Number.isSafeInteger(normalized.memberCount) || normalized.memberCount < 1) return 'conflicting dual artifact Core fingerprint'
+  if (!isDigest(normalized.scopedDigest) || !isDigest(normalized.aliasDigest) ||
+    normalized.scopedDigest === normalized.aliasDigest) return 'invalid dual artifact package fingerprints'
+  if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== 2 ||
+    Object.keys(p.artifacts ?? {}).length !== 2 || typeof manifest.directory !== 'string' || !manifest.directory) {
+    return 'ambiguous dual artifact pair'
+  }
+  for (const [index, name] of CERTIFICATION_ARTIFACTS.entries()) {
+    const label = LABELS[index]
+    const entry = manifest.artifacts.find(item => item?.name === name)
+    const sealed = p.artifacts[label]
+    if (!entry || sealed?.name !== name || typeof entry.version !== 'string' || !entry.version.trim() ||
+      entry.version === 'undefined' || entry.version !== sealed.version || entry.version !== p.artifacts.scoped?.version ||
+      !Number.isSafeInteger(entry.bytes) || entry.bytes < 1 || entry.bytes !== sealed.bytes ||
+      !isDigest(entry.tarballSha256) || entry.tarballSha256 !== sealed.sha256 ||
+      entry.tarball !== resolve(manifest.directory, label + '.tgz') ||
+      entry.coreDigest !== normalized.coreDigest || entry.packageDigest !== normalized[label + 'Digest']) {
+      return 'dual artifact identity mismatch for ' + name
     }
   }
-  const artifacts = CERTIFICATION_ARTIFACTS.map(name => {
-    const found = byName.get(name)
-    if (found === undefined) {
-      throw new Error(`dual artifact manifest is missing ${name}`)
-    }
-    const digest = found.sha256 ?? found.tarballSha256
-    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/u.test(digest)) {
-      throw new Error(`dual artifact ${name} has no sealed tarball sha256`)
-    }
-    const tarball = found.tarball ?? found.path ?? found.file
-    const core = raw.provenance?.normalized?.coreDigest
-    if (core !== undefined && (!/^[0-9a-f]{64}$/u.test(core) ||
-      [found.coreDigest, raw.coreDigest, raw.normalized?.comparisonDigest, raw.provenance.normalized.comparisonDigest,
-        raw.provenance.normalized.normalizedDigest].some(value => value !== undefined && value !== core))) {
-      throw new Error('conflicting dual artifact Core fingerprint')
+  if (p.artifacts.scoped.sha256 === p.artifacts.alias.sha256) return 'dual artifacts reuse one tarball'
+}
+
+/** Accept exactly the dual writer's shape. Retained builder paths are not selectors. */
+export function normalizeDualManifest(directory, raw) {
+  if (raw?.schema !== 1 || !Array.isArray(raw.packages) || raw.packages.length !== 2 ||
+    ['artifacts', 'outputs', 'key', 'buildKey', 'inputDigest', 'libDigest', 'packageDigest'].some(k => Object.hasOwn(raw, k))) {
+    throw new Error('ambiguous dual artifact manifest')
+  }
+  const { build, provenance } = raw
+  if (Object.hasOwn(raw, 'coreDigest') ||
+    !['memberCount', 'comparisonDigest', 'normalizedDigest', 'scopedDigest', 'aliasDigest']
+      .every(k => raw.normalized?.[k] === provenance?.normalized?.[k])) {
+    throw new Error('conflicting dual artifact Core fingerprint or package fingerprints')
+  }
+  if (!['key', 'inputDigest', 'libDigest', 'platform', 'arch', 'node'].every(k => build?.[k] === provenance?.build?.[k])) {
+    throw new Error('manifest build identity mismatch')
+  }
+  const artifacts = CERTIFICATION_ARTIFACTS.map((name, index) => {
+    const entry = raw.packages.find(item => item?.name === name)
+    const label = LABELS[index]
+    if (entry?.tarball !== label + '.tgz' ||
+      ['file', 'size', 'tarballSha256', 'coreDigest', 'packageDigest'].some(k => Object.hasOwn(entry, k))) {
+      throw new Error('ambiguous dual artifact entry for ' + name)
     }
     return {
-      name,
-      version: String(found.version ?? ''),
-      tarballSha256: digest,
-      bytes: Number(found.bytes ?? found.size ?? 0),
-      tarball: tarball === undefined ? undefined : resolve(directory, tarball),
-      coreDigest: core ?? found.coreDigest ?? raw.coreDigest,
-      packageDigest: found.packageDigest ?? raw.packageDigest,
+      name, version: entry.version, tarballSha256: entry.sha256, bytes: entry.bytes,
+      tarball: resolve(directory, entry.tarball),
+      coreDigest: provenance?.normalized?.coreDigest,
+      packageDigest: provenance?.normalized?.[label + 'Digest'],
     }
   })
-  return {
-    directory,
-    buildKey: raw.buildKey ?? raw.key ?? raw.build?.key,
-    inputDigest: raw.inputDigest ?? raw.build?.inputDigest,
-    libDigest: raw.libDigest ?? raw.build?.libDigest,
-    artifacts,
-    ...(raw.provenance === undefined ? {} : { provenance: raw.provenance }),
+  const manifest = {
+    directory: resolve(directory), buildKey: build?.key, inputDigest: build?.inputDigest, libDigest: build?.libDigest, artifacts, provenance,
   }
+  const issue = manifestIdentityIssue(manifest)
+  if (issue) throw new Error(issue)
+  return manifest
 }
 
-/** Return why a manifest provenance source cannot bind the current identity, if any. */
-export function manifestProvenanceIssue(manifest, identity, options = {}) {
-  const provenance = manifest?.provenance
-  if (provenance === undefined || provenance === null) {
-    return options.require === true ? 'manifest has no provenance source identity' : undefined
-  }
-  const source = provenance.source
-  if (source === null || typeof source !== 'object' || Array.isArray(source)) return 'manifest provenance source is missing'
-  if (source.dirty !== false) return 'manifest provenance source dirty must be false'
-  if (identity === undefined || identity === null) return 'current Git identity is unavailable for manifest provenance comparison'
+export function manifestProvenanceIssue(manifest, identity) {
+  const issue = manifestIdentityIssue(manifest)
+  if (issue) return issue
+  const source = manifest.provenance.source
+  if (identity?.dirty !== false) return 'current Git identity is unavailable or dirty'
   if (source.commit !== identity.testedCommit || source.tree !== identity.testedTree) {
-    return `manifest source ${String(source.commit)}/${String(source.tree)} does not match current commit/tree ${String(identity.testedCommit)}/${String(identity.testedTree)}`
+    return 'manifest source does not match current commit/tree'
   }
-  return undefined
 }
 
-export function certificationFlagsDigest(build) {
-  return sha256(JSON.stringify({
-    node: process.versions.node,
-    abi: process.versions.modules,
-    platform: process.platform,
-    arch: process.arch,
-    buildKey: build.key ?? build.buildKey ?? null,
-  }))
+/** Re-open both retained files and the active builder record immediately before sealing. */
+export function activeManifestIssue(root, manifest) {
+  const active = readDualArtifactManifest(root)
+  if (!active || !isDeepStrictEqual(active, manifest)) return 'manifest does not match the active dual artifact pair'
+  const actual = toolchainIdentity(root)
+  if (['lockfileSha256', 'compiler'].some(k => actual[k] !== manifest.provenance.toolchain[k])) {
+    return 'active lockfile or compiler does not match the dual artifact build'
+  }
+  for (const entry of manifest.artifacts) {
+    if (!existsSync(entry.tarball)) return 'dual artifact tarball is missing for ' + entry.name
+    const stat = lstatSync(entry.tarball)
+    if (!stat.isFile() || stat.size !== entry.bytes) return 'dual artifact tarball bytes or file type mismatch for ' + entry.name
+    if (fileSha256(entry.tarball) !== entry.tarballSha256) return 'dual artifact tarball sha256 mismatch for ' + entry.name
+  }
 }
 
-function buildIdentity(root, gitInfo, manifest, artifact) {
-  const build = manifest ?? readBuildManifest(root)
-  const lockfile = join(root, 'pnpm-lock.yaml')
-  const lockDigest = existsSync(lockfile) ? fileSha256(lockfile) : sha256('missing-lockfile')
-  const compiler = `typescript@${readJsonIfPresent(join(root, 'node_modules/typescript/package.json'))?.version ?? 'unknown'}`
-  const flagsDigest = certificationFlagsDigest(build)
-  const libDigest = build.libDigest ?? manifest?.libDigest
-  const inputDigest = build.inputDigest ?? manifest?.inputDigest
-  if (typeof libDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(libDigest)) throw new Error('build manifest has no valid libDigest')
-  if (typeof inputDigest !== 'string' || !/^[0-9a-f]{64}$/u.test(inputDigest)) throw new Error('build manifest has no valid inputDigest')
+export function certificationFlagsDigest(build, environment = {
+  node: process.versions.node, abi: process.versions.modules, platform: process.platform, arch: process.arch,
+}) {
+  return artifactFlagsDigest(build.key ?? build.buildKey, environment)
+}
+
+function buildIdentity(manifest, environment) {
+  if (environment?.platform !== process.platform || environment.arch !== process.arch ||
+    environment.osBuild !== osType() + ' ' + osRelease() ||
+    (['cli', 'web'].includes(environment.host) &&
+      (environment.node !== process.versions.node || environment.abi !== process.versions.modules))) {
+    throw new Error('refusing to seal an environment that differs from the executing runner')
+  }
+  const { lockfileSha256, compiler } = manifest.provenance.toolchain
   return {
-    lockfileSha256: lockDigest,
-    compiler,
-    flagsDigest,
-    libDigest,
-    inputDigest,
-    coreDigest: artifact?.coreDigest ?? libDigest,
-    packageDigest: artifact?.packageDigest ?? inputDigest,
+    lockfileSha256, compiler: 'typescript@' + compiler, flagsDigest: certificationFlagsDigest(manifest, environment),
+    libDigest: manifest.libDigest, inputDigest: manifest.inputDigest,
   }
 }
 
@@ -264,7 +286,7 @@ export function runArtifactChecks(root = REPO_ROOT, options = {}) {
   const checks = []
   const commands = []
   const runners = [
-    ['scripts/check-artifact-parity.mjs', ['--json']],
+    ['scripts/check-certification-artifact.mjs', ['--json']],
     ['scripts/check-production-isolation.mjs', ['--json']],
     ['scripts/smoke-packed-dual.mjs', ['--json']],
     ['scripts/smoke-packed-dual-behavior.mjs', ['--json']],
@@ -308,51 +330,29 @@ export function runCapabilityCheck(root = REPO_ROOT, options = {}) {
   return { available: true, result: captured }
 }
 
-function artifactFor(manifest, name, gitInfo, build, root = REPO_ROOT) {
+function artifactFor(manifest, name, gitInfo) {
   const found = manifest.artifacts.find(item => item.name === name)
-  if (found === undefined) throw new Error(`missing dual artifact ${name}`)
+  if (!found) throw new Error(`missing dual artifact ${name}`)
   return {
-    name,
-    version: found.version && found.version !== 'undefined' ? found.version : readJsonIfPresent(join(root, 'package.json'))?.version ?? '0.0.0',
-    tarballSha256: found.tarballSha256,
-    bytes: found.bytes,
-    sourceCommit: gitInfo.testedCommit,
-    sourceTree: gitInfo.testedTree,
-    coreDigest: build.coreDigest,
-    packageDigest: build.packageDigest,
+    name, version: found.version, tarballSha256: found.tarballSha256, bytes: found.bytes,
+    sourceCommit: gitInfo.testedCommit, sourceTree: gitInfo.testedTree,
+    coreDigest: found.coreDigest, packageDigest: found.packageDigest,
   }
-}
-
-function artifactEntries(manifest) {
-  const candidates = manifest?.artifacts ?? manifest?.packages ?? manifest?.outputs
-  if (Array.isArray(candidates)) return candidates.filter(item => item !== null && typeof item === 'object' && !Array.isArray(item))
-  if (candidates !== null && typeof candidates === 'object') {
-    return Object.entries(candidates).map(([name, item]) =>
-      item !== null && typeof item === 'object' && !Array.isArray(item) && typeof item.name !== 'string'
-        ? { ...item, name }
-        : item,
-    ).filter(item => item !== null && typeof item === 'object' && !Array.isArray(item))
-  }
-  return []
 }
 
 export function recordArtifactMatchesManifest(record, manifest) {
-  if (manifest === undefined || manifest === null) return true
-  const entry = artifactEntries(manifest).find(item => item.name === record.artifact.name)
-  if (entry === undefined) return false
-  if (typeof entry.version !== 'string' || entry.version.trim() === '' || entry.version === 'undefined' || entry.version !== record.artifact.version) return false
-  const digest = entry.tarballSha256 ?? entry.sha256
-  if (typeof digest !== 'string' || digest !== record.artifact.tarballSha256) return false
-  if ((entry.coreDigest !== undefined && entry.coreDigest !== record.artifact.coreDigest) ||
-    (entry.packageDigest !== undefined && entry.packageDigest !== record.artifact.packageDigest) ||
-    (manifest.libDigest !== undefined && manifest.libDigest !== record.build.libDigest) ||
-    (manifest.inputDigest !== undefined && manifest.inputDigest !== record.build.inputDigest)) return false
-  const rawBytes = entry.bytes ?? entry.size
-  if (rawBytes !== undefined) {
-    const bytes = Number(rawBytes)
-    if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes !== record.artifact.bytes) return false
-  }
-  return true
+  if (manifestIdentityIssue(manifest)) return false
+  const { artifact, build, environment } = record ?? {}
+  const entry = manifest.artifacts.find(item => item.name === artifact?.name)
+  const { source, toolchain } = manifest.provenance
+  return Boolean(entry && record.testedCommit === source.commit && record.testedTree === source.tree &&
+    record.specCommit === source.commit && artifact.sourceCommit === source.commit && artifact.sourceTree === source.tree &&
+    ['version', 'tarballSha256', 'bytes', 'coreDigest', 'packageDigest'].every(key => entry[key] === artifact[key]) &&
+    build?.inputDigest === manifest.inputDigest && build.libDigest === manifest.libDigest &&
+    build.lockfileSha256 === toolchain.lockfileSha256 && build.compiler === 'typescript@' + toolchain.compiler &&
+    ['platform', 'arch', 'osBuild'].every(k => typeof environment?.[k] === 'string' && environment[k].trim()) &&
+    isExactVersion(environment.node) && typeof environment.abi === 'string' && /^[1-9]\d*$/u.test(environment.abi) &&
+    build.flagsDigest === certificationFlagsDigest(manifest, environment))
 }
 
 export function readRegistry(root = REPO_ROOT) {
@@ -434,7 +434,7 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
   const manifest = options.manifest === undefined ? readDualArtifactManifest(root) : options.manifest
   const manifestPresent = manifest !== undefined && manifest !== null
   const manifestIssue = manifestPresent
-    ? manifestProvenanceIssue(manifest, identity)
+    ? manifestProvenanceIssue(manifest, identity) ?? activeManifestIssue(root, manifest)
     : 'dual artifact manifest is missing'
   const { dshBaseline } = resolveCertificationProfile(root, { profile: profile.id, fallbackTargets: targets })
   const mismatchedBackends = []
@@ -474,11 +474,13 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
         directory: typeof manifest.directory === 'string' ? relativePosix(root, manifest.directory) : null,
         inputDigest: manifest.inputDigest ?? null,
         libDigest: manifest.libDigest ?? null,
-        artifacts: artifactEntries(manifest).map(item => ({
+        artifacts: (Array.isArray(manifest.artifacts) ? manifest.artifacts.filter(Boolean) : []).map(item => ({
           name: item.name,
           version: item.version,
-          tarballSha256: item.tarballSha256 ?? item.sha256,
-          bytes: item.bytes ?? item.size,
+          tarballSha256: item.tarballSha256,
+          bytes: item.bytes,
+          coreDigest: item.coreDigest,
+          packageDigest: item.packageDigest,
         })),
       }
     : null
@@ -563,10 +565,10 @@ export function persistCertificationRecord({ root = REPO_ROOT, input, archiveLin
   if (existsSync(runFile)) throw new Error(`immutable certification run already exists: ${runId}`)
   const manifestData = manifest ?? readDualArtifactManifest(root)
   if (manifestData === undefined) throw new Error('dual artifact manifest is missing; run node scripts/build-artifacts.mjs')
-  const provenanceIssue = manifestProvenanceIssue(manifestData, gitInfo)
+  const provenanceIssue = manifestProvenanceIssue(manifestData, gitInfo) ?? activeManifestIssue(root, manifestData)
   if (provenanceIssue !== undefined) throw new Error(`refusing to seal certification evidence: ${provenanceIssue}`)
-  const build = buildIdentity(root, gitInfo, manifestData, manifestData.artifacts.find(item => item.name === artifactName))
-  const artifact = artifactFor(manifestData, artifactName, gitInfo, build, root)
+  const build = buildIdentity(manifestData, environment)
+  const artifact = artifactFor(manifestData, artifactName, gitInfo)
   const time = input?.time ?? new Date().toISOString()
   const archiveText = archiveLines.map(line => canonicalJson(line)).join('\n') + '\n'
   if (Buffer.byteLength(archiveText) > MAX_LOG_BYTES) throw new Error('certification archive exceeds the bounded log limit')
@@ -583,13 +585,7 @@ export function persistCertificationRecord({ root = REPO_ROOT, input, archiveLin
     testedTree: gitInfo.testedTree,
     artifact,
     environment: { ...environment, ...(tui === undefined ? {} : { tui }) },
-    build: {
-      lockfileSha256: build.lockfileSha256,
-      compiler: build.compiler,
-      flagsDigest: build.flagsDigest,
-      libDigest: build.libDigest,
-      inputDigest: build.inputDigest,
-    },
+    build,
     checks: checks.map(check => ({ ...check })),
     observation,
     archive: { path: archivePath, sha256: archiveSha256, bytes: Buffer.byteLength(archiveText) },
@@ -598,6 +594,7 @@ export function persistCertificationRecord({ root = REPO_ROOT, input, archiveLin
   }
   const record = createCertificationRecord(payload)
   verifyCertificationRecord(record)
+  if (!recordArtifactMatchesManifest(record, manifestData)) throw new Error('refusing to seal mismatched artifact or runtime identity')
   let wroteArchive = false
   let wroteRun = false
   try {

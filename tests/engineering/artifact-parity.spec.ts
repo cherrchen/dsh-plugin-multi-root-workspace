@@ -13,6 +13,7 @@ import {
   transformAliasClient, transformAliasCordisPatch, transformAliasFiles, transformAliasPackageJson,
   verifyArtifactPair, verifyArtifactPairFromMaps, verifyPackedConsumption,
 } from '../../scripts/lib/artifact-parity.mjs'
+import { artifactKey } from '../../scripts/lib/artifact-store.mjs'
 import { packTarball } from '../../scripts/lib/pack.mjs'
 import { openTarGz } from '../../scripts/lib/tar.mjs'
 
@@ -422,7 +423,9 @@ describe('artifact freshness', () => {
   }
 
   function writePairArtifacts(root: string, relativeDir: string, source: SourceIdentity) {
-    const dir = join(root, ...relativeDir.split('/'))
+    const inputDigest = sha256(relativeDir)
+    const key = artifactKey(inputDigest)
+    const dir = join(root, '.engineering/artifacts/dual', key)
     mkdirSync(dir, { recursive: true })
     const scopedTarball = join(dir, 'scoped.tgz')
     const aliasTarball = join(dir, 'alias.tgz')
@@ -434,8 +437,7 @@ describe('artifact freshness', () => {
     const aliasBytes = readFileSync(aliasTarball)
     const verification = verifyArtifactPairFromMaps(scopedFiles, aliasFiles)
     const build = {
-      key: sha256('freshness-build-key'),
-      inputDigest: sha256('freshness-input-digest'),
+      key, inputDigest,
       libDigest: sha256('freshness-lib-digest'),
       platform: process.platform,
       arch: process.arch,
@@ -471,6 +473,7 @@ describe('artifact freshness', () => {
         root, build, artifacts, normalized, sourceIdentity: source,
       }),
     }
+    writeFileSync(join(root, '.engineering/build.json'), JSON.stringify(build))
     const manifestFile = join(dir, 'manifest.json')
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`)
     return { dir, manifestFile, manifest, scopedTarball, aliasTarball }
@@ -489,6 +492,10 @@ describe('artifact freshness', () => {
 
     const latest = findLatestDualArtifacts({ root: currentRoot, sourceIdentity: current })
     expect(latest?.dir).toBe(currentPair.dir)
+    expect(() => findLatestDualArtifacts({ root: currentRoot, sourceIdentity: { ...current, dirty: true } }))
+      .toThrow(/current checkout is dirty/u)
+    expect(() => findLatestDualArtifacts({ root: currentRoot, sourceIdentity: { ...current, sourceDigest: 'f'.repeat(64) } }))
+      .toThrow(/snapshot digest mismatch/u)
 
     const staleRoot = scratchRoot('freshness-stale')
     const stalePair = writePairArtifacts(staleRoot, '.engineering/artifacts/dual/stale', stale)
@@ -520,6 +527,29 @@ describe('artifact freshness', () => {
     utimesSync(newerStale.manifestFile, newTime, newTime)
     expect(() => findLatestDualArtifacts({ root, sourceIdentity: current }))
       .toThrow(/stale dual artifacts: built from .* but checkout is .*; run build:artifacts/u)
+    const active = join(root, '.engineering/build.json')
+    writeFileSync(active, JSON.stringify(olderCurrent.manifest.build))
+    expect(findLatestDualArtifacts({ root, sourceIdentity: current })?.dir).toBe(olderCurrent.dir)
+    writeFileSync(active, JSON.stringify({ ...olderCurrent.manifest.build, libDigest: sha256('other') }))
+    expect(() => findLatestDualArtifacts({ root, sourceIdentity: current })).toThrow(/active build/u)
+    rmSync(active)
+    expect(findLatestDualArtifacts({ root, sourceIdentity: current })).toBeUndefined()
+  })
+
+  it('recomputes builder key and flags even when all copies of an identity were changed together', async () => {
+    const root = scratchRoot('freshness-builder')
+    const pair = writePairArtifacts(root, 'builder', current)
+    const verify = () => verifyArtifactPair(pair.scopedTarball, pair.aliasTarball, { root, sourceIdentity: current })
+    const { manifest } = pair
+    const replace = () => writeFileSync(pair.manifestFile, JSON.stringify(manifest))
+    manifest.provenance.toolchain.flagsDigest = sha256('different')
+    replace()
+    await expect(verify()).rejects.toThrow(/flagsDigest/u)
+    const key = sha256('another-key')
+    manifest.build.key = key
+    manifest.provenance.build.key = key
+    replace()
+    await expect(verify()).rejects.toThrow(/buildKey/u)
   })
 })
 

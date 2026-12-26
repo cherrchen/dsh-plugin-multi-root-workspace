@@ -62,12 +62,14 @@ date: 2026-12-24
 
 ## 失败与安全边界
 
-- **身份与工作树。** dirty 树、提交/tree 不匹配、过期或缺失双制品 manifest、tarball SHA-256/字节数/来源不匹配、运行时身份不符均前置拒绝；封存前复核身份，避免运行期间树变化导致跨身份记录。独立 smoke/artifact 门禁同样拒绝与当前 checkout 提交、树不一致或 dirty 的保留双制品清单，要求重新运行 `build:artifacts`，不再用旧字节通过。
+- **构建键。** 本机从 `.engineering/build.json` 定位双制品。只有 CI 的 `s66` 作业使用[重定位记录](../../scripts/ci/shared-pair.mjs)，该记录按运行号及尝试号隔离，绑定共享 Linux 构建键和重定位后的清单摘要。两种路径均按构建输入、平台、架构和 Node 主次版本复算构建键，核对构建工具链及其运行标志。缺件或失配不按文件时间改选。
+- **身份与工作树。** dirty 树、提交/tree 不匹配、过期或缺失双制品 manifest、tarball SHA-256/字节数/来源不匹配、运行时身份不符均前置拒绝；封存前与重开时复核双包原件及构建输入。Core 仅取 `normalized.coreDigest`，各包的 Provider 仅取 `normalized.scopedDigest` 或 `normalized.aliasDigest`，不能用构建输入或库摘要替代。构建标志按构建机计算，每条运行记录的标志另按同一构建键及实际 Node、ABI、平台和 CPU 架构重算。独立 smoke/artifact 门禁同样拒绝与当前 checkout 提交、树不一致或 dirty 的保留双制品清单，要求重新运行 `build:artifacts`，不再用旧字节通过。
 - **Desktop 单实例。** 比较两次启动前后的进程、监听端口和配置摘要。仅计入实例进程树和 POSIX 启动进程组的 TCP 监听端点。两次均须观察到原实例的 CDP 监听，进程号不作为端口。
 - **子进程隔离。** 制品 staging 使用短路径临时目录；子进程环境删除凭据/令牌变量并禁止重新引入；驱动在缺少真实 Desktop/TUI/平台/制品前置条件时返回 blocked/not-run/UNVERIFIED，不伪造 PASS。
 - **记录与覆盖真实性。** 记录摘要规范化并校验检查项形状（deny 需拒绝码、side-effect 需零副作用）；跨目标、跨 commit/tree、跨制品或陈旧记录被拒绝；覆盖从槽位重新计算，不允许部分记录外推为整个目标认证。
 - **能力声明约束。** 无封存 PASS 证据时所有能力保持 UNVERIFIED；6 个强制能力由每个真实 Host 运行的封存检查逐项证明，`capability-surfaces.json` 的 docs/UI 矩阵与编译状态一致；`SOURCE_MAPPING_UNVERIFIED` 上下文永不 SUPPORTED/CONDITIONAL；已知 UNSUPPORTED 不能被无证据规则覆盖；正式门禁拒绝 dirty 树、当前 profile 未全部认证、能力门禁失败或证据链接不匹配的声明。
-- **证据校验。** `verify-s66-evidence.mjs` 要求三平台齐全、同一 `GITHUB_SHA`/Git tree、摘要/依赖图一致及必需报告通过；重算并核验隔离摘要、隔离报告零测试模块、独立 npm 安装记录与 artifact parity；拒绝伪造 `certification=true`，部分认证目标必须携带真实封存记录引用。
+- **证据校验。** `verify-s66-evidence.mjs` 要求三平台齐全、同一 `GITHUB_SHA`/Git tree、`runId`（规范正十进制字符串）和 `attempt`（正安全整数）、摘要/依赖图一致及必需报告通过；重算并核验隔离摘要、隔离报告零测试模块、独立 npm 安装记录与 artifact parity；拒绝伪造 `certification=true`，部分认证目标必须携带真实封存记录引用。`s66-meta.json` 按平台独立记录 runner 的 `platform/arch/node/abi/osBuild`，聚合保留这些字段与工作流身份。离线复核显式提供已核实的 `GITHUB_RUN_ID` 与 `GITHUB_RUN_ATTEMPT`，不能从分片反推。正式模式同时要求 `--aggregate` 与 `--require-certified`，禁止覆盖已有元数据或聚合文件。
+- **分片重算。** 每个平台在传输前绑定 `dual-manifest.json` 与 `certification/index.json` 的原始字节摘要。聚合时逐分片复验原件、封存记录与归档，按实际 tar 成员复算 Core 及各包指纹。`s66-coverage.json` 保留 profile、各分片元数据与清单、索引摘要、构建键、输入和库摘要、双包身份及各强制能力的逐项结果。
 - **记录与能力目录完整性。** 封存记录按归档路径重新读取并核对 SHA-256；能力目录 schema 拒绝未知/重复定义，正式门禁在非 schema 诊断时补全 schema 失败信息；TUI 源码映射未验证目标永不写成已认证。
 
 ## 兼容性与限制

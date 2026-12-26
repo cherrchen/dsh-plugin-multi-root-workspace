@@ -3,9 +3,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { artifactFlagsDigest, currentDualManifest } from '../../scripts/lib/artifact-parity.mjs'
+import { certificationFlagsDigest } from '../../scripts/lib/certification.mjs'
+import { artifactKey } from '../../scripts/lib/artifact-store.mjs'
+import { dualFixture } from '../support/certification-artifact.ts'
 import { stagePair } from '../../scripts/ci/shared-pair.mjs'
-import { verifyS66Evidence } from '../../scripts/ci/verify-s66-evidence.mjs'
+import { verifyS66Evidence as verifyWorkflow } from '../../scripts/ci/verify-s66-evidence.mjs'
 
+const workflow = { runId: '123456', attempt: 3 }
+const runner = { node: '24.22.3', abi: '137', osBuild: 'fixture', arch: 'x64' }
+const verifyS66Evidence = (root: string, options: { sha: string; tree: string; profile?: string }) =>
+  verifyWorkflow(root, { ...workflow, ...options })
 const SHA = 'a'.repeat(40)
 const TREE = 'b'.repeat(40)
 const SCOPED = '@dsh-electron/dsh-plugin-multi-root-workspace'
@@ -108,52 +116,23 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
     const dependencyGraphDigest = options.divergentWindowsDependencyGraph === true && platform === 'win32' ? '0'.repeat(64) : '4'.repeat(64)
     writeFileSync(join(directory, 'scoped.tgz'), options.tamperTarball === true && platform === 'linux' ? Buffer.from('tampered') : scoped)
     writeFileSync(join(directory, 'alias.tgz'), alias)
+    const pair = dualFixture(SHA, TREE, [
+      { name: SCOPED, version: '1.0.0', tarball: 'scoped.tgz', sha256: scopedSha, bytes: scoped.length },
+      { name: ALIAS, version: '1.0.0', tarball: 'alias.tgz', sha256: aliasSha, bytes: alias.length },
+    ], { inputDigest, libDigest, core: normalizedDigest, scoped: '1'.repeat(64), alias: '2'.repeat(64), memberCount: 416 })
     const manifest = {
-      schema: 1,
-      build: { key: 'c'.repeat(64), inputDigest, libDigest, platform: 'linux', arch: 'x64', node: '24.22.3' },
+      schema: 1, build: pair.build, packages: pair.packages,
       source: { tarball: 'build.tar.gz', sha256: '5'.repeat(64), bytes: 12, reused: true },
-      packages: [
-        { name: SCOPED, version: '1.0.0', tarball: 'scoped.tgz', sha256: scopedSha, bytes: scoped.length },
-        { name: ALIAS, version: '1.0.0', tarball: 'alias.tgz', sha256: aliasSha, bytes: alias.length },
-      ],
-      normalized: {
-        memberCount: 416,
-        comparisonDigest: normalizedDigest,
-        normalizedDigest,
-        scopedDigest: '11'.repeat(32),
-        aliasDigest: '22'.repeat(32),
-        allowedDifferences: [],
-      },
+      normalized: { ...pair.normalized, allowedDifferences: [] },
       ...(options.missingProvenance === true ? {} : {
         provenance: {
-          schema: 1,
-          source: {
-            commit: SHA,
-            tree: TREE,
-            dirty: options.dirtySource === true,
-            sourceDigest: '1'.repeat(64),
-          },
-          toolchain: {
-            lockfileSha256: '2'.repeat(64),
-            compiler: 'typescript@5.9.2',
-            inputDigest,
-            libDigest,
-            node: '24.22.3',
-            abi: '137',
-            platform: 'linux',
-            arch: 'x64',
-            flagsDigest: '3'.repeat(64),
-          },
+          ...pair.provenance,
+          source: { ...pair.provenance.source, dirty: options.dirtySource === true },
           dependencyGraph: {
             digest: dependencyGraphDigest,
             moduleCount: 120,
             testModules: options.testModulesPositive === true && platform === 'win32' ? 1 : 0,
           },
-          artifacts: [
-            { name: SCOPED, sha256: scopedSha, bytes: scoped.length },
-            { name: ALIAS, sha256: aliasSha, bytes: alias.length },
-          ],
-          normalizedDigest,
         },
       }),
       ...(options.missingIsolation === true ? {} : {
@@ -304,7 +283,9 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
       ],
       failures: [],
     }))
-    writeFileSync(join(directory, 's66-meta.json'), JSON.stringify({ schema: 1, sha: SHA, tree: TREE, platform }))
+    writeFileSync(join(directory, 's66-meta.json'), JSON.stringify({ schema: 1, sha: SHA, tree: TREE, platform, ...workflow, ...runner,
+      manifestSha256: hash(JSON.stringify(manifest)), registrySha256: hash('registry'),
+    }))
     writeFileSync(join(directory, 'stage-exit.json'), JSON.stringify({
       gate: 'acceptance:stage-exit',
       mode: 'explicit-stage-exit',
@@ -596,11 +577,31 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
 }
 
 describe('S6-6 same-commit evidence gate', () => {
-  it('accepts three platforms only when commit, tree, stage exit, artifacts and reports agree', () => {
-    const result = verifyS66Evidence(fixture(), { sha: SHA, tree: TREE })
+  it('accepts three platforms only when commit, tree, stage exit, artifacts and reports agree', async () => {
+    const result = await verifyS66Evidence(fixture(), { sha: SHA, tree: TREE })
     expect(result.ok).toBe(true)
     expect(result.platforms).toEqual(['darwin', 'linux', 'win32'])
     expect(result.errors).toEqual([])
+  })
+
+  it('checks each shard against the expected run, attempt and runner metadata', async () => {
+    const root = fixture()
+    const file = join(root, 's66-evidence-win32', 's66-meta.json')
+    const meta = JSON.parse(readFileSync(file, 'utf8'))
+    const options = { sha: SHA, tree: TREE }
+    await expect(verifyWorkflow(root, { ...options, env: {} })).rejects.toThrow(/runId or attempt/u)
+    for (const attempt of [0, '3', Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(verifyWorkflow(root, { ...options, ...workflow, attempt })).rejects.toThrow(/runId or attempt/u)
+    }
+    expect((await verifyWorkflow(root, { ...options, ...workflow, attempt: 4 })).ok).toBe(false)
+    expect((await verifyWorkflow(root, { ...options, ...workflow, requireCertified: true })).errors)
+      .toContain('--require-certified requires --aggregate')
+    for (const change of [{ runId: '123457' }, { attempt: 1 }, { attempt: '3' }, { osBuild: '' }, { abi: 137 }, { arch: null }, { node: '24' }]) {
+      writeFileSync(file, JSON.stringify({ ...meta, ...change }))
+      const result = await verifyS66Evidence(root, options)
+      expect(result.ok).toBe(false)
+      expect(result.errors.join(' ')).toContain('win32 meta')
+    }
   })
 
   it('relocates only a clean same-tree pair after checking both raw digests', () => {
@@ -610,122 +611,197 @@ describe('S6-6 same-commit evidence gate', () => {
       writeFileSync(join(dir, tarball), bytes)
       return { tarball, bytes: bytes.length, sha256: hash(bytes), path: 'from-builder' }
     })
+    const inputDigest = hash('input')
+    const key = artifactKey(inputDigest, { platform: 'linux', arch: 'x64', node: '24.22' })
+    const build = { key, inputDigest, libDigest: hash('lib'), platform: 'linux', arch: 'x64', node: '24.22.3' }
+    const toolchain = { ...build, abi: '137' }
+    expect(certificationFlagsDigest({}, toolchain)).toBe(hash(JSON.stringify({
+      node: build.node, abi: toolchain.abi, platform: build.platform, arch: build.arch, buildKey: null,
+    })))
     const manifest = {
-      packages, build: { key: hash('candidate') },
-      provenance: { source: { commit: SHA, tree: TREE, dirty: false, complete: true } },
+      packages, build,
+      provenance: {
+        source: { commit: SHA, tree: TREE, dirty: false, complete: true },
+        toolchain: { ...toolchain, flagsDigest: artifactFlagsDigest(key, toolchain) },
+      },
     }
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest))
     expect(() => stagePair(dir, scratch(), SHA, SHA)).toThrow('clean checkout')
-    const staged = stagePair(dir, scratch(), SHA, TREE)
+    const root = scratch()
+    const env = { GITHUB_ACTIONS: 'true', GITHUB_JOB: 's66', GITHUB_RUN_ID: '11', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: SHA }
+    for (const invalid of ['01', '0', '-1', '9007199254740992']) {
+      expect(() => stagePair(dir, root, SHA, TREE, { ...env, GITHUB_RUN_ATTEMPT: invalid })).toThrow(/attempt identity/u)
+      expect(() => currentDualManifest(root, { ...env, GITHUB_RUN_ID: invalid })).toThrow(/attempt identity/u)
+    }
+    const staged = stagePair(dir, root, SHA, TREE, env)
+    expect(currentDualManifest(root, env)?.manifest.build).toEqual(build)
+    const reads: string[] = []
+    const bounded = (path: string) => {
+      reads.push(path)
+      return readFileSync(path)
+    }
+    expect(currentDualManifest(root, env, bounded)?.manifest.build).toEqual(build)
+    expect(reads).toEqual([
+      join(root, '.engineering/artifacts/dual', 's66-' + env.GITHUB_RUN_ID + '-' + env.GITHUB_RUN_ATTEMPT + '.json'),
+      join(root, '.engineering/artifacts/dual', build.key, 'manifest.json'),
+    ])
+    expect(() => currentDualManifest(root, env, () => { throw new Error('bound exceeded') })).toThrow(/bound exceeded/u)
+    expect(currentDualManifest(root, {})).toBeUndefined()
+    expect(currentDualManifest(root, { ...env, GITHUB_JOB: 'releases' })).toBeUndefined()
+    expect(() => currentDualManifest(root, { ...env, GITHUB_RUN_ATTEMPT: '2' })).toThrow(/missing shared pair/u)
+    expect(() => currentDualManifest(root, { ...env, GITHUB_RUN_ID: '12' })).toThrow(/missing shared pair/u)
+    expect(() => currentDualManifest(root, { ...env, GITHUB_SHA: TREE })).toThrow(/staged Linux commit/u)
+    expect(() => stagePair(dir, root, SHA, TREE, { ...env, GITHUB_SHA: TREE })).toThrow(/Unexpected shared/u)
     expect(readFileSync(join(staged.directory, 'alias.tgz'), 'utf8')).toBe('alias.tgz')
     expect(readFileSync(staged.manifest, 'utf8')).not.toContain('from-builder')
+    expect(() => stagePair(dir, root, SHA, TREE, env)).toThrow(/already staged/u)
+    const retry = { ...env, GITHUB_RUN_ATTEMPT: '2' }
+    expect(() => stagePair(dir, root, SHA, TREE, retry)).toThrow(/already exists/u)
+    expect(() => currentDualManifest(root, retry)).toThrow(/missing shared pair/u)
+    expect(currentDualManifest(root, env)?.manifest.build).toEqual(build)
+    const local = scratch()
+    const retained = join(local, '.engineering', 'artifacts', 'dual', key)
+    mkdirSync(retained, { recursive: true })
+    writeFileSync(join(retained, 'alias.tgz'), 'partial')
+    expect(() => stagePair(dir, local, SHA, TREE, env)).toThrow(/already exists/u)
+    expect(readFileSync(join(retained, 'alias.tgz'), 'utf8')).toBe('partial')
+    expect(() => currentDualManifest(local, env)).toThrow(/missing shared pair/u)
+    writeFileSync(join(retained, 'manifest.json'), 'local')
+    expect(() => stagePair(dir, local, SHA, TREE, env)).toThrow(/already exists/u)
+    expect(readFileSync(join(retained, 'manifest.json'), 'utf8')).toBe('local')
+    writeFileSync(staged.manifest, JSON.stringify(manifest))
+    expect(() => currentDualManifest(root, env)).toThrow(/staged manifest changed/u)
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, build: { ...build, key: null } }))
+    expect(() => stagePair(dir, scratch(), SHA, TREE, env)).toThrow(/incomplete dual build identity/u)
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest))
     writeFileSync(join(dir, 'alias.tgz'), 'alias.bad')
     expect(() => stagePair(dir, scratch(), SHA, TREE)).toThrow('Invalid shared artifact')
   })
 
-  it('rejects a tampered tarball, a missing platform and a cross-commit report', () => {
-    const tampered = verifyS66Evidence(fixture({ tamperTarball: true }), { sha: SHA, tree: TREE })
+  it('rejects a tampered tarball, a missing platform and a cross-commit report', async () => {
+    const tampered = await verifyS66Evidence(fixture({ tamperTarball: true }), { sha: SHA, tree: TREE })
     expect(tampered.ok).toBe(false)
     expect(tampered.errors.join('\n')).toMatch(/linux .*tarball sha256 mismatch/u)
 
     const root = fixture()
     rmSync(join(root, 's66-evidence-win32'), { recursive: true, force: true })
-    const missing = verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    const missing = await verifyS66Evidence(root, { sha: SHA, tree: TREE })
     expect(missing.ok).toBe(false)
     expect(missing.errors.join('\n')).toMatch(/missing platform artifact for win32/u)
 
-    const cross = verifyS66Evidence(fixture(), { sha: 'f'.repeat(40), tree: TREE })
+    const cross = await verifyS66Evidence(fixture(), { sha: 'f'.repeat(40), tree: TREE })
     expect(cross.ok).toBe(false)
     expect(cross.errors.join('\n')).toMatch(/meta sha mismatch/u)
   })
 
-  it('rejects rewriting the shared Linux build to match a macOS runner', () => {
+  it('rejects rewriting the shared Linux build to match a macOS runner', async () => {
     const root = fixture()
     const file = join(root, 's66-evidence-darwin', 'dual-manifest.json')
     const manifest = JSON.parse(readFileSync(file, 'utf8'))
     manifest.build.platform = 'darwin'
     manifest.provenance.toolchain.platform = 'darwin'
     writeFileSync(file, JSON.stringify(manifest))
-    const result = verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    const result = await verifyS66Evidence(root, { sha: SHA, tree: TREE })
     expect(result.errors.join(' ')).toContain('dual manifest platform mismatch')
     expect(result.errors.join(' ')).toContain('provenance toolchain platform mismatch')
   })
 
-  it('rejects cross-platform build divergence', () => {
-    const divergent = verifyS66Evidence(fixture({ divergentWindowsLib: true }), { sha: SHA, tree: TREE })
+  it('rejects cross-platform build divergence', async () => {
+    const divergent = await verifyS66Evidence(fixture({ divergentWindowsLib: true }), { sha: SHA, tree: TREE })
     expect(divergent.ok).toBe(false)
     expect(divergent.errors.join('\n')).toMatch(/cross-platform libDigest mismatch/u)
   })
 
-  it('accepts keyed provenance artifacts shape emitted by the dual artifact builder', () => {
+  it('accepts keyed provenance artifacts shape emitted by the dual artifact builder', async () => {
     const root = fixture()
     for (const platform of ['darwin', 'linux', 'win32']) {
       const file = join(root, `s66-evidence-${platform}`, 'dual-manifest.json')
       const manifest = JSON.parse(readFileSync(file, 'utf8'))
-      manifest.provenance.artifacts = {
-        scoped: manifest.provenance.artifacts.find((entry: { name: string }) => entry.name === SCOPED),
-        alias: manifest.provenance.artifacts.find((entry: { name: string }) => entry.name === ALIAS),
-      }
+      expect(manifest.provenance.artifacts.scoped.name).toBe(SCOPED)
+      expect(manifest.provenance.artifacts.alias.name).toBe(ALIAS)
+      manifest.packages.reverse()
       writeFileSync(file, JSON.stringify(manifest))
+      const meta = join(root, 's66-evidence-' + platform, 's66-meta.json')
+      writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, 'utf8')), manifestSha256: hash(JSON.stringify(manifest)) }))
     }
-    const result = verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    const result = await verifyS66Evidence(root, { sha: SHA, tree: TREE })
     expect(result.ok).toBe(true)
     expect(result.errors).toEqual([])
   })
 
-  it('rejects false certification claims and SUPPORTED capabilities under failing gates', () => {
-    const claimed = verifyS66Evidence(fixture({ certificationWithoutTargets: true }), { sha: SHA, tree: TREE })
+  it('rejects cross-platform or corrupted builder, provider and source identities', async () => {
+    const root = fixture()
+    const file = join(root, 's66-evidence-linux', 'dual-manifest.json')
+    const original = readFileSync(file, 'utf8')
+    for (const field of ['sourceDigest', 'key', 'flagsDigest', 'scopedDigest', 'compiler']) {
+      const manifest = JSON.parse(original)
+      const p = manifest.provenance
+      if (field === 'sourceDigest') p.source.sourceDigest = hash('different source')
+      if (field === 'key') p.build.key = manifest.build.key = hash('different build')
+      if (field === 'flagsDigest') p.toolchain.flagsDigest = hash('different flags')
+      if (field === 'scopedDigest') p.normalized.scopedDigest = manifest.normalized.scopedDigest = hash('different package')
+      if (field === 'compiler') p.toolchain.compiler = '5.9.2'
+      writeFileSync(file, JSON.stringify(manifest))
+      const meta = join(root, 's66-evidence-linux', 's66-meta.json')
+      writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, 'utf8')), manifestSha256: hash(JSON.stringify(manifest)) }))
+      const result = await verifyS66Evidence(root, { sha: SHA, tree: TREE })
+      expect(result.ok, field).toBe(false)
+    }
+  })
+
+  it('rejects false certification claims and SUPPORTED capabilities under failing gates', async () => {
+    const claimed = await verifyS66Evidence(fixture({ certificationWithoutTargets: true }), { sha: SHA, tree: TREE })
     expect(claimed.ok).toBe(false)
     expect(claimed.errors.join('\n')).toMatch(/19\/19 exact targets/u)
 
-    const supported = verifyS66Evidence(fixture({ capabilitySupportedOnFailure: true }), { sha: SHA, tree: TREE })
+    const supported = await verifyS66Evidence(fixture({ capabilitySupportedOnFailure: true }), { sha: SHA, tree: TREE })
     expect(supported.ok).toBe(false)
     expect(supported.errors.join('\n')).toMatch(/cannot report SUPPORTED capabilities/u)
   })
 
-  it('rejects missing provenance or isolation, dirty source, test modules and isolation failures', () => {
-    const noProvenance = verifyS66Evidence(fixture({ missingProvenance: true }), { sha: SHA, tree: TREE })
+  it('rejects missing provenance or isolation, dirty source, test modules and isolation failures', async () => {
+    const noProvenance = await verifyS66Evidence(fixture({ missingProvenance: true }), { sha: SHA, tree: TREE })
     expect(noProvenance.ok).toBe(false)
     expect(noProvenance.errors.join('\n')).toMatch(/dual manifest lacks provenance/u)
 
-    const noIsolation = verifyS66Evidence(fixture({ missingIsolation: true }), { sha: SHA, tree: TREE })
+    const noIsolation = await verifyS66Evidence(fixture({ missingIsolation: true }), { sha: SHA, tree: TREE })
     expect(noIsolation.ok).toBe(false)
     expect(noIsolation.errors.join('\n')).toMatch(/dual manifest lacks isolation/u)
 
-    const dirty = verifyS66Evidence(fixture({ dirtySource: true }), { sha: SHA, tree: TREE })
+    const dirty = await verifyS66Evidence(fixture({ dirtySource: true }), { sha: SHA, tree: TREE })
     expect(dirty.ok).toBe(false)
     expect(dirty.errors.join('\n')).toMatch(/provenance source dirty must be false/u)
 
-    const testModules = verifyS66Evidence(fixture({ testModulesPositive: true }), { sha: SHA, tree: TREE })
+    const testModules = await verifyS66Evidence(fixture({ testModulesPositive: true }), { sha: SHA, tree: TREE })
     expect(testModules.ok).toBe(false)
     expect(testModules.errors.join('\n')).toMatch(/testModules must be 0/u)
 
-    const isolationFailures = verifyS66Evidence(fixture({ isolationFailures: true }), { sha: SHA, tree: TREE })
+    const isolationFailures = await verifyS66Evidence(fixture({ isolationFailures: true }), { sha: SHA, tree: TREE })
     expect(isolationFailures.ok).toBe(false)
     expect(isolationFailures.errors.join('\n')).toMatch(/isolation failures must be empty/u)
   })
 
-  it('rejects tampered or missing artifact-parity and packed-dual evidence', () => {
-    const tamperedParity = verifyS66Evidence(fixture({ tamperParity: true }), { sha: SHA, tree: TREE })
+  it('rejects tampered or missing artifact-parity and packed-dual evidence', async () => {
+    const tamperedParity = await verifyS66Evidence(fixture({ tamperParity: true }), { sha: SHA, tree: TREE })
     expect(tamperedParity.ok).toBe(false)
     expect(tamperedParity.errors.join('\n')).toMatch(/artifact-parity normalizedDigest mismatch/u)
 
-    const tamperedPacked = verifyS66Evidence(fixture({ tamperPackedDual: true }), { sha: SHA, tree: TREE })
+    const tamperedPacked = await verifyS66Evidence(fixture({ tamperPackedDual: true }), { sha: SHA, tree: TREE })
     expect(tamperedPacked.ok).toBe(false)
     expect(tamperedPacked.errors.join('\n')).toMatch(/packed-dual mixed-install negative was not rejected/u)
     expect(tamperedPacked.errors.join('\n')).toMatch(/packed-dual tamper negative .* was not rejected/u)
 
-    const missingParity = verifyS66Evidence(fixture({ missingArtifactParity: true }), { sha: SHA, tree: TREE })
+    const missingParity = await verifyS66Evidence(fixture({ missingArtifactParity: true }), { sha: SHA, tree: TREE })
     expect(missingParity.ok).toBe(false)
     expect(missingParity.errors.join('\n')).toMatch(/missing artifact-parity\.json/u)
 
-    const missingPacked = verifyS66Evidence(fixture({ missingPackedDual: true }), { sha: SHA, tree: TREE })
+    const missingPacked = await verifyS66Evidence(fixture({ missingPackedDual: true }), { sha: SHA, tree: TREE })
     expect(missingPacked.ok).toBe(false)
     expect(missingPacked.errors.join('\n')).toMatch(/missing packed-dual\.json/u)
 
     const missingIsolation = fixture()
     rmSync(join(missingIsolation, 's66-evidence-linux', 'production-isolation.json'))
-    const isolationResult = verifyS66Evidence(missingIsolation, { sha: SHA, tree: TREE })
+    const isolationResult = await verifyS66Evidence(missingIsolation, { sha: SHA, tree: TREE })
     expect(isolationResult.ok).toBe(false)
     expect(isolationResult.errors.join('\n')).toMatch(/missing production-isolation\.json/u)
 
@@ -735,7 +811,7 @@ describe('S6-6 same-commit evidence gate', () => {
       packages: [{ kind: 'scoped', name: SCOPED, ok: false, exit: 1 }],
       failures: [],
     }))
-    const behaviorResult = verifyS66Evidence(tamperedBehavior, { sha: SHA, tree: TREE })
+    const behaviorResult = await verifyS66Evidence(tamperedBehavior, { sha: SHA, tree: TREE })
     expect(behaviorResult.ok).toBe(false)
     expect(behaviorResult.errors.join('\n')).toMatch(/packed-dual-behavior/u)
 
@@ -745,120 +821,120 @@ describe('S6-6 same-commit evidence gate', () => {
       packages: [{ kind: 'scoped', name: SCOPED, ok: true, steps: {}, residue: { ok: false }, cleanup: { removed: false, kept: false } }],
       failures: [],
     }))
-    const lifecycleResult = verifyS66Evidence(tamperedLifecycle, { sha: SHA, tree: TREE })
+    const lifecycleResult = await verifyS66Evidence(tamperedLifecycle, { sha: SHA, tree: TREE })
     expect(lifecycleResult.ok).toBe(false)
     expect(lifecycleResult.errors.join('\n')).toMatch(/packed-lifecycle/u)
   })
 
-  it('rejects scoped/alias digest mismatches and cross-platform provenance divergence', () => {
-    const aliasMismatch = verifyS66Evidence(fixture({ aliasDigestMismatch: true }), { sha: SHA, tree: TREE })
+  it('rejects scoped/alias digest mismatches and cross-platform provenance divergence', async () => {
+    const aliasMismatch = await verifyS66Evidence(fixture({ aliasDigestMismatch: true }), { sha: SHA, tree: TREE })
     expect(aliasMismatch.ok).toBe(false)
     expect(aliasMismatch.errors.join('\n')).toMatch(/artifact-parity alias sha256 mismatch/u)
 
-    const dependencyDivergent = verifyS66Evidence(fixture({ divergentWindowsDependencyGraph: true }), { sha: SHA, tree: TREE })
+    const dependencyDivergent = await verifyS66Evidence(fixture({ divergentWindowsDependencyGraph: true }), { sha: SHA, tree: TREE })
     expect(dependencyDivergent.ok).toBe(false)
     expect(dependencyDivergent.errors.join('\n')).toMatch(/cross-platform provenance\.dependencyGraph\.digest mismatch/u)
 
-    const bytes = verifyS66Evidence(fixture({ divergentBytes: true }), { sha: SHA, tree: TREE })
+    const bytes = await verifyS66Evidence(fixture({ divergentBytes: true }), { sha: SHA, tree: TREE })
     expect(bytes.errors.join('\n')).toContain('cross-platform scoped.tgz SHA-256 mismatch')
-    const inputDivergent = verifyS66Evidence(fixture({ divergentWindowsInput: true }), { sha: SHA, tree: TREE })
+    const inputDivergent = await verifyS66Evidence(fixture({ divergentWindowsInput: true }), { sha: SHA, tree: TREE })
     expect(inputDivergent.ok).toBe(false)
     expect(inputDivergent.errors.join('\n')).toMatch(/cross-platform inputDigest mismatch/u)
     expect(inputDivergent.errors.join('\n')).toMatch(/cross-platform provenance\.toolchain\.inputDigest mismatch/u)
 
-    const isolationDivergent = verifyS66Evidence(fixture({ divergentIsolation: true }), { sha: SHA, tree: TREE })
+    const isolationDivergent = await verifyS66Evidence(fixture({ divergentIsolation: true }), { sha: SHA, tree: TREE })
     expect(isolationDivergent.ok).toBe(false)
     expect(isolationDivergent.errors.join('\n')).toMatch(/cross-platform isolation summary digest mismatch/u)
   })
 
-  it('requires and verifies closure files against the exact commit and tree', () => {
-    const missingLanes = verifyS66Evidence(fixture({ missingCertificationLanes: true }), { sha: SHA, tree: TREE })
+  it('requires and verifies closure files against the exact commit and tree', async () => {
+    const missingLanes = await verifyS66Evidence(fixture({ missingCertificationLanes: true }), { sha: SHA, tree: TREE })
     expect(missingLanes.ok).toBe(false)
     expect(missingLanes.errors.join('\n')).toMatch(/missing certification-lanes\.json/u)
 
-    const missingCheck = verifyS66Evidence(fixture({ missingCertificationCheck: true }), { sha: SHA, tree: TREE })
+    const missingCheck = await verifyS66Evidence(fixture({ missingCertificationCheck: true }), { sha: SHA, tree: TREE })
     expect(missingCheck.ok).toBe(false)
     expect(missingCheck.errors.join('\n')).toMatch(/missing certification-check\.json/u)
 
-    const missingGenerate = verifyS66Evidence(fixture({ missingCapabilityGenerate: true }), { sha: SHA, tree: TREE })
+    const missingGenerate = await verifyS66Evidence(fixture({ missingCapabilityGenerate: true }), { sha: SHA, tree: TREE })
     expect(missingGenerate.ok).toBe(false)
     expect(missingGenerate.errors.join('\n')).toMatch(/missing capability-generate\.json/u)
 
-    const missingFormal = verifyS66Evidence(fixture({ missingFormalCertification: true }), { sha: SHA, tree: TREE })
+    const missingFormal = await verifyS66Evidence(fixture({ missingFormalCertification: true }), { sha: SHA, tree: TREE })
     expect(missingFormal.ok).toBe(false)
     expect(missingFormal.errors.join('\n')).toMatch(/missing formal-certification\.json/u)
 
-    const lanesCommit = verifyS66Evidence(fixture({ tamperLanesCommit: true }), { sha: SHA, tree: TREE })
+    const lanesCommit = await verifyS66Evidence(fixture({ tamperLanesCommit: true }), { sha: SHA, tree: TREE })
     expect(lanesCommit.ok).toBe(false)
     expect(lanesCommit.errors.join('\n')).toMatch(/certification lanes commit mismatch/u)
 
-    const lanesTree = verifyS66Evidence(fixture({ tamperLanesTree: true }), { sha: SHA, tree: TREE })
+    const lanesTree = await verifyS66Evidence(fixture({ tamperLanesTree: true }), { sha: SHA, tree: TREE })
     expect(lanesTree.ok).toBe(false)
     expect(lanesTree.errors.join('\n')).toMatch(/certification lanes tree mismatch/u)
 
-    const checkCommit = verifyS66Evidence(fixture({ certificationCheckCommitMismatch: true }), { sha: SHA, tree: TREE })
+    const checkCommit = await verifyS66Evidence(fixture({ certificationCheckCommitMismatch: true }), { sha: SHA, tree: TREE })
     expect(checkCommit.ok).toBe(false)
     expect(checkCommit.errors.join('\n')).toMatch(/certification check commit mismatch/u)
 
-    const formalCommit = verifyS66Evidence(fixture({ formalCommitMismatch: true }), { sha: SHA, tree: TREE })
+    const formalCommit = await verifyS66Evidence(fixture({ formalCommitMismatch: true }), { sha: SHA, tree: TREE })
     expect(formalCommit.ok).toBe(false)
     expect(formalCommit.errors.join('\n')).toMatch(/formal certification commit mismatch/u)
 
-    const formalTree = verifyS66Evidence(fixture({ formalTreeMismatch: true }), { sha: SHA, tree: TREE })
+    const formalTree = await verifyS66Evidence(fixture({ formalTreeMismatch: true }), { sha: SHA, tree: TREE })
     expect(formalTree.ok).toBe(false)
     expect(formalTree.errors.join('\n')).toMatch(/formal certification tree mismatch/u)
 
-    const generateFailed = verifyS66Evidence(fixture({ capabilityGenerateNotOk: true }), { sha: SHA, tree: TREE })
+    const generateFailed = await verifyS66Evidence(fixture({ capabilityGenerateNotOk: true }), { sha: SHA, tree: TREE })
     expect(generateFailed.ok).toBe(false)
     expect(generateFailed.errors.join('\n')).toMatch(/capability generate report is not ok/u)
   })
 
-  it('rejects forged lane certification claims, missing targets and non-TUI PASS inconsistencies', () => {
-    const forgedCertified = verifyS66Evidence(fixture({ lanesForgedCertified: true }), { sha: SHA, tree: TREE })
+  it('rejects forged lane certification claims, missing targets and non-TUI PASS inconsistencies', async () => {
+    const forgedCertified = await verifyS66Evidence(fixture({ lanesForgedCertified: true }), { sha: SHA, tree: TREE })
     expect(forgedCertified.ok).toBe(false)
     expect(forgedCertified.errors.join('\n')).toMatch(/certification lanes certification=true requires certifiedTargets=19/u)
 
-    const allPassClaim = verifyS66Evidence(fixture({ lanesAllPassClaim: true }), { sha: SHA, tree: TREE })
+    const allPassClaim = await verifyS66Evidence(fixture({ lanesAllPassClaim: true }), { sha: SHA, tree: TREE })
     expect(allPassClaim.ok).toBe(false)
     expect(allPassClaim.errors.join('\n')).toMatch(/cannot claim all targets PASS unless certification is true/u)
 
-    const forgedPass = verifyS66Evidence(fixture({ lanesForgedPass: true }), { sha: SHA, tree: TREE })
+    const forgedPass = await verifyS66Evidence(fixture({ lanesForgedPass: true }), { sha: SHA, tree: TREE })
     expect(forgedPass.ok).toBe(false)
     expect(forgedPass.errors.join('\n')).toMatch(/PASS certified=true lacks a sealed record reference/u)
 
-    const unbackedCertified = verifyS66Evidence(fixture({ lanesUnbackedCertified: true }), { sha: SHA, tree: TREE })
+    const unbackedCertified = await verifyS66Evidence(fixture({ lanesUnbackedCertified: true }), { sha: SHA, tree: TREE })
     expect(unbackedCertified.ok).toBe(false)
     expect(unbackedCertified.errors.join('\n')).toMatch(/PASS certified=true lacks a sealed record reference/u)
 
-    const blockedCertified = verifyS66Evidence(fixture({ lanesBlockedCertified: true }), { sha: SHA, tree: TREE })
+    const blockedCertified = await verifyS66Evidence(fixture({ lanesBlockedCertified: true }), { sha: SHA, tree: TREE })
     expect(blockedCertified.ok).toBe(false)
     expect(blockedCertified.errors.join('\n')).toMatch(/BLOCKED cannot be certified/u)
 
-    const missingTarget = verifyS66Evidence(fixture({ lanesMissingTarget: true }), { sha: SHA, tree: TREE })
+    const missingTarget = await verifyS66Evidence(fixture({ lanesMissingTarget: true }), { sha: SHA, tree: TREE })
     expect(missingTarget.ok).toBe(false)
     expect(missingTarget.errors.join('\n')).toMatch(/certification lanes must record exactly 19 targets/u)
     expect(missingTarget.errors.join('\n')).toMatch(/certification-lanes\.json is missing target CT-/u)
 
-    const duplicateTarget = verifyS66Evidence(fixture({ lanesDuplicateTarget: true }), { sha: SHA, tree: TREE })
+    const duplicateTarget = await verifyS66Evidence(fixture({ lanesDuplicateTarget: true }), { sha: SHA, tree: TREE })
     expect(duplicateTarget.ok).toBe(false)
     expect(duplicateTarget.errors.join('\n')).toMatch(/certification lanes contain duplicate target CT-/u)
 
-    const tuiNoReason = verifyS66Evidence(fixture({ lanesTuiPassWithoutReason: true }), { sha: SHA, tree: TREE })
+    const tuiNoReason = await verifyS66Evidence(fixture({ lanesTuiPassWithoutReason: true }), { sha: SHA, tree: TREE })
     expect(tuiNoReason.ok).toBe(false)
     expect(tuiNoReason.errors.join('\n')).toMatch(/PASS without certified=true is inconsistent unless TUI SOURCE_MAPPING_UNVERIFIED/u)
 
-    const tuiUnverified = verifyS66Evidence(fixture({ lanesTuiSourceUnverifiedPass: true }), { sha: SHA, tree: TREE })
+    const tuiUnverified = await verifyS66Evidence(fixture({ lanesTuiSourceUnverifiedPass: true }), { sha: SHA, tree: TREE })
     expect(tuiUnverified.ok).toBe(true)
     expect(tuiUnverified.errors).toEqual([])
   })
 
-  it('accepts honest partial certification only with sealed record references and matching counts', () => {
-    const result = verifyS66Evidence(fixture({ lanesPartialCertified: true }), { sha: SHA, tree: TREE })
+  it('accepts honest partial certification only with sealed record references and matching counts', async () => {
+    const result = await verifyS66Evidence(fixture({ lanesPartialCertified: true }), { sha: SHA, tree: TREE })
     expect(result.ok).toBe(true)
     expect(result.errors).toEqual([])
   })
 
-  it('rejects closure evidence that certifies TUI targets under SOURCE_MAPPING_UNVERIFIED', () => {
+  it('rejects closure evidence that certifies TUI targets under SOURCE_MAPPING_UNVERIFIED', async () => {
     const root = fixture()
     for (const platform of ['darwin', 'linux', 'win32']) {
       const directory = join(root, `s66-evidence-${platform}`)
@@ -956,54 +1032,54 @@ describe('S6-6 same-commit evidence gate', () => {
       }
       writeFileSync(formalFile, JSON.stringify(formal))
     }
-    const result = verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    const result = await verifyS66Evidence(root, { sha: SHA, tree: TREE })
     expect(result.ok).toBe(false)
     expect(result.errors.join('\n')).toMatch(/TUI target cannot be certified without verified source mapping records/u)
   })
 
-  it('rejects forged certification checks and SUPPORTED capabilities under failing formal gates', () => {
-    const forgedCheck = verifyS66Evidence(fixture({ certificationCheckCertificationWithoutTargets: true }), { sha: SHA, tree: TREE })
+  it('rejects forged certification checks and SUPPORTED capabilities under failing formal gates', async () => {
+    const forgedCheck = await verifyS66Evidence(fixture({ certificationCheckCertificationWithoutTargets: true }), { sha: SHA, tree: TREE })
     expect(forgedCheck.ok).toBe(false)
     expect(forgedCheck.errors.join('\n')).toMatch(/certification check certification=true requires 19\/19 exact targets/u)
 
-    const checkCount = verifyS66Evidence(fixture({ certificationCheckTargetMismatch: true }), { sha: SHA, tree: TREE })
+    const checkCount = await verifyS66Evidence(fixture({ certificationCheckTargetMismatch: true }), { sha: SHA, tree: TREE })
     expect(checkCount.ok).toBe(false)
     expect(checkCount.errors.join('\n')).toMatch(/certification check target count mismatch/u)
 
-    const missingVerdict = verifyS66Evidence(fixture({ certificationCheckMissingVerdict: true }), { sha: SHA, tree: TREE })
+    const missingVerdict = await verifyS66Evidence(fixture({ certificationCheckMissingVerdict: true }), { sha: SHA, tree: TREE })
     expect(missingVerdict.ok).toBe(false)
     expect(missingVerdict.errors.join('\n')).toMatch(/certification check verdict count mismatch/u)
     expect(missingVerdict.errors.join('\n')).toMatch(/certification check is missing target CT-/u)
 
-    const forgedFormal = verifyS66Evidence(fixture({ forgedFormalOk: true }), { sha: SHA, tree: TREE })
+    const forgedFormal = await verifyS66Evidence(fixture({ forgedFormalOk: true }), { sha: SHA, tree: TREE })
     expect(forgedFormal.ok).toBe(false)
     expect(forgedFormal.errors.join('\n')).toMatch(/formal certification ok=true requires complete 19\/19 certified coverage/u)
 
-    const forgedCapability = verifyS66Evidence(fixture({ forgedFormalCapabilityOk: true }), { sha: SHA, tree: TREE })
+    const forgedCapability = await verifyS66Evidence(fixture({ forgedFormalCapabilityOk: true }), { sha: SHA, tree: TREE })
     expect(forgedCapability.ok).toBe(false)
     expect(forgedCapability.errors.join('\n')).toMatch(/formal certification capability ok=true requires all six gates ok/u)
 
-    const supportedFormal = verifyS66Evidence(fixture({ formalSupportedOnFailure: true }), { sha: SHA, tree: TREE })
+    const supportedFormal = await verifyS66Evidence(fixture({ formalSupportedOnFailure: true }), { sha: SHA, tree: TREE })
     expect(supportedFormal.ok).toBe(false)
     expect(supportedFormal.errors.join('\n')).toMatch(/formal certification gate is not ok and cannot report SUPPORTED capabilities/u)
 
-    const tuiSupported = verifyS66Evidence(fixture({ formalTuiSupported: true }), { sha: SHA, tree: TREE })
+    const tuiSupported = await verifyS66Evidence(fixture({ formalTuiSupported: true }), { sha: SHA, tree: TREE })
     expect(tuiSupported.ok).toBe(false)
     expect(tuiSupported.errors.join('\n')).toMatch(/cannot report SUPPORTED capabilities from SOURCE_MAPPING_UNVERIFIED contexts/u)
 
-    const capabilityCheckSupported = verifyS66Evidence(fixture({ capabilitySupportedWhileFormalFails: true }), { sha: SHA, tree: TREE })
+    const capabilityCheckSupported = await verifyS66Evidence(fixture({ capabilitySupportedWhileFormalFails: true }), { sha: SHA, tree: TREE })
     expect(capabilityCheckSupported.ok).toBe(false)
     expect(capabilityCheckSupported.errors.join('\n')).toMatch(/formal certification gate is not ok and cannot report SUPPORTED capabilities/u)
   })
 
-  it('verifies evidence against the selected certification profile target count and ids', () => {
+  it('verifies evidence against the selected certification profile target count and ids', async () => {
     const rc5Targets = (TARGETS as Array<{ id: string; host: string; dshVersion?: string }>)
       .filter(target => target.id !== 'CT-desktop-linux-rc5')
       .filter(target => target.host === 'tui'
         ? target.dshVersion === 'tui-0.20.2'
         : target.dshVersion === 'dsh-0.2.2-rc.5')
     expect(rc5Targets).toHaveLength(11)
-    const result = verifyS66Evidence(fixture({ targets: rc5Targets }), {
+    const result = await verifyS66Evidence(fixture({ targets: rc5Targets }), {
       sha: SHA,
       tree: TREE,
       profile: 'dsh-0.2.2-rc.5',
@@ -1011,7 +1087,7 @@ describe('S6-6 same-commit evidence gate', () => {
     expect(result.errors).toEqual([])
     expect(result.ok).toBe(true)
 
-    const mismatch = verifyS66Evidence(fixture(), { sha: SHA, tree: TREE, profile: 'dsh-0.2.2-rc.5' })
+    const mismatch = await verifyS66Evidence(fixture(), { sha: SHA, tree: TREE, profile: 'dsh-0.2.2-rc.5' })
     expect(mismatch.ok).toBe(false)
     expect(mismatch.errors.join('\n')).toMatch(/certification check target count mismatch: 19 != 11/u)
   })

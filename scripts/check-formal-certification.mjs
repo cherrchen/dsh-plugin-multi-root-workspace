@@ -27,7 +27,7 @@ import { readSupportVersions } from './lib/acceptance-matrix.mjs'
 import { resolveCertificationProfile } from './lib/certification-profile.mjs'
 import {
   checkCertificationRegistry,
-  fileSha256,
+  activeManifestIssue,
   gitIdentity,
   manifestProvenanceIssue,
   normalizeDualManifest,
@@ -126,21 +126,11 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
     errors.push(error instanceof Error ? error.message : String(error))
   }
   if (manifest !== undefined) {
-    const provenanceIssue = manifestProvenanceIssue(manifest, identity, { require: true })
-    if (provenanceIssue !== undefined) errors.push(`dual artifact manifest: ${provenanceIssue}`)
-    for (const artifact of Array.isArray(manifest.artifacts) ? manifest.artifacts : []) {
-      if (typeof artifact?.tarball !== 'string' || !existsSync(artifact.tarball)) {
-        errors.push(`dual artifact tarball is missing for ${String(artifact?.name ?? 'unknown')}`)
-        continue
-      }
-      let actual
-      try { actual = fileSha256(artifact.tarball) } catch (error) {
-        errors.push(`dual artifact tarball unreadable for ${String(artifact?.name ?? 'unknown')}: ${error instanceof Error ? error.message : String(error)}`)
-        continue
-      }
-      if (actual !== artifact.tarballSha256) {
-        errors.push(`dual artifact tarball sha256 mismatch for ${String(artifact.name)}: manifest=${String(artifact.tarballSha256)} actual=${actual}`)
-      }
+    try {
+      const issue = manifestProvenanceIssue(manifest, identity) ?? activeManifestIssue(root, manifest)
+      if (issue) errors.push('dual artifact manifest: ' + issue)
+    } catch (error) {
+      errors.push('dual artifact manifest: ' + (error instanceof Error ? error.message : String(error)))
     }
   }
 
