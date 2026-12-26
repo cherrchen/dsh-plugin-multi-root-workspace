@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { createCertificationRecord } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -23,9 +25,12 @@ import {
   SURFACES_FILE,
   deriveCapabilityInputs,
   loadCapabilityInputs,
+  managedObservations,
   readCapabilitySurfaces,
   validateCapabilitySurfaces,
 } from '../../scripts/lib/capability-inputs.mjs'
+import { certificationFlagsDigest, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
+import { dualFixture } from '../support/certification-artifact.ts'
 import { checkFormalCertification } from '../../scripts/check-formal-certification.mjs'
 
 const COMMIT = '1'.repeat(40)
@@ -38,12 +43,11 @@ const VERSION = '0.1.26'
 const TARGETS = loadReleaseTargets()
 const IDENTITY = { testedCommit: COMMIT, testedTree: TREE, dirty: false }
 const SUPPORT_VERSIONS = ['0.2.2-rc.5', '0.2.3-alpha.4']
-const MANIFEST = {
-  artifacts: [
-    { name: SCOPED, version: VERSION, tarballSha256: HASH('a'), bytes: 4096, coreDigest: HASH('b'), packageDigest: HASH('c') },
-    { name: ALIAS, version: VERSION, tarballSha256: HASH('d'), bytes: 4096 },
-  ],
-}
+const MANIFEST = normalizeDualManifest('.', dualFixture(COMMIT, TREE, [
+  { name: SCOPED, version: VERSION, sha256: HASH('a'), bytes: 4096, tarball: 'scoped.tgz' },
+  { name: ALIAS, version: VERSION, sha256: HASH('d'), bytes: 4096, tarball: 'alias.tgz' },
+], { lockfileSha256: HASH('e'), alias: HASH('8') }))
+const FLAGS = certificationFlagsDigest(MANIFEST, { node: '24.22.3', abi: '137', platform: 'darwin', arch: 'arm64' })
 const CASES = [
   { id: 'ACC-CORE-001', capabilities: ['identity.origin'] },
   { id: 'ACC-CORE-002', capabilities: ['identity.origin', 'composition.guard'] },
@@ -87,13 +91,14 @@ function baseInput(overrides: Record<string, unknown> = {}) {
     build: {
       lockfileSha256: HASH('e'),
       compiler: 'typescript@6.0.3',
-      flagsDigest: HASH('f'),
+      flagsDigest: FLAGS,
       libDigest: HASH('0'),
       inputDigest: HASH('1'),
     },
     checks: [
       {
         id: 'allow-write',
+        capabilities: ['identity.origin'],
         kind: 'allow',
         assertion: 'writes inside the granted root succeed',
         expected: 'allowed',
@@ -102,6 +107,7 @@ function baseInput(overrides: Record<string, unknown> = {}) {
       },
       {
         id: 'deny-outside',
+        capabilities: ['identity.origin'],
         kind: 'deny',
         assertion: 'writes outside every root fail with the fixed code',
         expected: 'sandbox-denied',
@@ -157,7 +163,7 @@ function tuiRecord(backend = [backendCheck]) {
       sourceCommit: COMMIT,
       sourceTree: TREE,
       coreDigest: HASH('b'),
-      packageDigest: HASH('c'),
+      packageDigest: HASH('8'),
     },
     environment: {
       platform: 'darwin',
@@ -188,6 +194,125 @@ function tuiRecord(backend = [backendCheck]) {
   }) as never)
 }
 
+
+// In-memory verifier fixtures only. No deployment writer, authority or installed
+// approval is created by these tests.
+function pairedChecks(cap: string) {
+  const id = cap.replaceAll('.', '-')
+  return [
+    { id: id + '-allow', kind: 'allow', assertion: 'positive ' + cap, expected: 'allowed', actual: 'allowed',
+      result: 'pass', capabilities: [cap] },
+    { id: id + '-deny', kind: 'deny', assertion: 'negative ' + cap, expected: 'sandbox-denied', actual: 'sandbox-denied',
+      result: 'pass', capabilities: [cap], denialCode: 'sandbox-denied', zeroSideEffect: true },
+  ]
+}
+
+function managedFixture(mode: string, caps: string[], issue = '', platform = 'darwin') {
+  const sha = (input: string | Buffer) => createHash('sha256').update(input).digest('hex')
+  const id = (value: string) => sha('fixture-' + value)
+  const { environment, artifact, build, caseId } = baseInput()
+  const target = TARGETS.find(row => row.id === 'CT-web-' + platform + '-rc5')
+  const targetId = target.id
+  environment.platform = platform
+  environment.backend = target.backends[0]
+  build.flagsDigest = certificationFlagsDigest(MANIFEST, environment)
+  const context = {
+    profile: id('profile'), hostRun: id('host-run'), program: id('program'), install: id('install'),
+    overlayDigest: id('overlay'), exclusion: id('exclusion'), binding: id('binding'), generation: '7',
+    registration: '5', compositionEpoch: '1', capabilityEpoch: '3', host: environment.host, platform: environment.platform, mode, targetId, caseId,
+    tarball: artifact.tarballSha256, core: artifact.coreDigest, provider: artifact.packageDigest, runtime: build.flagsDigest,
+    osBuild: environment.osBuild, backend: environment.backend, adapter: build.inputDigest,
+    fs: id('fs'), sandbox: id('sandbox'), guard: id('guard'), authorityOwner: id('owner'), peer: id('peer'),
+    ...(platform === 'win32' ? { system: id('system') } : {}),
+  }
+  const owner = id('owner')
+  const media = (kind: string) => ({
+    owner, object: id(kind), opened: id(kind), descriptor: id(kind + '-acl'),
+    links: 1, effective: issue === 'acl' && kind === 'wal' ? [owner, id('foreign')] : [owner],
+    ...(platform === 'win32' && issue !== 'mode' ? {
+      protected: kind === 'directory', inheritedFrom: id('directory'), reparse: issue === 'reparse',
+    } : { mode: kind === 'directory' ? '0700' : '0600' }),
+  })
+  const measurements: Record<string, [object, object]> = {
+    'identity.origin': [
+      { session: id('session'), boundSession: id('session'), headerPrimary: id('cwd'), scopeKey: id('cwd') },
+      { session: id('foreign'), boundSession: id('session') },
+    ],
+    'composition.guard': [
+      { mode, fs: id('fs'), sandbox: id('sandbox'), guard: id('guard'), liveFs: id('fs'), liveSandbox: id('sandbox') },
+      { guard: id('guard'), fs: id('foreign'), sandbox: id('sandbox') },
+    ],
+    'authority.live': [
+      { owner, peer: id('peer'), authenticatedPeer: id('peer'), generation: '7' },
+      { owner, peer: id('foreign'), generation: '7' },
+    ],
+    'store.private': [
+      { owner, directory: media('directory'), database: media('database'), wal: media('wal'), shm: media('shm') },
+      { subject: id('foreign'), objects: ['directory', 'database', 'wal', 'shm'].map(id) },
+    ],
+    'admission.ordered': [
+      { domain: id('scope'), request: id('request'), registration: '5', sequence: '17', admittedAt: '17' },
+      { domain: id('scope'), request: id('request'), changedAt: '18', sequence: '19' },
+    ],
+    'dispatch.bound': [
+      { entry: id('entry'), parent: id('parent'), child: id('child'), childParent: id('parent'), dispatchedBy: id('entry') },
+      { entry: id('entry'), child: id('child'), childParent: id('foreign') },
+    ],
+  }
+  const checks = caps.flatMap(pairedChecks)
+  const observer = 'unit-observer'
+  const events = checks.map(check => {
+    const cap = check.capabilities[0]!
+    const [positive, negative] = measurements[cap]!
+    const facts = check.kind === 'allow' ? (issue === cap ? {} : positive) :
+      { ...negative, before: id('marker'), after: id(issue === 'effect' ? 'changed' : 'marker') }
+    return {
+      observer, checkId: check.id, kind: 'managed-observation', time: '2026-12-21T00:00:00.000Z',
+      expect: check.expected, actual: check.actual, result: 'pass',
+      output: JSON.stringify({ context: issue === 'epoch' && check.kind === 'deny' ? { ...context, compositionEpoch: '2' } : context, facts }),
+    }
+  })
+  if (issue === 'missing-event') events.pop()
+  if (issue === 'duplicate-event') events.push(events[0]!)
+  const body = events.map(event => JSON.stringify(event)).join('\n') + '\n'
+  const record = makeRecord({
+    targetId, build, environment: { ...environment, mode }, checks,
+    archive: { ...baseInput().archive, bytes: Buffer.byteLength(body), sha256: sha(body) },
+  })
+  const authority = issue === 'self' ? observer : 'unit-administration'
+  const authorizationSha256 = issue === 'reused' ? record.archive.sha256 : id('authorization')
+  const row = {
+    runId: record.runId, recordDigest: issue === 'record' ? id('wrong') : record.digest,
+    archiveSha256: record.archive.sha256, observer, executor: issue === 'executor' ? observer : 'unit-executor',
+    context: issue === 'package' ? { ...context, provider: HASH('7') } : context,
+    denials: Object.fromEntries(caps.map(cap => [cap, issue === 'code' ? 'wrong' : 'sandbox-denied'])),
+  }
+  const index = Buffer.from(JSON.stringify({ ...IDENTITY, schema: 1, authority, authorizationSha256,
+    runs: issue === 'duplicate-run' ? [row, row] : [row] }))
+  let reads = 0
+  const source = {
+    inspectManagedEvidence() {
+      reads++
+      return { authority, authorizationSha256,
+        indexSha256: issue === 'pin' || (issue === 'drift' && reads > 1) ? id('wrong') : sha(index) }
+    },
+    readManagedEvidence: () => index,
+  }
+  const directory = mkdtempSync(join(tmpdir(), 'managed-proof-'))
+  try {
+    const archive = join(directory, 'test.jsonl')
+    writeFileSync(archive, issue === 'archive' ? body + '\n' : body)
+    return loadCapabilityInputs(REPO_ROOT, {
+      records: [record], identity: IDENTITY, manifest: MANIFEST, targets: TARGETS, cases: CASES,
+      profile: 'dsh-0.2.2-rc.5', supportVersions: SUPPORT_VERSIONS,
+      managedSource: issue === 'unattached' ? undefined : issue === 'serialized' ? JSON.parse(index.toString()) : source,
+      archiveFile: () => archive,
+    })
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
 describe('capability inputs: sealed-record derivation', () => {
   it('produces zero contexts/evidence and all missing targets when no sealed records exist', () => {
     const empty = derive([])
@@ -204,8 +329,8 @@ describe('capability inputs: sealed-record derivation', () => {
   })
 
   it('maps one sealed PASS record to an exact context and linked evidence digest', () => {
-    const record = makeRecord()
-    const result = derive([record])
+    const result = managedFixture('native', ['identity.origin'])
+    const record = result.records[0]
     assert.deepEqual(result.errors, [])
     assert.equal(result.contexts.length, 1)
     const context = result.contexts[0]
@@ -225,7 +350,7 @@ describe('capability inputs: sealed-record derivation', () => {
     assert.equal(context.core, HASH('b'))
     assert.equal(context.adapter, HASH('1'))
     assert.equal(context.provider, HASH('c'))
-    assert.equal(context.runtime, HASH('f'))
+    assert.equal(context.runtime, FLAGS)
     assert.equal(context.source, 'verified')
     assert.equal(context.id, stableId(`context|${canonicalJson({
       targetId: record.targetId,
@@ -245,6 +370,7 @@ describe('capability inputs: sealed-record derivation', () => {
       adapter: record.build.inputDigest,
       provider: record.artifact.packageDigest,
       runtime: record.build.flagsDigest,
+      source: record.sourceMapping,
     })}`))
 
     assert.equal(result.evidence.length, 1)
@@ -288,11 +414,86 @@ describe('capability inputs: sealed-record derivation', () => {
     const evidenceGate = gateEvidence(catalog, {
       expectedReports: result.expectedReports,
       certificationRecords: result.records,
+      managedProof: result.managedProof,
       requireCertificationLinks: true,
       testedCommit: COMMIT,
       targets: TARGETS,
     })
     assert.equal(evidenceGate.ok, true, JSON.stringify(evidenceGate.issues))
+  })
+
+
+  it('keeps real-mode labels and tagged Host states distinct from managed product proof', () => {
+    const state = { ...pairedChecks('identity.origin')[0], id: 'capability-identity-origin', kind: 'state' }
+    const plain = pairedChecks('identity.origin').map(check => {
+      const { capabilities: _tags, ...rest } = check
+      return { ...rest, id: 'unrelated-' + rest.id }
+    })
+    for (const checks of [plain, [...plain, state], [...plain, state, pairedChecks('identity.origin')[0]],
+      [...plain, pairedChecks('identity.origin')[0], pairedChecks('composition.guard')[1]]]) {
+      const result = derive([makeRecord({ checks })])
+      assert.equal(result.contexts.length, 1)
+      assert.equal(result.records.length, 1)
+      assert.equal(result.evidence.length, 0)
+    }
+    for (const mode of ['native', 'enhanced']) {
+      const inputs = managedFixture(mode, [...MANDATORY_CAPABILITIES], 'unattached')
+      assert.equal(inputs.evidence[0].scope, 'portable')
+      const catalog = buildCatalog(inputs)
+      assert.equal(catalog.rules.some(rule => rule.verdict.status === 'SUPPORTED'), false)
+      const rule = catalog.rules.find(rule => rule.cap === 'identity.origin')
+      rule.verdict = { status: 'SUPPORTED', evidence: [inputs.evidence[0].id] }
+      const options = { expectedReports: inputs.expectedReports, certificationRecords: inputs.records,
+        requireCertificationLinks: true, targets: TARGETS }
+      assert.match(JSON.stringify(gateEvidence(catalog, options).issues), /portable observations/u)
+      catalog.evidence[0].scope = 'native'
+      assert.match(JSON.stringify(gateEvidence(catalog, options).issues), /no independent managed proof/u)
+    }
+  })
+
+  it('checks six independent managed facts with matched positives and negatives in both modes', () => {
+    for (const mode of ['native', 'enhanced']) {
+      const inputs = managedFixture(mode, [...MANDATORY_CAPABILITIES])
+      assert.deepEqual(inputs.errors, [])
+      assert.equal(inputs.evidence[0].scope, 'native')
+      const catalog = buildCatalog(inputs)
+      assert.deepEqual(catalog.rules.filter(rule => rule.verdict.status === 'SUPPORTED').map(rule => rule.cap).sort(),
+        [...MANDATORY_CAPABILITIES].sort())
+      const options = { expectedReports: inputs.expectedReports, certificationRecords: inputs.records,
+        requireCertificationLinks: true, targets: TARGETS, managedProof: inputs.managedProof }
+      const gate = gateEvidence(catalog, options)
+      assert.equal(gate.ok, true, JSON.stringify(gate.issues))
+      assert.equal(gateEvidence(catalog, { ...options, managedProof: { ...inputs.managedProof } }).ok, false)
+      const matrix = managedObservations(inputs, TARGETS)
+      assert.equal(matrix.filter(row => row.status === 'OBSERVED').length, 1)
+      assert.equal(matrix.some(row => row.mode !== mode && row.status !== 'NOT_RUN'), false)
+    }
+  })
+
+  it('checks the effective private media owners and sidecars in the applicable platform dialect', () => {
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const caps = ['store.private']
+      const inputs = managedFixture('native', caps, '', platform)
+      assert.deepEqual(inputs.errors, [])
+      assert.equal(inputs.evidence[0].scope, 'native')
+      assert.equal(managedFixture('native', caps, 'acl', platform).managedProof, undefined)
+    }
+    for (const issue of ['mode', 'reparse']) {
+      const inputs = managedFixture('native', ['store.private'], issue, 'win32')
+      assert.equal(inputs.managedProof, undefined)
+      assert.equal(inputs.evidence[0].scope, 'portable')
+    }
+  })
+
+  it('refuses unauthenticated, stale, changed, cross-epoch, partial or contradictory managed inputs', () => {
+    for (const issue of ['serialized', 'pin', 'reused', 'self', 'executor', 'record', 'package', 'drift', 'epoch', 'effect', 'archive',
+      'code', 'missing-event', 'duplicate-event', 'duplicate-run', ...MANDATORY_CAPABILITIES]) {
+      const inputs = managedFixture('native', [...MANDATORY_CAPABILITIES], issue)
+      assert.ok(inputs.errors.some(message => message.includes('managed capability proof')), issue)
+      assert.equal(inputs.managedProof, undefined)
+      assert.equal(inputs.evidence[0].scope, 'portable')
+      assert.ok(buildCatalog(inputs).rules.every(rule => rule.verdict.status !== 'SUPPORTED'), issue)
+    }
   })
 
   it('merges multiple case records for the same exact environment into one context with separate evidence', () => {
@@ -301,6 +502,7 @@ describe('capability inputs: sealed-record derivation', () => {
     const second = makeRecord({
       runId: secondRunId,
       caseId: 'ACC-CORE-002',
+      checks: [...pairedChecks('identity.origin'), ...pairedChecks('composition.guard')],
       archive: {
         path: `.engineering/certification/runs/${secondRunId}.jsonl`,
         sha256: HASH('8'),
@@ -352,6 +554,14 @@ describe('capability inputs: sealed-record derivation', () => {
     assert.equal(matchesSealedVersions({ ...context, dsh: context.hostVersion }, record), false)
     assert.equal(matchesSealedVersions({ ...context, hostVersion: context.dsh }, record), false)
     assert.equal(context.hostVersion, '0.20.2')
+    assert.equal(context.provider, HASH('8'))
+    assert.equal(matchesSealedVersions(context, {
+      ...record, environment: { ...record.environment, dshVersion: 'dsh-0.20.2' },
+    }), false)
+    assert.equal(matchesSealedVersions(context, {
+      ...record, environment: { ...record.environment, tui: { ...record.environment.tui, name: 'other-tui' } },
+    }), false)
+
     assert.equal(context.source, 'SOURCE_MAPPING_UNVERIFIED')
     assert.equal(result.evidence.length, 1)
     const evidence = result.evidence[0]
@@ -385,6 +595,29 @@ describe('capability inputs: sealed-record derivation', () => {
     })
     assert.equal(promotedGate.ok, false)
     assert.ok(promotedGate.issues.some(issue => issue.reason.includes('unverified-source context')))
+  })
+
+  it('rejects unbound source, build, runtime, package, flags and edited Host observations', () => {
+    const { artifact, build, environment } = baseInput()
+    for (const record of [
+      { ...makeRecord(), artifact: { ...artifact, sourceTree: '9'.repeat(40) } },
+      makeRecord({ artifact: { ...artifact, bytes: 4097 } }),
+      makeRecord({ artifact: { ...artifact, packageDigest: HASH('8') } }),
+      makeRecord({ build: { ...build, flagsDigest: HASH('f') } }),
+      makeRecord({ build: { ...build, inputDigest: HASH('7') } }),
+      makeRecord({ environment: { ...environment, node: '24.20.1' } }),
+      makeRecord({ environment: { ...environment, hostArtifact: 'other' } }),
+      { ...makeRecord(), build: undefined },
+      { ...makeRecord(), environment: { ...environment, osBuild: 'edited' } },
+      { ...makeRecord(), digest: HASH('0') },
+    ]) {
+      const result = derive([record])
+      assert.ok(result.errors.length > 0)
+      assert.deepEqual(result.contexts, [])
+      assert.deepEqual(result.evidence, [])
+    }
+    assert.equal(derive([makeRecord()], { manifest: { artifacts: MANIFEST.artifacts } }).contexts.length, 0)
+    assert.equal(derive([makeRecord()], { identity: { testedCommit: COMMIT, testedTree: TREE } }).contexts.length, 0)
   })
 
   it('rejects blocked, failed, not-run, stale artifact, stale commit, and missing-manifest records', () => {
@@ -443,7 +676,8 @@ describe('capability inputs: sealed-record derivation', () => {
   })
 
   it('writes no contexts for records whose acceptance case has no active capabilities', () => {
-    const record = makeRecord({ caseId: 'ACC-HOST-001' })
+    const record = makeRecord({ caseId: 'ACC-HOST-001',
+      checks: baseInput().checks.map(({ capabilities: _caps, ...check }) => check) })
     const result = derive([record])
     assert.deepEqual(result.errors, [])
     assert.equal(result.contexts.length, 1)

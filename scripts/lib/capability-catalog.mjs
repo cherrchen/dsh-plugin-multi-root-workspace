@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
+import { managedCapabilities, pairedCapabilityChecks } from './managed-capability-proof.mjs'
 import { readSupportVersions } from './acceptance-matrix.mjs'
 
 export const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
@@ -994,12 +996,16 @@ export function resolveSupportVersions(input) {
 export function sealedHostVersions(record) {
   const env = record.environment
   if (!isText(env?.dshVersion)) return undefined
-  if (env.host !== 'tui') return { dsh: env.dshVersion, hostVersion: env.dshVersion }
+  if (env.host !== 'tui') {
+    if (env.tui !== undefined || !/^\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?$/u.test(env.dshVersion)) return undefined
+    return { dsh: env.dshVersion, hostVersion: env.dshVersion }
+  }
   const rows = Array.isArray(record.checks) ? record.checks.filter(row => row?.id === 'tui-dsh-backend') : []
   const backend = rows[0]
   if (rows.length !== 1 || backend.kind !== 'artifact' || backend.result !== 'pass' ||
     !isText(backend.actual) || !/^0\.2\.\d+(?:-[a-z]+\.\d+)?$/u.test(backend.actual) ||
-    env.tui?.version !== '0.20.2' || env.tui.version !== normalizeTargetVersion(env.dshVersion)) return undefined
+    env.hostArtifact !== 'tui-npm' || env.tui?.name !== '@deepseek-harness-tui/dsh-tui' ||
+    env.tui.version !== '0.20.2' || env.tui.version !== env.dshVersion) return undefined
   return { dsh: backend.actual, hostVersion: env.tui.version }
 }
 
@@ -1017,28 +1023,19 @@ export function matchesSealedVersions(context, record) {
 
 export function targetMatchesContext(target, context, supportVersions) {
   if (!isPlainObject(target) || !isPlainObject(context)) return false
-  if (target.host === 'tui' || context.host === 'tui') {
-    return target.host === context.host && context.os === target.platform &&
-      target.dshVersion === 'tui-0.20.2' && context.hostVersion === '0.20.2' &&
+  if (context.host !== target.host || context.os !== target.platform ||
+    !Array.isArray(target.modes) || !target.modes.includes(context.mode)) return false
+  if (context.host === 'tui') {
+    return target.artifact === 'tui-npm' && target.dshVersion === 'tui-0.20.2' && context.hostVersion === '0.20.2' &&
       resolveSupportVersions(supportVersions).includes(context.dsh)
   }
-  if (context.id === target.id) return true
-  if (context.host !== target.host || context.os !== target.platform) return false
-  const rawTargetVersion = typeof target.dshVersion === 'string' ? target.dshVersion : ''
-  if (rawTargetVersion === '') return false
-  const candidates = [context.dsh, context.hostVersion]
-    .filter(value => typeof value === 'string')
-    .map(normalizeTargetVersion)
-    .filter(value => value !== '' && value !== 'support-matrix')
-  if (candidates.length === 0) return false
-  if (rawTargetVersion === 'support-matrix') {
-    if (context.host === 'tui') return false
-    const supported = resolveSupportVersions(supportVersions).map(normalizeTargetVersion)
-    return candidates.some(value => supported.includes(value))
+  if (!isText(context.dsh) || context.dsh !== context.hostVersion ||
+    context.dsh !== normalizeTargetVersion(context.dsh) || !isText(target.dshVersion) ||
+    target.dshVersion.startsWith('tui')) return false
+  if (target.dshVersion === 'support-matrix') {
+    return resolveSupportVersions(supportVersions).map(normalizeTargetVersion).includes(context.dsh)
   }
-  const wanted = normalizeTargetVersion(rawTargetVersion)
-  if (wanted === '' || wanted === 'support-matrix') return false
-  return candidates.includes(wanted)
+  return normalizeTargetVersion(target.dshVersion) === context.dsh
 }
 
 export function mapTargetsToContexts(targets = [], contexts = [], supportVersions) {
@@ -1077,10 +1074,16 @@ function normalizeEvidenceRecord(record) {
   return record
 }
 
-function supportableEvidence(record, context, cap) {
+function requiresNativeProof(definition) {
+  return definition?.nativeProof === true || !OPTIONAL_SET.has(definition?.id)
+}
+
+function supportableEvidence(record, context, definition) {
+  const cap = definition.id
   return isPlainObject(record)
     && record.result === 'pass'
     && context.source === 'verified'
+    && (!requiresNativeProof(definition) || record.scope === 'native')
     && Array.isArray(record.contexts) && record.contexts.includes(context.id)
     && Array.isArray(record.caps) && record.caps.includes(cap)
     && Array.isArray(record.cases) && record.cases.length > 0
@@ -1095,7 +1098,7 @@ function deriveRulesFromEvidence(contexts, definitions, evidence, certifiedEvide
     for (const definition of sortedDefinitions) {
       const related = evidence.filter(record => isPlainObject(record) && Array.isArray(record.caps) && record.caps.includes(definition.id)
         && Array.isArray(record.contexts) && record.contexts.includes(context.id))
-      const qualifying = related.filter(record => supportableEvidence(record, context, definition.id))
+      const qualifying = related.filter(record => supportableEvidence(record, context, definition))
       const backing = qualifying.filter(record => certifiedEvidenceIds === undefined || certifiedEvidenceIds.has(record.id))
         .map(record => record.id).sort()
       const id = stableId(`rule|${context.id}|${definition.id}`)
@@ -1104,7 +1107,9 @@ function deriveRulesFromEvidence(contexts, definitions, evidence, certifiedEvide
       } else {
         let gap = `no verified evidence for ${definition.id} in context ${context.id}`
         if (context.source !== 'verified') gap = `context source ${context.source} cannot certify ${definition.id}`
-        else if (qualifying.length > 0) gap = `target certification incomplete for ${definition.id} in context ${context.id}`
+        else if (requiresNativeProof(definition) && !related.some(record => record.scope === 'native')) {
+          gap = 'missing independently verified native observations for ' + definition.id
+        } else if (qualifying.length > 0) gap = `target certification incomplete for ${definition.id} in context ${context.id}`
         else if (related.length > 0) gap = `evidence result "${related[0].result}" cannot certify ${definition.id} in context ${context.id}`
         rules.push({ id, contexts: [context.id], cap: definition.id, verdict: { status: 'UNVERIFIED', gap } })
       }
@@ -1610,6 +1615,16 @@ function validateCertificationLink({ link, pointer, report, evidenceRecord, cont
   if (!isPlainObject(sealed.archive) || sealed.archive.sha256 !== link.archiveSha256) localIssues.push(makeIssue(`${linkPointer}/archiveSha256`, 'certification link archiveSha256 does not match sealed archive digest'))
   if (sealed.targetId !== link.targetId) localIssues.push(makeIssue(`${linkPointer}/targetId`, 'certification link targetId does not match sealed record target'))
   if (sealed.status !== 'PASS') localIssues.push(makeIssue(linkPointer, `sealed certification record status "${String(sealed.status)}" cannot back passing capability evidence`))
+  const managed = managedCapabilities(options.managedProof, sealed)
+  for (const cap of Array.isArray(evidenceRecord.caps) ? evidenceRecord.caps : []) {
+    if (!pairedCapabilityChecks(sealed, cap)) {
+      localIssues.push(makeIssue(linkPointer, 'sealed checks lack paired observations for ' + cap))
+    }
+    if (evidenceRecord.scope === 'native' && (!managed.includes(cap) ||
+      report.managedIndexSha256 !== options.managedProof?.indexSha256)) {
+      localIssues.push(makeIssue(linkPointer, 'no independent managed proof for ' + cap))
+    }
+  }
   const env = isPlainObject(sealed.environment) ? sealed.environment : undefined
   const artifact = isPlainObject(sealed.artifact) ? sealed.artifact : undefined
   if (env === undefined) localIssues.push(makeIssue(linkPointer, 'sealed certification record is missing environment identity'))
@@ -1622,8 +1637,15 @@ function validateCertificationLink({ link, pointer, report, evidenceRecord, cont
       localIssues.push(makeIssue(pointer, `cross-record link: report testedCommit "${String(report.testedCommit)}" does not match sealed record testedCommit "${sealed.testedCommit}"`))
     }
   }
-  const allowedAdapters = [sealed.build?.inputDigest, sealed.archive?.sha256].filter(isHash)
-  const allowedRuntimes = [sealed.build?.flagsDigest, sealed.digest, sealed.archive?.sha256].filter(isHash)
+  for (const [field, key] of [['environment', 'environment'], ['sealedArtifact', 'artifact'], ['archive', 'archive'],
+    ['checks', 'checks'], ['sourceMapping', 'sourceMapping']]) {
+    if (Object.hasOwn(report, field) && !isDeepStrictEqual(report[field], sealed[key])) {
+      localIssues.push(makeIssue(pointer, 'cross-record link: report ' + field + ' does not match sealed certification'))
+    }
+  }
+  const adapter = sealed.build?.inputDigest
+  const runtime = sealed.build?.flagsDigest
+  if (!isHash(adapter) || !isHash(runtime)) localIssues.push(makeIssue(linkPointer, 'missing sealed build identity'))
   if (artifact !== undefined && isPlainObject(report.artifact)) {
     const reportArtifact = report.artifact
     if (artifact.name !== undefined && reportArtifact.packageName !== undefined && reportArtifact.packageName !== artifact.name) localIssues.push(makeIssue(pointer, `cross-record link: report packageName "${String(reportArtifact.packageName)}" does not match sealed artifact "${String(artifact.name)}"`))
@@ -1633,10 +1655,10 @@ function validateCertificationLink({ link, pointer, report, evidenceRecord, cont
         localIssues.push(makeIssue(pointer, `cross-record link: report artifact ${reportField} does not match sealed artifact ${artifactField}`))
       }
     }
-    if (allowedAdapters.length > 0 && isHash(reportArtifact.adapter) && !allowedAdapters.includes(reportArtifact.adapter)) {
+    if (reportArtifact.adapter !== adapter) {
       localIssues.push(makeIssue(pointer, 'cross-record link: report artifact adapter is not derived from the sealed record'))
     }
-    if (allowedRuntimes.length > 0 && isHash(reportArtifact.runtime) && !allowedRuntimes.includes(reportArtifact.runtime)) {
+    if (reportArtifact.runtime !== runtime) {
       localIssues.push(makeIssue(pointer, 'cross-record link: report artifact runtime is not derived from the sealed record'))
     }
   }
@@ -1653,8 +1675,8 @@ function validateCertificationLink({ link, pointer, report, evidenceRecord, cont
       if (!matchesSealedVersions(context, sealed)) {
         localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} version does not match sealed environment version`))
       }
-      for (const [contextField, envField] of [['node', 'node'], ['abi', 'abi'], ['arch', 'arch']]) {
-        if (isText(env[envField]) && isText(context[contextField]) && context[contextField] !== env[envField]) {
+      for (const [contextField, envField] of [['node', 'node'], ['abi', 'abi'], ['arch', 'arch'], ['osBuild', 'osBuild']]) {
+        if (!isText(env[envField]) || context[contextField] !== env[envField]) {
           localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} ${contextField} does not match sealed environment`))
         }
       }
@@ -1667,8 +1689,8 @@ function validateCertificationLink({ link, pointer, report, evidenceRecord, cont
           localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} ${contextField} does not match sealed artifact`))
         }
       }
-      if (allowedAdapters.length > 0 && isHash(context.adapter) && !allowedAdapters.includes(context.adapter)) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} adapter is not derived from the sealed record`))
-      if (allowedRuntimes.length > 0 && isHash(context.runtime) && !allowedRuntimes.includes(context.runtime)) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} runtime is not derived from the sealed record`))
+      if (context.adapter !== adapter) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} adapter is not derived from the sealed record`))
+      if (context.runtime !== runtime) localIssues.push(makeIssue(pointer, `cross-record link: context ${contextId} runtime is not derived from the sealed record`))
     }
     if (Array.isArray(options.targets)) {
       const target = options.targets.find(item => isPlainObject(item) && item.id === link.targetId)
@@ -2013,6 +2035,11 @@ export function gateEvidence(catalog, options = {}) {
         continue
       }
       const record = evidence[evidenceIndex]
+      const definitions = Array.isArray(catalog.definitions) ? catalog.definitions : []
+      const definition = definitions.find(item => item?.id === rule.cap) ?? { id: rule.cap }
+      if (requiresNativeProof(definition) && record.scope !== 'native') {
+        issues.push(makeIssue(pointer, 'portable observations cannot support native proof for ' + rule.cap))
+      }
       if (badEvidence.has(id)) issues.push(makeIssue(pointer, `rule relies on evidence "${id}" that failed verification`))
       if (record.result !== 'pass') issues.push(makeIssue(pointer, `rule relies on non-passing evidence "${id}" (${String(record.result)})`))
       for (const contextId of Array.isArray(rule.contexts) ? rule.contexts : []) {

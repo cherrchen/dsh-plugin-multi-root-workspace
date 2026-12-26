@@ -16,13 +16,14 @@ import { pathToFileURL } from 'node:url'
 import {
   CATALOG_FILE,
   REPO_ROOT,
+  MANDATORY_CAPABILITIES,
   buildCatalog,
   matchesSealedVersions,
   runSixGates,
   targetMatchesContext,
   validateCatalogSchema,
 } from './lib/capability-catalog.mjs'
-import { loadCapabilityInputs, readCapabilitySurfaces } from './lib/capability-inputs.mjs'
+import { loadCapabilityInputs, managedObservations, readCapabilitySurfaces } from './lib/capability-inputs.mjs'
 import { readSupportVersions } from './lib/acceptance-matrix.mjs'
 import { resolveCertificationProfile } from './lib/certification-profile.mjs'
 import {
@@ -223,6 +224,7 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
   let inputs
   try {
     inputs = loadCapabilityInputs(root, {
+      managedSource: options.managedSource,
       identity,
       manifest,
       targets,
@@ -269,11 +271,18 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
     knownUnsupported: surfaces?.knownUnsupported,
     expectedReports: inputs.expectedReports,
     certificationRecords: inputs.records,
+    managedProof: inputs.managedProof,
     requireCertificationLinks: true,
     testedCommit: identity?.testedCommit,
     specContext: 'stage-6',
   })
 
+  if (!inputs.managedProof) capabilityErrors.push('missing independent management approval and observations')
+  for (const id of MANDATORY_CAPABILITIES) {
+    if (!inputs.contexts.length || inputs.contexts.some(context => result.compiled?.[context.id]?.[id]?.status !== 'SUPPORTED')) {
+      capabilityErrors.push('missing verified mandatory capability in one or more observed contexts: ' + id)
+    }
+  }
   let unverifiedSourceSupported = 0
   if (catalogObject !== undefined && Array.isArray(catalogObject.rules)) {
     const derivedEvidence = new Map((inputs.evidence ?? []).map(record => [record.id, record]))
@@ -352,11 +361,13 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
             || context.version !== artifact.version
             || context.tarball !== artifact.tarballSha256
             || context.core !== artifact.coreDigest
-            || context.provider !== artifact.packageDigest)) {
+            || context.provider !== artifact.packageDigest
+            || context.adapter !== record.build?.inputDigest || context.runtime !== record.build?.flagsDigest)) {
             capabilityErrors.push(`rule ${ruleIndex} (${String(rule.cap)}) evidence ${String(evidenceId)} context ${String(contextId)} is not the exact certified artifact`)
           }
           if (artifact !== undefined && record.environment !== undefined) {
             if (context.host !== record.environment.host || context.os !== record.environment.platform || context.mode !== record.environment.mode
+              || ['node', 'abi', 'arch', 'osBuild'].some(key => context[key] !== record.environment[key])
               || !matchesSealedVersions(context, record)) {
               capabilityErrors.push(`rule ${ruleIndex} (${String(rule.cap)}) evidence ${String(evidenceId)} context ${String(contextId)} is not the exact certified environment`)
             }
@@ -377,6 +388,8 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
     ok: catalogPresent && result.ok === true && capabilityErrors.length === 0,
     catalogPath: relative(root, catalogPath).split('\\').join('/'),
     catalogPresent,
+    managedIndexSha256: inputs.managedProof?.indexSha256 ?? null,
+    observations: managedObservations(inputs, targetsForGates),
     gates: result.gates,
     counts: result.counts,
     verdicts: result.verdicts,

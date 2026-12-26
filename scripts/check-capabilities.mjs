@@ -99,10 +99,12 @@ function loadExplicitInputs(options, root) {
   return input
 }
 
-function loadCommandInputs(options, root) {
+function loadCommandInputs(options, root, managedSource) {
   const usingDefaults = options.input === undefined && options.contexts === undefined
+  if (!usingDefaults && managedSource !== undefined) throw new Error('managed evidence requires the sealed registry')
   if (!usingDefaults) return { usingDefaults, input: loadExplicitInputs(options, root), defaults: undefined }
   const defaults = loadCapabilityInputs(root, {
+    managedSource,
     ...(options.profile === undefined ? {} : { profile: options.profile }),
   })
   const input = {
@@ -154,7 +156,7 @@ function emitError(options, message, extra = {}) {
   else console.error(`[capabilities] ${message}`)
 }
 
-export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
+export function main(argv = process.argv.slice(2), root = REPO_ROOT, managedSource) {
   let options
   try {
     options = parseArgs(argv)
@@ -175,7 +177,7 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
 
   let loaded
   try {
-    loaded = loadCommandInputs(options, root)
+    loaded = loadCommandInputs(options, root, managedSource)
   } catch (error) {
     emitError(options, error.message)
     return 1
@@ -234,6 +236,7 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     const evidenceGate = gateEvidence(catalog, {
       expectedReports: input.expectedReports,
       certificationRecords: input.certificationRecords ?? input.records,
+      managedProof: defaults?.managedProof,
       requireCertificationLinks: input.requireCertificationLinks === true,
       testedCommit: input.testedCommit,
       targets,
@@ -315,6 +318,7 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
     knownUnsupported: input.knownUnsupported ?? surfaces.knownUnsupported ?? [],
     expectedReports: input.expectedReports,
     certificationRecords,
+    managedProof: defaults?.managedProof,
     requireCertificationLinks: loaded.usingDefaults ? true : input.requireCertificationLinks === true,
   })
   if (defaults !== undefined) {

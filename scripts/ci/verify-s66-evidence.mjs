@@ -15,7 +15,7 @@ import { assessCertificationCoverage } from '../../packages/distribution/src/int
 import { gitIdentity, recordArtifactMatchesManifest, REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
 import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
 import { resolveCertificationProfile, targetsForProfile } from '../lib/certification-profile.mjs'
-import { loadCapabilityInputs, readCapabilitySurfaces } from '../lib/capability-inputs.mjs'
+import { loadCapabilityInputs, managedObservations, readCapabilitySurfaces } from '../lib/capability-inputs.mjs'
 import { MANDATORY_CAPABILITIES, buildCatalog, matchesTuiBackend, runSixGates } from '../lib/capability-catalog.mjs'
 import { currentDualManifest, verifyArchiveFingerprints } from '../lib/certification-artifact.mjs'
 import { readSupportVersions } from '../lib/acceptance-matrix.mjs'
@@ -1508,6 +1508,8 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
   let capabilitySummary = { ok: false, mandatory, counts: null, verdicts: null, gates: {}, unverifiedSourceSupported: 0, errors: [] }
   try {
     const inputs = loadCapabilityInputs(root, {
+      managedSource: settings.managedSource,
+      archiveFile: record => join(directories.get(record.environment.platform), 'certification', 'runs', record.runId + '.jsonl'),
       profile: plan.profile.id,
       records,
       identity: { testedCommit: sha, testedTree: tree, dirty: false },
@@ -1531,6 +1533,7 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
       knownUnsupported: surfaces.knownUnsupported,
       expectedReports: inputs.expectedReports,
       certificationRecords: inputs.records,
+      managedProof: inputs.managedProof,
       requireCertificationLinks: true,
     })
     const unverifiedContextIds = new Set(inputs.contexts.filter(context => context.source === 'SOURCE_MAPPING_UNVERIFIED').map(context => context.id))
@@ -1545,7 +1548,9 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
       name,
       { ok: gate.ok === true, code: gate.code, issues: Array.isArray(gate.issues) ? gate.issues.slice(0, 12) : [] },
     ]))
-    const ok = gates.ok === true && inputs.errors.length === 0 && unverifiedSourceSupported === 0
+    const errors = [...inputs.errors]
+    if (!inputs.managedProof) errors.push('missing independent management approval and observations')
+    const ok = gates.ok === true && errors.length === 0 && unverifiedSourceSupported === 0
     if (ok && allCertified && inputs.contexts.length) {
       for (const id of MANDATORY_CAPABILITIES) {
         if (inputs.contexts.every(context => gates.compiled?.[context.id]?.[id]?.status === 'SUPPORTED')) {
@@ -1560,7 +1565,9 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
       verdicts: gates.verdicts ?? null,
       gates: gateSummary,
       unverifiedSourceSupported,
-      errors: inputs.errors,
+      errors,
+      managedIndexSha256: inputs.managedProof?.indexSha256 ?? null,
+      observations: managedObservations(inputs, plan.targets),
       contexts: inputs.contexts.length,
       evidence: inputs.evidence.length,
       links: inputs.links.length,
@@ -1681,7 +1688,9 @@ export async function verifyS66Evidence(directory, options = {}) {
   if (options.requireCertified && !options.aggregate) errors.push('--require-certified requires --aggregate')
   let aggregateSummary
   if (!errors.length && options.aggregate) {
-    aggregateSummary = await aggregateSealedEvidence(seen, sha, tree, { profile: targetContext.profile.id, ...workflow })
+    aggregateSummary = await aggregateSealedEvidence(seen, sha, tree, {
+      profile: targetContext.profile.id, ...workflow, managedSource: options.managedSource,
+    })
     writeFileSync(options.aggregate, JSON.stringify(aggregateSummary, null, 2) + '\n', { flag: 'wx' })
     if (options.requireCertified && aggregateSummary.formal?.ok !== true) {
       const detail = Array.isArray(aggregateSummary.formal?.errors) ? aggregateSummary.formal.errors.join('; ') : 'aggregate formal certification failed'

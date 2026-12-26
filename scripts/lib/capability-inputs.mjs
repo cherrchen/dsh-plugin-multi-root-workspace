@@ -12,8 +12,10 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { verifyCertificationRecord } from '../../packages/distribution/src/internal/certification.ts'
 import {
   ACTIVE_CAPABILITIES,
+  MANDATORY_CAPABILITIES,
   canonicalJson,
   digestReport,
   isHash,
@@ -24,11 +26,17 @@ import {
   matchesTuiBackend,
   stableId,
 } from './capability-catalog.mjs'
+import { managedCapabilities, pairedCapabilityChecks, readManagedCapabilityProof } from './managed-capability-proof.mjs'
 import { resolveCertificationProfile } from './certification-profile.mjs'
 import { caseEntries } from './acceptance-migration.mjs'
 import { readSupportVersions } from './acceptance-matrix.mjs'
 import {
+  CERTIFICATION_ARTIFACTS,
+  CERTIFICATION_RUNS,
+  activeManifestIssue,
   gitIdentity,
+  manifestProvenanceIssue,
+  recordArtifactMatchesManifest,
   readDualArtifactManifest,
   readTargets,
   readValidatedCertificationRecords,
@@ -121,17 +129,12 @@ function normalizeIdentity(identity) {
   if (!isPlainObject(identity)) return undefined
   if (typeof identity.testedCommit !== 'string' || !SHA.test(identity.testedCommit)) return undefined
   if (typeof identity.testedTree !== 'string' || !SHA.test(identity.testedTree)) return undefined
-  return { testedCommit: identity.testedCommit, testedTree: identity.testedTree, dirty: identity.dirty === true }
+  if (typeof identity.dirty !== 'boolean') return undefined
+  return { testedCommit: identity.testedCommit, testedTree: identity.testedTree, dirty: identity.dirty }
 }
 
 function manifestArtifacts(manifest) {
-  if (!isPlainObject(manifest)) return []
-  const candidates = manifest.artifacts ?? manifest.packages ?? manifest.outputs
-  if (Array.isArray(candidates)) return candidates
-  if (isPlainObject(candidates)) {
-    return Object.entries(candidates).map(([name, value]) => (isPlainObject(value) && isText(value.name) ? value : { name, ...(isPlainObject(value) ? value : {}) }))
-  }
-  return []
+  return Array.isArray(manifest?.artifacts) ? manifest.artifacts : []
 }
 
 function recordMatchesTargetAxes(target, environment, supportVersions) {
@@ -140,13 +143,17 @@ function recordMatchesTargetAxes(target, environment, supportVersions) {
   if (environment.platform !== target.platform) return { ok: false, reason: `platform ${String(environment.platform)} does not match target platform ${String(target.platform)}` }
   if (!Array.isArray(target.modes) || !target.modes.includes(environment.mode)) return { ok: false, reason: `mode ${String(environment.mode)} is not declared by target ${target.id}` }
   if (!Array.isArray(target.backends) || !target.backends.includes(environment.backend)) return { ok: false, reason: `backend ${String(environment.backend)} is not declared by target ${target.id}` }
-  if (isText(target.artifact) && isText(environment.hostArtifact) && target.artifact !== environment.hostArtifact) {
+  if (!isText(target.artifact) || target.artifact !== environment.hostArtifact) {
     return { ok: false, reason: `host artifact ${String(environment.hostArtifact)} does not match target artifact ${String(target.artifact)}` }
   }
   const targetVersion = typeof target.dshVersion === 'string' ? target.dshVersion : ''
-  const environmentVersion = normalizeTargetVersion(environment.dshVersion)
+  const environmentVersion = environment.dshVersion
+  if (environment.host === 'tui') {
+    return targetVersion === 'tui-0.20.2' && environment.hostArtifact === 'tui-npm' && environmentVersion === '0.20.2'
+      ? { ok: true } : { ok: false, reason: 'TUI target requires the exact frontend and npm artifact' }
+  }
+  if (targetVersion.startsWith('tui')) return { ok: false, reason: 'a TUI version cannot identify a DSH host' }
   if (targetVersion === 'support-matrix') {
-    if (environment.host === 'tui') return { ok: false, reason: 'TUI targets require an exact tui- version token' }
     const supported = resolveSupportVersions(supportVersions).map(normalizeTargetVersion)
     if (!supported.includes(environmentVersion)) {
       return { ok: false, reason: `environment version ${String(environment.dshVersion)} is outside the support matrix` }
@@ -186,6 +193,7 @@ function emptyResult(targets, supportVersions, errors, records = []) {
  */
 export function deriveCapabilityInputs({
   records: rawRecords = [],
+  managedProof,
   identity,
   manifest,
   targets = [],
@@ -220,6 +228,7 @@ export function deriveCapabilityInputs({
   const expectedReports = {}
   const links = []
   const eligibleRecords = []
+  const observed = []
 
   rawList.forEach((record, index) => {
     const label = isPlainObject(record) && isText(record.runId) ? `record ${record.runId}` : `record #${index}`
@@ -277,8 +286,8 @@ export function deriveCapabilityInputs({
     // (node/abi/platform/arch/buildKey). Keeping runtime stable across cases of
     // the same build lets exact-environment evidence share one context; the
     // per-run record digest and archive sha stay in the report certification link.
-    const adapter = isPlainObject(build) && isHash(build.inputDigest) ? build.inputDigest : record.archive.sha256
-    const runtime = isPlainObject(build) && isHash(build.flagsDigest) ? build.flagsDigest : record.digest
+    const adapter = build?.inputDigest
+    const runtime = build?.flagsDigest
     if (!isText(artifact.name) || !isText(artifact.version) || !isHash(tarball) || !isHash(core) || !isHash(provider) || !isHash(adapter) || !isHash(runtime)) {
       errors.push(`${label}: artifact/build identity is incomplete or malformed`)
       return
@@ -316,9 +325,20 @@ export function deriveCapabilityInputs({
       return
     }
 
+    const issue = manifestProvenanceIssue(manifest, currentIdentity)
+    if (issue || !recordArtifactMatchesManifest(record, manifest)) {
+      errors.push(`${label}: ${issue ?? 'stale artifact, source, toolchain or runtime identity'}`)
+      return
+    }
     const versions = sealedHostVersions(record)
     if (!versions || (environment.host === 'tui' && !matchesTuiBackend(record, resolvedSupport, dshBaseline))) {
       errors.push(`${label}: missing or mismatched sealed TUI backend version`)
+      return
+    }
+    try {
+      verifyCertificationRecord(record)
+    } catch {
+      errors.push(`${label}: invalid sealed certification record or digest`)
       return
     }
     // The frozen Certification schema has no backend/hostArtifact field; those
@@ -342,6 +362,7 @@ export function deriveCapabilityInputs({
       adapter,
       provider,
       runtime,
+      source: record.sourceMapping,
     }
     const contextId = stableId(`context|${canonicalJson(contextSeed)}`)
     const context = {
@@ -365,105 +386,103 @@ export function deriveCapabilityInputs({
     }
     if (!contextsById.has(contextId)) contextsById.set(contextId, context)
     eligibleRecords.push(record)
+    observed.push({ contextId, targetId: record.targetId, mode: environment.mode, packageName: artifact.name })
 
     const caseItem = casesById.get(record.caseId)
     if (caseItem === undefined) {
       errors.push(`${label}: acceptance case ${record.caseId} was not found; no capability evidence produced`)
       return
     }
-    const checkCaps = record.checks.flatMap(check => Array.isArray(check.capabilities) ? check.capabilities : [])
-    const rawCaps = [...new Set([...(Array.isArray(caseItem.capabilities) ? caseItem.capabilities : []), ...checkCaps])]
-    if (rawCaps.length === 0) return
-    const unknownCaps = rawCaps.filter(cap => !ACTIVE_SET.has(cap))
-    if (unknownCaps.length > 0) errors.push(`${label}: acceptance case ${record.caseId} declares non-active capabilities ${unknownCaps.join(', ')}`)
-    const caps = [...new Set(rawCaps.filter(cap => ACTIVE_SET.has(cap)))].sort()
-    if (caps.length === 0) return
-
-    const denyChecks = record.checks.filter(check => isPlainObject(check)
-      && check.kind === 'deny'
-      && check.result === 'pass'
-      && isText(check.denialCode)
-      && check.zeroSideEffect === true)
-    if (denyChecks.length === 0) {
-      errors.push(`${label}: PASS record has no passing zero-side-effect deny check`)
-      return
-    }
-    const negatives = denyChecks.map(check => ({
-      id: stableId(`negative|${record.runId}|${check.id}`),
-      result: 'pass',
-      code: check.denialCode,
-      observedAbsent: true,
-    }))
-    const markers = record.checks.map(check => ({
-      name: `${String(check.kind)}:${String(check.id)}`,
-      ok: check.result === 'pass' && (check.kind !== 'deny' || (check.zeroSideEffect === true && isText(check.denialCode))),
-    }))
-    const caseUuid = stableId(`case|${record.caseId}`)
-    const report = {
-      testedCommit: record.testedCommit,
-      specContext: SPEC_CONTEXT,
-      contexts: [contextId],
-      caps,
-      cases: [{ id: caseUuid, result: 'pass' }],
-      negative: negatives,
-      markers,
-      artifact: {
-        packageName: artifact.name,
-        version: artifact.version,
-        node: environment.node,
-        abi: environment.abi,
-        arch: environment.arch,
-        tarball,
-        core,
-        adapter,
-        provider,
-        runtime,
-      },
-      host: environment.host,
-      os: environment.platform,
-      mode: environment.mode,
-      result: 'pass',
-      certification: {
+    // A case declares an obligation. Only observed, capability-specific
+    // positive/negative pairs can supply evidence for it. Other Host facts
+    // remain in the sealed record without a broader claim.
+    const tags = [...new Set(record.checks.flatMap(check => check.capabilities ?? []))]
+    const unknown = tags.filter(cap => !ACTIVE_SET.has(cap))
+    if (unknown.length) errors.push(label + ': unknown observed capabilities ' + unknown.join(', '))
+    const paired = tags.filter(cap => ACTIVE_SET.has(cap) && pairedCapabilityChecks(record, cap)).sort()
+    const native = managedCapabilities(managedProof, record)
+    for (const scope of ['native', 'portable']) {
+      const caps = paired.filter(cap => (scope === 'native') === native.includes(cap))
+      if (caps.length === 0) continue
+      const denyChecks = caps.flatMap(cap => pairedCapabilityChecks(record, cap).deny)
+      const negatives = denyChecks.map(check => ({
+        id: stableId(`negative|${record.runId}|${check.id}`),
+        result: 'pass',
+        code: check.denialCode,
+        observedAbsent: true,
+      }))
+      const markers = record.checks.map(check => ({
+        name: `${String(check.kind)}:${String(check.id)}`,
+        ok: check.result === 'pass' && (check.kind !== 'deny' || (check.zeroSideEffect === true && isText(check.denialCode))),
+      }))
+      const caseUuid = stableId(`case|${record.caseId}`)
+      const report = {
+        testedCommit: record.testedCommit,
+        specContext: SPEC_CONTEXT,
+        contexts: [contextId],
+        caps,
+        cases: [{ id: caseUuid, result: 'pass' }],
+        negative: negatives,
+        markers,
+        artifact: {
+          packageName: artifact.name,
+          version: artifact.version,
+          node: environment.node,
+          abi: environment.abi,
+          arch: environment.arch,
+          tarball,
+          core,
+          adapter,
+          provider,
+          runtime,
+        },
+        host: environment.host,
+        os: environment.platform,
+        mode: environment.mode,
+        result: 'pass',
+        certification: {
+          runId: record.runId,
+          recordDigest: record.digest,
+          archiveSha256: record.archive.sha256,
+          targetId: record.targetId,
+        },
+        ...(scope === 'native' ? { managedIndexSha256: managedProof.indexSha256 } : {}),
+        sealedRecordDigest: record.digest,
+        runId: record.runId,
+        targetId: record.targetId,
+        environment,
+        sealedArtifact: artifact,
+        checks: record.checks,
+        obligations: Array.isArray(record.obligations) ? [...record.obligations] : [],
+        archive: record.archive,
+        sourceMapping: record.sourceMapping,
+      }
+      const reportDigest = digestReport(report)
+      const evidenceId = stableId(`evidence|${record.runId}|${contextId}|${caps.join(',')}`)
+      const evidenceRecord = {
+        id: evidenceId,
+        report: reportDigest,
+        revision: record.testedCommit,
+        contexts: [contextId],
+        caps,
+        scope,
+        cases: [caseUuid],
+        negative: negatives.map(item => item.id),
+        result: 'pass',
+      }
+      evidence.push(evidenceRecord)
+      expectedReports[evidenceId] = report
+      links.push({
+        evidenceId,
+        contextId,
+        targetId: record.targetId,
         runId: record.runId,
         recordDigest: record.digest,
         archiveSha256: record.archive.sha256,
-        targetId: record.targetId,
-      },
-      sealedRecordDigest: record.digest,
-      runId: record.runId,
-      targetId: record.targetId,
-      environment,
-      sealedArtifact: artifact,
-      checks: record.checks,
-      obligations: Array.isArray(record.obligations) ? [...record.obligations] : [],
-      archive: record.archive,
-      sourceMapping: record.sourceMapping,
+        caseId: record.caseId,
+        capabilities: [...caps],
+      })
     }
-    const reportDigest = digestReport(report)
-    const evidenceId = stableId(`evidence|${record.runId}|${contextId}|${caps.join(',')}`)
-    const evidenceRecord = {
-      id: evidenceId,
-      report: reportDigest,
-      revision: record.testedCommit,
-      contexts: [contextId],
-      caps,
-      scope: environment.mode === 'native' ? 'native' : 'portable',
-      cases: [caseUuid],
-      negative: negatives.map(item => item.id),
-      result: 'pass',
-    }
-    evidence.push(evidenceRecord)
-    expectedReports[evidenceId] = report
-    links.push({
-      evidenceId,
-      contextId,
-      targetId: record.targetId,
-      runId: record.runId,
-      recordDigest: record.digest,
-      archiveSha256: record.archive.sha256,
-      caseId: record.caseId,
-      capabilities: [...caps],
-    })
   })
 
   const contexts = [...contextsById.values()]
@@ -476,6 +495,8 @@ export function deriveCapabilityInputs({
     links,
     errors: uniqueErrors(errors),
     records: eligibleRecords,
+    observed,
+    managedProof,
   }
 }
 
@@ -523,7 +544,12 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
   let manifest = options.manifest
   if (manifest === undefined) {
     try {
-      manifest = readDualArtifactManifest(root)
+      const current = readDualArtifactManifest(root)
+      if (current !== undefined) {
+        const issue = activeManifestIssue(root, current)
+        if (issue) throw new Error(issue)
+        manifest = current
+      }
     } catch (error) {
       errors.push(`dual-artifact manifest invalid: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -564,8 +590,22 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
   }
 
   const profile = resolveCertificationProfile(root, { profile: options.profile, env: options.env, fallbackTargets: targets })
+  let managedProof
+  try {
+    managedProof = readManagedCapabilityProof({
+      source: options.managedSource,
+      identity,
+      records,
+      mandatory: MANDATORY_CAPABILITIES,
+      archiveFile: options.archiveFile ?? (record => join(root, CERTIFICATION_RUNS, record.runId + '.jsonl')),
+    })
+  } catch (error) {
+    errors.push(error?.message?.startsWith('managed capability proof: ')
+      ? error.message : 'managed capability proof: invalid or unreadable independent observations')
+  }
   const derived = deriveCapabilityInputs({
     records,
+    managedProof,
     identity,
     manifest,
     targets,
@@ -575,4 +615,21 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
     errors,
   })
   return { ...derived, targets }
+}
+
+
+/** Diagnostics only. Never turn the cross product into certification slots. */
+export function managedObservations(inputs, targets) {
+  return targets.flatMap(target => target.modes.flatMap(mode => CERTIFICATION_ARTIFACTS.map(packageName => {
+    const records = (inputs.observed ?? []).filter(record => record.targetId === target.id && record.mode === mode &&
+      record.packageName === packageName)
+    const ids = new Set(records.map(record => record.contextId))
+    const missing = MANDATORY_CAPABILITIES.filter(cap => !ids.size || [...ids].some(id =>
+      !inputs.evidence.some(row => row.scope === 'native' && row.contexts.includes(id) && row.caps.includes(cap))))
+    return {
+      targetId: target.id, platform: target.platform, host: target.host, mode, packageName,
+      records: records.length, missing,
+      status: records.length === 0 ? 'NOT_RUN' : missing.length ? 'UNVERIFIED' : 'OBSERVED',
+    }
+  })))
 }

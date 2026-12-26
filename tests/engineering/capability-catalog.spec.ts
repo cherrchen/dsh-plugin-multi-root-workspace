@@ -93,7 +93,7 @@ function evidenceRecord(id, caps, report) {
     revision: REVISION,
     contexts: [CONTEXT_ID],
     caps: [...caps],
-    scope: 'portable',
+    scope: 'native',
     cases: [CASE_ID],
     negative: [NEG_ID],
     result: 'pass',
@@ -178,6 +178,10 @@ describe('capability catalog: positive fixture and generation', () => {
   it('matches stripped DSH versions, TUI tokens, and support-matrix targets without slicing', () => {
     assert.equal(targetMatchesContext(TARGET, CONTEXT), true)
     assert.equal(targetMatchesContext({ ...TARGET, dshVersion: '0.2.2-rc.5' }, CONTEXT), true)
+    for (const changed of [{ os: 'linux' }, { host: 'desktop' }, { mode: 'other' },
+      { dsh: '0.2.3-alpha.4' }, { hostVersion: '0.2.3-alpha.4' }]) {
+      assert.equal(targetMatchesContext(TARGET, { ...CONTEXT, id: TARGET.id, ...changed }), false)
+    }
     assert.equal(normalizeTargetVersion('support-matrix'), 'support-matrix')
     assert.equal(normalizeTargetVersion('tui-0.20.2'), '0.20.2')
 
@@ -268,6 +272,11 @@ describe('capability catalog: positive fixture and generation', () => {
     const generated = buildCatalog({ contexts: [CONTEXT], evidence: [valid] })
     assert.equal(ruleOf(generated, 'files.local').verdict.status, 'SUPPORTED')
     assert.deepEqual(ruleOf(generated, 'files.local').verdict.evidence, [EV_SUPPORT_ID])
+
+    const portable = { ...valid, scope: 'portable' }
+    const definitions = defaultDefinitions().map(row => row.id === 'files.local' ? { ...row, nativeProof: false } : row)
+    const downgraded = buildCatalog({ contexts: [CONTEXT], evidence: [portable], definitions })
+    assert.equal(ruleOf(downgraded, 'files.local').verdict.status, 'UNVERIFIED')
 
     const unmappedContext = { ...CONTEXT, source: 'SOURCE_MAPPING_UNVERIFIED' }
     const unmapped = evidenceRecord(EV_SUPPORT_ID, ['files.local'], makeReport(['files.local']))
@@ -405,7 +414,7 @@ describe('gate 3 evidence negatives', () => {
       testedTree: 'b'.repeat(40),
       environment: {
         host: 'web', platform: 'darwin', mode: 'native', dshVersion: '0.2.2-rc.5',
-        node: CONTEXT.node, abi: CONTEXT.abi, arch: CONTEXT.arch,
+        node: CONTEXT.node, abi: CONTEXT.abi, arch: CONTEXT.arch, osBuild: CONTEXT.osBuild,
       },
       artifact: {
         name: CONTEXT.packageName,
@@ -415,6 +424,11 @@ describe('gate 3 evidence negatives', () => {
         packageDigest: HASHES.provider,
       },
       build: { inputDigest: HASHES.adapter, flagsDigest: HASHES.runtime },
+      checks: [...SUPPORTED_CAPS, 'skills.route'].flatMap(cap => [
+        { kind: 'allow', result: 'pass', expected: 'allowed', actual: 'allowed', capabilities: [cap] },
+        { kind: 'deny', result: 'pass', capabilities: [cap], zeroSideEffect: true,
+          denialCode: 'capability-missing', actual: 'capability-missing', expected: 'capability-missing' },
+      ]),
     }
     const link = {
       runId,
@@ -425,7 +439,11 @@ describe('gate 3 evidence negatives', () => {
     const fixture = makeFixture()
     const catalog = clone(fixture.catalog)
     const reports = {}
+    // This fixture tests the record links. It has no independent management
+    // source. Preserve the linked observations without certifying the Host.
+    for (const rule of catalog.rules) rule.verdict = { status: 'UNVERIFIED', gap: 'unattached' }
     for (const record of catalog.evidence) {
+      record.scope = 'portable'
       const original = fixture.expectedReports[record.id]
       const report = { ...clone(original), certification: { ...link } }
       record.report = digestReport(report)
@@ -444,6 +462,18 @@ describe('gate 3 evidence negatives', () => {
     }
     assert.equal(gateEvidence(linked.catalog, baseOptions).ok, true, JSON.stringify(gateEvidence(linked.catalog, baseOptions).issues))
 
+    for (const field of ['node', 'abi', 'arch', 'osBuild']) {
+      const changed = clone(linked.sealed)
+      changed[0].environment[field] = 'foreign'
+      assert.ok(gateEvidence(linked.catalog, { ...baseOptions, certificationRecords: changed }).issues
+        .some(issue => issue.reason.includes(field + ' does not match sealed environment')))
+    }
+    for (const key of ['adapter', 'runtime']) {
+      const changed = clone(linked.catalog)
+      changed.contexts[0][key] = linked.sealed[0].archive.sha256
+      assert.ok(gateEvidence(changed, baseOptions).issues
+        .some(issue => issue.reason.includes(key + ' is not derived from the sealed record')))
+    }
     const missing = clone(linked.catalog)
     const missingReports = { ...linked.reports }
     const missingId = missing.evidence[0].id
