@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -496,6 +496,15 @@ describe('certification persistence and registry validation', () => {
       missing: [],
       conflicts: [],
     }])
+    const newer = join(root, '.engineering/artifacts/dual', HASH('9'))
+    mkdirSync(newer, { recursive: true })
+    writeFileSync(join(newer, 'manifest.json'), JSON.stringify(manifest))
+    const unavailable = checkCertificationRegistry(root, {
+      targets: [target], requirements: strictRequirements(), supportMatrix: ['0.2.2-rc.5'], manifest: null,
+    })
+    expect(unavailable.certification).toBe(false)
+    expect(unavailable.artifactManifest).toBeNull()
+    expect(unavailable.staleArtifactRecords).toBe(1)
     const stale = checkCertificationRegistry(root, {
       targets: [target],
       requirements: strictRequirements(),

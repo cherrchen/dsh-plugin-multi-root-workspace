@@ -415,7 +415,8 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
     && record.testedTree === identity.testedTree
     && (options.specCommit === undefined || record.specCommit === options.specCommit))
   const stale = records.length - current.length
-  const manifest = options.manifest ?? readDualArtifactManifest(root)
+  // Explicit null means the candidate verifier could not attest a pair.
+  const manifest = options.manifest === undefined ? readDualArtifactManifest(root) : options.manifest
   const manifestPresent = manifest !== undefined && manifest !== null
   const manifestIssue = manifestPresent
     ? manifestProvenanceIssue(manifest, identity)

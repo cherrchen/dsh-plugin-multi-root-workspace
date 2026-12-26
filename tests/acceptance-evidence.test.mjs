@@ -731,6 +731,20 @@ test('product artifact provenance rejects absent, dirty and mismatched sources b
     writeFileSync(join(pair, 'manifest.json'), JSON.stringify({ build: { key }, provenance: { source }, isolation: { ok: true } }))
     assert.equal((await check()).status, 'UNVERIFIED')
   }
+  const build = { key, inputDigest: 'd'.repeat(64), libDigest: 'e'.repeat(64) }
+  const packages = [
+    { name: '@dsh-electron/dsh-plugin-multi-root-workspace', tarball: 'scoped.tgz', sha256: '1'.repeat(64) },
+    { name: 'dsh-plugin-multi-root-workspace', tarball: 'alias.tgz', sha256: '2'.repeat(64) },
+  ]
+  writeFileSync(join(dir, 'build.json'), JSON.stringify(build))
+  for (const patch of [{ artifacts: packages }, { outputs: packages }, { buildKey: key }, { key },
+    { build: { ...build, libDigest: key } }, { packages: [packages[0], packages[0]] },
+    { packages: [...packages, packages[0]] }, { packages: [packages[0], { ...packages[1], tarball: 'scoped.tgz' }] }]) {
+    writeFileSync(join(pair, 'manifest.json'), JSON.stringify({
+      build, packages, provenance: { source: { ...candidate, complete: true } }, isolation: { ok: true }, ...patch,
+    }))
+    await assert.rejects(check(), /ambiguous or mismatched candidate manifest/)
+  }
   writeFileSync(join(dir, 'build.json'), JSON.stringify({ key: '../other' }))
   await assert.rejects(check(), /invalid build key/)
   assert.equal((await verifyProductArtifacts(root, { ...candidate, dirty: true }, graph)).status, 'NOT_RUN')

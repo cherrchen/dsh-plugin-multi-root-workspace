@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { loadRegistry, validateAcceptance, validateStage6 } from './check-acceptance.mjs'
 import { decisionAxesValidator, readBounded, verifiedEvidenceRuns, sha256 } from './lib/acceptance-evidence.mjs'
 import { expandMatrix } from './lib/acceptance-matrix.mjs'
-import { checkCertificationRegistry } from './lib/certification.mjs'
+import { CERTIFICATION_ARTIFACTS, checkCertificationRegistry, normalizeDualManifest } from './lib/certification.mjs'
 import { frozenAcceptanceDigest } from './lib/certification-profile.mjs'
 
 const denominators = { '5f': [12, 26], 'stage-6': [246, 917], ci: [22, 66], release: [7, 21] }
@@ -177,26 +177,41 @@ export function outstandingHistory(records) {
 
 // Bind the observed graph to the clean pair, including the archive bytes,
 // source tree and build metafiles. This does not attest to process execution.
-export async function verifyProductArtifacts(root, candidate, graph) {
+async function candidatePair(root, candidate, graph) {
   const engineering = join(root, '.engineering')
   const build = join(engineering, 'build.json')
-  if (!existsSync(build) || candidate.dirty || graph.status !== 'PASS') return { status: 'NOT_RUN' }
-  const { key } = JSON.parse(readBounded(build))
+  if (!existsSync(build) || candidate.dirty || graph.status !== 'PASS') return { artifacts: { status: 'NOT_RUN' }, manifest: null }
+  const current = JSON.parse(readBounded(build))
+  const { key } = current
   if (typeof key !== 'string' || !/^[a-f0-9]{64}$/u.test(key)) throw new Error('invalid build key')
   const pair = join(engineering, 'artifacts', 'dual', key)
   const path = join(pair, 'manifest.json')
-  if (!existsSync(path)) return { status: 'NOT_RUN' }
+  if (!existsSync(path)) return { artifacts: { status: 'NOT_RUN' }, manifest: null }
   const manifest = JSON.parse(readBounded(path))
   const source = manifest.provenance?.source
   if (manifest.build?.key !== key || !source || source.commit !== candidate.commit || source.tree !== candidate.tree ||
-    source.complete !== true || source.dirty !== false || manifest.isolation?.ok !== true) return { status: 'UNVERIFIED' }
+    source.complete !== true || source.dirty !== false || manifest.isolation?.ok !== true) return { artifacts: { status: 'UNVERIFIED' }, manifest: null }
+  // Accept only the writer's unambiguous pair. The generic reader also
+  // handles older shapes whose alternate keys could shadow verified data.
+  if (['artifacts', 'outputs', 'key', 'buildKey', 'libDigest', 'inputDigest'].some(field => Object.hasOwn(manifest, field)) ||
+    !Array.isArray(manifest.packages) || manifest.packages.length !== 2 ||
+    !CERTIFICATION_ARTIFACTS.every((name, index) => manifest.packages.some(row =>
+      row?.name === name && row.tarball === ['scoped.tgz', 'alias.tgz'][index] && /^[a-f0-9]{64}$/u.test(row.sha256))) ||
+    !['libDigest', 'inputDigest'].every(field => /^[a-f0-9]{64}$/u.test(current[field]) &&
+      current[field] === manifest.build[field])) throw new Error('ambiguous or mismatched candidate manifest')
   const scoped = join(pair, 'scoped.tgz')
   const alias = join(pair, 'alias.tgz')
   if (![scoped, alias].every(file => lstatSync(file).isFile())) throw new Error('invalid package media')
   await verifyArtifactPair(scoped, alias, { root, manifest, requireManifest: true, requireMetafiles: true })
   const host = JSON.parse(readBounded(join(engineering, 'metafile', 'host.json')))
   if (authorityGraph(host).digest !== graph.digest) throw new Error('host graph changed during verification')
-  return { status: 'PASS', key, graph: graph.digest, archives: manifest.packages.map(row => row.sha256) }
+  const verified = normalizeDualManifest(pair, manifest)
+  return { manifest: verified, artifacts: { status: 'PASS', key, graph: graph.digest,
+    archives: verified.artifacts.map(row => row.tarballSha256) } }
+}
+
+export async function verifyProductArtifacts(root, candidate, graph) {
+  return (await candidatePair(root, candidate, graph)).artifacts
 }
 
 export async function reconcile(root = process.cwd(), file, digest) {
@@ -211,7 +226,10 @@ export async function reconcile(root = process.cwd(), file, digest) {
   const errors = [...validateAcceptance({ ...registry, root }).errors, ...validateStage6({ root }), ...matrix.errors]
   if (errors.length) throw new Error(errors[0].message ?? errors[0])
   if (matrix.expansions.length !== 6150 || obligations.length !== 228) throw new Error('matrix or obligation denominator drift')
-  const certification = checkCertificationRegistry(root, { profile, specCommit: candidate.commit })
+  const graphPath = join(root, '.engineering/metafile/host.json')
+  const graph = authorityGraph(existsSync(graphPath) ? JSON.parse(readBounded(graphPath)) : null)
+  const { artifacts, manifest } = await candidatePair(root, candidate, graph)
+  const certification = checkCertificationRegistry(root, { profile, specCommit: candidate.commit, manifest })
   if (certification.targets !== 11 || certification.requirements !== 215) throw new Error('profile drift')
   const runs = verifiedEvidenceRuns({ root })
   const review = readReview(file, digest, candidate, runs)
@@ -239,9 +257,6 @@ export async function reconcile(root = process.cwd(), file, digest) {
     status: review?.obligations?.[id]?.status === 'PASS' && /^[a-f0-9]{64}$/u.test(review.obligations[id].evidenceSha256)
       && detail.filter(row => row.refs.includes(id) && row.stage !== 'release').every(row => row.status === 'PASS') ? 'PASS' : 'UNVERIFIED',
   }))
-  const graphPath = join(root, '.engineering/metafile/host.json')
-  const graph = authorityGraph(existsSync(graphPath) ? JSON.parse(readBounded(graphPath)) : null)
-  const artifacts = await verifyProductArtifacts(root, candidate, graph)
   const blockers = []
   if (artifacts.status !== 'PASS') blockers.push('candidate-artifact-provenance')
   if (graph.status !== 'PASS' || graph.digest !== review?.hostGraphDigest) blockers.push('authority-production-wiring')
