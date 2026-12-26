@@ -5,7 +5,7 @@ set -euo pipefail
 authority_image=$(mktemp)
 # Use a short private path outside the DSH automatic /tmp write grant so
 # direct denial and the supervised delta can use the same verified volume.
-authority_volume=$(mktemp -d "$HOME/m.XXXXXX")
+authority_volume=$(mktemp -d /var/tmp/m.XXXXXX)
 cleanup_authority_volume() {
   if mountpoint -q "$authority_volume"; then
     sudo umount "$authority_volume" || return 1
