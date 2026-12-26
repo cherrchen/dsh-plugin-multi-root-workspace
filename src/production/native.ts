@@ -121,7 +121,14 @@ function singlePatch(args: Record<string, unknown>, release: string): Patch | un
 function patchAllowed(host: ManagedHost, patch: Patch) {
   const facts = { ...writeFacts, 'targets.pinned': true }
   const operation = patch.kind === 'delete' ? 'delete' : patch.kind === 'update' ? 'edit' : 'write'
-  return !host.enhanced && host.canOffer('apply_patch', facts) && host.canOffer(operation, facts) && writeEffectsAvailable(host)
+  return !host.enhanced && host.canOffer('apply_patch', facts) && host.canOffer(operation, facts) &&
+    (patch.kind === 'delete' ? host.canOffer('write.residue', facts) : writeEffectsAvailable(host))
+}
+
+function sameTarget(target: unknown, path: string): target is object {
+  return typeof target === 'object' && target !== null &&
+    Object.getOwnPropertyDescriptor(target, 'displayPath')?.value === path &&
+    Object.getOwnPropertyDescriptor(target, 'targetKey')?.value === path
 }
 
 function filePayload(tool: string, args: Record<string, unknown>): string | LiteralEdit | undefined {
@@ -299,16 +306,16 @@ export function nativeBinding(ctx: Context, release: string) {
     const payload = patch?.kind === 'update' ? patch.hunks : patch?.kind === 'add' ? patch.content : patch ? undefined : frame.content
     const tool = frame.invocation.tool
     const expectedMethod = patch ? (patch.kind === 'add' ? 'write' : patch.kind === 'update' ? 'patch' : 'delete') : tool
-    const file = target as { displayPath?: unknown; targetKey?: unknown }
     if (frame.used || method !== expectedMethod || !bound?.nativePlanA || unwrap(receiver) !== current().fs || !check(frame) ||
-      signal !== frame.budget.signal || file?.displayPath !== frame.path || file.targetKey !== frame.path ||
+      signal !== frame.budget.signal || !sameTarget(target, frame.path) ||
       !isDeepStrictEqual(content, payload) || !isDeepStrictEqual(policy, frame.live.policy)) throw new Error('stale-authorization')
     if (patch ? !patchAllowed(bound, patch) : !writeEffectsAvailable(bound)) throw new Error('capability-condition-unavailable')
     const expected = method === 'write' ? verifiedCreateIntent(bound, intent) : editVersion(intent)
     frame.used = true
     const call = randomUUID() as Id
     frame.mutation = { ...frame.invocation, parent: frame.invocation.call, call }
-    const common = { target, targetPath: frame.path, expected,
+    frame.target = target
+    const common = { target: Object.freeze({ displayPath: frame.path, targetKey: frame.path }), targetPath: frame.path, expected,
       signal: frame.budget.signal, budget: frame.budget, tool, callId: call, parentCallId: frame.invocation.call }
     const request = method === 'delete' ? { ...common, method: 'deleteFile' as const }
       : method === 'patch' ? { ...common, method: 'patchText' as const, hunks: payload }
@@ -338,6 +345,7 @@ export function nativeBinding(ctx: Context, release: string) {
     verifyDispatch(input) {
       const f = active.getStore()
       if (!f || f.request !== input.request || !check(f)) return unavailable()
+      if (!sameTarget(f.target, f.path)) return fail<never>('stale-authorization', 'the native file target changed')
       return ok(true as const)
     },
     verifyProvider: provider => provider === current().fs,

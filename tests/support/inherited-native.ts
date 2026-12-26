@@ -210,6 +210,24 @@ export async function inheritedNativeFixture(base: string) {
         return
       }
       if (['no-staging', 'no-residue', 'no-exclusive'].includes(fault!)) {
+        if (ctx.multiRootCompat.release === '0.2.3-alpha.4') {
+          const target = join(primary, 'effect.txt')
+          const patch = async (line: string) => await executeTool(ctx, {
+            callId: randomUUID(), name: 'apply_patch', agent: { session: world.session } as never,
+            args: { input: ['*** Begin Patch', line, '*** End Patch'].join('\n') },
+            signal: AbortSignal.timeout(20_000),
+          }) as { isError?: boolean }
+          const exclusive = ctx.on('fs/write-intent', () => ({ kind: 'createIfAbsent' as const }))
+          try {
+            const result = await patch('*** Add File: ' + target + '\n+not-approved')
+            if (!result.isError || existsSync(target)) throw new Error('patch publication lacked effect evidence')
+          } finally { exclusive() }
+          writeFileSync(target, 'preserved', { flag: 'wx' })
+          const deleted = await patch('*** Delete File: ' + target)
+          if (fault === 'no-residue') {
+            if (!deleted.isError || readFileSync(target, 'utf8') !== 'preserved') throw new Error('unverified cleanup')
+          } else if (deleted.isError || existsSync(target)) throw new Error('pure delete refused')
+        }
         let entered = false
         const remove = ctx.on('fs/write-intent', () => { entered = true; return { kind: 'createIfAbsent' as const } })
         try {
@@ -438,7 +456,31 @@ export async function inheritedNativeFixture(base: string) {
       } finally { exclusive() }
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
-      if (fault === 'native-fixture') await checkWriteParents(ctx, extra, write)
+      if (fault === 'native-fixture') {
+        await checkWriteParents(ctx, extra, write)
+        phase = 'target-drift'
+        const intended = join(extra, 'intended.txt')
+        const redirected = join(extra, 'redirected.txt')
+        const admit = api.admitExecution!
+        for (const key of ['targetKey', 'displayPath']) {
+          let observed: object | undefined
+          let changed = false
+          const remove = ctx.on('fs/write-intent', (target, _agent, next) => {
+            observed = target
+            return next()
+          })
+          api.admitExecution = async (invocation, budget) => {
+            const admitted = await admit(invocation, budget)
+            if (admitted.ok && invocation.parent && observed) changed = Reflect.set(observed, key, redirected)
+            return admitted
+          }
+          try {
+            const refused = await write(intended, 'unconfirmed')
+            if (!changed || !refused.isError || !JSON.stringify(refused).includes('stale-authorization') ||
+              existsSync(intended) || existsSync(redirected)) throw new Error('target drift accepted')
+          } finally { api.admitExecution = admit; remove() }
+        }
+      }
       phase = 'literal-edit'
       const checkRevoked = fault === 'native-fixture' ? await checkEdits(ctx, extra, world.session, write).catch(error => {
         if (['edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit', 'replace-all'].includes(error.message)) phase = error.message

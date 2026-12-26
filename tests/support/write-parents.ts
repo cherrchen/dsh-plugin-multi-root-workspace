@@ -99,7 +99,11 @@ export async function checkNativePatch(ctx: Context, extra: string, session: unk
     await absent()
     return absent
   }
-  if ((await patch(add)).isError || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch add')
+  const exclusive = ctx.on('fs/write-intent', () => ({ kind: 'createIfAbsent' as const }))
+  try {
+    if ((await patch(add)).isError || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch add')
+    if (!(await patch([add[0]!, '+replaced'])).isError || readFileSync(path, 'utf8') !== 'copper\n') throw new Error('patch overwrite')
+  } finally { exclusive() }
   checkpoint('patch-multi')
   if (!(await patch([...remove, '*** Add File: ' + other, '+late'])).isError || existsSync(other) ||
     readFileSync(path, 'utf8') !== 'copper\n') throw new Error('partial patch')

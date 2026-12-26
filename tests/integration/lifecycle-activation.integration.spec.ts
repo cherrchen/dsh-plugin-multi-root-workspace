@@ -300,7 +300,7 @@ describe('S6-4 real activation and migration', () => {
     const requirement = requirements[0]
     const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||
       requirements.some((row: { all: string[] }) => row.all.includes(def.id)) ||
-      requirement.extra.some((item: { require: string[] }) => item.require.includes(def.id)))
+      requirements.some((row: { extra: { require: string[] }[] }) => row.extra.some(item => item.require.includes(def.id))))
     const caps = definitions.map((def: { id: string }) => def.id) as string[]
     const proof = { id: randomUUID(), report: sha256Hex('fixture'), revision: 'fixture', contexts: [context.id],
       caps, scope: 'native', cases: [randomUUID()], negative: [randomUUID()], result: 'pass' }
