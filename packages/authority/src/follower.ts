@@ -373,11 +373,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       }
       return ok(true)
     }
-    const bound = await send<U64>('bind-origin', { origin }, b, false)
-    if (!bound.ok) return bound
-    f.origins.set(origin.session, cloneOrigin(origin))
-    f.ownerOriginVersions.set(key, bound.value)
-    return ok(true)
+    const bound = await doBindOrigin(origin, b)
+    return bound.ok ? ok(true) : bound
   }
 
   function knownOriginFor(ref: OriginRef): Origin | undefined {
@@ -590,6 +587,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     return cancelled
   }
 
+  const pendingBindings = new Map<Id, Set<object>>()
+
   async function doBindOrigin(origin: Origin, b: Budget): Promise<Result<U64>> {
     if (f.channel === null || f.fenced) return disconnected()
     const existing = f.origins.get(origin.session)
@@ -597,9 +596,25 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     if (existing !== undefined && sameOrigin(existing, origin) && f.ownerOriginVersions.has(key)) {
       return ok(f.ownerOriginVersions.get(key)!)
     }
-    const bound = await send<U64>('bind-origin', { origin }, b, false)
+    const channel = f.channel
+    origin = cloneOrigin(origin)
+    const pending = pendingBindings.get(origin.session) ?? new Set<object>()
+    pendingBindings.set(origin.session, pending)
+    pending.add(origin)
+    let bound: Result<U64>
+    try {
+      bound = await send<U64>('bind-origin', { origin }, b, false)
+      if (pendingBindings.get(origin.session) !== pending) return fail('session-stale', 'origin invalidated during binding')
+    } finally {
+      pending.delete(origin)
+      if (!pending.size && pendingBindings.get(origin.session) === pending) pendingBindings.delete(origin.session)
+    }
     if (!bound.ok) return bound
-    f.origins.set(origin.session, cloneOrigin(origin))
+    if (channel !== f.channel || f.fenced) return disconnected()
+    const current = f.origins.get(origin.session)
+    if (current && sameOrigin(current, origin) && f.ownerOriginVersions.get(key) === bound.value) return bound
+    if (current !== existing) return fail('session-stale', 'origin changed while awaiting bind')
+    f.origins.set(origin.session, origin)
     f.ownerOriginVersions.set(key, bound.value)
     return ok(bound.value)
   }
@@ -607,6 +622,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
   async function doUnbindOrigin(ref: OriginRef, b: Budget): Promise<Result<'unbound'>> {
     if (f.channel === null || f.fenced) return disconnected()
     ref = originRefOf(ref)
+    pendingBindings.delete(ref.session)
     const result = await send<'unbound'>('unbind-origin', { origin: ref }, b, false)
     if (!result.ok) {
       await disconnect()

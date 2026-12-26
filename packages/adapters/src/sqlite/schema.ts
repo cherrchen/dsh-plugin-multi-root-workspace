@@ -180,7 +180,7 @@ function expectNullableText(value: unknown, field: string): string | null {
  */
 export function readSchemaRows(db: DatabaseSync): readonly SqliteSchemaRow[] {
   const rows = db
-    .prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`)
+    .prepare(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name`)
     .all()
   return rows.map(row => ({
     type: expectText(row['type'], 'type'),

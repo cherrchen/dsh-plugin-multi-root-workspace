@@ -18,15 +18,16 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
   const capabilities = () => sha256Hex(canonicalJson(managed.currentState().verified))
   const initial = capabilities()
   let version = '0' as U64
+  const connected = host.captureConnection()
+  let closed = false
   let queue = Promise.resolve()
   async function hold(ref: OriginRef, budget: Budget): Promise<Result<U64>> {
-    const connected = host.captureConnection()
     const validate = () => {
       const startup = installedAuthority(ctx)
       if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
         return fail<never>('authority-unavailable', 'session registration cancelled')
       }
-      if (!startup || startup.retired || startup.host !== host || !connected() || !host.connected ||
+      if (closed || !startup || startup.retired || startup.host !== host || !connected() || !host.connected ||
         binding.hostRun !== host.profile.run || binding.authorityGeneration !== host.generation ||
         binding !== managed.binding || sha256Hex(canonicalJson(binding)) !== digest || capabilities() !== initial) {
         return fail<never>('authority-changed', 'the registered Host binding changed')
@@ -52,6 +53,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       binding: digest, version, domains: [...domains.values(), domain],
     }, budget)
     if (!result.ok) return result
+    if (!connected() || !host.connected) return fail('authority-changed', 'registration response lost its connection')
     version = result.value
     domains.set(primarySpelling, { ...domain, version })
     const current = validate()
@@ -61,11 +63,36 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
     }
     return result
   }
-  return (origin: OriginRef, budget: Budget) => {
+  const register = (origin: OriginRef, budget: Budget) => {
     const ref = { ...origin }
     const result = queue.then(() => hold(ref, budget)).catch(() =>
       fail<U64>('authority-unavailable', 'Host registration failed'))
     queue = result.then(() => {})
     return result
   }
+
+  // Only this ordered-only registration can be closed locally. Never infer
+  // retirement from a disconnect or from the absence of a live Session.
+  async function retire(stopped: AbortSignal): Promise<void> {
+    closed = true
+    await queue
+    const state = managed.currentState()
+    if (!domains.size || !stopped.aborted || state.running !== null || state.ready ||
+      binding !== managed.binding || !connected() || !host.connected ||
+      [...domains.values()].some(domain => domain.routes.some(route => route.class !== 'ordered'))) return
+    const observed = {
+      run: binding.hostRun, gen: binding.authorityGeneration, version, binding: digest, processInstance,
+      stopped: stopped.aborted, running: state.running, activation: state.activation, effective: state.effective,
+    }
+    const sealed = [...domains.values()].map(domain => ({
+      scope: domain.scope, version: domain.version, binding: digest, routes: [],
+      entryClosed: sha256Hex(canonicalJson({ observed, routes: domain.routes })),
+      copiesInvalidated: sha256Hex(canonicalJson({ observed, scope: domain.scope, local: [] })),
+      queueDisposition: sha256Hex(canonicalJson({ observed, domain, closed })),
+    }))
+    await host.facade.retire({
+      version, sealed, retirement: sha256Hex(canonicalJson({ observed, sealed })),
+    }, { signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000 })
+  }
+  return { register, retire }
 }

@@ -15,9 +15,22 @@ import { installProductionIdentity, profileDirectory, retireProductionIdentity, 
 import { productionRootContext } from './root-context.ts'
 
 type LockedLegacy = Awaited<ReturnType<typeof lockLegacySource>>
+type MigrationDecision = Readonly<{
+  profile: Id
+  store: InstalledAuthority['profile']['store']
+  epoch: InstalledAuthority['profile']['bindingEpoch']
+  claims: Parameters<typeof lockLegacySource>[2]['claims']
+  operation: Id
+  source: Hash
+  plan: Id
+  digest: Hash
+  request: Id
+  session: Id
+}>
 type Installation =
   | { kind: 'fresh'; operation: Id; verifyNoLegacy: () => boolean }
-  | { kind: 'legacy'; claim: Parameters<typeof lockLegacySource>[2]; verify: Parameters<typeof lockLegacySource>[3] }
+  | { kind: 'legacy'; claim: Parameters<typeof lockLegacySource>[2]; verify: Parameters<typeof lockLegacySource>[3]
+      confirm?: (decision: MigrationDecision, signal: AbortSignal) => Promise<{ plan: Id; digest: Hash; request: Id } | null> }
 
 type Launch = InstalledAuthority & {
   installation?: Installation

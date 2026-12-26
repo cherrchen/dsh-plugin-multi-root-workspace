@@ -143,6 +143,7 @@ const MAX_POSITION = 9_007_199_254_740_991
 
 /** Options for opening one Store registry database and its identity index. */
 export type OpenSqliteStoreOptions = {
+  initializationCurrent?: () => boolean
   /** Additional live exclusion check for a supervised Owner, including at COMMIT. */
   mediumCurrent?: () => boolean
   /** Only the installer may initialize a protected placeholder for this exact reservation. */
@@ -2394,6 +2395,9 @@ export async function openSqliteStore(options: OpenSqliteStoreOptions): Promise<
   // Protected media preparation may have created a zero-byte placeholder.
   // Check before DDL even when the registry path already exists.
   function allowInitialization(): Result<void> {
+    if (options.initializationCurrent && !options.initializationCurrent()) {
+      return fail('identity-missing', 'Store initialization proof expired')
+    }
     const bindings = identity.bindingsForStore(options.store)
     if (!bindings.ok) return bindings
     const highWater = identity.highWater(options.store)

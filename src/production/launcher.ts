@@ -18,3 +18,5 @@ export function stageInheritedAuthority(ctx: Context): void {
     budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
   })
 }
+
+export { confirmInstalledMigration } from './migration.ts'

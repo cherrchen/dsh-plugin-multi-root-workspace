@@ -99,6 +99,22 @@ it.each(['list', 'propose', 'approve', 'submit', 'admit', 'execution'] as const)
   expect(result).toMatchObject({ ok: false, error: { code: 'session-stale' } })
 })
 
+it('preserves one Follower binding across concurrent implicit and explicit first use', async () => {
+  const owner = await start(directory('owner'))
+  const peer = await start(directory('peer'), owner)
+  const origin = { ...peer.origin, session: 'fresh-session' as Id, epoch: 'fresh-epoch' as Id }
+  const [first, second, explicit] = await Promise.all([
+    peer.facade.management(origin, peer.budget), peer.facade.list(origin, peer.budget),
+    peer.facade.bindOrigin(origin, peer.budget),
+  ])
+  expect(must(first).version).toEqual(must(second).version)
+  expect(must(await peer.facade.bindOrigin(origin, peer.budget))).toBe(must(explicit))
+  const invocation = { ...peer.invocation(), origin: { session: origin.session, epoch: origin.epoch, hostRun: origin.hostRun } }
+  expect(must(await peer.facade.admitExecution!(invocation, peer.budget)).origin).toEqual(origin)
+  must(await peer.facade.unbindOrigin(origin, peer.budget))
+  expect(await peer.facade.admitExecution!(invocation, peer.budget)).toMatchObject({ error: { code: 'session-stale' } })
+})
+
 it('binds private execution rows to one ordered Owner or Follower admission', async () => {
   const owner = await start(directory('owner'))
   const follower = await start(directory('follower'), owner)
@@ -114,6 +130,7 @@ it('binds private execution rows to one ordered Owner or Follower admission', as
     expect(must(await host.admit(invocation))).toEqual(projection.admission)
     const row = projection.rows[0]!
     for (const patch of [
+      { origin: { ...projection.origin, cwd: extra } }, { binding: sha256Hex('wrong') },
       { path: extra }, { rows: [{ ...row, canonical: base }] }, { rows: [{ ...row, incarnation: 'other' as Id }] },
       { origin: { ...projection.origin, epoch: '992' } }, { invocation: { ...invocation, targets: [] } },
       { admission: { ...projection.admission, rights: [] } }, { capabilities: sha256Hex('wrong') },
@@ -310,6 +327,49 @@ it('refuses missing media and empty protected placeholders without initializing 
   for (const path of [paths.database, paths.identityDatabase]) expect(statSync(path).size).toBe(0)
 })
 
+it.each(['identityDatabase', 'database', 'installKey'] as const)(
+  'refuses a changed %s after proof verification but before first DDL', async entry => {
+    const input = { ...installation(), medium: sha256Hex('medium') }
+    const paths = authorityStorePaths(input.root, input.profile.store)
+    const marker = join(input.root, '.installation-v1')
+    let changed = false
+    const result = await provisionAuthorityStore({ ...input, verifyInstallation: () => {
+      if (!changed && existsSync(marker)) {
+        changed = true
+        if (entry === 'installKey') writeFileSync(paths.installKey, Buffer.alloc(32))
+        else {
+          writeFileSync(paths[entry], 'changed')
+          truncateSync(paths[entry])
+        }
+      }
+      return true
+    } })
+    expect(changed).toBe(true)
+    expect(result).toMatchObject({ error: { code: 'identity-missing' } })
+    expect(statSync(paths.identityDatabase).size).toBe(0)
+    expect(statSync(paths.database).size).toBe(0)
+    expect(statSync(marker).size).toBe(96)
+  },
+)
+
+it.each([3, 4])('keeps the Store placeholder pinned through installation checkpoint %i', async at => {
+  const input = { ...installation(), medium: sha256Hex('medium') }
+  const paths = authorityStorePaths(input.root, input.profile.store)
+  let checks = 0
+  const result = await provisionAuthorityStore({ ...input, verifyInstallation: () => {
+    if (++checks === at) {
+      expect(statSync(paths.identityDatabase).size).toBeGreaterThan(0)
+      writeFileSync(paths.database, 'changed')
+      truncateSync(paths.database)
+    }
+    return true
+  } })
+  expect(result).toMatchObject({ error: { code: 'identity-missing' } })
+  expect((await provisionAuthorityStore({ ...input, verifyInstallation: () => true })).ok).toBe(false)
+  expect(statSync(paths.database).size).toBe(0)
+  expect(statSync(join(input.root, '.installation-v1')).size).toBe(96)
+})
+
 it.each(['retry', 'missing', 'corrupt', 'replace', 'copy', 'truncated'])(
   'binds interrupted first Index initialization to the original operation and media (%s)', async fault => {
     const input = { ...installation(), medium: sha256Hex('medium') }
@@ -319,7 +379,7 @@ it.each(['retry', 'missing', 'corrupt', 'replace', 'copy', 'truncated'])(
     const paths = authorityStorePaths(input.root, input.profile.store)
     const marker = join(input.root, '.installation-v1')
     const bytes = readFileSync(marker)
-    expect(bytes.length).toBe(64)
+    expect(bytes.length).toBe(96)
     expect(statSync(paths.identityDatabase).size).toBe(0)
     expect(statSync(paths.database).size).toBe(0)
     const retry = { ...input, verifyInstallation: () => true }
@@ -337,7 +397,7 @@ it.each(['retry', 'missing', 'corrupt', 'replace', 'copy', 'truncated'])(
       return
     }
     if (fault === 'missing') unlinkSync(marker)
-    if (fault === 'corrupt') writeFileSync(marker, Buffer.alloc(64))
+    if (fault === 'corrupt') writeFileSync(marker, Buffer.alloc(96))
     if (fault === 'replace' || fault === 'copy') {
       const path = fault === 'replace' ? paths.identityDatabase : marker
       renameSync(path, join(base, 'old'))

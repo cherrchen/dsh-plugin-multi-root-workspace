@@ -46,7 +46,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **受控安装。** [安装计划](../../packages/distribution/src/internal/profile-authority.ts)分别计算平台与 Profile 目录原拼写的 locator、目录物理锚，随机分配 Profile、Store、操作和运行标识。安装器须持久化计划，核实旧域归属后调用[建库入口](../../packages/distribution/src/internal/provision.ts)。先预留 Index 行，退出索引事务，再取 Store 租约。只允许与预留完全一致的初始操作建库。高水位建立后比较预留行并发布 active，保留操作摘要用于首个答复丢失时的重试。已有协调目录中的空 Index 必须提供原安装证明才能初始化。
 
-**首次建库中断。** 仅独占创建根目录的安装器可写入[私有恢复记录](../../packages/adapters/src/platform/installation-recovery.ts) `.installation-v1`。安装密钥认证原预留操作、介质摘要、目录及文件身份，空库还核对两库变更时间。恢复时不补造缺失介质。首次建表前复核记录，打开 Index 后再验介质，预留持久化后移除记录。证明缺失、损坏、介质被替换或操作不符时不得认领空库。已预留的重试仍须匹配 Index。
+**首次建库中断。** 仅独占创建根目录的安装器可写入[私有恢复记录](../../packages/adapters/src/platform/installation-recovery.ts) `.installation-v1`。安装密钥认证原预留操作、介质摘要、目录及文件身份，空库还核对两库变更时间。恢复时不补造缺失介质。首次建表前复核两库仍为空且变更时间一致，打开 Index 后再验介质。建表、预留与消费前均重读安装密钥核对认证值。预留持久化后移除记录。证明缺失、损坏、介质被替换或操作不符时不得认领空库。已预留的重试仍须匹配 Index。
 
 **安装与运行分离。** 受控 Registry 持有显式安装操作时核对配置介质。新装需安装器持续证明无旧域，并实查本地及远端 JSON 均不存在。旧装核对介质、安装摘要与认领后持同一把旧锁，导入、Owner 附着与封存共用只读源，直到 Host 关闭后释放。缺少安装操作时只可附着已绑定 Store。
 
@@ -60,7 +60,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **私有管理投影。** 经维护者授权，在 Authority v2 的封闭操作表新增只读 `management`。Owner 在同一工作区队列、同次读取和物理重判内按成员顺序组合登记时路径、别名、Skills、时间及授权实例。Owner 自用与 Follower 共用严格解码，跨 Store、HostRun、代次、修订、行序或成员重复均拒绝。原 `list` 和 `refresh` 仍只返回精简视图。旧端不认识新操作时拒绝，禁止回读 JSON 拼装。
 
-**私有执行投影。** 仅本地调用可使用 Authority v2 的 `execution`。Owner 在同次排队准入内返回调用、来源、模式、能力摘要、准入和逐成员执行行。双方[严格解码](../../packages/authority/src/protocol.ts)，校验代次、修订、授权实例、目标权限及拒绝边界，重算快照摘要。公开 `admit` 仍仅返回 Admission。该投影不进入命令、面板或公开 MemberView。
+**私有执行投影。** 仅本地调用可使用 Authority v2 的 `execution`。Owner 在同次排队准入内返回调用、来源、模式、能力摘要、准入和逐成员执行行。双方[严格解码](../../packages/authority/src/protocol.ts)，校验代次、修订、授权实例、目标权限及拒绝边界，重算快照摘要及绑定完整来源（包括有效工作目录）和调用的私有摘要。公开 `admit` 仍仅返回 Admission。该投影不进入命令、面板或公开 MemberView。
 
 **同一业务入口。** `AuthorityControlFacade` 扩展 `AuthorityFacade`，Owner 自用连接与 Follower 连接使用同一组 `refresh/bindOrigin/admit/propose/bindInteraction/approve/submit/cancel/receipt/register/retire/barrier/blocked/resume/bindCandidate/bindEdit/bindSelection` 方法。Application 的根管理用例不知道本地/远端角色差异；角色只决定请求经进程内连接还是认证 IPC 到达 Owner。Follower 在本地请求校验和编码成功后才推进发送序号。`list`、`refresh` 和 `receipt` 复用连接上的 Origin 时核对完整绑定，同一引用的工作区、Agent、cwd 或策略不一致时返回 `session-stale`，由 Host 显式重新绑定。
 
@@ -76,7 +76,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 ## 失败与安全边界
 
-- **失败闭合。** SQLite 打开核对 application id、user_version、DDL 指纹与兼容向量；不兼容、缺身份索引、被替换/权限不安全、损坏或对账不一致均拒绝并保留 DB/WAL/SHM 整组；quarantine 不删除 WAL 或伪造空库。恢复只在 Lease 持有者内执行。
+- **失败闭合。** SQLite 打开核对 application id、user_version、DDL 指纹与兼容向量，对象清单只过滤字面 `sqlite_` 前缀；不兼容、缺身份索引、被替换/权限不安全、损坏或对账不一致均拒绝并保留 DB/WAL/SHM 整组；quarantine 不删除 WAL 或伪造空库。恢复只在 Lease 持有者内执行。
 - **单写者与 fencing。** 只有内核 Lease 持有者打开 `registry.sqlite`；Lease 与选主进程同寿命，不按超时抢锁。所有写入复核 lease 主体、generation、rev 与绑定 epoch；Follower 没有直接写介质的路径。
 - **授权与撤销。** 同物理根可在不同 `WorkspaceKey` 获得相互独立的 grant 与 incarnation；降级、撤销与缺失不因路径相同而扩散到其他工作区。未确认的恢复不开放附加写，未选择项保持锁定，已撤销授权不复活；任何路径变化后不沿用旧 grant 授权新对象。`remote_grant` 的入站选择、提交事务与 SSH 准入均复核 `binding-v1:` 目标结构和记录摘要，缺少绑定证明的旧目标只能重新确认。
 - **不等待已准入 I/O。** 实现遵循 ADR-0081：提交路径只做本地事务与判定，不序列化等待已获准入的执行 I/O，不设单槽执行锁，不在每个执行步骤重新请求准入。

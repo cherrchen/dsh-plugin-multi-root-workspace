@@ -872,9 +872,11 @@ export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProje
     gen: input.gen,
     rev: input.meta.rev,
   }
+  const snapshot = admissionSnapshotDigest(snapshotInput)
   return ok({
     kind: 'execution', invocation, origin, mode: input.runtime.mode, capabilities: input.runtime.capabilities,
-    admission: { call: invocation.call, stamps, snapshot: admissionSnapshotDigest(snapshotInput), rights, deny },
+    binding: sha256Hex(canonicalJson({ domain: 'execution-v1', snapshot, origin, invocation })),
+    admission: { call: invocation.call, stamps, snapshot, rights, deny },
     rows: rows.map(row => {
       const boundary = boundaries.get(row.member)
       return boundary === undefined ? row : { ...row, boundary }

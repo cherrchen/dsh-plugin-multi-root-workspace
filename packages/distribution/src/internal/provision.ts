@@ -87,12 +87,13 @@ export async function provisionAuthorityStore(input: {
   if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before reservation')
   const index = await openSqliteIdentityIndex({
     identityDirectory, createIfMissing: false, requireInitialized: !recovery.value.initialize,
-    initializationCurrent: recovery.value.current,
+    initializationCurrent: recovery.value.pristine,
   })
   let replay = false
   if (!index.ok) return index
   try {
     if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed during Index open')
+    if (!recovery.value.storeCurrent()) return fail('identity-missing', 'installation proof changed before reservation')
     const current = index.value.binding(profile.id)
     if (!current.ok) return current
     if (current.value === null) {
@@ -106,7 +107,6 @@ export async function provisionAuthorityStore(input: {
     } else if (canonicalJson(current.value) !== canonicalJson(reservation)) {
       return fail('profile-mismatch', 'installation requires the exact pending reservation')
     }
-    recovery.value.consume()
   } catch {
     return fail('store-missing', 'fresh Store media unavailable')
   } finally {
@@ -116,7 +116,9 @@ export async function provisionAuthorityStore(input: {
   if (!acquired.ok) return acquired
   try {
     if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before opening Store')
+    if (!recovery.value.storeCurrent()) return fail('identity-missing', 'installation proof changed before Store open')
     const opened = await openSqliteStore({
+      initializationCurrent: recovery.value.storeCurrent,
       ...(input.medium ? { mediumCurrent: proofCurrent } : {}),
       store, directory, identityDirectory, ...(replay ? { attach: published } : { reservation }), resolveProof: () => undefined,
     })
@@ -126,6 +128,7 @@ export async function provisionAuthorityStore(input: {
       const state = opened.value.info(acquired.value)
       if (!state.ok) return state
       const meta = state.value
+      try { recovery.value.consume() } catch { return fail('identity-missing', 'installation proof changed before consumption') }
       if (legacy) {
         if (meta.bindingEpoch !== epoch || meta.rev !== '0' || (meta.phase !== 'pending' && meta.phase !== 'live')) {
           return fail('store-mismatch', 'legacy import requires a reserved initial Store')

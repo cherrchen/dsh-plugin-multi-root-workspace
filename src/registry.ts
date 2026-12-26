@@ -2840,6 +2840,11 @@ export class MultiRootRegistry extends Service {
         try {
           const failure = await activateInstalledAuthority(this.authorityStorageContext, startup, this.sharedStorageRoot)
           this.enterStorageFailed(failure ?? 'legacy registry disabled for managed Authority', 'config')
+          if (!failure && startup.host && this.ctx.get('fs') && this.ctx.get('sandbox')) {
+            const { getProductionRuntime } = await import('./production/runtime.ts')
+            const assembled = await getProductionRuntime(this.authorityStorageContext)
+            if (!assembled.ok) this.enterStorageFailed(assembled.error.code, 'config')
+          }
         } catch {
           this.enterStorageFailed('managed Authority unavailable', 'config')
         }
@@ -3107,6 +3112,10 @@ export class MultiRootRegistry extends Service {
     this.client?.close(); this.client = undefined
     this.remotePlane.dropFollower()
     await this.serializeAuthority(async () => {
+      if (installedAuthority(this.authorityStorageContext)?.host) {
+        const { disposeProductionRuntime } = await import('./production/runtime.ts')
+        await disposeProductionRuntime(this.authorityStorageContext)
+      }
       await disposeInstalledAuthority(this.authorityStorageContext)
       // An in-flight open may create its listener after disposal starts. Wait
       // for that acquisition, then retire its endpoint before storage/lease.

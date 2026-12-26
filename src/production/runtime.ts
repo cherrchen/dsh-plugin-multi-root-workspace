@@ -148,11 +148,11 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const sessions = () => active() ? rootHostSessions(root) : []
   const rootsView: ProductionRuntime['rootsView'] = async context => active() ? rootRootsView(root, context) : retired()
   const installed = installedAuthority(root)
-  let register: ReturnType<typeof createSessionRegistration> | undefined
+  let registration: ReturnType<typeof createSessionRegistration> | undefined
   const authority: RootAuthorityFacade = createRootAuthorityFacade(root, installed ? {
-    hold: async (origin, input) => register ? register(origin, input) : fail('registration-required', 'Host not assembled'),
+    hold: async (origin, input) => registration ? registration.register(origin, input) : fail('registration-required', 'Host not assembled'),
     check(projection) {
-      if (!register || !active()) return fail('authority-unavailable', 'Host is inactive')
+      if (!registration || !active()) return fail('authority-unavailable', 'Host is inactive')
       const checked = managedHost.precheck()
       if (!checked.ok) return checked
       if (projection) {
@@ -261,17 +261,18 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const releaseWorktreeGate = publishWorktreeFeatureGate(root, () => composition.worktrees.isEnabled())
   const unsubscribers: Array<() => void> = []
   if (installed?.host) {
-    const hold = createSessionRegistration(root, installed.host, managedHost)
-    register = hold
+    registration = createSessionRegistration(root, installed.host, managedHost)
+    const hold = registration.register
     const observe = (id: string) => {
       const ref = rootOriginOf(root, id)
-      if (active() && ref.ok) void hold(ref.value, {
+      if (active() && ref.ok) return hold(ref.value, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
         deadlineMonoMs: performance.now() + 10_000,
       })
+      return undefined
     }
-    unsubscribers.push(root.on('session/created', session => observe(session.id), { global: true }))
-    for (const session of sessions()) observe(session.id)
+    unsubscribers.push(root.on('session/created', session => { void observe(session.id) }, { global: true }))
+    for (const session of sessions()) await observe(session.id)
   }
   const connected = (): void => {
     managedHost.setAuthorityConnected(authorityConnectedNow())
@@ -329,16 +330,21 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
         if (entry?.runtime === runtime) runtimes.delete(root)
         retireProductionIdentity(root, identity)
         controller.abort()
-        await disposeInstalledAuthority(root)
         for (const unsubscribe of unsubscribers.splice(0).reverse()) {
           try { unsubscribe() } catch { /* fixed cleanup */ }
         }
         if (contextFiber !== undefined) {
           try { await contextFiber.dispose() } catch { /* fixed cleanup */ }
         }
-        try { await composition.dispose() } catch { /* fixed cleanup */ }
-        releaseWorktreeGate()
-        try { await managedHost.dispose() } catch { /* fixed cleanup */ }
+        let closed = true
+        try { await composition.dispose() } catch { closed = false }
+        try { releaseWorktreeGate() } catch { closed = false }
+        try {
+          await managedHost.dispose()
+          if (closed) await registration?.retire(controller.signal)
+        } catch {
+          // Failed or unacknowledged retirement remains in the durable roster.
+        } finally { await disposeInstalledAuthority(root) }
         if (!runtimes.has(root)) releaseSharedOpsFeatureIfOrphaned(root)
       })()
       return disposed

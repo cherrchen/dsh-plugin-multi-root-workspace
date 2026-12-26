@@ -1052,7 +1052,7 @@ function parseExecutionRow(value: unknown, label: string): Result<ExecutionRow> 
 
 /** Reconstruct the original public snapshot without adding paths to Admission. */
 export function parseExecutionProjection(value: unknown): Result<ExecutionProjection> {
-  const item = recordOf(value, 'execution', ['kind', 'admission', 'origin', 'invocation', 'mode', 'capabilities', 'rows'])
+  const item = recordOf(value, 'execution', ['kind', 'binding', 'admission', 'origin', 'invocation', 'mode', 'capabilities', 'rows'])
   if (!item.ok) return item
   const raw = item.value
   const adm = parseAdmission(raw.admission, 'execution.admission')
@@ -1096,7 +1096,9 @@ export function parseExecutionProjection(value: unknown): Result<ExecutionProjec
     }),
   })
   if (snapshot !== admission.snapshot) return reject('execution snapshot mismatch')
-  return ok({ kind: 'execution', invocation, origin, admission, mode: mode.value, capabilities: capabilities.value, rows: rows.value })
+  const binding = sha256Hex(canonicalJson({ domain: 'execution-v1', snapshot, origin, invocation }))
+  if (raw.binding !== binding) return reject('execution context mismatch')
+  return ok({ kind: 'execution', binding, invocation, origin, admission, mode: mode.value, capabilities: capabilities.value, rows: rows.value })
 }
 
 function parseDenial(value: unknown, label: string): Result<Denial> {

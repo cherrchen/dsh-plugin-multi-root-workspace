@@ -354,6 +354,7 @@ export type ExecutionRow = {
 
 export type ExecutionProjection = {
   kind: 'execution'
+  binding: Hash
   admission: Admission
   invocation: Invocation
   origin: Origin

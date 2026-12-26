@@ -4,7 +4,8 @@ import { PANEL_CHANNEL } from '../../src/contract.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { readFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
-import { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { DatabaseSync } from 'node:sqlite'
+import { authorityStorePaths, planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
 import { createRootAuthorityFacade, readInstalledRoots, rootRootsView } from '../../src/production/root-gate.ts'
@@ -244,10 +245,26 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     })
     expect(runtime.managedHost.currentState().verified.missingMandatory).toHaveLength(6)
     expect(first.registry.available).toBe(false)
-    const facade = createRootAuthorityFacade(first.ctx)
+    const unguarded = createRootAuthorityFacade(first.ctx)
+    const registration = vi.spyOn(host!.facade, 'register')
+    // Lower-layer fixture checks real registration facts. It cannot mark the production runtime Ready.
+    const facade = createRootAuthorityFacade(first.ctx, {
+      async hold(origin) {
+        const request = registration.mock.calls[0]?.[0]
+        if (request?.runtime.run !== origin.hostRun) return fail('registration-required', 'no registered run')
+        return await registration.mock.results[0]!.value
+      },
+      check(projection) {
+        const binding = runtime.managedHost.binding
+        if (!host!.connected || (projection && !projection.admission.stamps.some(stamp =>
+          stamp.composition === binding.compositionHash && stamp.hostRun === binding.hostRun))) {
+          return fail('authority-changed', 'stale Host binding')
+        }
+        return ok(true as const)
+      },
+    })
     expect(facade.generation).toBe(host?.generation)
     expect((await facade.bindCandidate(dir, budget)).ok).toBe(true)
-    const registration = vi.spyOn(host!.facade, 'register')
     const session = prepareTestSession(first.ctx.sessions, id, { meta: { cwd: dir } })
     const leave = first.ctx.sessions.enter(session)
     first.ctx.sessions.announce(session)
@@ -283,7 +300,13 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       expect(registration).toHaveBeenCalledTimes(1)
       const member = must(await facade.list(ref, budget)).rows[0]!.id
       const invocation = testInvocation({ origin: ref, targets: [{ member, components: ['file'] }] })
+      expect(await unguarded.admit(invocation, budget)).toMatchObject({ error: { code: 'authority-unavailable' } })
       expect(await runtime.authority.admit(invocation, budget)).toMatchObject({ error: { code: 'capability-missing' } })
+      const wrongVersion = createRootAuthorityFacade(first.ctx, {
+        hold: async () => ok('9' as typeof plan.profile.bindingEpoch),
+        check: () => ok(true as const),
+      })
+      expect(await wrongVersion.admit(invocation, budget)).toMatchObject({ error: { code: 'authority-changed' } })
       const admission = must(await facade.admit(invocation, budget))
       const scope = must(facade.resolveScope({ invocation, admission }))
       expect(scope.writableRoots).toEqual([additional])
@@ -475,6 +498,32 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       }
     } finally { await concurrent.dispose() }
     expect(owner?.connected).toBe(true)
+    const register = vi.spyOn(owner!.facade, 'register')
+    const retire = vi.spyOn(owner!.facade, 'retire')
+    const enter = (name: string, cwd: string) => {
+      const live = prepareTestSession(cold.ctx.sessions, SessionId(name), { meta: { cwd } })
+      const leave = cold.ctx.sessions.enter(live)
+      cold.ctx.sessions.announce(live)
+      return leave
+    }
+    const exits = [enter('a', dir)]
+    try {
+      await vi.waitFor(() => expect(register).toHaveBeenCalledTimes(1))
+      exits.push(enter('b', base), enter('a2', dir))
+      await vi.waitFor(() => expect(register).toHaveBeenCalledTimes(2))
+      expect(must(await register.mock.results[1]!.value)).toBe('2')
+      expect(register.mock.calls[1]![0].domains.map(d => d.version)).toEqual(['1', '0'])
+      await disposeProductionRuntime(cold.ctx)
+      expect(retire).toHaveBeenCalledTimes(1)
+      expect(must(await retire.mock.results[0]!.value)).toBe('3')
+      expect(register).toHaveBeenCalledTimes(2)
+      const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+      try {
+        const row = db.prepare('SELECT phase, version, length(retirement_proof) AS proof FROM host_run WHERE run=?')
+        expect(row.get('cold')).toMatchObject({ phase: 'retired', version: 3, proof: 32 })
+        expect(row.get('first')).toMatchObject({ phase: 'uncertain', proof: null })
+      } finally { db.close() }
+    } finally { exits.reverse().forEach(leave => leave()) }
   } finally { await cold.dispose() }
   const unexpected = join(first.storeRoot, 'multi_root_workspace.json')
   writeFileSync(unexpected, '{}')

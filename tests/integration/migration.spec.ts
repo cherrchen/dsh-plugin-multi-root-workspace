@@ -7,6 +7,14 @@
  * and writes real legacy JSON files. No database, lease or process behavior is
  * mocked.
  */
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { prepareTestSession, SessionStore } from '../support/session.ts'
+import { MultiRootFileSystem } from '../../src/fs.ts'
+import { MultiRootSandboxProvider } from '../../src/sandbox.ts'
+import { confirmInstalledMigration } from '../../src/production/launcher.ts'
+import { managedSessionOrigin, resolveRootLiveSession, readInstalledRoots, rootOriginOf } from '../../src/production/root-gate.ts'
 import { existingStoreIdentity } from '../../src/authority/native.ts'
 import { lockLegacySource } from '../../src/production/legacy-source.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
@@ -364,13 +372,30 @@ describe('legacy JSON migration on real SQLite', () => {
       isolation: { ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
     }
     let retired = false
+    let decision = 'cancel'
+    const plans: Id[] = []
     const open = () => mountRegistryStack(legacyRoot, {}, { beforeGate: async ctx => {
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: dir })
+      await ctx.plugin(MultiRootFileSystem, { cwd: dir })
+      await ctx.plugin(MultiRootSandboxProvider, {})
       ctx.provide('profileContext', { dir } as never)
+      const session = prepareTestSession(ctx.sessions, SessionId('installer'), { meta: { cwd: dir } })
+      const exit = ctx.sessions.enter(session)
+      ctx.sessions.announce(session)
+      ctx.effect(() => exit, 'installer fixture session')
       stageAuthorityLaunch(ctx, {
         root, endpointDirectory, profile, locator, budget: b, hostKind: 'cli',
         config: sha256('config'), connection: sha256('connection'), artifact: sha256('artifact'),
         install: isolation.controlledInstall.manifest, health: sha256('health'), activation: profile.bindingEpoch,
-        installation: { kind: 'legacy', claim, verify: () => retired },
+        installation: { kind: 'legacy', claim, verify: () => retired, async confirm(input) {
+          plans.push(input.plan)
+          expect(input).toMatchObject({ operation: op, source: sourceDigest, profile: profile.id, claims: claim.claims })
+          if (decision === 'changed') retired = false
+          if (decision === 'cancel') return null
+          return { plan: input.plan, digest: decision === 'stale' ? sha256('stale') : input.digest, request: input.request }
+        } },
       })
     } })
     const blocked = await open()
@@ -385,27 +410,25 @@ describe('legacy JSON migration on real SQLite', () => {
       const host = installedAuthority(active.ctx)?.host
       expect(host?.role, active.registry.unavailable).toBe('owner')
       const api = host!.facade
-      const key = { store: profile.store, primarySpelling: dir }
-      const origin = { session: 'session' as Id, epoch: 'epoch' as Id, hostRun: profile.run,
-        key, agent: 'agent' as Id, cwd: dir, policy: sha256('policy') }
-      const one = '1' as U64
-      take(await api.register({
-        runtime: { run: profile.run, processInstance: sha256('process'), install: isolation.controlledInstall.manifest,
-          bindingEpoch: one, composition: sha256('composition'), compositionEpoch: one, capabilityEpoch: one,
-          mode: 'native', capabilities: sha256('capabilities') },
-        binding: sha256('binding'), version: '0' as U64,
-        domains: [{ key, scope: sha256(dir), version: '0' as U64, use: 'grant', routes: [{ id: 'ordered' as Id, class: 'ordered' }] }],
-      }, b))
-      take(await api.bindOrigin(origin, b))
-      expect(await api.management(origin, b)).toMatchObject({ error: { code: 'migration-pending' } })
+      const origin = take(rootOriginOf(active.ctx, 'installer'))
+      const view = () => readInstalledRoots(active.ctx, origin, b, 'management')
+      expect(await view()).toMatchObject({ error: { code: 'migration-pending' } })
       await expect(RegistryAuthorityLease.acquire(isolation.lock.path)).rejects.toMatchObject({ code: 'registry-contended' })
-      const selection = take(await api.bindSelection({ kind: 'migrate', op, sourceDigest }, b))
-      const plan = take(await api.propose({ kind: 'migrate', selection }, b))
-      const token = take(await api.approve(plan.id, take(await api.bindInteraction(plan.id, b)), b))
-      const request = 'approve-migration' as Id
-      const receipt = take(await api.submit(plan.id, token, request, b))
-      expect(take(await api.receipt(origin, request, b))).toEqual(receipt)
-      expect(take(await api.management(origin, b)).version.rev).toBe(receipt.rev)
+      for (decision of ['cancel', 'stale']) {
+        expect(await confirmInstalledMigration(active.ctx, 'installer', b)).toMatchObject({ error: { code: 'confirmation-required' } })
+        expect(await view()).toMatchObject({ error: { code: 'migration-pending' } })
+        expect((await api.cancel(plans.at(-1)!, b)).ok).toBe(false)
+      }
+      decision = 'changed'
+      expect(await confirmInstalledMigration(active.ctx, 'installer', b)).toMatchObject({ error: { code: 'legacy-conflict' } })
+      retired = true
+      expect(await view()).toMatchObject({ error: { code: 'migration-pending' } })
+      decision = 'confirmed'
+      const receipt = take(await confirmInstalledMigration(active.ctx, 'installer', b))
+      expect(new Set(plans).size).toBe(4)
+      const bound = managedSessionOrigin(active.ctx, take(resolveRootLiveSession(active.ctx, origin)))
+      expect(take(await api.receipt(bound, receipt.request, b))).toEqual(receipt)
+      expect(take(await view()).version.rev).toBe(receipt.rev)
       expect(readFileSync(file, 'utf8')).toBe(local)
     } finally { await active.dispose() }
     await (await RegistryAuthorityLease.acquire(isolation.lock.path)).release()

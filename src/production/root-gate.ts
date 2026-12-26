@@ -335,7 +335,7 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
 }
 
 /** Reject stale queued work before admission or publication, never during an admitted body. */
-function recheckLiveSession(root: Context, previous: RootLiveSession): Result<RootLiveSession> {
+export function recheckLiveSession(root: Context, previous: RootLiveSession): Result<RootLiveSession> {
   const current = resolveRootLiveSession(root, previous.origin)
   if (!current.ok) return current
   const live = current.value
@@ -353,7 +353,7 @@ function rootWorkspaceKey(ctx: Context, sessionCwd: string): WorkspaceKey {
   return { store: productionIdentity(ctx).store, primarySpelling: sessionCwd }
 }
 
-function managedSessionOrigin(ctx: Context, live: RootLiveSession): Origin {
+export function managedSessionOrigin(ctx: Context, live: RootLiveSession): Origin {
   return {
     ...live.origin,
     key: rootWorkspaceKey(ctx, live.sessionCwd),
@@ -983,15 +983,14 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         const invocation = structuredClone(request)
         const live = resolveRootLiveSession(root, invocation.origin)
         if (!live.ok) return live
-        if (guard) {
-          const ready = guard.check()
-          if (!ready.ok) return ready
-          const held = await guard.hold(invocation.origin, budget)
-          if (!held.ok) return held
-          const refreshed = recheckLiveSession(root, live.value)
-          if (!refreshed.ok) return refreshed
-          if (!current(connected)) return fail('authority-changed', 'registration connection expired')
-        }
+        if (!guard) return fail('authority-unavailable', 'the managed lifecycle guard is required')
+        const ready = guard.check()
+        if (!ready.ok) return ready
+        const held = await guard.hold(invocation.origin, budget)
+        if (!held.ok) return held
+        const refreshed = recheckLiveSession(root, live.value)
+        if (!refreshed.ok) return refreshed
+        if (!current(connected)) return fail('authority-changed', 'registration connection expired')
         const origin = managedSessionOrigin(root, live.value)
         const bound = await facade.bindOrigin(origin, budget)
         if (!bound.ok) return bound
@@ -1007,11 +1006,11 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         if (!after.ok) return after
         if (!current(connected) || !isDeepStrictEqual(origin, projection.origin) ||
           !isDeepStrictEqual(invocation, projection.invocation) || projection.mode !== 'native' ||
-          !projection.admission.stamps.some(stamp => stamp.hostRun === origin.hostRun && stamp.gen === host.generation)) {
+          !projection.admission.stamps.some(stamp => stamp.hostRun === origin.hostRun && stamp.gen === host.generation && stamp.registration === held.value)) {
           return fail('authority-changed', 'the execution projection no longer matches the Host')
         }
-        const verified = guard?.check(projection)
-        if (verified && !verified.ok) return verified
+        const verified = guard.check(projection)
+        if (!verified.ok) return verified
         const admission = structuredClone(projection.admission)
         pending.set(admission, { projection, live: live.value, budget, connected })
         // Only the immediate await continuation may consume this admission.
@@ -1033,8 +1032,9 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         if (!isDeepStrictEqual(managedSessionOrigin(root, live.value), captured.projection.origin)) {
           return fail('session-stale', 'the bound session policy changed')
         }
-        const ready = guard?.check(captured.projection)
-        if (ready && !ready.ok) return ready
+        if (!guard) return fail('authority-unavailable', 'the managed lifecycle guard is required')
+        const ready = guard.check(captured.projection)
+        if (!ready.ok) return ready
         return installedExecutionScope(root, live.value, captured.projection)
       },
     }

@@ -295,6 +295,14 @@ describe('SQLite schema, privacy and open checks', () => {
     expectFailure(await identityFixture.open(), 'store-file-unsafe')
   })
 
+  it.each(['registryPath', 'identityPath'] as const)('checks extra schema objects with a similar reserved prefix in %s', async path => {
+    const fixture = makeFixture()
+    await unwrap(await fixture.open()).dispose()
+    const db = new DatabaseSync(fixture[path])
+    try { db.exec('CREATE TABLE sqliteXaudit(x INTEGER) STRICT') } finally { db.close() }
+    expectFailure(await fixture.open(), 'store-incompatible')
+  })
+
   it('rejects wrong application ids, higher user versions, tampered DDL and mismatched store ids as incompatible', async () => {
     const appIdFixture = makeFixture()
     await unwrap(await appIdFixture.open()).dispose()

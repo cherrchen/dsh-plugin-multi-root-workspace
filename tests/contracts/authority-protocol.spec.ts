@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { sha256Hex, canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import {
   AUTHORITY_OPS, awaitWithBudget, checkBudget, encodeWireReply, encodeWireRequest, isAuthorityOp,
@@ -51,6 +52,22 @@ const changes = [
   ...['restore', 'migrate', 'rebind', 'fork', 'remote-bind'].map(kind => ({ kind, selection: 'selection' })),
 ]
 
+const localCall = { ...invocation, kind: 'read' }
+const actor = { ...origin, key, agent: 'agent', policy: hash }
+const bound = { ...actor, cwd: '/effective' }
+const rows = [{ member, access: 'read-only', state: 'available', incarnation: 'inc',
+  grantEpoch: '1', availabilityEpoch: '1', canonical: '/registered' }]
+const rights = [{ target, access: 'read' }]
+const snapshot = sha256Hex(canonicalJson({
+  domain: 'multi-root-workspace.admission.v1', ...localCall, origin: actor, parent: null, approval: null,
+  mode: 'native', capabilities: hash, stamps: [version], rows, rights, deny: [], gen: '3', rev: '8',
+}))
+const projection = {
+  kind: 'execution', invocation: localCall, origin: bound, mode: 'native', capabilities: hash, rows,
+  binding: sha256Hex(canonicalJson({ domain: 'execution-v1', snapshot, origin: bound, invocation: localCall })),
+  admission: { call: 'call', stamps: [version], snapshot, rights, deny: [] },
+}
+
 // Independent positive fixtures for each legal request body and successful reply.
 const examples: Record<AuthorityOp, [object[], unknown[]]> = {
   refresh: [[{ origin }], [view]],
@@ -65,6 +82,7 @@ const examples: Record<AuthorityOp, [object[], unknown[]]> = {
   confirm: [[{ plan: 'plan', interaction: 'interaction' }], ['approval']],
   commit: [[{ plan: 'plan', token: 'approval', request: 'req' }], [receipt]],
   receipt: [[{ origin, request: 'req' }], [null, receipt]],
+  execution: [[{ invocation: localCall }], [projection]],
   admit: [[{ invocation }, { invocation: {
     ...invocation, parent: 'prior', approval: 'approval', targets: [{ member, components: [] }],
     env: { kind: 'ssh', environment: 'environment', binding: hash, deployment: 'deployment' },

@@ -6,7 +6,7 @@ import { fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/applicat
 import { readInstallKey, preparePrivateEntry, takeExclusiveLayout, type ProtectedStorePaths } from './protected-store.ts'
 import { createWindowsPrivateFile, verifyWindowsObject } from './windows.ts'
 
-type Recovery = { initialize: boolean; current(): boolean; consume(): void }
+type Recovery = { initialize: boolean; pristine(): boolean; storeCurrent(): boolean; current(): boolean; consume(): void }
 
 function fileId(path: string): string {
   const s = lstatSync(path, { bigint: true })
@@ -28,9 +28,16 @@ export function installationRecovery(paths: ProtectedStorePaths, operation: stri
   const windows = process.platform === 'win32'
   const flags = windows ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK
   try {
+    const store = lstatSync(paths.database, { bigint: true })
+    const storeCurrent = () => {
+      try {
+        const now = lstatSync(paths.database, { bigint: true })
+        return now.size === store.size && now.ctimeNs === store.ctimeNs && now.ino === store.ino && now.dev === store.dev
+      } catch { return false }
+    }
     if (!create && !lstatSync(path, { throwIfNoEntry: false })) {
       if (!lstatSync(paths.identityDatabase).size) return fail('identity-missing', 'empty Index has no installation proof')
-      return ok({ initialize: false, current: () => false, consume() {} })
+      return ok({ initialize: false, storeCurrent, pristine: () => false, current: () => true, consume() {} })
     }
     if (create) {
       if (windows) {
@@ -42,39 +49,52 @@ export function installationRecovery(paths: ProtectedStorePaths, operation: stri
     }
     const verified = windows ? verifyWindowsObject(path, false) : preparePrivateEntry(root, path, false)
     if (!verified.ok) return verified
-    const key = readInstallKey(paths.installKey)
-    if (!key.ok) return key
     const media = [root, paths.identityDirectory, paths.directory, paths.identityDatabase, paths.database, paths.installKey, paths.lease, path]
     const identity = () => JSON.stringify([root, operation, ...media.map(fileId)])
     const pinned = identity()
-    const seal = (purpose: string) => createHmac('sha256', key.value).update('installation-v1:' + purpose + ':' + pinned).digest()
+    const seal = (purpose: string) => {
+      const key = readInstallKey(paths.installKey)
+      if (!key.ok) throw new Error('installation key unavailable')
+      try {
+        return createHmac('sha256', key.value).update('installation-v1:' + purpose + ':' + pinned).digest()
+      } finally { key.value.fill(0) }
+    }
     const binding = seal('binding')
-    const empty = [paths.identityDatabase, paths.database].map(file => lstatSync(file, { bigint: true }))
+    const inspect = () => [paths.identityDatabase, paths.database].map(file => lstatSync(file, { bigint: true }))
+    const empty = inspect()
     const initialize = empty.every(s => s.size === 0n)
     const pristine = seal('empty:' + empty.map(s => s.ctimeNs).join(':'))
-    key.value.fill(0)
+    const reserved = seal('store:' + store.ctimeNs)
     let version: bigint
     const fd = openSync(path, flags | (create ? constants.O_RDWR : constants.O_RDONLY))
     try {
       const held = fstatSync(fd, { bigint: true })
       if (held.nlink !== 1n || !held.isFile() || fileId(path) !== [held.dev, held.ino, held.birthtimeNs].join(':')) throw new Error('changed proof')
       if (create) {
-        if (!initialize || held.size !== 0n || writeSync(fd, Buffer.concat([binding, pristine])) !== 64) throw new Error('non-pristine media')
+        if (!initialize || held.size !== 0n || writeSync(fd, Buffer.concat([binding, pristine, reserved])) !== 96) throw new Error('non-pristine media')
         fsyncSync(fd)
         syncDirectory(root)
       } else {
-        const data = Buffer.alloc(64)
-        if (held.size !== 64n || readSync(fd, data) !== 64 || !data.subarray(0, 32).equals(binding) ||
-          (initialize && !data.subarray(32).equals(pristine))) throw new Error('installation mismatch')
+        const data = Buffer.alloc(96)
+        if (held.size !== 96n || readSync(fd, data) !== 96 || !data.subarray(0, 32).equals(binding) ||
+          (initialize && !data.subarray(32, 64).equals(pristine)) ||
+          (store.size === 0n && !data.subarray(64).equals(reserved))) throw new Error('installation mismatch')
       }
       version = fstatSync(fd, { bigint: true }).ctimeNs
       if (!create && version !== held.ctimeNs) throw new Error('changed proof')
     } finally { closeSync(fd) }
     const current = () => {
-      try { return identity() === pinned && lstatSync(path, { bigint: true }).ctimeNs === version } catch { return false }
+      try {
+        return identity() === pinned && lstatSync(path, { bigint: true }).ctimeNs === version &&
+          seal('binding').equals(binding)
+      } catch { return false }
     }
     if (!current()) throw new Error('changed layout')
-    return ok({ initialize, current, consume() {
+    return ok({ initialize, current, storeCurrent: () => current() && storeCurrent(), pristine() {
+      try {
+        return initialize && current() && inspect().every((s, i) => s.size === 0n && s.ctimeNs === empty[i]!.ctimeNs)
+      } catch { return false }
+    }, consume() {
       if (!current()) throw new Error('changed layout')
       unlinkSync(path)
       syncDirectory(root)
