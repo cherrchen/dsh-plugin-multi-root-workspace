@@ -22,6 +22,7 @@ import {
   createCertificationRecord,
   verifyCertificationRecord,
 } from '../../packages/distribution/src/internal/certification.ts'
+import { matchesTuiBackend } from './capability-catalog.mjs'
 import { resolveResourcePolicy } from './resource-policy.mjs'
 import { buildCertificationRequirements } from './certification-requirements.mjs'
 import {
@@ -421,8 +422,15 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
   const manifestIssue = manifestPresent
     ? manifestProvenanceIssue(manifest, identity)
     : 'dual artifact manifest is missing'
+  const { dshBaseline } = resolveCertificationProfile(root, { profile: profile.id, fallbackTargets: targets })
+  const mismatchedBackends = []
   const staleArtifactRunIds = []
   const eligible = current.filter(record => {
+    if (record.environment.host === 'tui' && record.status === 'PASS' &&
+      !matchesTuiBackend(record, supportMatrix, dshBaseline)) {
+      mismatchedBackends.push(record.runId)
+      return false
+    }
     if (!manifestPresent || manifestIssue !== undefined || !recordArtifactMatchesManifest(record, manifest)) {
       staleArtifactRunIds.push(record.runId)
       return false
@@ -465,6 +473,7 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
     && missing.length === 0
     && conflicts.length === 0
     && staleArtifactRunIds.length === 0
+    && mismatchedBackends.length === 0
     && manifestPresent
     && manifestIssue === undefined
   return {
@@ -478,6 +487,7 @@ export function checkCertificationRegistry(root = REPO_ROOT, options = {}) {
     staleRecords: stale,
     staleArtifactRecords: staleArtifactRunIds.length,
     staleArtifacts: staleArtifactRunIds,
+    ...(mismatchedBackends.length ? { mismatchedBackends } : {}),
     ...(manifestIssue === undefined ? {} : { manifestIssue }),
     targets: targets.length,
     certified,

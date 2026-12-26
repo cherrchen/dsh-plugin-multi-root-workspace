@@ -22,6 +22,7 @@ import {
   REPO_ROOT,
   SURFACES_FILE,
   deriveCapabilityInputs,
+  loadCapabilityInputs,
   readCapabilitySurfaces,
   validateCapabilitySurfaces,
 } from '../../scripts/lib/capability-inputs.mjs'
@@ -325,6 +326,18 @@ describe('capability inputs: sealed-record derivation', () => {
     const record = tuiRecord()
     assert.equal(matchesSealedVersions({ dsh: '0.2.2-rc.5', hostVersion: '0.20.2' },
       { ...record, checks: [...record.checks, backendCheck] }), false)
+  })
+
+  it('resolves the backend baseline from the selected profile even with explicitly supplied targets', () => {
+    const inputs = { records: [tuiRecord([{ ...backendCheck, actual: '0.2.3-alpha.4' }])],
+      identity: IDENTITY, manifest: MANIFEST, targets: TARGETS, supportVersions: SUPPORT_VERSIONS, cases: CASES }
+    const full = loadCapabilityInputs(REPO_ROOT, { ...inputs, profile: 'full' })
+    assert.equal(full.contexts[0]?.dsh, '0.2.3-alpha.4')
+    for (const selection of [{ profile: 'dsh-0.2.2-rc.5' }, { env: { DSH_CERT_MATRIX_PROFILE: 'dsh-0.2.2-rc.5' } }]) {
+      const result = loadCapabilityInputs(REPO_ROOT, { ...inputs, ...selection })
+      assert.equal(result.contexts.length, 0)
+      assert.match(result.errors.join(' '), /TUI backend/u)
+    }
   })
 
   it('keeps TUI SOURCE_MAPPING_UNVERIFIED contexts unverified and never produces SUPPORTED', () => {

@@ -16,7 +16,7 @@ import { REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealed
 import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
 import { resolveCertificationProfile, targetsForProfile } from '../lib/certification-profile.mjs'
 import { loadCapabilityInputs, readCapabilitySurfaces } from '../lib/capability-inputs.mjs'
-import { buildCatalog, runSixGates } from '../lib/capability-catalog.mjs'
+import { buildCatalog, matchesTuiBackend, runSixGates } from '../lib/capability-catalog.mjs'
 import { readSupportVersions } from '../lib/acceptance-matrix.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -1363,6 +1363,7 @@ export function aggregateSealedEvidence(directories, sha, tree, options = {}) {
   const root = settings.root ?? CERTIFICATION_REPO_ROOT
   const plan = buildCertificationRequirements(root, settings.profile === undefined ? {} : { profile: settings.profile })
   if (plan.errors.length) throw new Error(plan.errors.join('; '))
+  const { dshBaseline } = resolveCertificationProfile(root, { profile: plan.profile.id })
   const records = []
   let artifactManifest
   const shards = []
@@ -1386,6 +1387,10 @@ export function aggregateSealedEvidence(directories, sha, tree, options = {}) {
       throw new Error(platform + ': missing or stale sealed records')
     }
     for (const record of shard) {
+      if (record.status === 'PASS' && record.environment.host === 'tui' &&
+        !matchesTuiBackend(record, plan.supportMatrix, dshBaseline)) {
+        throw new Error(platform + ': sealed TUI backend mismatch ' + record.runId)
+      }
       const entry = pair.artifacts.find(item => item.name === record.artifact.name)
       if (record.testedCommit !== sha || record.testedTree !== tree || record.environment.platform !== platform
         || record.artifact.sourceCommit !== sha || record.artifact.sourceTree !== tree
@@ -1424,6 +1429,7 @@ export function aggregateSealedEvidence(directories, sha, tree, options = {}) {
   let capabilitySummary = { ok: false, counts: null, verdicts: null, gates: {}, unverifiedSourceSupported: 0, errors: [] }
   try {
     const inputs = loadCapabilityInputs(root, {
+      profile: plan.profile.id,
       records,
       identity: { testedCommit: sha, testedTree: tree, dirty: false },
       manifest: artifactManifest,

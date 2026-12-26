@@ -236,7 +236,6 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
       manifest,
       targets,
       supportVersions,
-      dshBaseline: profile?.dshBaseline,
       ...(options.profile === undefined && profile === undefined ? {} : { profile: options.profile ?? profile?.id }),
       ...(options.cases === undefined ? {} : { cases: options.cases }),
       ...(options.records === undefined ? {} : { records: options.records }),

@@ -21,8 +21,10 @@ import {
   normalizeTargetVersion,
   resolveSupportVersions,
   sealedHostVersions,
+  matchesTuiBackend,
   stableId,
 } from './capability-catalog.mjs'
+import { resolveCertificationProfile } from './certification-profile.mjs'
 import { caseEntries } from './acceptance-migration.mjs'
 import { readSupportVersions } from './acceptance-matrix.mjs'
 import {
@@ -314,8 +316,7 @@ export function deriveCapabilityInputs({
     }
 
     const versions = sealedHostVersions(record)
-    if (!versions || (environment.host === 'tui' && (!resolvedSupport.includes(versions.dsh) ||
-      (dshBaseline !== undefined && versions.dsh !== dshBaseline)))) {
+    if (!versions || (environment.host === 'tui' && !matchesTuiBackend(record, resolvedSupport, dshBaseline))) {
       errors.push(`${label}: missing or mismatched sealed TUI backend version`)
       return
     }
@@ -561,13 +562,14 @@ export function loadCapabilityInputs(root = REPO_ROOT, options = {}) {
     }
   }
 
+  const profile = resolveCertificationProfile(root, { profile: options.profile, env: options.env, fallbackTargets: targets })
   const derived = deriveCapabilityInputs({
     records,
     identity,
     manifest,
     targets,
     supportVersions,
-    dshBaseline: options.dshBaseline,
+    dshBaseline: profile.dshBaseline,
     cases,
     errors,
   })

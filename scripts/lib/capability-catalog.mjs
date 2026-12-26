@@ -1003,6 +1003,13 @@ export function sealedHostVersions(record) {
   return { dsh: backend.actual, hostVersion: env.tui.version }
 }
 
+export function matchesTuiBackend(record, supportVersions, baseline) {
+  const versions = sealedHostVersions(record)
+  return record.environment?.host === 'tui' && versions !== undefined &&
+    resolveSupportVersions(supportVersions).includes(versions.dsh) &&
+    (baseline === undefined || baseline === versions.dsh)
+}
+
 export function matchesSealedVersions(context, record) {
   const versions = sealedHostVersions(record)
   return versions !== undefined && context.dsh === versions.dsh && context.hostVersion === versions.hostVersion

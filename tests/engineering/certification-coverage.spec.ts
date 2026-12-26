@@ -467,6 +467,23 @@ describe('certification requirements builder', () => {
 })
 
 describe('certification persistence and registry validation', () => {
+  it.each(['0.2.2-rc.5', '0.2.3-alpha.4', 'missing'])('rechecks TUI backend %s when reopening a shard', backend => {
+    const root = scratchRepo()
+    const manifest = manifestFixture()
+    const tuiTarget = { ...target, id: 'CT-tui-darwin-0202', host: 'tui', dshVersion: 'tui-0.20.2', artifact: 'tui-npm' }
+    const record = persistFixture(root, manifest, {
+      targetId: tuiTarget.id, sourceMapping: 'SOURCE_MAPPING_UNVERIFIED',
+      environment: { ...input().environment, host: 'tui', dshVersion: '0.20.2', hostArtifact: 'tui-npm',
+        tui: { name: '@deepseek-harness-tui/dsh-tui', version: '0.20.2', tarballSha256: HASH('8'),
+          integrity: 'sha512-exact', sourcePin: 'cf77b3ee4737cfa5cd69bef9b780337a6de2f7f0', source: 'SOURCE_MAPPING_UNVERIFIED' } },
+      checks: backend === 'missing' ? checks : [...checks, { id: 'tui-dsh-backend', kind: 'artifact',
+        assertion: 'DSH CLI', expected: 'measured', actual: backend, result: 'pass' }],
+    })
+    const result = checkCertificationRegistry(root, { targets: [tuiTarget], supportMatrix: ['0.2.2-rc.5'], manifest })
+    expect(result.mismatchedBackends ?? []).toEqual(backend === '0.2.2-rc.5' ? [] : [record.runId])
+    expect(result.certification).toBe(false)
+  })
+
   it('seals a clean record, validates immutable evidence and certifies only exact coverage', () => {
     const root = scratchRepo()
     const manifest = manifestFixture()
