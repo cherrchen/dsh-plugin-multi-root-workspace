@@ -215,8 +215,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'journal-loss', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'journal-loss', 'activation-loss', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'journal-loss', 'activation-loss', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -270,7 +270,7 @@ describe('S6-4 real activation and migration', () => {
       authorityAddress: { root, endpointDirectory, locator: plan.locator, config: sha256Hex('config'), health: sha256Hex('health') },
       inspect: () => ({ install: changeOnApproval && ++inspected >= changeAt ? sha256Hex('changed') : install, coreDigest, overlayDigest, artifact, evidencePin }),
       readVerifiedCatalog: () => bytes,
-      confirm: async () => variant.startsWith('retire-'),
+      confirm: async () => variant.startsWith('retire-') || variant === 'activation-loss',
     }
     const program = sha256Hex(canonicalJson({ entry: launch.entry, args: launch.args, execArgv: launch.execArgv,
       content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
@@ -353,6 +353,25 @@ describe('S6-4 real activation and migration', () => {
             expect(roster.all(child.run, second.run).every(row => row.phase === 'retired')).toBe(true)
           } finally { db.close() }
         } finally { await peer.close() }
+        return
+      }
+      if (cold && variant === 'activation-loss') {
+        expect(await child.ready).toBe(true)
+        const id = asId(randomUUID())
+        expect(JSON.parse(await supervisor.uninstall(id))).toMatchObject({ plan: id, runs: [child.run] })
+        expect(await child.exited).toBe(true)
+        const directory = join(installerDirectory(legacy), 'activation-v1')
+        expect(() => supervisor.start()).toThrow('installation-inert')
+        await supervisor.close()
+        renameSync(directory, directory + '.moved')
+        await expect(openInstalledSupervisor(cold)).rejects.toThrow('installation-continuity-unknown')
+        expect(existsSync(directory)).toBe(false)
+        renameSync(directory + '.moved', directory)
+        const reopened = await openInstalledSupervisor(cold)
+        try {
+          expect(reopened.removal()).toMatchObject({ phase: 'uninstalled', plan: id })
+          expect(() => reopened.start()).toThrow('installation-inert')
+        } finally { await reopened.close() }
         return
       }
       if (variant === 'journal-loss') {

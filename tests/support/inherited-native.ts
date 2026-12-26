@@ -82,6 +82,7 @@ export async function inheritedNativeFixture(base: string) {
     phase = 'attach-authority'
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>) {
       const fault = process.argv[5]
+      if (fault === 'activation-loss') return
       if (fault === 'journal-loss') {
         const timer = setInterval(() => {
           if (!existsSync(join(base, 'check-journal'))) return

@@ -2,6 +2,8 @@
 import { createHmac } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import { createInstalledActivation } from './supervisor.ts'
 import type { Hash, Id, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { prepareProtectedStore, protectedStorePaths, readInstallKey, verifyProtectedStore,
@@ -29,7 +31,17 @@ export type SealRequest = Readonly<{
 const store = 'profile-reservation-v1' as StoreId
 function invalid(): never { throw new Error('installation-continuity-unknown') }
 
-function authenticate(paths: ProtectedStorePaths, body: string) {
+function activationMedia(root: string, plan: InstallationPlan, verify = true) {
+  const paths = protectedStorePaths({ root: join(root, 'activation-v1'), store: plan.reservation.profile.store })
+  if (verify && !verifyProtectedStore(paths).ok) invalid()
+  return [paths.directory, paths.identityDirectory, paths.database, paths.installKey].map((path, index) => {
+    const s = lstatSync(path, { bigint: true })
+    if (!s.ino || (index < 2 ? !s.isDirectory() : !s.isFile() || s.nlink !== 1n || !s.size)) invalid()
+    return [path, s.dev.toString(), s.ino.toString(), s.birthtimeNs.toString(), s.mode.toString(), s.uid.toString()]
+  })
+}
+
+function authenticate(paths: ProtectedStorePaths, body: string, root: string, plan: InstallationPlan) {
   if (!verifyProtectedStore(paths).ok) invalid()
   const media = [paths.identityDirectory, paths.directory, paths.database, paths.installKey].map(path => {
     const s = lstatSync(path, { bigint: true })
@@ -39,7 +51,7 @@ function authenticate(paths: ProtectedStorePaths, body: string) {
   const key = readInstallKey(paths.installKey)
   if (!key.ok) invalid()
   try {
-    return createHmac('sha256', key.value).update(canonicalJson({ store, media, body })).digest('hex')
+    return createHmac('sha256', key.value).update(canonicalJson({ store, media, activation: activationMedia(root, plan), body })).digest('hex')
   } finally { key.value.fill(0) }
 }
 
@@ -49,8 +61,10 @@ export async function persistInstallationPlan(root: string, plan: InstallationPl
   const prepared = await prepareProtectedStore({ root, store, exclusiveRoot: true })
   if (!prepared.ok || !current()) invalid()
   const paths = prepared.value
+  await createInstalledActivation(root, plan.reservation.profile.store)
+  if (!current()) invalid()
   const body = canonicalJson(plan)
-  const seal = authenticate(paths, body)
+  const seal = authenticate(paths, body, root, plan)
   const db = new DatabaseSync(paths.database)
   try {
     db.exec(`PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;
@@ -72,9 +86,9 @@ export function readInstallationPlan(root: string): InstallationPlan {
     try {
       db.exec('PRAGMA trusted_schema=OFF')
       const row = db.prepare('SELECT body, seal FROM reservation WHERE id=1 AND length(CAST(body AS BLOB))<=4096 AND length(seal)=64').get()
-      if (!row || typeof row.body !== 'string' || authenticate(paths, row.body) !== row.seal) invalid()
+      if (!row || typeof row.body !== 'string') invalid()
       const plan = JSON.parse(row.body) as InstallationPlan
-      if (canonicalJson(plan) !== row.body) invalid()
+      if (canonicalJson(plan) !== row.body || authenticate(paths, row.body, root, plan) !== row.seal) invalid()
       return plan
     } finally { db.close() }
   } catch { return invalid() }
@@ -86,6 +100,7 @@ export function pinInstallationPlan(root: string, expected: InstallationPlan): (
   const paths = protectedStorePaths({ root, store })
   const files = [paths.database, paths.installKey]
   const identity = () => [
+    canonicalJson(activationMedia(root, expected, false)),
     ...[root, paths.directory, paths.identityDirectory].map(path => {
       const s = lstatSync(path, { bigint: true })
       if (!s.isDirectory()) invalid()
@@ -118,7 +133,7 @@ export function sealRequest(root: string, plan: InstallationPlan, append?: SealR
         BEGIN IMMEDIATE;
         CREATE TABLE seal_request (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL, seal TEXT NOT NULL) STRICT`)
       const body = canonicalJson({ plan, lookup: append })
-      db.prepare('INSERT INTO seal_request VALUES(1,?,?)').run(body, authenticate(paths, body))
+      db.prepare('INSERT INTO seal_request VALUES(1,?,?)').run(body, authenticate(paths, body, root, plan))
       if (!held()) invalid()
       db.exec('COMMIT')
     }
@@ -127,7 +142,7 @@ export function sealRequest(root: string, plan: InstallationPlan, append?: SealR
       return undefined
     }
     const row = db.prepare('SELECT body, seal FROM seal_request WHERE id=1 AND length(CAST(body AS BLOB))<=8192 AND length(seal)=64').get()
-    if (!row || typeof row.body !== 'string' || authenticate(paths, row.body) !== row.seal) invalid()
+    if (!row || typeof row.body !== 'string' || authenticate(paths, row.body, root, plan) !== row.seal) invalid()
     const { lookup } = JSON.parse(row.body) as { lookup: SealRequest }
     if (!lookup || canonicalJson({ plan, lookup }) !== row.body ||
       (append && canonicalJson(lookup) !== canonicalJson(append))) invalid()

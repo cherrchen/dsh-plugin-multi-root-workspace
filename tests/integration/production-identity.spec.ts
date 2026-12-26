@@ -506,6 +506,16 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
         expect(peer!.businessReady).toBe(false)
         expect(await readInstalledRoots(concurrent.ctx, ref, budget, 'management'))
           .toMatchObject({ error: { code: 'authority-unavailable' } })
+        const registration = vi.spyOn(peer!.facade, 'register')
+        const pending = prepareTestSession(concurrent.ctx.sessions, SessionId('changed-policy'), { meta: { cwd: base } })
+        const release = concurrent.ctx.sessions.enter(pending)
+        try {
+          localChange.mockClear()
+          concurrent.ctx.sessions.announce(pending)
+          await vi.waitFor(() => expect(localChange).toHaveBeenCalled())
+          await new Promise<void>(resolve => setImmediate(resolve))
+          expect(registration).not.toHaveBeenCalled()
+        } finally { registration.mockRestore(); release() }
       } finally { localChange.mockRestore() }
       const changedHome = vi.spyOn(Object.getPrototypeOf(cold.ctx.multiRootScope), 'dshHomeConfig', 'get')
         .mockReturnValue({ kind: 'configured', path: dir })

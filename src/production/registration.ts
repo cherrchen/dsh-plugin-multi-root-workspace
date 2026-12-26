@@ -34,6 +34,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
         binding !== managed.binding || sha256Hex(canonicalJson(binding)) !== digest || capabilities() !== initial) {
         return fail<never>('authority-changed', 'the registered Host binding changed')
       }
+      if (!startup.policyCurrent?.()) return fail('authority-unavailable', 'the local protection policy changed')
       return resolveRootLiveSession(ctx, ref)
     }
     const live = validate()
@@ -85,12 +86,12 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
     await queue
     const state = managed.currentState()
     if (unresolved) throw new Error('registration-unconfirmed')
-    if (!domains.size) return
     if (!stopped.aborted || state.running !== null || state.ready ||
       binding !== managed.binding || !connected() || !host.connected ||
       [...domains.values()].some(domain => domain.routes.some(route => route.class !== 'ordered'))) {
       throw new Error('retirement-incomplete')
     }
+    if (!domains.size) return
     const observed = {
       run: binding.hostRun, gen: binding.authorityGeneration, version, binding: digest, processInstance,
       stopped: stopped.aborted, running: state.running, activation: state.activation, effective: state.effective,

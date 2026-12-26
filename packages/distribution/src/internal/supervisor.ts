@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import type { Hash, Id, Profile, U64 } from '@dsh-plugin-multi-root-workspace/domain'
-import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
+import { prepareProtectedStore, protectedStorePaths, verifyProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { HostKind, StartupClaim } from '../launcher.ts'
 import type { ManagedHost } from '../bootstrap.ts'
@@ -200,24 +200,14 @@ export async function serveManagedChild(
   }
 }
 
-/** Owns the actual child handles. A recorded PID alone never proves exit. */
-export async function openLaunchSupervisor(options: SupervisorOptions) {
-  const { host } = options
-  const address = options.authorityAddress ? Object.freeze({ ...options.authorityAddress }) : undefined
-  const entry = options.entry
-  const args = [...(options.args ?? [])]
-  const execArgv = [...(options.execArgv ?? [])]
-  const checkProgram = () => {
-    if (address?.program && address.program !== inspectHostProgram(entry, args, execArgv)) {
-      throw new Error('installation-continuity-unknown')
-    }
-  }
-  checkProgram()
-  const profile = Object.freeze({ ...options.profile })
-  const paths = await prepareProtectedStore({ root: join(options.root, 'activation-v1'), store: profile.store })
+type ActivationMedia = { root: string; store: Profile['store'] }
+
+async function initializeActivation(media: ActivationMedia, exclusiveRoot = false) {
+  const paths = await prepareProtectedStore({ ...media, exclusiveRoot })
   if (!paths.ok) throw new Error(paths.error.code)
   const db = new DatabaseSync(paths.value.database)
-  db.exec(`
+  try {
+    db.exec(`
     PRAGMA busy_timeout=5000;
     PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS runs (
@@ -235,6 +225,50 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     );
     CREATE TABLE IF NOT EXISTS consumed (plan TEXT PRIMARY KEY);
   `)
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+// Only the installer can create the activation database of an installed Profile.
+export async function createInstalledActivation(root: string, store: Profile['store']) {
+  const db = await initializeActivation({ root: join(root, 'activation-v1'), store }, true)
+  db.close()
+}
+
+function openExistingActivation(media: ActivationMedia) {
+  const paths = protectedStorePaths(media)
+  if (!verifyProtectedStore(paths).ok || !lstatSync(paths.database).size) throw new Error('installation-continuity-unknown')
+  const db = new DatabaseSync(paths.database)
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL')
+    const schema = db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('runs','intents','removal','consumed')").get()
+    if (schema?.n !== 4) throw new Error('installation-continuity-unknown')
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+/** Owns the actual child handles. A recorded PID alone never proves exit. */
+export async function openLaunchSupervisor(options: SupervisorOptions) {
+  const { host } = options
+  const address = options.authorityAddress ? Object.freeze({ ...options.authorityAddress }) : undefined
+  const entry = options.entry
+  const args = [...(options.args ?? [])]
+  const execArgv = [...(options.execArgv ?? [])]
+  const checkProgram = () => {
+    if (address?.program && address.program !== inspectHostProgram(entry, args, execArgv)) {
+      throw new Error('installation-continuity-unknown')
+    }
+  }
+  checkProgram()
+  const profile = Object.freeze({ ...options.profile })
+  const media = { root: join(options.root, 'activation-v1'), store: profile.store }
+  const db = address?.journalDigest ? openExistingActivation(media) : await initializeActivation(media)
   // Removal remains in force across binding epoch changes.
   const owner = JSON.stringify([profile.id, profile.store])
   const transaction = <T>(body: () => T): T => {
@@ -402,7 +436,11 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     child.once('close', (code, signal) => {
       let clean = !failed && cleaned && code === 0 && signal === null
       try {
-        db.prepare('UPDATE runs SET phase=? WHERE run=?').run(clean ? 'clean' : 'uncertain', run)
+        if (clean && address?.journalDigest) {
+          try { clean = JSON.stringify(inspect()) === snapshot } catch { clean = false }
+        }
+        const written = db.prepare('UPDATE runs SET phase=? WHERE run=?').run(clean ? 'clean' : 'uncertain', run)
+        if (written.changes !== 1) clean = false
       } catch {
         clean = false
       }
@@ -514,7 +552,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     },
     async close() {
       await Promise.all([...sessions.values()].map(session => session.stop()))
-      db.close()
+      if (db.isOpen) db.close()
     },
   }
 }
