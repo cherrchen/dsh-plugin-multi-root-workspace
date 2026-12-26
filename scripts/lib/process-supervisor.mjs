@@ -4,9 +4,97 @@
  */
 
 import { execFile } from 'node:child_process'
+import { readFileSync, readlinkSync } from 'node:fs'
 import { resolveResourcePolicy } from './resource-policy.mjs'
 
 const WINDOWS = process.platform === 'win32'
+const OWNER = Symbol('process-owner')
+const ROOT = Symbol('root-child')
+const HOOK = Symbol('process-hook')
+const LINUX = process.platform === 'linux'
+let namespace
+function pidNamespace() {
+  return namespace ??= readlinkSync('/proc/self/ns/pid')
+}
+const START_TOLERANCE_MS = 2000 // ps etime has whole-second granularity.
+
+/** Parse complete records from this run's private hook only. */
+export function* trackedSpawns(text, rootPid, final = false) {
+  const end = text.lastIndexOf('\n') + 1
+  if (final && end !== text.length) throw new Error('[process] incomplete tracking record')
+  for (let offset = 0; offset < end;) {
+    const next = text.indexOf('\n', offset)
+    const line = text.slice(offset, next)
+    offset = next + 1
+    const match = /^(\d+) (\d+) (\d+) (-|pid:\[\d{1,20}\]:\d{1,20})$/u.exec(line)
+    if (match === null) throw new Error('[process] malformed tracking record')
+    const [pid, startedAtMs, ppid] = match.slice(1, 4).map(Number)
+    const birth = match[4]
+    if (![pid, startedAtMs, ppid].every(n => Number.isSafeInteger(n) && n > 0) ||
+        pid > 2_147_483_647 || ppid > 2_147_483_647 || (birth === '-') === LINUX) throw new Error('[process] invalid tracking identity')
+    yield { pid, ppid, startedAtMs, birth, [OWNER]: rootPid, [HOOK]: true }
+  }
+}
+
+function kernelBirth(pid, ppid) {
+  try {
+    const stat = readFileSync('/proc/' + pid + '/stat', 'utf8')
+    const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')
+    if (ppid !== undefined && Number(fields[1]) !== ppid) return undefined
+    if (!/^\d{1,20}$/u.test(fields[19])) throw new Error('[process] missing kernel birth')
+    return pidNamespace() + ':' + fields[19]
+  } catch (error) {
+    if (error?.code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+function matchesBirth(metadata) {
+  return !LINUX || metadata.birth === kernelBirth(metadata.pid)
+}
+
+function ownedRow(rootPid, row) {
+  if (!LINUX) return { ...row, [OWNER]: rootPid }
+  // Recheck the parent when converting a ps row to a retained observation.
+  const birth = kernelBirth(row.pid, row.ppid)
+  return birth && { ...row, birth, [OWNER]: rootPid }
+}
+
+/** Bind a fresh ChildProcess to its owner before the first asynchronous ps. */
+export function rememberRoot(observed, child, startedAtMs) {
+  const pid = child.pid
+  if (observed.has(pid)) throw new Error('[process] root was already bound')
+  const root = { pid, ppid: process.pid, startedAtMs, [OWNER]: pid, [ROOT]: child }
+  // Even an immediate exit which leaves no /proc record must not permit a
+  // later observation to supply a different root with the same number.
+  if (LINUX) root.birth = kernelBirth(pid, root.ppid)
+  observed.set(pid, Object.freeze(root))
+}
+
+function matchesRoot(root, identity) {
+  if (!root || !identity || root.pid !== identity.pid || root.ppid !== identity.ppid) return false
+  const child = identity[ROOT]
+  if (child && (child.pid !== root.pid || child.exitCode !== null || child.signalCode !== null)) return false
+  return LINUX
+    ? !!identity.birth && kernelBirth(root.pid, root.ppid) === identity.birth
+    : Math.abs(identity.startedAtMs - root.startedAtMs) <= START_TOLERANCE_MS
+}
+
+/** Keep a hook's precise timestamp over ps etime, and compare Linux births
+ * before comparing wall times. Reading an earlier prefix cannot regress it. */
+export function rememberOwned(observed, rootPid, row) {
+  if (row?.[OWNER] !== rootPid || row.pid === rootPid || !(row.startedAtMs > 0)) return
+  if (LINUX && !row.birth?.startsWith(pidNamespace() + ':')) return
+  const previous = observed.get(row.pid)
+  if (previous) {
+    if (LINUX && row.birth !== previous.birth) {
+      if (BigInt(row.birth.split(':').at(-1)) <= BigInt(previous.birth.split(':').at(-1))) return
+    } else if (!row[HOOK] || (previous[HOOK] && previous.startedAtMs >= row.startedAtMs)) {
+      return
+    }
+  }
+  observed.set(row.pid, row)
+}
 
 function exec(file, args, timeout = 10_000) {
   return new Promise((resolveResult, reject) => {
@@ -68,7 +156,7 @@ async function readPosixRows() {
  * optional `notBeforeMs` bound filters rows created before this owner started;
  * rows whose creation time cannot be read stay eligible so cleanup fails safe.
  */
-export async function ownedDescendants(rootPid, { notBeforeMs = 0 } = {}) {
+export async function ownedDescendants(rootPid, { notBeforeMs = 0, rootIdentity } = {}) {
   if (WINDOWS) {
     const query = `$ErrorActionPreference='Stop'; $root=${rootPid}; $all=Get-CimInstance Win32_Process; $ids=@($root); $changed=$true; while($changed){$changed=$false; foreach($p in $all){if($ids -contains $p.ParentProcessId -and $ids -notcontains $p.ProcessId){$ids+=$p.ProcessId; $changed=$true}}}; $all | Where-Object { $ids -contains $_.ProcessId } | ForEach-Object { $created=0; if ($_.CreationDate -ne $null) { $created=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }; "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $created" }`
     const encoded = Buffer.from(query, 'utf16le').toString('base64')
@@ -88,6 +176,9 @@ export async function ownedDescendants(rootPid, { notBeforeMs = 0 } = {}) {
     return rows.filter(row => row.createdAtMs === 0 || row.createdAtMs >= lowerBound)
   }
   const rows = await readPosixRows()
+  const root = rows.find(row => row.pid === rootPid)
+  if (!root || (rootIdentity && !matchesRoot(root, rootIdentity)) ||
+    (notBeforeMs > 0 && !rootIdentity)) return []
   const children = new Map()
   for (const row of rows) {
     const list = children.get(row.ppid) ?? []
@@ -102,10 +193,12 @@ export async function ownedDescendants(rootPid, { notBeforeMs = 0 } = {}) {
     if (seen.has(pid)) continue
     seen.add(pid)
     const row = rows.find(item => item.pid === pid)
-    if (row) result.push(row)
+    const owned = row && ownedRow(rootPid, row)
+    if (!owned) continue
+    result.push(owned)
     for (const child of children.get(pid) ?? []) queue.push(child.pid)
   }
-  return result
+  return !rootIdentity || matchesRoot(root, rootIdentity) ? result : []
 }
 
 /**
@@ -122,125 +215,123 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
   if (!Number.isInteger(rootPid) || rootPid <= 0) return { ok: false, reason: 'invalid-pid', survivors: [] }
   if (!Number.isFinite(graceMs) || graceMs < 0) return { ok: false, reason: 'invalid-grace', survivors: [] }
   if (platform !== 'win32') {
-    const failures = []
-    let readFailed = false
-    const startToleranceMs = 2000
-    const rootStartedAtMs = descendants.find(row => row.pid === rootPid)?.startedAtMs
-      ?? (notBeforeMs > 0 ? notBeforeMs : 0)
-    const matchesStart = (left, right) => left <= 0 || right <= 0 || Math.abs(left - right) <= startToleranceMs
-    const rootMatches = rows => {
-      const row = (rows ?? []).find(item => item.pid === rootPid)
-      return row !== undefined && matchesStart(rootStartedAtMs, row.startedAtMs ?? 0)
-    }
-    const tracked = new Map(descendants
-      .filter(row => Number.isInteger(row.pid) && row.pid > 0)
-      .map(row => [row.pid, { ...row }]))
-    const refresh = rows => {
-      const children = new Map()
-      for (const row of rows ?? []) {
-        const list = children.get(row.ppid) ?? []
-        list.push(row)
-        children.set(row.ppid, list)
-      }
-      const queue = rootMatches(rows) ? [rootPid] : []
-      const seen = new Set()
-      while (queue.length > 0) {
-        const pid = queue.pop()
-        if (seen.has(pid)) continue
-        seen.add(pid)
-        for (const row of children.get(pid) ?? []) {
-          if (!tracked.has(row.pid)) tracked.set(row.pid, row)
-          queue.push(row.pid)
-        }
-      }
-      const byPid = new Map((rows ?? []).map(row => [row.pid, row]))
-      for (const [pid, metadata] of tracked) {
-        const row = byPid.get(pid)
-        if (row === undefined) continue
-        if (!matchesStart(metadata.startedAtMs ?? 0, row.startedAtMs ?? 0)) tracked.delete(pid)
-      }
-    }
-    const read = async () => {
+    let readFailure
+    const tracked = new Map()
+    for (const row of descendants) rememberOwned(tracked, rootPid, row)
+    let rootIdentity = descendants.find(row => row[ROOT] && row[OWNER] === rootPid && row.pid === rootPid)
+    let rootGone = false, rootConflict = false
+    const cleaned = new Set()
+    let group = [], survivors = [], groupObserved = false
+    const refresh = async () => {
+      group = []
+      survivors = []
       try {
         const rows = await readPosixRows()
-        refresh(rows)
-        return rows
-      } catch (error) { readFailed = true; failures.push(error); return null }
-    }
-    let rows = await read()
-    if (rows === null) return { ok: false, reason: failures[0].message, survivors: [] }
-    if (rootMatches(rows)) for (const row of rows) {
-      if (row.ppid === rootPid && !tracked.has(row.pid)) tracked.set(row.pid, row)
-    }
-    const liveRows = () => new Map((rows ?? []).map(row => [row.pid, row]))
-     const signal = (target, value) => {
-      try { process.kill(target, value) } catch { /* Recheck actual survivors below. */ }
-    }
-    const groupLive = () => {
-      const members = (rows ?? []).filter(row => row.pgid === rootPid && processSurvivor(row.pid, row.state))
-      if (members.length > 0) return true
-      const observedGroup = (rows ?? []).some(row => row.pgid === rootPid)
-      if (observedGroup) return false
-      try { process.kill(-rootPid, 0); return true } catch (error) {
-        if (error?.code === 'ESRCH') return false
-        if (error?.code === 'EPERM') return true
-        failures.push(error)
+        const byPid = new Map(rows.map(row => [row.pid, row]))
+        if (!byPid.has(process.pid)) throw new Error('[process] incomplete process snapshot')
+        const root = byPid.get(rootPid)
+        const rootLive = root && processSurvivor(rootPid, root.state)
+        if (!root && rootIdentity && processSurvivor(rootPid)) {
+          throw new Error('[process] live root missing from snapshot')
+        }
+        if (!rootLive) rootGone = true
+        // Direct group callers have no ChildProcess. Bind their first live
+        // snapshot once. A managed launch must have its original handle.
+        if (rootLive && !rootGone && !rootIdentity && !notBeforeMs) rootIdentity = ownedRow(rootPid, root)
+        const rootMatches = rootLive && !rootGone && !rootConflict && matchesRoot(root, rootIdentity)
+        if (rootLive && !rootMatches) {
+          rootConflict = true
+          readFailure ??= new Error('[process] root identity changed')
+        }
+        // The original group may outlive its leader. Once a replacement
+        // leader has been observed even its group is ineligible.
+        groupObserved = rootConflict || rows.some(row => row.pgid === rootPid)
+        if (!rootConflict) {
+          group = rows.filter(row => row.pgid === rootPid && processSurvivor(row.pid, row.state))
+        }
+        if (rootMatches) {
+          const children = new Map()
+          for (const row of rows) {
+            const list = children.get(row.ppid) ?? []
+            list.push(row)
+            children.set(row.ppid, list)
+          }
+          const pending = [root]
+          const seen = new Set()
+          for (const row of pending) {
+            if (seen.has(row.pid)) continue
+            seen.add(row.pid)
+            const owned = ownedRow(rootPid, row)
+            if (!owned) continue
+            rememberOwned(tracked, rootPid, owned)
+            for (const child of children.get(row.pid) ?? []) pending.push(child)
+          }
+        }
+        const live = new Set(group.map(row => row.pid))
+        if (rootMatches) live.add(rootPid)
+        for (const [pid, metadata] of tracked) {
+          const row = byPid.get(pid)
+          // An old hook PID, even a numerically live one, never suffices.
+          if (!processSurvivor(pid, row?.state)) continue
+          if (!row) {
+            if (matchesBirth(metadata)) throw new Error('[process] live owned process missing from snapshot')
+            continue
+          }
+          if (!row.startedAtMs || !metadata.startedAtMs) throw new Error('[process] missing process start identity')
+          if (Math.abs(metadata.startedAtMs - row.startedAtMs) > START_TOLERANCE_MS || !matchesBirth(metadata)) {
+            tracked.delete(pid)
+            continue
+          }
+          if (!LINUX && metadata.ppid !== row.ppid && row.ppid !== 1 && !tracked.has(row.ppid)) {
+            throw new Error('[process] process ancestry changed without a verifiable birth')
+          }
+          live.add(pid)
+        }
+        survivors = [...live]
         return true
-      }
-    }
-    const live = () => [...new Set([...(rows ?? []).filter(row => row.pgid === rootPid).map(row => row.pid), ...tracked.keys()])].filter(pid => {
-      const row = liveRows().get(pid)
-      const metadata = tracked.get(pid)
-      if (row !== undefined && metadata !== undefined
-        && !matchesStart(metadata.startedAtMs ?? 0, row.startedAtMs ?? 0)) {
-        tracked.delete(pid)
+      } catch (error) {
+        readFailure ??= error
         return false
       }
-      return processSurvivor(pid, row?.state)
-    })
-     let survivors = live()
-     if (survivors.length === 0 && !groupLive()) {
-       // A root that already exited may have left a detached child behind. The
-       // owned process group is still valid, but a zombie group cannot contain
-       // a live child; discover any remaining members before returning.
-       const fresh = await read()
-       if (fresh !== null) rows = fresh
-       survivors = live()
-       if (survivors.length === 0 && !groupLive()) return { ok: true, survivors: [] }
-     }
-    signal(-rootPid, 'SIGTERM')
-    for (const pid of tracked.keys()) signal(pid, 'SIGTERM')
-    const deadline = Date.now() + graceMs
-    while (Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 25))
-      const fresh = await read()
-      if (fresh !== null) rows = fresh
-      survivors = live()
-      if (survivors.length === 0 && !groupLive()) break
     }
-    // Escaped descendants no longer belong to the root's process group.
-    for (const pid of survivors) signal(pid, 'SIGTERM')
-    const killDeadline = Date.now() + graceMs
-    while (survivors.length > 0 && Date.now() < killDeadline) {
-      await new Promise(resolve => setTimeout(resolve, 25))
-      const fresh = await read()
-      if (fresh !== null) rows = fresh
-      survivors = live()
+    const groupLive = () => {
+      if (groupObserved) return group.length > 0
+      try { process.kill(-rootPid, 0); return true } catch (error) {
+        if (error?.code !== 'ESRCH') readFailure ??= error
+        return false
+      }
     }
-    if (survivors.length > 0 || groupLive()) {
-      signal(-rootPid, 'SIGKILL')
-      for (const pid of survivors) signal(pid, 'SIGKILL')
+    const send = signal => {
+      const deliver = pid => {
+        try { return process.kill(pid, signal) } catch { return false }
+      }
+      const inGroup = new Set(group.map(row => row.pid))
+      if (group.length && deliver(-rootPid)) for (const pid of inGroup) cleaned.add(pid)
+      for (const pid of survivors) {
+        const identity = pid === rootPid ? rootIdentity : tracked.get(pid)
+        if (!inGroup.has(pid) && matchesBirth(identity) && deliver(pid)) cleaned.add(pid)
+      }
     }
-    const finalDeadline = Date.now() + graceMs
-    while (true) {
-      const fresh = await read()
-      if (fresh !== null) rows = fresh
-      survivors = live()
-      if (Date.now() >= finalDeadline || (survivors.length === 0 && !groupLive())) break
-      await new Promise(resolve => setTimeout(resolve, 25))
+    const done = () => !survivors.length && !groupLive()
+    const result = () => {
+      const ok = done() && !readFailure
+      return { ok, survivors, ...(readFailure && { reason: readFailure.message }),
+        ...(ok && cleaned.size && { cleaned: [...cleaned] }) }
     }
-    const reason = failures[0]?.message
-    return { ok: survivors.length === 0 && !groupLive() && !readFailed, survivors, ...(reason ? { reason } : {}) }
+    if (!await refresh()) return result()
+    if (done()) {
+      if (!await refresh() || done()) return result()
+    }
+    for (const signal of ['SIGTERM', 'SIGTERM', 'SIGKILL']) {
+      send(signal)
+      const deadline = Date.now() + graceMs
+      if (!await refresh() || done()) return result()
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25))
+        if (!await refresh() || done()) return result()
+      }
+    }
+    return result()
   }
   // A missing Windows root cannot own a newly observed tree. Avoid a costly
   // CIM query in that case. Permission and other errors still need the snapshot.

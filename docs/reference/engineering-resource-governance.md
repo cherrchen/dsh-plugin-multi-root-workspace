@@ -65,13 +65,13 @@ Coverage 原始数据是 Istanbul JSON，不是原始 V8 执行数据。处理�
 
 ### Process、Artifact 与缓存生命周期
 
-`spawn-child.mjs` 是统一 Supervisor 入口；`process-supervisor.mjs` 拥有进程树。POSIX 使用独立 process group，正常/失败/取消/超时/SIGINT/SIGTERM 均检查回收；Windows 在子进程启动前创建 Job Object，以 suspended 启动并先分配 job 再 resume，关闭 job 时 kill-on-close，并检查实际残留；直接子进程的回收以本次启动后创建的根进程为准：根仍存活时对其执行 `taskkill /t /f` 并验证根在宽限期内退出；根已退出时不再用无法可靠归属的 WMI 残留清单判定失败或逐个终止 PID，残余由外层 Job Object 回收。未在 Windows 实跑前只能标为未验证。`runMeasured` 只回收其观察到的后代，不能代替 Supervisor。
+`spawn-child.mjs` 是统一 Supervisor 入口；`process-supervisor.mjs` 拥有进程树。POSIX 使用独立 process group，正常/失败/取消/超时/SIGINT/SIGTERM 均检查回收；Windows 在子进程启动前创建 Job Object，以 suspended 启动并先分配 job 再 resume，关闭 job 时 kill-on-close，并检查实际残留；直接子进程的回收以本次启动后创建的根进程为准：根仍存活时对其执行 `taskkill /t /f` 并验证根在宽限期内退出；根已退出时不再用无法可靠归属的 WMI 残留清单判定失败或逐个终止 PID，残余由外层 Job Object 回收。未在 Windows 实跑前只能标为未验证。`runMeasured` 复用同一 Supervisor 及其退出核验；独立资源采样器无权向历史 PID 发送终止信号。
 
 Artifact Store 流式 SHA-256 并复用当前验证流程的 input snapshot；同 key 的 build/pack 共享 in-flight future。复用校验输入摘要、平台/架构/Node、`lib/` 摘要和 tarball SHA-256，不依赖 mtime。容量清理按 LRU 并保护活动 key；写 manifest 使用临时文件原子替换。
 
 Tar Reader 以轻量 member index + 按需 `read` / `extractTo` 替代全量 gzip Buffer Map。保留 ustar/GNU longname/pax 兼容，拒绝路径逃逸、符号链接、重复成员、截断、单成员与总解压超限。Packed Types 验证后清理临时 consumer；只有显式 `DSH_ENGINEERING_KEEP=1` 保留。
 
-Supervisor 与 Measurement Wrapper 共享唯一 `process-tracking-hook.cjs`，不生成第二份 preload；所有权采样默认 500 ms，最终回收先立即检查。不得按历史 PID 直接终止进程，必须使用当前所有权快照。嵌套 measurement 不重复安装 sampler。
+Supervisor 与 Measurement Wrapper 共享唯一 `process-tracking-hook.cjs`。每个受管命令使用独立的私有记录及进程树观察补充进程组。异步派生记录包含启动时间与父进程，Linux 另核 PID 命名空间与内核启动时刻。进程表的秒级时间不得覆盖已有的精确记录。受管命令的根进程以原 ChildProcess 和父进程固定，Linux 同时锁定启动时刻。根退出后仅复核原进程组和已证明归属的后代，发现根被替换则拒绝接管。同步派生返回时原进程已经结束。跟踪文件按读取预算处理，采样时保留未写完行，最终截断或损坏则失败。所有权采样默认 500 ms，发信号前复核当前存在、所属组或匹配的进程树身份及非僵尸状态。回收使用当前快照，禁止按历史 PID 终止进程。嵌套测量不重复安装采样器。
 
 ### CI 与 Package Manager
 

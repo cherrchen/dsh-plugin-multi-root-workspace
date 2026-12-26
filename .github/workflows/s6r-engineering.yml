@@ -75,6 +75,25 @@ jobs:
             const { numPassedTests, numFailedTests, numPendingTests, numTodoTests, success, testResults } = read(dir, name)
             assert.ok(success && numPassedTests > 0 && numFailedTests === 0)
             if (name === 'engineering.json') {
+              const lifecycle = testResults.filter(row => row.name.endsWith('/tests/engineering/process-lifecycle.spec.ts'))
+              assert.equal(lifecycle.length, 1)
+              const observations = [
+                'never interprets a partial tracking append as a live PID',
+                'refuses to adopt or signal a replacement tree after a parent mismatch',
+                'refuses to adopt or signal a replacement tree after a birth mismatch',
+                'refuses to adopt or signal a replacement tree after a closed handle mismatch',
+                'preserves hook identity across ps refreshes and repeated PID records',
+                'rejects an incomplete final tracking record before attesting cleanup',
+                'reaps a detached child after a nested measured parent exits by signal',
+                'never signals a sibling from a bare PID or a near-time sample',
+                'discards a hook PID from a different Linux namespace or birth tick',
+                'verifies cleanup of a separately tracked child after immediate parent exit',
+                'measures the same supervised tree and verifies cleanup before reporting',
+              ]
+              summary.lifecycle = observations.map(title => ({
+                title, statuses: lifecycle[0].assertionResults.filter(test => test.title === title).map(test => test.status),
+              }))
+              for (const observation of summary.lifecycle) assert.deepEqual(observation.statuses, ['passed'], observation.title)
               for (const suite of ['process-lifecycle', 'resource-governance']) {
                 assert.ok(testResults.some(row => row.name.endsWith('/tests/engineering/' + suite + '.spec.ts') &&
                   row.assertionResults.some(test => test.status === 'passed')))

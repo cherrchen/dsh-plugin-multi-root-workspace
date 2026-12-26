@@ -49,6 +49,7 @@ jobs:
             files: >-
               tests/e2e/authority-process.e2e.ts
               tests/integration/windows-authority.spec.ts
+              tests/engineering/process-lifecycle.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/authority-workspace.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
@@ -135,6 +136,12 @@ jobs:
           const recovery = processes?.assertionResults.filter(t =>
             t.title === 'orders a three-process revoke before fresh admission and recovers its receipt without replay'
           ).map(t => t.status)
+          const lifecycle = result.testResults.find(r => fileName(r) === 'tests/engineering/process-lifecycle.spec.ts')
+          const cleanup = lifecycle && [
+            'independently observes descendant cleanup after 7',
+            'verifies cleanup of a separately tracked child after immediate parent exit',
+            'measures the same supervised tree and verifies cleanup before reporting',
+          ].map(title => ({ title, statuses: lifecycle.assertionResults.filter(test => test.title === title).map(test => test.status) }))
           const git = ref => execFileSync('git', ['rev-parse', ref], { encoding: 'utf8' }).trim()
           assert.equal(git('HEAD'), GITHUB_SHA)
           assert.match(GITHUB_RUN_ID, /^[1-9][0-9]*$/)
@@ -144,7 +151,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, certification: false,
+            rows, registration, recovery, cleanup, certification: false,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -154,6 +161,10 @@ jobs:
           if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.deepEqual(registration, ['passed'], 'Owner registration regression must run exactly once')
             assert.deepEqual(recovery, ['passed'], 'Three-process recovery must run exactly once')
+          }
+          if (LANE === 'authority-windows' || LANE === 'drivers') {
+            assert.equal(cleanup?.length, 3)
+            for (const test of cleanup) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           assert.ok(result.success === true && rows.every(r => r.passed > 0 && r.failed === 0))
           NODE

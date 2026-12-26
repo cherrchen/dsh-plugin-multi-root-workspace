@@ -16,11 +16,12 @@
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { readBounded } from './bounded-read.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveResourcePolicy } from './resource-policy.mjs'
-import { ownedDescendants, superviseTermination } from './process-supervisor.mjs'
+import { ownedDescendants, rememberOwned, rememberRoot, superviseTermination, trackedSpawns } from './process-supervisor.mjs'
 import { runWindowsJob } from './windows-job.mjs'
 import { nodeOptionsWith } from './node-options.mjs'
 
@@ -67,19 +68,23 @@ export async function runCommand(command, args, options = {}) {
     cleanup = cleanupEnabled(),
     shell = IS_WINDOWS && /\.cmd$/iu.test(command),
     onSpawn,
+    onCleanup,
+    graceMs = resolveResourcePolicy().cleanupGraceMs,
     signal,
   } = options
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`[process] invalid timeout ${timeoutMs}`)
   if (IS_WINDOWS && (shell || cleanup)) {
-    const result = await runWindowsJob(command, args, { cwd, env, stdio, timeoutMs, onSpawn, signal, shell })
+    const result = await runWindowsJob(command, args, { cwd, env, stdio, timeoutMs, graceMs, onSpawn, signal, shell })
     if (result.timedOut && !result.interrupted) throw new Error(`${command} timed out after ${timeoutMs} ms`)
     if (result.interrupted !== undefined) throw new Error(`${command} interrupted by ${result.interrupted}`)
     return result
   }
   const inheritedTracking = env.DSH_PROCESS_TRACKING_FILE
-  const trackingDirectory = cleanup && !IS_WINDOWS && inheritedTracking === undefined ? mkdtempSync(join(tmpdir(), 'dsh-process-')) : undefined
+  // Nested supervisors have separate lifetimes. Never consume the outer
+  // hook stream (which may also contain sibling commands) as our own.
+  const trackingDirectory = cleanup && !IS_WINDOWS ? mkdtempSync(join(tmpdir(), 'dsh-process-')) : undefined
   const trackingFile = trackingDirectory === undefined ? undefined : join(trackingDirectory, 'children')
-  const effectiveTracking = inheritedTracking ?? trackingFile
+  const effectiveTracking = trackingFile ?? inheritedTracking
   const trackingHook = effectiveTracking === undefined ? undefined : TRACKING_HOOK
   const startedAt = Date.now()
   const child = spawn(command, args, {
@@ -94,33 +99,38 @@ export async function runCommand(command, args, options = {}) {
   let timer
   let interrupted
   const observed = new Map()
+  const cleaned = new Set()
   let sampling
   let tracking
   let samplingError
   let cleanupPromise
+  if (!IS_WINDOWS && child.pid !== undefined) {
+    try { rememberRoot(observed, child, startedAt) } catch (error) { samplingError = error }
+  }
   const cleanupObserved = () => {
-    cleanupPromise ??= terminateGroup(child.pid, undefined, [...observed.values()], startedAt)
+    cleanupPromise ??= terminateGroup(child.pid, graceMs, [...observed.values()], startedAt).then(result => {
+      for (const pid of result.cleaned ?? []) cleaned.add(pid)
+      return result
+    })
     return cleanupPromise
   }
-  const recordDescendants = () => {
+  const recordDescendants = (final = false) => {
     if (!cleanup || child.pid === undefined) return Promise.resolve()
     const recordTracked = () => {
       if (trackingFile === undefined) return
       try {
-        for (const line of readFileSync(trackingFile, 'utf8').split('\n')) {
-          const [pidText, startedText] = line.trim().split(/\s+/u)
-          const pid = Number(pidText)
-          const startedAtMs = Number(startedText)
-          if (Number.isInteger(pid) && pid > 0 && !observed.has(pid)) {
-            observed.set(pid, Number.isFinite(startedAtMs) && startedAtMs > 0 ? { pid, startedAtMs } : { pid })
-          }
+        const bytes = readBounded(trackingFile, resolveResourcePolicy().maxFileReadBytes)
+        for (const row of trackedSpawns(bytes.toString('utf8'), child.pid, final)) {
+          rememberOwned(observed, child.pid, row)
         }
       } catch (error) { if (error?.code !== 'ENOENT') samplingError = error }
     }
     recordTracked()
+    const rootIdentity = observed.get(child.pid)
+    if (!rootIdentity || child.exitCode !== null || child.signalCode !== null) return sampling ?? Promise.resolve()
     if (sampling === undefined) {
-      sampling = ownedDescendants(child.pid).then(rows => {
-        for (const row of rows) if (!observed.has(row.pid)) observed.set(row.pid, row)
+      sampling = ownedDescendants(child.pid, { notBeforeMs: startedAt, rootIdentity }).then(rows => {
+        for (const row of rows) rememberOwned(observed, child.pid, row)
         recordTracked()
       }).catch(error => { samplingError = error }).finally(() => { sampling = undefined })
     }
@@ -147,15 +157,19 @@ export async function runCommand(command, args, options = {}) {
     signal?.removeEventListener('abort', forward)
     process.removeListener('SIGINT', onSigint)
     process.removeListener('SIGTERM', onSigterm)
-    if (cleanup && child.pid !== undefined) {
-      await recordDescendants()
-      await cleanupObserved()
-      await recordDescendants()
-      cleanupPromise = undefined
-      await cleanupObserved()
+    try {
+      if (cleanup && child.pid !== undefined) {
+        await recordDescendants()
+        await cleanupObserved()
+        await recordDescendants(true)
+        cleanupPromise = undefined
+        const verified = await cleanupObserved()
+        if (samplingError !== undefined) throw samplingError
+        onCleanup?.({ observed: [...observed.keys()], cleaned: [...cleaned], residual: verified.survivors.length })
+      }
+    } finally {
+      if (trackingDirectory !== undefined) rmSync(trackingDirectory, { recursive: true, force: true })
     }
-    if (trackingDirectory !== undefined) rmSync(trackingDirectory, { recursive: true, force: true })
-    if (samplingError !== undefined) throw samplingError
     })()
     return finishing
   }

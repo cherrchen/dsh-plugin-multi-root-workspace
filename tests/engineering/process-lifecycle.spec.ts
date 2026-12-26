@@ -1,10 +1,11 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { runCommand } from '../../scripts/lib/spawn-child.mjs'
-import { superviseTermination } from '../../scripts/lib/process-supervisor.mjs'
+import { ownedDescendants, rememberOwned, rememberRoot, superviseTermination, trackedSpawns } from '../../scripts/lib/process-supervisor.mjs'
+import { runMeasured } from '../../scripts/lib/process-metrics.mjs'
 
 function alive(pid: number) {
   try { process.kill(pid, 0); return true } catch { return false }
@@ -13,7 +14,7 @@ function alive(pid: number) {
 function descendantFixture() {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-process-'))
   const record = join(directory, 'pid')
-  const source = `const {spawn}=require('node:child_process');const fs=require('node:fs');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(record)},String(child.pid));setInterval(()=>{},1000)`
+  const source = `const {spawn}=require('node:child_process');const fs=require('node:fs');const child=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(record)},String(child.pid));setInterval(()=>{},1000)`
   return { directory, record, source }
 }
 
@@ -100,6 +101,186 @@ describe('owned process lifecycle', () => {
     } finally {
       try { unrelated.kill('SIGKILL') } catch { /* already gone */ }
     }
+  })
+
+  it('never interprets a partial tracking append as a live PID', () => {
+    const birth = process.platform === 'linux' ? 'pid:[101]:900' : '-'
+    const record = `45 10000 44 ${birth}\n`
+    expect([...trackedSpawns(record + '27', 44)]).toMatchObject([{ pid: 45, ppid: 44, startedAtMs: 10000, birth }])
+    expect(() => [...trackedSpawns(record + '27', 44, true)]).toThrow('incomplete tracking record')
+    for (const line of ['27', '27 100', '0 100 44 ' + birth, '45 100 44 unknown']) {
+      expect(() => [...trackedSpawns(line + '\n', 44, true)]).toThrow('tracking')
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('preserves hook identity across ps refreshes and repeated PID records', async () => {
+    const own = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' })
+    const exited = new Promise<void>(resolve => own.once('exit', () => resolve()))
+    const pid = own.pid!
+    try {
+      const sampled = (await ownedDescendants(process.pid)).find((row: { pid: number }) => row.pid === pid)!
+      const birth = sampled.birth ?? '-'
+      const precise = [...trackedSpawns(`${pid} ${sampled.startedAtMs - 1} ${process.pid} ${birth}\n`, process.pid)][0]
+      const observed = new Map()
+      for (const row of [sampled, precise, sampled]) rememberOwned(observed, process.pid, row)
+      expect(observed.get(pid)).toBe(precise)
+      if (process.platform === 'linux') {
+        const namespace = readlinkSync('/proc/self/ns/pid')
+        const start = BigInt(birth.split(':').at(-1)!)
+        const delayed = `${pid} ${Date.now() + 3000} ${process.pid}`
+        for (const token of [`pid:[1]:${start + 2n}`, `${namespace}:${start - 1n}`]) {
+          for (const row of trackedSpawns(`${delayed} ${token}\n`, process.pid)) rememberOwned(observed, process.pid, row)
+        }
+        expect(observed.get(pid)).toBe(precise)
+        const [later] = trackedSpawns(`${pid} 1 ${process.pid} ${namespace}:${start + 1n}\n`, process.pid)
+        for (const row of [later, precise, sampled]) rememberOwned(observed, process.pid, row)
+        expect(observed.get(pid)).toBe(later)
+      }
+    } finally {
+      own.kill()
+      await exited
+    }
+  })
+
+  const conflicts = process.platform === 'linux' ? ['parent', 'birth', 'closed handle'] : ['parent', 'closed handle']
+  it.skipIf(process.platform === 'win32').each(conflicts)('refuses to adopt or signal a replacement tree after a %s mismatch', async mismatch => {
+    const own = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: 'ignore' })
+    const exited = new Promise<void>(resolve => own.once('exit', () => resolve()))
+    const pid = own.pid!
+    const observed = new Map()
+    const started = Date.now()
+    const originalKill = process.kill
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+      if (signal !== 0) throw new Error('unexpected signal')
+      return originalKill(target, signal)
+    })
+    try {
+      const handle = mismatch === 'closed handle' ? { pid, exitCode: 0, signalCode: null } : own
+      rememberRoot(observed, handle, started)
+      const root = observed.get(pid)
+      expect(Object.isFrozen(root)).toBe(true)
+      const later = process.platform === 'linux' ? root.birth.replace(/\d+$/u, (tick: string) => String(BigInt(tick) + 1n)) : '-'
+      for (const row of trackedSpawns(`${pid} ${started + 1} ${process.pid} ${later}\n`, pid)) rememberOwned(observed, pid, row)
+      expect(observed.get(pid)).toBe(root)
+      const changed = mismatch === 'parent' ? { ...root, ppid: process.pid + 1 }
+        : mismatch === 'birth' ? { ...root, birth: later } : root
+      expect(await ownedDescendants(pid, { notBeforeMs: started, rootIdentity: changed })).toEqual([])
+      const result = await superviseTermination(pid, { descendants: [changed], notBeforeMs: started, graceMs: 5 })
+      expect(result).toMatchObject({ ok: false, reason: '[process] root identity changed', survivors: [] })
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([])
+      expect(alive(pid)).toBe(true)
+    } finally {
+      probe.mockRestore()
+      own.kill()
+      await exited
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects an incomplete final tracking record before attesting cleanup', async () => {
+    const onCleanup = vi.fn()
+    const source = "require('node:fs').appendFileSync(process.env.DSH_PROCESS_TRACKING_FILE, '27')"
+    await expect(runCommand(process.execPath, ['-e', source], { cleanup: true, onCleanup }))
+      .rejects.toThrow('incomplete tracking record')
+    expect(onCleanup).not.toHaveBeenCalled()
+  })
+
+  it.skipIf(process.platform === 'win32')('reaps a detached child after a nested measured parent exits by signal', async () => {
+    const fixture = descendantFixture()
+    const outer = join(fixture.directory, 'outer')
+    writeFileSync(outer, 'unrelated outer stream\n')
+    const env = { ...process.env, DSH_PROCESS_TRACKING_FILE: outer, DSH_RESOURCE_MEASUREMENT_ACTIVE: '1' }
+    try {
+      const source = fixture.source.replace("stdio:'ignore'", "detached:true,stdio:'ignore'")
+        .replace(/;setInterval.*$/u, ";child.unref();process.kill(process.pid,'SIGTERM')")
+      const result = await runMeasured(process.execPath, ['-e', source], { env, cleanup: true })
+      expect(result).toMatchObject({ nested: true, signal: 'SIGTERM', exitCode: 1, samples: 0,
+        peakTreeRssBytes: null, residualProcesses: null, internalMetrics: { available: false } })
+      expect(readFileSync(outer, 'utf8')).toBe('unrelated outer stream\n')
+      const pid = Number(readFileSync(fixture.record, 'utf8'))
+      expect(pid).toBeGreaterThan(0)
+      expect(alive(pid)).toBe(false)
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
+  })
+
+  it.skipIf(process.platform === 'win32')('never signals a sibling from a bare PID or a near-time sample', async () => {
+    const sibling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    const exited = new Promise<void>(resolve => sibling.once('exit', () => resolve()))
+    const pid = sibling.pid!
+    const originalKill = process.kill
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+      if (signal !== 0) throw new Error('unverified ownership')
+      return originalKill(target, signal)
+    })
+    try {
+      expect(pid).toBeGreaterThan(0)
+      for (const metadata of [{ pid }, { pid, startedAtMs: Date.now() }]) {
+        const result = await superviseTermination(2_147_483_000, { descendants: [metadata], graceMs: 5 })
+        expect(result).toEqual({ ok: true, survivors: [] })
+      }
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([])
+      expect(alive(pid)).toBe(true)
+    } finally {
+      probe.mockRestore()
+      sibling.kill()
+      await exited
+    }
+  })
+
+  it.skipIf(process.platform !== 'linux')('discards a hook PID from a different Linux namespace or birth tick', async () => {
+    const sibling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    const exited = new Promise<void>(resolve => sibling.once('exit', () => resolve()))
+    const pid = sibling.pid!
+    const originalKill = process.kill
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+      if (signal !== 0) throw new Error('wrong namespace')
+      return originalKill(target, signal)
+    })
+    try {
+      const root = 2_147_483_000
+      const namespace = readlinkSync('/proc/self/ns/pid')
+      for (const birth of ['pid:[1]:1', namespace + ':0']) {
+        const descendants = [...trackedSpawns(`${pid} ${Date.now()} ${root} ${birth}\n`, root, true)]
+        expect(await superviseTermination(root, { descendants, graceMs: 5 })).toEqual({ ok: true, survivors: [] })
+      }
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([])
+      expect(alive(pid)).toBe(true)
+    } finally {
+      probe.mockRestore()
+      sibling.kill()
+      await exited
+    }
+  })
+
+  it('verifies cleanup of a separately tracked child after immediate parent exit', { timeout: 15_000 }, async () => {
+    const fixture = descendantFixture()
+    const env = { ...process.env }
+    delete env.DSH_PROCESS_TRACKING_FILE
+    try {
+      const source = fixture.source.replace("stdio:'ignore'", "detached:true,stdio:'ignore'")
+        .replace(/;setInterval.*$/u, ';child.unref();process.exit(7)')
+      const result = await runCommand(process.execPath, ['-e', source], { env, cleanup: true })
+      expect(result.code).toBe(7)
+      const pid = Number(readFileSync(fixture.record, 'utf8'))
+      expect(pid).toBeGreaterThan(0)
+      expect(alive(pid)).toBe(false)
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
+  })
+
+  it('measures the same supervised tree and verifies cleanup before reporting', { timeout: 15_000 }, async () => {
+    const fixture = descendantFixture()
+    const env = { ...process.env }
+    delete env.DSH_RESOURCE_MEASUREMENT_ACTIVE
+    delete env.DSH_PROCESS_TRACKING_FILE
+    try {
+      const source = fixture.source.replace(/;setInterval.*$/u, ';setTimeout(()=>process.exit(0),1000)')
+      const result = await runMeasured(process.execPath, ['-e', source], { env, cleanup: true })
+      expect(result).toMatchObject({ exitCode: 0, residualProcesses: 0 })
+      expect(result.samples).toBeGreaterThan(0)
+      expect(result.observedProcesses).toBeGreaterThan(1)
+      const pid = Number(readFileSync(fixture.record, 'utf8'))
+      expect(pid).toBeGreaterThan(0)
+      expect(alive(pid)).toBe(false)
+    } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
   })
 
   it('returns nonzero for child failure and rejects spawn failure', async () => {
