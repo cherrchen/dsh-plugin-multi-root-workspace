@@ -242,6 +242,11 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
     const reason = failures[0]?.message
     return { ok: survivors.length === 0 && !groupLive() && !readFailed, survivors, ...(reason ? { reason } : {}) }
   }
+  // A missing Windows root cannot own a newly observed tree. Avoid a costly
+  // CIM query in that case. Permission and other errors still need the snapshot.
+  try { process.kill(rootPid, 0) } catch (error) {
+    if (error?.code === 'ESRCH') return { ok: true, survivors: [] }
+  }
   const owned = await ownedDescendants(rootPid, { notBeforeMs })
   const rootRow = owned.find(row => row.pid === rootPid)
   // When the root has already exited, any remaining rows are claims about

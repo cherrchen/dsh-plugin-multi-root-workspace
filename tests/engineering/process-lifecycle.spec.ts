@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { runCommand } from '../../scripts/lib/spawn-child.mjs'
 import { superviseTermination } from '../../scripts/lib/process-supervisor.mjs'
 
@@ -69,6 +69,19 @@ describe('owned process lifecycle', () => {
       expect(pid).toBeGreaterThan(0)
       expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
     } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
+  })
+
+  it('finishes Windows cleanup on an absent root without touching a live descendant', async () => {
+    const probe = vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+      throw Object.assign(new Error('missing process'), { code: 'ESRCH' })
+    })
+    try {
+      const result = await superviseTermination(2_147_483_000, {
+        platform: 'win32', descendants: [{ pid: process.pid, startedAtMs: Date.now() }],
+      })
+      expect(result).toEqual({ ok: true, survivors: [] })
+      expect(probe.mock.calls).toEqual([[2_147_483_000, 0]])
+    } finally { probe.mockRestore() }
   })
 
   it('does not treat a reused tracked PID as an owned survivor', { timeout: 10_000 }, async () => {

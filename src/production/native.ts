@@ -6,7 +6,6 @@ import { isDeepStrictEqual } from 'node:util'
 import { symbols, type Context } from '@deepseek-ai/cordis'
 import { createRequire } from 'node:module'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
-import Tools from '@deepseek-ai/dsh-tools'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -19,6 +18,8 @@ import { disposeProductionRuntime, getProductionRuntime } from './runtime.ts'
 
 // This host-internal service is not a plugin peer. Resolve its constructor and
 // manifest from the DSH anchor, never inline a development copy in the Host.
+type ToolClass = typeof import('@deepseek-ai/dsh-tools').default
+const nativeTools = new WeakMap<Context, { Tools: ToolClass; guard: ToolClass['prototype']['guard'] }>()
 const hostRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'))
 const { SandboxedFileSystem } = hostRequire('@deepseek-ai/dsh-fs-sandbox') as typeof import('@deepseek-ai/dsh-fs-sandbox')
 const installedVersion = (name: string) => {
@@ -30,12 +31,14 @@ const originals = Object.freeze({
   write: SandboxedFileSystem.prototype.writeText,
   resolve: SandboxedFileSystem.prototype.resolve,
   checkedTarget: Reflect.get(SandboxedFileSystem.prototype, 'checkedTarget'),
-  guard: Tools.prototype.guard,
   confine: LocalSandboxProvider.prototype.confine,
 })
 const unwrap = (service: object) => Reflect.get(service, symbols.original) ?? service
 const services = (ctx: Context) => ({ fs: unwrap(ctx.fs), sandbox: unwrap(ctx.sandbox), tools: unwrap(ctx.tools) })
 function exact(ctx: Context, release: string, expectedWrite: unknown = originals.write) {
+  const loaded = nativeTools.get(ctx)
+  if (!loaded) throw new Error('invalid-composition')
+  const { Tools, guard } = loaded
   const live = services(ctx)
   if (ctx.get('multiRootRegistry') || ctx.get('multiRootProviders') || ctx.get('multiRootCompat')?.release !== release ||
     !ctx.get('multiRootScope') || !ctx.get('sessions') || !ctx.get('sandboxPolicy') ||
@@ -45,7 +48,7 @@ function exact(ctx: Context, release: string, expectedWrite: unknown = originals
     Object.getPrototypeOf(live.fs) !== SandboxedFileSystem.prototype ||
     Object.getPrototypeOf(live.sandbox) !== LocalSandboxProvider.prototype ||
     Object.getPrototypeOf(live.tools) !== Tools.prototype ||
-    live.tools.guard !== originals.guard || Tools.prototype.guard !== originals.guard || typeof live.tools.guard !== 'function' ||
+    live.tools.guard !== guard || Tools.prototype.guard !== guard || typeof live.tools.guard !== 'function' ||
     typeof originals.checkedTarget !== 'function' || live.fs.checkedTarget !== originals.checkedTarget ||
     Reflect.get(SandboxedFileSystem.prototype, 'checkedTarget') !== originals.checkedTarget ||
     live.fs.resolve !== originals.resolve || SandboxedFileSystem.prototype.resolve !== originals.resolve ||
@@ -228,6 +231,8 @@ export async function openNative(ctx: Context, legacyRoot: string) {
   const startup = installedAuthority(ctx)
   if (!startup?.launch.ticket || startup.consumed || !startup.launch.nativeEntry) throw new Error('private-launch-required')
   try {
+    const { default: Tools } = await import('@deepseek-ai/dsh-tools')
+    nativeTools.set(ctx, { Tools, guard: Tools.prototype.guard })
     exact(ctx, startup.launch.ticket.release)
     const failure = await activateInstalledAuthority(ctx, startup, legacyRoot)
     if (failure) throw new Error(failure)
