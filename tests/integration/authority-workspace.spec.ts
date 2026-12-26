@@ -150,6 +150,36 @@ it('preserves one Follower binding across concurrent implicit and explicit first
   expect(await peer.facade.admitExecution!(invocation, peer.budget)).toMatchObject({ error: { code: 'session-stale' } })
 })
 
+it('restores from an explicitly bound Follower session after an Owner change', async () => {
+  const primary = directory('source')
+  const first = await start(primary)
+  must(await first.addRoot(directory('selected'), 'read-write'))
+  const old = first.invocation().origin
+  await first.dispose()
+  hosts.splice(hosts.indexOf(first), 1)
+  const owner = await start(primary, first)
+  const peer = await start(primary, owner)
+  expect(peer.authorityHost.role).toBe('follower')
+  const { facade, origin, budget } = peer
+  const other = { ...origin, session: 'other-session' as Id, epoch: 'other-epoch' as Id }
+  must(await facade.bindOrigin(other, budget))
+  const view = must(await facade.management(origin, budget))
+  const row = view.rows[0]!
+  expect(row.restoreRequired).toBe(true)
+  expect(must(await peer.list()).rows[0]).not.toHaveProperty('restoreRequired')
+  const selection = must(await facade.bindSelection({ kind: 'restore',
+    members: [{ member: row.member.id, access: row.member.access }] }, budget))
+  const propose = peer.authorityHost.proposeRestore!
+  expect((await propose(selection, old, budget)).ok).toBe(false)
+  const plan = must(await propose(selection, peer.invocation().origin, budget))
+  expect(plan.version).toEqual(view.version)
+  const interaction = must(await facade.bindInteraction(plan.id, budget))
+  const proof = must(await facade.approve(plan.id, interaction, budget))
+  must(await facade.submit(plan.id, proof, 'explicit-restore' as Id, budget))
+  expect(must(await facade.management(other, budget)).rows[0]?.restoreRequired).toBe(false)
+  expect(must(await owner.facade.management(owner.origin, owner.budget)).rows[0]?.restoreRequired).toBe(false)
+})
+
 it('binds private execution rows to one ordered Owner or Follower admission', async () => {
   const owner = await start(directory('owner'))
   const follower = await start(directory('follower'), owner)

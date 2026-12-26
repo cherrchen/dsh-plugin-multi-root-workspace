@@ -264,8 +264,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'activation-loss', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'journal-loss', 'activation-loss', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -368,6 +368,20 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (cold && variant === 'cold-restore') {
+        expect(await child.ready).toBe(true)
+        expect(observe().counts).toEqual({ rev: 2, grants: 2, receipts: 2 })
+        expect(await child.stop()).toBe(true)
+        renameSync(join(base, 'delegate-restored'), join(base, 'first-retired'))
+        const next = supervisor.start()
+        expect(next.run).not.toBe(child.run)
+        expect(await next.ready).toBe(true)
+        expect(await next.stop()).toBe(true)
+        expect(observe().counts).toEqual({ rev: 3, grants: 2, receipts: 3 })
+        expect(readFileSync(join(fixture.outside, 'first', 'test.txt'), 'utf8')).toBe('restored')
+        expect(existsSync(join(fixture.outside, 'second', 'test.txt'))).toBe(false)
+        return
       }
       if (cold && variant === 'shared-owner') {
         expect(await child.ready).toBe(true)

@@ -1873,6 +1873,8 @@ describe('S6-2 Authority shared logic', () => {
         limits: fakeHash('limits'),
         targets,
       })
+      const management = () => harness.owner.facade.management(harness.origin, harness.budget())
+      expect(await management()).toMatchObject({ ok: true, value: { rows: [{ restoreRequired: true }, { restoreRequired: true }] } })
       const writeLocked = await harness.owner.facade.admit(invocation('write', [{ member: firstMember, components: [] }]), harness.budget())
       expect(writeLocked.ok ? '' : writeLocked.error.code).toBe('restore-required')
       const readAllowed = await harness.owner.facade.admit(invocation('read', [{ member: firstMember, components: [] }]), harness.budget())
@@ -1919,6 +1921,7 @@ describe('S6-2 Authority shared logic', () => {
         expect(parsedDoc.ok).toBe(true)
         if (parsedDoc.ok) expect(parsedDoc.value.selection?.members.map(item => item.member)).toEqual(['m1', 'm2'])
       }
+      expect(await management()).toMatchObject({ ok: true, value: { rows: [{ restoreRequired: false }, { restoreRequired: false }] } })
       const writeAllowed = await harness.owner.facade.admit(invocation('write', [{ member: firstMember, components: [] }, { member: asId('m2'), components: [] }]), harness.budget())
       expect(writeAllowed.ok).toBe(true)
       if (writeAllowed.ok) expect(writeAllowed.value.rights.map(right => right.access)).toEqual(['write', 'write'])

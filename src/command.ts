@@ -123,7 +123,7 @@ export const COMMAND_NAME = 'workspace-folders'
 
 /** The shortcut for `/workspace-folders add`, without the leading slash. */
 const ADD_COMMAND_NAME = 'add-dirs'
-const nativeHint = '[list|add <absolute path> [--inherit|--read-only|--read-write]|remove <ref>|revoke <ref>|access <ref> <level>|cancel <plan>|help]'
+const nativeHint = '[list|add <absolute path> [--inherit|--read-only|--read-write]|remove <ref>|revoke <ref>|access <ref> <level>|restore <ref>|cancel <plan>|help]'
 
 /** One parsed command line. */
 export interface FoldersCommand {
@@ -912,6 +912,7 @@ async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed
       const { text, access } = splitAddAccess(parsed.rest)
       return addIntent(statuses, unquote(text), access)
     }
+    if (parsed.verb === 'restore') return { kind: 'restore', member: resolveReference(statuses, parsed.rest).status.id as unknown as Id }
     if (parsed.verb === 'remove' || parsed.verb === 'revoke' || parsed.verb === 'access') {
       const { text, rest } = parsed.verb === 'access' ? splitReference(parsed.rest) : { text: parsed.rest, rest: '' }
       const member = resolveReference(statuses, text).status.id as unknown as Id
@@ -928,7 +929,7 @@ async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed
   }
   const view = response.value
   const lines = [`Workspace root: ${view.primaryRoot}`]
-  if (!view.roots.length) lines.push('No additional roots.')
+  if (!view.roots.length) lines.push(`No additional roots. Use /${COMMAND_NAME} add <absolute path>.`)
   for (const row of view.roots) {
     lines.push(`  ${row.ordinal} ${row.path} (${row.access}, ${row.state}) — ${row.effectiveAccess === 'read-write' ? 'Native write available' : 'Native write unavailable'}`)
   }
@@ -954,6 +955,7 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
   if (session === undefined) throw new RootValidationError('session-not-found', 'the panel session closed during the request')
   const scope = ctx.get('multiRootScope')
   const worktreeInfo = await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
+  const currentGrants = new Set<string>()
   if (origin?.ok) {
     const result = await readInstalledRoots(ctx, origin.value, {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
@@ -961,6 +963,7 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
     if (!result.ok || result.value.key.primarySpelling !== primaryRoot) {
       throw new RootValidationError('storage-unavailable', 'the management projection is unavailable')
     }
+    for (const row of result.value.rows) if (row.restoreRequired === false) currentGrants.add(row.member.id)
     statuses.push(...managementStatuses(result.value))
   }
   // Read both Host-derived values after the final asynchronous projection.
@@ -980,7 +983,7 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
         ...toRootView(status, index),
         effectiveAccess: status.state !== 'available' ? 'unavailable'
           : !managed ? effectiveRootAccess(status.access, policy.mode)
-            : nativeWrite && status.access === 'read-write' ? 'read-write' : 'unavailable',
+            : nativeWrite && currentGrants.has(status.id) && status.access === 'read-write' ? 'read-write' : 'unavailable',
         ...(badge === undefined ? {} : { worktree: badge }),
       }
     }),

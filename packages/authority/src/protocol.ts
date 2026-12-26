@@ -926,7 +926,7 @@ function parseView(value: unknown, label: string): Result<View> {
 }
 
 function parseManagementRow(value: unknown, label: string): Result<ManagementRow> {
-  const row = recordOf(value, label, ['member', 'incarnation', 'path', 'skillsEnabled', 'addedAt'], ['storedAlias', 'aliasId'])
+  const row = recordOf(value, label, ['member', 'incarnation', 'path', 'skillsEnabled', 'addedAt', 'restoreRequired'], ['storedAlias', 'aliasId'])
   if (!row.ok) return row
   const member = parseMemberView(row.value.member, label + '.member')
   if (!member.ok) return member
@@ -943,10 +943,13 @@ function parseManagementRow(value: unknown, label: string): Result<ManagementRow
   if (alias.value !== undefined && alias.value !== member.value.alias) return reject(label + '.storedAlias mismatch')
   const aliasId = optionalOf(row.value.aliasId, label + '.aliasId', text)
   if (!aliasId.ok) return aliasId
+  if (typeof row.value.restoreRequired !== 'boolean' || (row.value.restoreRequired && member.value.access === 'read-only')) {
+    return reject(label + '.restoreRequired is invalid')
+  }
   if (typeof row.value.skillsEnabled !== 'boolean') return reject(label + '.skillsEnabled is invalid')
   return ok({
     member: member.value, incarnation: incarnation.value, path: path.value, addedAt: added.value,
-    skillsEnabled: row.value.skillsEnabled,
+    restoreRequired: row.value.restoreRequired, skillsEnabled: row.value.skillsEnabled,
     ...(alias.value === undefined ? {} : { storedAlias: alias.value }),
     ...(aliasId.value === undefined ? {} : { aliasId: aliasId.value }),
   })

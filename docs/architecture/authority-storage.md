@@ -48,7 +48,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
 
-**私有管理投影。** 经维护者授权，在 Authority v2 的封闭操作表新增只读 `management`。Owner 在同一工作区队列、同次读取和物理重判内按成员顺序组合登记时路径、别名、Skills、时间及授权实例。Owner 自用与 Follower 共用严格解码，跨 Store、HostRun、代次、修订、行序或成员重复均拒绝。原 `list` 和 `refresh` 仍只返回精简视图。旧端不认识新操作时拒绝，禁止回读 JSON 拼装。
+**私有管理投影。** 经维护者授权，在 Authority v2 的封闭操作表新增只读 `management`。Owner 在同一工作区队列、同次读取和物理重判内按成员顺序组合登记时路径、别名、Skills、时间、授权实例及本代恢复状态。内部必填的 `restoreRequired` 与[写准入](../../packages/authority/src/admission.ts)共用[任期和授权实例判定](../../packages/authority/src/restore.ts)。只读项不得标为待恢复，缺少标记的旧投影拒绝。Owner 自用与 Follower 共用严格解码，跨 Store、HostRun、代次、修订、行序或成员重复均拒绝。原 `list` 和 `refresh` 仍只返回精简视图。旧端不认识新操作时拒绝，禁止回读 JSON 拼装。
 
 **私有执行投影。** 仅本地调用可使用 Authority v2 的 `execution`。Owner 在同次排队准入内返回调用、来源、模式、能力摘要、准入和逐成员执行行。双方[严格解码](../../packages/authority/src/protocol.ts)，校验代次、修订、授权实例、目标权限及拒绝边界，重算快照摘要及绑定完整来源（包括有效工作目录）和调用的私有摘要。公开 `admit` 仍仅返回 Admission。该投影不进入命令、面板或公开 MemberView。
 

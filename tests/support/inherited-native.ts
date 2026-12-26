@@ -71,6 +71,12 @@ export async function inheritedNativeFixture(base: string) {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
       reviewed.push(intent.kind)
+      if (process.argv[5] === 'cold-restore') {
+        if (intent.kind === 'restore' && (view.rows.filter(row => row.restoreRequired).length !== 2 ||
+          view.rows[0]?.member.id !== intent.member)) throw new Error('restore selection changed')
+        if (intent.kind === 'restore' && reviewed.length === 1) return null
+        return { id: plan.id, digest: plan.digest, request }
+      }
       if (process.argv[5]?.startsWith('shared-')) return { id: plan.id, digest: plan.digest, request }
       if (reviewed.length === 1) {
         const cancelled = await command('cancel ' + plan.id)
@@ -123,6 +129,36 @@ export async function inheritedNativeFixture(base: string) {
         callId: randomUUID(), name: 'write', agent: { session: world.session } as never,
         args: { file_path, content }, signal: AbortSignal.timeout(20_000),
       }) as { isError?: boolean }
+      if (fault === 'cold-restore') {
+        const extra = process.argv[4]!
+        const first = join(extra, 'first')
+        const second = join(extra, 'second')
+        assertOutsideTempGrants(extra)
+        if (!existsSync(join(base, 'first-retired'))) {
+          for (const folder of [first, second]) {
+            mkdirSync(folder, { mode: 0o700 })
+            const add = await command('add "' + folder + '" --read-write')
+            if (add.kind !== 'success') throw new Error('cold restore setup failed')
+          }
+          return
+        }
+        const panel = panels.get(PANEL_CHANNEL)!
+        const list = () => panel('list', { sessionId: world.session.id }, AbortSignal.timeout(10_000))
+        const locked = await list()
+        const path = join(first, 'test.txt')
+        const other = join(second, 'test.txt')
+        if (!locked.ok || locked.value.count !== 2 || locked.value.roots.some(row => row.effectiveAccess !== 'unavailable') ||
+          !(await write(path, 'blocked')).isError || existsSync(path)) throw new Error('restoration was bypassed')
+        if ((await command('restore 1')).kind !== 'error' || !(await write(path, 'cancelled')).isError ||
+          existsSync(path)) throw new Error('cancelled restoration was effective')
+        if ((await command('restore 1')).kind !== 'success') throw new Error('restore failed')
+        const restored = await list()
+        if (!restored.ok || restored.value.roots[0]?.effectiveAccess !== 'read-write' ||
+          restored.value.roots[1]?.effectiveAccess !== 'unavailable' || (await write(path, 'restored')).isError ||
+          !(await write(other, 'blocked')).isError || existsSync(other)) throw new Error('selective recovery failed')
+        if ((await command('restore 1')).kind !== 'error' || reviewed.length !== 2) throw new Error('restore replay')
+        return
+      }
       if (fault === 'shared-owner' || fault === 'shared-follower') {
         const owner = fault === 'shared-owner'
         if (installedAuthority(ctx)?.host?.role !== (owner ? 'owner' : 'follower') ||

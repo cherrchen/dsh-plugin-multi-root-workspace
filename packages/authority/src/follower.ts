@@ -91,6 +91,7 @@ export type AuthorityFollower = Owned & {
   /** Business readiness is independent of transport availability for receipt queries. */
   readonly businessReady: boolean
   readonly connected: boolean
+  proposeRestore(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
   captureConnection(): () => boolean
   readonly generation: U64
   connect(b: Budget): Task<{ gen: U64 }>
@@ -495,9 +496,9 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     return ok(null)
   }
 
-  async function doPropose(change: Change, b: Budget): Promise<Result<Plan>> {
+  async function doPropose(change: Change, b: Budget, explicit?: OriginRef): Promise<Result<Plan>> {
     if (f.channel === null || f.fenced) return disconnected()
-    const hint = await originHintFor(change, b)
+    const hint = explicit ? ok(explicit) : await originHintFor(change, b)
     if (!hint.ok) return hint
     const translated = await translateChange(change, b)
     if (!translated.ok) return translated
@@ -799,7 +800,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     get generation(): U64 {
       return f.generation
     },
-    propose: doPropose,
+    propose: (change, b) => doPropose(change, b),
     approve: doApprove,
     submit: doSubmit,
     async management(origin, b) {
@@ -852,6 +853,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
 
   return {
     facade,
+    proposeRestore: (selection, origin, b) => doPropose({ kind: 'restore', selection }, b, { ...origin }),
     captureConnection() {
       const channel = f.channel
       return () => channel !== null && f.channel === channel && !f.fenced

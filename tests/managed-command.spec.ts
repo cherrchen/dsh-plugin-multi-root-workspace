@@ -24,7 +24,7 @@ async function setup() {
   vi.spyOn(installed, 'installedAuthority').mockReturnValue(startup as never)
   const origin = vi.spyOn(gate, 'rootOriginOf').mockReturnValue({ ok: true, value: { epoch: 1, hostRun: 'run' } } as never)
   const member = { id, state: 'available', access: 'read-write' }
-  const row = { member, path, addedAt: 1, storedAlias: 'docs', aliasId: 'alias', skillsEnabled: false }
+  const row = { member, path, restoreRequired: false, addedAt: 1, storedAlias: 'docs', aliasId: 'alias', skillsEnabled: false }
   const view = { key: { primarySpelling: fixture.workspace }, rows: [row] }
   const read = vi.spyOn(gate, 'readInstalledRoots').mockResolvedValue({ ok: true, value: view } as never)
   const change = vi.spyOn(changes, 'changeInstalledRoot').mockResolvedValue({ ok: true, value: { request: id } } as never)
@@ -180,5 +180,19 @@ it('projects the current mode and effective directory after the last management 
       primaryRoot: h.view.key.primarySpelling, mode: 'read-only', effectiveCwd: h.path,
       roots: [{ effectiveAccess: 'unavailable' }],
     } })
+  } finally { await h.dispose() }
+})
+
+it('withholds prior-term writes across command and panel until an explicit restore', async () => {
+  const h = await setup()
+  try {
+    h.view.rows[0]!.restoreRequired = true
+    expect(await h.run('list')).toMatchObject({ text: expect.stringContaining('Native write unavailable') })
+    expect(await h.panel('list')).toMatchObject({ value: { roots: [{ effectiveAccess: 'unavailable' }] } })
+    expect(h.change).not.toHaveBeenCalled()
+    expect(await h.run('restore 1')).toMatchObject({ kind: 'success' })
+    expect(h.change.mock.calls.at(-1)?.[4]).toEqual({ kind: 'restore', member: h.id })
+    h.view.rows.length = 0
+    expect(await h.run('list')).toMatchObject({ text: expect.stringContaining('/workspace-folders add') })
   } finally { await h.dispose() }
 })

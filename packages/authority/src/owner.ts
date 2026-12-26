@@ -155,6 +155,7 @@ import {
   decorateAggregates,
   noteAvailability,
   recordCommitEffects,
+  requiresWriteRestore,
   validateRestoreSelection,
   type AuthorityState,
 } from './restore.ts'
@@ -218,6 +219,7 @@ export type AuthorityOwnerOptions = {
 /** Running Authority Owner handle. */
 export type AuthorityOwner = Owned & {
   readonly facade: AuthorityControlFacade
+  proposeRestore(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
   proposeMigration(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
   /** Business readiness is independent of transport availability for receipt queries. */
   readonly businessReady: boolean
@@ -1324,6 +1326,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         if (!aggregate || aggregate.membership.memberId !== member.id) return fail('authority-changed', 'management order changed')
         const { membership, grant } = aggregate
         rows.push({
+          restoreRequired: requiresWriteRestore(reconstruction, key, member.id, grant),
           member, incarnation: grant.incarnation, path: grant.canonical, addedAt: membership.addedAt,
           skillsEnabled: membership.skillsEnabled,
           ...(membership.alias === undefined ? {} : { storedAlias: membership.alias }),
@@ -2974,6 +2977,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   return {
     facade,
+    proposeRestore: (selection, origin, b) => doPropose(o.selfConnection, { kind: 'restore', selection }, origin, b),
     proposeMigration: (selection, origin, b) => doPropose(o.selfConnection, { kind: 'migrate', selection }, origin, b),
     captureConnection() {
       const connection = o.selfConnection

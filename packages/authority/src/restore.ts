@@ -65,6 +65,13 @@ export type AuthorityState = {
   readonly observed: Map<string, AvailabilityState>
 }
 
+/** Same incarnation check for write admission and the private display. */
+export function requiresWriteRestore(state: AuthorityState, key: Key, member: Id, grant: RootAggregate['grant']): boolean {
+  const id = grantKeyId(key, member)
+  return grant.access !== 'read-only' && state.currentTerm.get(id)?.incarnation !== grant.incarnation &&
+    state.restored.get(id) !== grant.incarnation
+}
+
 function effectToState(effect: ExecutionGrantEffect, fallback: U64): MemberGrantState {
   return {
     key: effect.key,

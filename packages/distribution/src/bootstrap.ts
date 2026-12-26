@@ -191,6 +191,7 @@ export type AuthorityHost = {
   readonly role: 'owner' | 'follower'
   readonly profile: Profile
   readonly facade: AuthorityControlFacade
+  readonly proposeRestore?: OwnerInstance['proposeRestore'] | undefined
   readonly proposeMigration?: OwnerInstance['proposeMigration'] | undefined
   /** Receipt transport may remain connected after business use is fenced. */
   readonly businessReady: boolean
@@ -369,6 +370,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     get role() { return stateView().role },
     profile,
     get facade() { return stateView().facade },
+    get proposeRestore() { return (state.owner ?? state.follower)?.proposeRestore },
     get proposeMigration() { return state.owner?.proposeMigration },
     captureConnection() {
       const peer = state.owner ?? state.follower

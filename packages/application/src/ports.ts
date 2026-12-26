@@ -172,6 +172,7 @@ export type View = {
 
 // Private Host display facts. These paths never confer execution authority.
 export type ManagementRow = {
+  restoreRequired: boolean
   member: MemberView
   incarnation: Id
   path: string

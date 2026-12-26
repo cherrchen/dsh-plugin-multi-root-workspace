@@ -46,8 +46,8 @@ import type {
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import type { AuthorityState } from './restore.ts'
-import { grantKeyId, ZERO_HASH, ZERO_U64 } from './plans.ts'
+import { requiresWriteRestore, type AuthorityState } from './restore.ts'
+import { ZERO_HASH, ZERO_U64 } from './plans.ts'
 import { verifyRemoteGrantRecord } from './remote-grant.ts'
 
 import { admissionSnapshotDigest, READ_ONLY_CALL_KINDS, type AdmissionRow, type AdmissionSnapshotInput } from './snapshot.ts'
@@ -778,12 +778,7 @@ export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProje
         missing.push(target.member)
         continue
       }
-      const memberKey = grantKeyId(key, target.member)
-      const current = input.state.currentTerm.get(memberKey)
-      const restoredIncarnation = input.state.restored.get(memberKey)
-      const currentAndMatching = current !== undefined && current.incarnation === aggregate.grant.incarnation
-      const restoredMatching = restoredIncarnation !== undefined && restoredIncarnation === aggregate.grant.incarnation
-      if (!currentAndMatching && !restoredMatching) {
+      if (requiresWriteRestore(input.state, key, target.member, aggregate.grant)) {
         missing.push(target.member)
         continue
       }
@@ -794,13 +789,8 @@ export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProje
   }
   if (missing.length > 0) {
     const needsRestore = writeIntent && input.invocation.targets.some(target => {
-      const memberKey = grantKeyId(key, target.member)
-      const current = input.state.currentTerm.get(memberKey)
       const aggregate = aggregates.find(candidate => candidate.membership.memberId === target.member)
-      const restored = input.state.restored.get(memberKey)
-      if (aggregate === undefined || aggregate.grant.access === 'read-only') return false
-      return !(current !== undefined && current.incarnation === aggregate.grant.incarnation)
-        && !(restored !== undefined && restored === aggregate.grant.incarnation)
+      return !!aggregate && requiresWriteRestore(input.state, key, target.member, aggregate.grant)
     })
     if (needsRestore) {
       return fail('restore-required', 'writing an additional root requires a confirmed restore after takeover', { missing })

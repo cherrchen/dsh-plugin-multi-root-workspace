@@ -1,7 +1,7 @@
 /** Private trusted Host confirmation. No wire argument selects the callback. */
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { fail, ok, type Access, type Budget, type Change, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Access, type Budget, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
@@ -11,6 +11,7 @@ import { managedSessionOrigin, readInstalledRoots, recheckLiveSession, resolveRo
 export type Intent =
   | { kind: 'add'; path: string; access: Access }
   | { kind: 'remove' | 'revoke'; member: Id }
+  | { kind: 'restore'; member: Id }
   | { kind: 'access'; member: Id; access: Access }
 
 export type ConfirmRoots = (review: {
@@ -62,14 +63,25 @@ export async function changeInstalledRoot(
   let discard = true
   try {
     if (!valid()) return fail('cancelled', 'the request expired')
-    let change: Change
+    let submitPlan: () => ReturnType<typeof api.propose>
     if (intent.kind === 'add') {
       const candidate = await api.bindCandidate(intent.path, budget)
       if (!candidate.ok) return candidate
-      change = { kind: 'add', origin: ref, candidate: candidate.value, access: intent.access }
-    } else change = { ...intent, origin: ref }
+      submitPlan = () => api.propose({ kind: 'add', origin: ref, candidate: candidate.value, access: intent.access }, budget)
+    } else if (intent.kind === 'restore') {
+      const row = view.rows.find(row => row.member.id === intent.member)
+      if (!row?.restoreRequired || row.member.state !== 'available' || row.member.access === 'read-only') {
+        return fail('revive-target-changed', 'the selected grant is not awaiting write restoration')
+      }
+      const propose = host.proposeRestore
+      if (!propose) return fail('authority-unavailable', 'the original restore connection is unavailable')
+      const selection = await api.bindSelection({ kind: 'restore',
+        members: [{ member: row.member.id, access: row.member.access }] }, budget)
+      if (!selection.ok) return selection
+      submitPlan = () => propose(selection.value, ref, budget)
+    } else submitPlan = () => api.propose({ ...intent, origin: ref }, budget)
     if (!valid()) return fail('cancelled', 'the request expired')
-    const proposal = await api.propose(change, budget)
+    const proposal = await submitPlan()
     if (!proposal.ok) return proposal
     const plan = proposal.value
     active.plan = plan.id
