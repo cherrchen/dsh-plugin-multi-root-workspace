@@ -402,6 +402,38 @@ it.each(['identityDatabase', 'database', 'installKey'] as const)(
   },
 )
 
+it.each(['original', 'replaced', 'empty schema', 'intact'])('requires the original proof after Index reservation (%s)', async fault => {
+  const input = { ...installation(), medium: sha256Hex('medium') }
+  const paths = authorityStorePaths(input.root, input.profile.store)
+  let checks = 0
+  expect(await provisionAuthorityStore({ ...input, verifyInstallation: () => ++checks < 4 }))
+    .toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  const index = must(await openSqliteIdentityIndex({ identityDirectory: paths.identityDirectory, requireInitialized: true }))
+  try {
+    expect(must(index.binding(input.profile.id))?.phase).toBe('reserved')
+    expect(must(index.highWater(input.profile.store))).toBeNull()
+  } finally { await index.dispose() }
+  expect(statSync(paths.database).size).toBe(0)
+  const retry = { ...input, recover: true, verifyInstallation: () => true }
+  if (fault === 'intact') {
+    expect(must(await provisionAuthorityStore(retry)).phase).toBe('active')
+    return
+  }
+  unlinkSync(join(input.root, '.installation-v1'))
+  if (fault === 'replaced') {
+    renameSync(paths.database, paths.database + '.old')
+    writeFileSync(paths.database, '', { mode: 0o600, flag: 'wx' })
+  } else if (fault === 'empty schema') {
+    const empty = new DatabaseSync(paths.database)
+    try { empty.exec('VACUUM') } finally { empty.close() }
+    expect(statSync(paths.database).size).toBeGreaterThan(0)
+  }
+  const before = readFileSync(paths.database)
+  expect((await provisionAuthorityStore(retry)).ok).toBe(false)
+  expect(readFileSync(paths.database)).toEqual(before)
+  expect(existsSync(join(input.root, '.installation-v1'))).toBe(false)
+})
+
 it.each([3, 4])('keeps the Store placeholder pinned through installation checkpoint %i', async at => {
   const input = { ...installation(), medium: sha256Hex('medium') }
   const paths = authorityStorePaths(input.root, input.profile.store)
@@ -463,11 +495,18 @@ it.each(['retry', 'missing', 'corrupt', 'replace', 'copy', 'truncated'])(
 )
 
 it('resumes the exact reservation after contention and denies a different operation or locator', async () => {
-  const input = installation()
+  const medium = sha256Hex('medium')
+  const input = { ...installation(), medium, verifyInstallation: () => true,
+    mediumGuard: { digest: medium, current: () => true, acquire: async () => true } }
   const { profile, root, budget, locator } = input
   const { store } = profile
-  const paths = must(await prepareProtectedStore({ root, store }))
-  await must(await openSqliteIdentityIndex({ identityDirectory: paths.identityDirectory })).dispose()
+  const paths = authorityStorePaths(root, store)
+  // Interrupt the installer after Index initialization, preserving its real
+  // one-shot proof. An independently created empty layout is not a reservation.
+  expect(await provisionAuthorityStore({ ...input, verifyInstallation: () =>
+    !existsSync(paths.identityDatabase) || statSync(paths.identityDatabase).size === 0 }))
+    .toMatchObject({ error: { code: 'legacy-writer-not-isolated' } })
+  expect(statSync(join(root, '.installation-v1')).size).toBe(96)
   const lease = must(await createPlatformLeaseProvider({ store, directory: paths.directory }).acquire(profile, budget))
   try {
     expect(await provisionAuthorityStore(input)).toMatchObject({ error: { code: 'registry-contended' } })

@@ -157,7 +157,7 @@ export async function provisionAuthorityStore(input: {
     if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before opening Store')
     if (!recovery.value.storeCurrent()) return fail('identity-missing', 'installation proof changed before Store open')
     const opened = await openSqliteStore({
-      initializationCurrent: recovery.value.storeCurrent,
+      initializationCurrent: recovery.value.canInitializeStore,
       ...(input.medium ? { mediumCurrent: proofCurrent } : {}),
       store, directory, identityDirectory, ...(replay ? { attach: published } : { reservation }), resolveProof: () => undefined,
     })

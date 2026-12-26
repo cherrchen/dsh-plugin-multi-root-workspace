@@ -21,6 +21,7 @@ jobs:
             os: ubuntu-latest
             files: >-
               tests/contracts/authority.spec.ts
+              tests/integration/authority-workspace.spec.ts
               tests/integration/ipc-protocol.spec.ts
               tests/integration/sqlite-recovery.spec.ts
           - lane: migration

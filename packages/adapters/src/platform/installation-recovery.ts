@@ -6,7 +6,7 @@ import { fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/applicat
 import { readInstallKey, preparePrivateEntry, takeExclusiveLayout, type ProtectedStorePaths } from './protected-store.ts'
 import { createWindowsPrivateFile, verifyWindowsObject } from './windows.ts'
 
-type Recovery = { initialize: boolean; pristine(): boolean; storeCurrent(): boolean; current(): boolean; consume(): void }
+type Recovery = { initialize: boolean; pristine(): boolean; storeCurrent(): boolean; canInitializeStore(): boolean; current(): boolean; consume(): void }
 
 function fileId(path: string): string {
   const s = lstatSync(path, { bigint: true })
@@ -20,7 +20,7 @@ function syncDirectory(root: string): void {
   try { fsyncSync(fd) } finally { closeSync(fd) }
 }
 
-/** A missing proof can only open a previously initialized Index. */
+/** Without the proof only existing, initialized databases may be opened. */
 export function installationRecovery(paths: ProtectedStorePaths, operation: string): Result<Recovery> {
   const root = dirname(paths.identityDirectory)
   const path = join(root, '.installation-v1')
@@ -37,7 +37,8 @@ export function installationRecovery(paths: ProtectedStorePaths, operation: stri
     }
     if (!create && !lstatSync(path, { throwIfNoEntry: false })) {
       if (!lstatSync(paths.identityDatabase).size) return fail('identity-missing', 'empty Index has no installation proof')
-      return ok({ initialize: false, storeCurrent, pristine: () => false, current: () => true, consume() {} })
+      if (store.size === 0n) return fail('identity-missing', 'empty Store has no installation proof')
+      return ok({ initialize: false, storeCurrent, canInitializeStore: () => false, pristine: () => false, current: () => true, consume() {} })
     }
     if (create) {
       if (windows) {
@@ -90,7 +91,8 @@ export function installationRecovery(paths: ProtectedStorePaths, operation: stri
       } catch { return false }
     }
     if (!current()) throw new Error('changed layout')
-    return ok({ initialize, current, storeCurrent: () => current() && storeCurrent(), pristine() {
+    return ok({ initialize, current, storeCurrent: () => current() && storeCurrent(),
+      canInitializeStore: () => store.size === 0n && current() && storeCurrent(), pristine() {
       try {
         return initialize && current() && inspect().every((s, i) => s.size === 0n && s.ctimeNs === empty[i]!.ctimeNs)
       } catch { return false }
