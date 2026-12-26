@@ -264,8 +264,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner-first', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'journal-loss', 'activation-loss', 'cold-restore', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -298,7 +298,7 @@ describe('S6-4 real activation and migration', () => {
       rules: caps.map(cap => ({ id: randomUUID(), cap, contexts: [context.id], verdict: { status: 'SUPPORTED', evidence: [proof.id] } })),
     }
     const web = { ...context, id: randomUUID(), host: 'web', runtime: sha256Hex('web-flags') }
-    if (variant === 'shared-owner') {
+    if (variant.startsWith('shared-owner')) {
       catalog.contexts.push(web)
       proof.contexts.push(web.id)
       for (const rule of catalog.rules) rule.contexts.push(web.id)
@@ -319,7 +319,7 @@ describe('S6-4 real activation and migration', () => {
       authorityAddress: { root, endpointDirectory, locator: plan.locator, config: sha256Hex('config'), health: sha256Hex('health') },
       inspect: () => ({ install: changeOnApproval && ++inspected >= changeAt ? sha256Hex('changed') : install, coreDigest, overlayDigest, artifact, evidencePin }),
       readVerifiedCatalog: () => bytes,
-      confirm: async () => variant.startsWith('retire-') || variant === 'activation-loss',
+      confirm: async () => variant.startsWith('retire-') || variant === 'activation-loss' || variant === 'shared-owner-first',
     }
     const program = sha256Hex(canonicalJson({ entry: launch.entry, args: launch.args, execArgv: launch.execArgv,
       content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
@@ -383,7 +383,7 @@ describe('S6-4 real activation and migration', () => {
         expect(existsSync(join(fixture.outside, 'second', 'test.txt'))).toBe(false)
         return
       }
-      if (cold && variant === 'shared-owner') {
+      if (cold && variant.startsWith('shared-owner')) {
         expect(await child.ready).toBe(true)
         expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
         const args = [...launch.args.slice(0, -1), 'shared-follower']
@@ -412,6 +412,23 @@ describe('S6-4 real activation and migration', () => {
             try { expect(() => changed.start()).toThrow('installation-continuity-unknown') }
             finally { await changed.close() }
             const removal = asId(randomUUID())
+            if (variant === 'shared-owner-first') {
+              await expect(supervisor.uninstall(removal)).rejects.toThrow('retirement-incomplete')
+              await expect(supervisor.resumeUninstall(removal)).rejects.toThrow('retirement-incomplete')
+              expect(peer.removal()).toMatchObject({ plan: removal, phase: 'closing', receipt: null })
+              writeFileSync(join(base, 'check-closing'), '')
+              await expect.poll(() => existsSync(join(base, 'closing-fenced')), { timeout: 5000 }).toBe(true)
+              expect(await second.stop()).toBe(true)
+              expect(roster.get(second.run, second.run)?.phase).toBe('retired')
+              expect(roster.get(child.run, child.run)?.phase).not.toBe('retired')
+              const receipt = await supervisor.resumeUninstall(removal)
+              expect(await child.exited).toBe(true)
+              expect(roster.all(child.run, second.run).every(row => row.phase === 'retired')).toBe(true)
+              expect(JSON.parse(receipt)).toMatchObject({ plan: removal, reconciled: { count: 2 } })
+              expect(peer.removal()).toMatchObject({ phase: 'uninstalled', receipt })
+              await expect(supervisor.resumeUninstall(removal)).rejects.toThrow('retirement-incomplete')
+              return
+            }
             await expect(peer.uninstall(removal)).rejects.toThrow('retirement-incomplete')
             expect(await second.exited).toBe(true)
             expect(supervisor.removal()).toMatchObject({ plan: removal, phase: 'closing', receipt: null })

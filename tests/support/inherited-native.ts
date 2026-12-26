@@ -159,8 +159,8 @@ export async function inheritedNativeFixture(base: string) {
         if ((await command('restore 1')).kind !== 'error' || reviewed.length !== 2) throw new Error('restore replay')
         return
       }
-      if (fault === 'shared-owner' || fault === 'shared-follower') {
-        const owner = fault === 'shared-owner'
+      if (fault?.startsWith('shared-owner') || fault === 'shared-follower') {
+        const owner = fault?.startsWith('shared-owner')
         if (installedAuthority(ctx)?.host?.role !== (owner ? 'owner' : 'follower') ||
           host.hostKind !== (owner ? 'cli' : 'web') || !host.currentState().ready) throw new Error('incorrect shared attachment')
         const result = await command('list')

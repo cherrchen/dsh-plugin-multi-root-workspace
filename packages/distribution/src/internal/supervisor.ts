@@ -24,7 +24,7 @@ type Launch = Installation & {
   mode: 'native' | 'enhanced'
   claim?: StartupClaim
 }
-type Receipt = { run: Id; pid: number; phase: 'prepared' | 'assembled' | 'started' | 'ready' | 'clean' | 'failed' }
+type Receipt = { follower?: boolean; run: Id; pid: number; phase: 'prepared' | 'assembled' | 'started' | 'ready' | 'clean' | 'failed' }
 type Session = {
   run: Id
   ready: Promise<boolean>
@@ -101,8 +101,8 @@ export async function serveManagedChild(
   })
   const { catalogBytes, ...launch } = wire
   const run = launch.profile.run
-  const report = (phase: Receipt['phase']) => new Promise<void>((resolve, reject) => {
-    process.send!({ phase, run, pid: process.pid }, (error: Error | null) => error ? reject(error) : resolve())
+  const report = (phase: Receipt['phase'], follower = false) => new Promise<void>((resolve, reject) => {
+    process.send!({ phase, run, pid: process.pid, follower }, (error: Error | null) => error ? reject(error) : resolve())
   })
   const stop = Promise.withResolvers<void>()
   const onStop = (message: { stop?: Id }) => { if (message?.stop === run) stop.resolve() }
@@ -182,7 +182,7 @@ export async function serveManagedChild(
         await authorize('ready')
         if (!instance.host.currentState().ready) throw new Error('assembly-lost')
         await instance.start?.()
-        await report('started')
+        await report('started', instance.host.authority?.role === 'follower')
       } else await report('ready')
       await stop.promise
     } finally {
@@ -344,6 +344,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     if (prior && prior.installation !== installation) throw new Error('installation-continuity-unknown')
   }
   const sessions = new Map<Id, Session>()
+  const followers = new Set<Id>()
   const requireDesired = (version: U64) => {
     if (!parseCanonicalU64(version).ok || options.desiredEnhancedVersion?.() !== version) throw new Error('desired-version-changed')
   }
@@ -451,6 +452,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         try {
           if (JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes) throw new Error('installation-changed')
           checkActive(snapshot)
+          if (message.follower === true) followers.add(run)
           ready.resolve(true)
         } catch {
           failed = true
@@ -473,6 +475,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       } catch {
         clean = false
       }
+      followers.delete(run)
       sessions.delete(run)
       ready.resolve(false)
       exited.resolve(clean)
@@ -482,6 +485,24 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes })
     }
     return session
+  }
+  // Once closing is durable, no new run may attach. Retire connected
+  // Followers before stopping the process serving their retire requests.
+  // Unknown roles never count as Followers. This is scheduling only, not
+  // evidence of clean exit, which is checked again in finishRemoval.
+  const drain = async (owned: readonly Session[]) => {
+    const stop = async (batch: readonly Session[]) => {
+      const results = await Promise.all(batch.map(session => session.stop()))
+      if (!results.every(Boolean)) throw new Error('retirement-incomplete')
+    }
+    if (!address?.journalDigest) return stop(owned)
+    const last = owned.filter(session => !followers.has(session.run))
+    await stop(owned.filter(session => followers.has(session.run)))
+    if (last.length > 1 || (last.length === 1 &&
+      db.prepare("SELECT run FROM runs WHERE owner=? AND run!=? AND phase!='clean'").get(owner, last[0]!.run))) {
+      throw new Error('retirement-incomplete')
+    }
+    await stop(last)
   }
   const finishRemoval = (plan: Id, snapshot: string, stopped?: readonly Id[]) => transaction(() => {
     const row = removal()
@@ -584,18 +605,22 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         db.prepare("UPDATE intents SET state='cancelled' WHERE state='pending' AND predecessor IN (SELECT run FROM runs WHERE owner=?)").run(owner)
       })
       const owned = [...sessions.values()]
-      const results = await Promise.all(owned.map(session => session.stop()))
-      if (!results.every(Boolean)) throw new Error('retirement-incomplete')
+      await drain(owned)
       return finishRemoval(plan, snapshot, owned.map(session => session.run))
     },
     async resumeUninstall(plan: Id) {
       const prior = removal()
       const snapshot = JSON.stringify(inspect())
       if (prior?.phase !== 'closing' || prior.plan !== plan || prior.installation !== snapshot ||
-        sessions.size || db.prepare("SELECT run FROM runs WHERE owner=? AND phase!='clean'").get(owner)) {
+        (!address?.journalDigest && sessions.size) ||
+        db.prepare("SELECT run FROM runs WHERE owner=? AND phase NOT IN ('clean','active')").get(owner)) {
         throw new Error('retirement-incomplete')
       }
       if (await options.confirm('uninstall', plan) !== true) throw new Error('confirmation-required')
+      if (JSON.stringify(inspect()) !== snapshot || removal()?.plan !== plan || removal()?.phase !== 'closing') {
+        throw new Error('retirement-incomplete')
+      }
+      await drain([...sessions.values()])
       return finishRemoval(plan, snapshot)
     },
     async reinstall(plan: Id) {
