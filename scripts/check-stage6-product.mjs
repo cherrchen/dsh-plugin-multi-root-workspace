@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { loadRegistry, validateAcceptance, validateStage6 } from './check-acceptance.mjs'
-import { decisionAxesValidator, readBounded, verifiedEvidenceRuns, sha256 } from './lib/acceptance-evidence.mjs'
+import { decisionAxesValidator, historyDigest, readBounded, verifiedEvidenceRuns, sha256 } from './lib/acceptance-evidence.mjs'
 import { expandMatrix } from './lib/acceptance-matrix.mjs'
 import { CERTIFICATION_ARTIFACTS, checkCertificationRegistry, normalizeDualManifest } from './lib/certification.mjs'
 import { frozenAcceptanceDigest } from './lib/certification-profile.mjs'
@@ -71,7 +71,7 @@ export function readReview(file, digest, candidate, runs) {
   if (sha256(body) !== digest) throw new Error('independent review digest mismatch')
   const review = JSON.parse(body)
   if (review.schema !== 1 || candidate.dirty || !isDeepStrictEqual(candidate, review.candidate)
-    || review.historySha256 !== sha256(JSON.stringify(runs))) throw new Error('candidate or history mismatch')
+    || review.historySha256 !== historyDigest(runs)) throw new Error('candidate or history mismatch')
   if (review.waivers?.length !== 0 || review.openIssues?.length !== 0) throw new Error('open issues or waivers')
   if (!Array.isArray(review.waivers) || !Array.isArray(review.openIssues)) throw new Error('missing issue inventory')
   const executors = new Set(runs.flatMap(run => [run.entry, run.runtime.hostRun]))
@@ -295,7 +295,7 @@ export async function reconcile(root = process.cwd(), file, digest) {
   if (links.some(row => row.status !== 'PASS')) blockers.push('unverified-obligations')
   const failed = detail.some(item => ['stage-6', 'ci'].includes(item.stage) && item.status === 'FAIL')
   return { schema: 1, candidate, graph, artifacts, counts, status: failed ? 'FAIL' : blockers.length ? 'BLOCKED' : 'PASS', blockers,
-    historySha256: sha256(JSON.stringify(runs)),
+    historySha256: historyDigest(runs),
     certification: { profile, certified: certification.certified, covered: certification.covered, targets: certification.verdicts },
     history, cases: detail, obligations: links, expansions: matrix.expansions }
 }

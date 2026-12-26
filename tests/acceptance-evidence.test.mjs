@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { checkEvidence, recordEvidence, summarizeEvidenceFrom } from '../scripts/lib/acceptance-evidence.mjs'
+import { checkEvidence, historyDigest, indexRuns, MAX_INDEX_BYTES, readEvidenceRegistry, recordEvidence, summarizeEvidenceFrom } from '../scripts/lib/acceptance-evidence.mjs'
 
 const caseId = 'ACC-GOV-001'
 const spec = 'ACC-GOV-001: 冻结分母与登记完整性'
@@ -649,6 +649,50 @@ test('transfer pins the full history and refuses truncation, duplicate shards an
   writeFileSync(index, original)
   assert.deepEqual(restore([{ path, digest }]), { runs: 2, indexSha256: digest })
   assert.throws(() => restore([{ path, digest }]), /fresh destination/)
+})
+
+test('splits large UTF-8 indexes, verifies each part, and resumes after an independent transfer', async t => {
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const root = rootWith(t)
+  const observation = '实'.repeat(2 * 1024 * 1024)
+  const first = record(root, { observation, review: { status: 'rejected' } })
+  const second = record(root, { observation, retryOf: first.runId, review: { status: 'pending' } })
+  const third = record(root, { observation, retryOf: second.runId, review: { status: 'pending' } })
+  const archive = join(root, 'archive')
+  const { indexSha256: digest } = transfer({ root, sources: [{ path: root }], destination: archive })
+  const index = JSON.parse(readFileSync(join(archive, 'index.json'), 'utf8'))
+  assert.equal(index.parts.length, 2)
+  const paths = index.parts.map(hash => join(archive, 'index-' + hash + '.json'))
+  const bodies = paths.map(path => readFileSync(path))
+  assert.ok(bodies.every(body => body.length <= MAX_INDEX_BYTES))
+  assert.ok(bodies[0].length + bodies[1].length > MAX_INDEX_BYTES)
+  const recovered = join(root, 'recovered')
+  cpSync(join(root, 'scripts'), join(recovered, 'scripts'), { recursive: true })
+  cpSync(join(root, 'src'), join(recovered, 'src'), { recursive: true })
+  cpSync(join(root, '.git'), join(recovered, '.git'), { recursive: true })
+  const restore = () => transfer({ root: recovered, importing: true, sources: [{ path: archive, digest }],
+    destination: join(recovered, '.engineering/acceptance') })
+  writeFileSync(paths[1], bodies[1].subarray(0, -1))
+  assert.throws(restore, /part digest mismatch/)
+  writeFileSync(paths[1], bodies[1])
+  assert.deepEqual(restore(), { runs: 3, indexSha256: digest })
+  const last = record(recovered, { retryOf: third.runId })
+  const { runs } = readEvidenceRegistry(recovered)
+  assert.deepEqual(runs.map(r => r.runId), [first, second, third, last].map(r => r.runId))
+  assert.equal(historyDigest(runs), createHash('sha256').update(JSON.stringify(runs)).digest('hex'))
+  assert.deepEqual(checkEvidence({ root: recovered }).errors, [])
+})
+
+test('rejects ambiguous, nested, repeated, malformed and unbounded part lists', () => {
+  const repeated = 'a'.repeat(64)
+  const nested = JSON.stringify({ schema: 1, parts: [repeated, 'b'.repeat(64)] })
+  const hash = createHash('sha256').update(nested).digest('hex')
+  for (const index of [{ parts: [] }, { parts: [hash] }, { parts: [hash, hash] },
+    { runs: [], parts: [hash, repeated] }, { parts: ['../escape', hash] },
+    { parts: Array.from({ length: 65 }, (_, i) => i.toString(16).padStart(64, '0')) }]) {
+    assert.throws(() => [...indexRuns('.', JSON.stringify({ schema: 1, ...index }), () => assert.fail('unexpected read'))], /invalid evidence/)
+  }
+  assert.throws(() => [...indexRuns('.', JSON.stringify({ schema: 1, parts: [hash, repeated] }), () => nested)], /invalid evidence part/)
 })
 
 test('merges bounded shards across a retry without counting input padding as output', async t => {

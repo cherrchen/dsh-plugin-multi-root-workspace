@@ -82,23 +82,93 @@ function loadModelAndCases(root) {
   return { model, caseById }
 }
 
+// A shard is always a flat v1 index. Its digest is its entire filename
+// component, so manifests cannot select another directory or nest recursively.
+const MAX_PARTS = 64
+const partPath = (directory, digest) => join(directory, 'index-' + digest + '.json')
+const flatIndex = data => object(data) && data.schema === EVIDENCE_SCHEMA &&
+  Array.isArray(data.runs) && Object.keys(data).length === 2
+
+export function* indexRuns(directory, body, read = readBounded) {
+  const index = JSON.parse(body)
+  if (flatIndex(index)) {
+    yield* index.runs
+    return
+  }
+  if (!object(index) || index.schema !== EVIDENCE_SCHEMA || Object.keys(index).length !== 2 ||
+    !Array.isArray(index.parts) || index.parts.length < 2 || index.parts.length > MAX_PARTS ||
+    !unique(index.parts)) fail('invalid evidence index')
+  for (const digest of index.parts) {
+    if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('invalid evidence part digest')
+    const bytes = read(partPath(directory, digest), MAX_INDEX_BYTES)
+    if (sha256(bytes) !== digest) fail('evidence part digest mismatch')
+    const part = JSON.parse(bytes)
+    if (!flatIndex(part) || !part.runs.length) fail('invalid evidence part')
+    yield* part.runs
+  }
+}
+
 export function readEvidenceRegistry(root = process.cwd()) {
   const file = join(root, '.engineering/acceptance/index.json')
   if (!existsSync(file)) return { file, runs: [] }
-  const parsed = JSON.parse(readBounded(file, MAX_INDEX_BYTES))
-  if (parsed.schema !== EVIDENCE_SCHEMA || !Array.isArray(parsed.runs)) fail('invalid evidence index')
-  return { file, runs: parsed.runs }
+  return { file, runs: [...indexRuns(dirname(file), readBounded(file, MAX_INDEX_BYTES))] }
 }
 
-function atomicJson(path, value) {
-  mkdirSync(dirname(path), { recursive: true })
-  const temp = join(dirname(path), '.' + randomUUID() + '.tmp')
-  try {
-    writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
-    renameSync(temp, path)
-  } finally {
-    if (existsSync(temp)) rmSync(temp)
+// Keep at most one serialized part in the writer. Publish the ordered digest
+// list last. An interrupted write leaves the previous root index usable.
+export function evidenceIndexWriter(file) {
+  const parts = []
+  const prefix = '{"schema":1,"runs":['
+  const suffix = ']}\n'
+  const overhead = Buffer.byteLength(prefix + suffix)
+  let size = overhead
+  let rows = []
+  const encode = () => prefix + rows.join(',') + suffix
+  const flush = () => {
+    if (!rows.length || parts.length >= MAX_PARTS) fail('evidence index part limit exceeded')
+    const bytes = encode()
+    const digest = sha256(bytes)
+    const path = partPath(dirname(file), digest)
+    if (existsSync(path)) {
+      if (readBounded(path, MAX_INDEX_BYTES) !== bytes) fail('existing evidence part differs')
+    } else writeFileSync(path, bytes, { flag: 'wx', mode: 0o600 })
+    parts.push(digest)
+    rows = []
+    size = overhead
   }
+  return {
+    append(run) {
+      const row = JSON.stringify(run)
+      const length = Buffer.byteLength(row)
+      if (length + overhead > MAX_INDEX_BYTES) fail('evidence row exceeds index limit')
+      if (size + length + Number(rows.length > 0) > MAX_INDEX_BYTES) flush()
+      size += length + Number(rows.length > 0)
+      rows.push(row)
+    },
+    publish() {
+      if (!rows.length) fail('invalid evidence index')
+      if (parts.length) flush()
+      if (!unique(parts)) fail('duplicate evidence part')
+      const body = parts.length ? JSON.stringify({ schema: EVIDENCE_SCHEMA, parts }) + '\n' : encode()
+      const temp = join(dirname(file), '.' + randomUUID() + '.tmp')
+      try {
+        writeFileSync(temp, body, { flag: 'wx', mode: 0o600 })
+        renameSync(temp, file)
+      } finally {
+        if (existsSync(temp)) rmSync(temp)
+      }
+      return sha256(body)
+    },
+  }
+}
+
+export function historyDigest(runs) {
+  const hash = createHash('sha256').update('[')
+  for (const [index, run] of runs.entries()) {
+    if (index) hash.update(',')
+    hash.update(JSON.stringify(run))
+  }
+  return hash.update(']').digest('hex')
 }
 
 function canonicalAxes(axes) {
@@ -364,8 +434,9 @@ function appendEvidence(root, input) {
     if (conflict) fail('duplicate accepted run for combination (existing ' + conflict.runId + ')')
   }
   const runFile = join(root, DEFAULT_RUNS, run.runId + '-run.json')
-  const next = { schema: EVIDENCE_SCHEMA, runs: [...registry.runs, run] }
-  if (Buffer.byteLength(JSON.stringify(next, null, 2) + '\n') > MAX_INDEX_BYTES) fail('evidence index would exceed limit')
+  const index = evidenceIndexWriter(registry.file)
+  for (const prior of registry.runs) index.append(prior)
+  index.append(run)
   // An interrupted index publication may leave a complete immutable copy.
   // Only that exact copy can be indexed, never overwrite or truncate it.
   const body = JSON.stringify(run, null, 2) + '\n'
@@ -373,7 +444,7 @@ function appendEvidence(root, input) {
   if (existsSync(runFile)) {
     if (!lstatSync(runFile).isFile() || readBounded(runFile) !== body) fail('immutable runId already exists: ' + run.runId)
   } else writeFileSync(runFile, body, { flag: 'wx', mode: 0o600 })
-  atomicJson(registry.file, next)
+  index.publish()
   return run
 }
 

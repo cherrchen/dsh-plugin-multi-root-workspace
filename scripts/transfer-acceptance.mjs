@@ -1,8 +1,8 @@
 /** Transfer a digest-pinned evidence directory without extracting caller paths. */
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { checkEvidence, MAX_INDEX_BYTES, readBounded, sha256 } from './lib/acceptance-evidence.mjs'
+import { checkEvidence, evidenceIndexWriter, indexRuns, MAX_INDEX_BYTES, readBounded, sha256 } from './lib/acceptance-evidence.mjs'
 
 function requireType(path, directory = false) {
   const stat = lstatSync(path)
@@ -28,23 +28,16 @@ export function transfer({ root = process.cwd(), sources, destination, importing
     const output = join(stage, '.engineering/acceptance')
     mkdirSync(join(output, 'runs'), { recursive: true, mode: 0o700 })
     const merged = join(output, 'index.json')
-    const prefix = '{"schema":1,"runs":['
-    const suffix = ']}\n'
-    writeFileSync(merged, prefix, { flag: 'wx', mode: 0o600 })
+    const writer = evidenceIndexWriter(merged)
     let count = 0
-    let total = Buffer.byteLength(prefix + suffix)
     for (const { path, digest } of sources) {
       const dir = importing ? path : join(path, '.engineering/acceptance')
       requireType(dir, true)
       requireType(join(dir, 'runs'), true)
       const index = take(join(dir, 'index.json'), MAX_INDEX_BYTES)
       if (importing && digest !== sha256(index)) throw new Error('index digest mismatch')
-      const data = JSON.parse(index)
-      if (data.schema !== 1 || !Array.isArray(data.runs) || !data.runs.length) throw new Error('invalid evidence index')
-      for (const run of data.runs) {
-        const row = (count ? ',' : '') + JSON.stringify(run)
-        total += Buffer.byteLength(row)
-        if (total > MAX_INDEX_BYTES) throw new Error('merged index exceeds limit')
+      const before = count
+      for (const run of indexRuns(dir, index, take)) {
         const id = run.runId
         if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/u.test(id)) throw new Error('invalid evidence id')
         for (const [file, expected] of [[run.evidencePath, run.evidenceSha256], [run.envelopePath, run.envelopeSha256], ['.engineering/acceptance/runs/' + id + '-run.json', null]]) {
@@ -54,12 +47,13 @@ export function transfer({ root = process.cwd(), sources, destination, importing
           if (expected !== null && sha256(body) !== expected) throw new Error('member digest mismatch')
           writeFileSync(join(output, 'runs', name), body, { flag: 'wx', mode: 0o600 })
         }
-        appendFileSync(merged, row)
+        writer.append(run)
         count++
       }
+      if (count === before) throw new Error('invalid evidence index')
     }
-    appendFileSync(merged, suffix)
-    const indexSha256 = sha256(readBounded(merged, MAX_INDEX_BYTES))
+    const indexSha256 = writer.publish()
+    if (indexSha256 !== sha256(readBounded(merged, MAX_INDEX_BYTES))) throw new Error('index changed during transfer')
     const result = checkEvidence({ root, evidenceRoot: stage })
     if (result.errors.length) throw new Error(result.errors[0].message)
     if (existsSync(destination)) throw new Error('destination appeared during transfer')
