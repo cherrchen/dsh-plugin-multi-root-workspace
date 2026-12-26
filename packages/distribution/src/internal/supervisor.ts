@@ -258,19 +258,37 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       throw new Error('capability-evidence-invalid')
     }
     return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch,
-      ...(address?.program && { program: address.program, journalDigest: address.journalDigest }),
+      ...(address?.program && { host, program: address.program, journalDigest: address.journalDigest }),
       ...(pin !== undefined ? { evidencePin: checkedPin(pin) } : {}),
       ...(address ? { authorityDigest: sha256Hex(JSON.stringify([address.root, address.endpointDirectory, address.locator, address.config,
         ...(address.maxAdditionalRoots === undefined ? [] : [address.maxAdditionalRoots])])) } : {}) }
   }
   const removal = () => db.prepare('SELECT * FROM removal WHERE owner=?').get(owner)
+  // Only verified installer launches can vary the Host-specific program
+  // and context. The package, catalog bytes, Profile and Authority stay fixed.
+  const compatible = (previous: unknown, installation: string) => {
+    if (previous === installation) return true
+    if (!address?.journalDigest || !address.program || typeof previous !== 'string') return false
+    try {
+      const shared = (bytes: string) => {
+        const { host: kind, program, evidencePin, ...common } = JSON.parse(bytes) as ReturnType<typeof inspect>
+        if (!evidencePin || !kind || !program || !common.journalDigest) throw new Error('installation-continuity-unknown')
+        const { packageName, version, dsh, catalog } = checkedPin(evidencePin)
+        return { kind, value: canonicalJson({ ...common, packageName, version, dsh, catalog }) }
+      }
+      const before = shared(previous)
+      const now = shared(installation)
+      return before.kind !== now.kind && before.value === now.value
+    } catch { return false }
+  }
   const checkActive = (installation: string) => {
     const row = removal()
-    if (!row) {
-      const previous = db.prepare('SELECT installation FROM runs WHERE owner=? ORDER BY rowid DESC LIMIT 1').get(owner)
-      if (previous && previous.installation !== installation) throw new Error('installation-continuity-unknown')
-    }
-    if (row && (row.phase !== 'confirmed' || row.installation !== installation)) throw new Error('installation-inert')
+    if (row && (row.phase !== 'confirmed' || !compatible(row.installation, installation))) throw new Error('installation-inert')
+    if (row?.installation === installation) return
+    const latest = db.prepare('SELECT installation FROM runs WHERE owner=? ORDER BY rowid DESC LIMIT 1').get(owner)
+    if (latest && !compatible(latest.installation, installation)) throw new Error('installation-continuity-unknown')
+    const prior = db.prepare('SELECT installation FROM runs WHERE owner=? AND host=? ORDER BY rowid DESC LIMIT 1').get(owner, host)
+    if (prior && prior.installation !== installation) throw new Error('installation-continuity-unknown')
   }
   const sessions = new Map<Id, Session>()
   const requireDesired = (version: U64) => {

@@ -22,7 +22,7 @@ import { executeTool, installToolExecutor } from './tool-executor.ts'
 export async function inheritedNativeFixture(base: string) {
   if (process.platform === 'darwin') {
     process.env.TMPDIR = join(base, 'scratch')
-    mkdirSync(process.env.TMPDIR, { mode: 0o700 })
+    mkdirSync(process.env.TMPDIR, { mode: 0o700, recursive: true })
   }
   const primary = join(base, 'primary')
   const world = await mountDshNativeWorld(primary)
@@ -34,7 +34,7 @@ export async function inheritedNativeFixture(base: string) {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && (world.fs as typeof ctx.fs).writeText !== originalWrite) throw new Error('delegate was not restored')
-    writeFileSync(join(base, 'delegate-restored'), 'yes', { flag: 'wx' })
+    writeFileSync(join(base, process.argv[5] === 'shared-follower' ? 'peer-restored' : 'delegate-restored'), 'yes', { flag: 'wx' })
     await world.dispose()
     await ctx.fiber.dispose()
   }
@@ -71,6 +71,7 @@ export async function inheritedNativeFixture(base: string) {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
       reviewed.push(intent.kind)
+      if (process.argv[5]?.startsWith('shared-')) return { id: plan.id, digest: plan.digest, request }
       if (reviewed.length === 1) {
         const cancelled = await command('cancel ' + plan.id)
         if (cancelled.kind !== 'success' || !signal.aborted) throw new Error('cancel did not interrupt review')
@@ -121,6 +122,43 @@ export async function inheritedNativeFixture(base: string) {
         callId: randomUUID(), name: 'write', agent: { session: world.session } as never,
         args: { file_path, content }, signal: AbortSignal.timeout(20_000),
       }) as { isError?: boolean }
+      if (fault === 'shared-owner' || fault === 'shared-follower') {
+        const owner = fault === 'shared-owner'
+        if (installedAuthority(ctx)?.host?.role !== (owner ? 'owner' : 'follower') ||
+          host.hostKind !== (owner ? 'cli' : 'web') || !host.currentState().ready) throw new Error('incorrect shared attachment')
+        const result = await command('list')
+        if (result.kind !== 'success') throw new Error('shared list failed')
+        const extra = process.argv[4]!
+        const file = join(extra, 'shared.txt')
+        assertOutsideTempGrants(extra)
+        const panel = panels.get(PANEL_CHANNEL)!
+        const sessionId = world.session.id
+        const list = () => panel('list', { sessionId }, AbortSignal.timeout(10_000))
+        if (owner) {
+          const add = await command('add "' + extra + '" --read-write')
+          if (add.kind !== 'success') throw new Error('shared grant refused')
+          const timer = setInterval(() => {
+            if (!existsSync(join(base, 'removed-by-follower'))) return
+            clearInterval(timer)
+            void (async () => {
+              const view = await list()
+              const refused = await write(file, 'revoked')
+              if (view.ok && !view.value.count && refused.isError && readFileSync(file, 'utf8') === 'peer') {
+                writeFileSync(join(base, 'owner-rechecked'), 'revoked', { flag: 'wx' })
+              }
+            })().catch(() => { process.exitCode = 1 })
+          }, 25)
+          host.ownDispatch(() => clearInterval(timer))
+        } else {
+          const view = await list()
+          if (!view.ok || view.value.roots[0]?.path !== extra || view.value.roots[0].effectiveAccess !== 'read-write' ||
+            (await write(file, 'peer')).isError || readFileSync(file, 'utf8') !== 'peer') throw new Error('shared grant unavailable')
+          const removed = await panel('remove', { sessionId, id: view.value.roots[0].id }, AbortSignal.timeout(10_000))
+          if (!removed.ok || removed.value.count || !(await write(file, 'revoked')).isError) throw new Error('peer revocation failed')
+          writeFileSync(join(base, 'removed-by-follower'), 'yes', { flag: 'wx' })
+        }
+        return
+      }
       phase = 'primary-write'
       const primaryWrite = await write(targetPath, 'isolated')
       if (primaryWrite.isError || readFileSync(targetPath, 'utf8') !== 'isolated') throw new Error('primary write failed')

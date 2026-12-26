@@ -32,7 +32,7 @@ date: 2026-12-22
 
 [私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在 Native 子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，尚未接通 Enhanced 的品牌绑定时拒绝该切换。
 
-受信安装检查可同时固定已核验的[能力目录](distribution-certification.md)原件和单个认证上下文的 SHA-256，以及安装器实测的包名、版本、DSH、适配器、Provider 和运行摘要。监督器只从独立读取端接收生成器原件。父子进程核对目录、平台、Host、制品和必需能力，父进程在接受 Ready 前再次比对安装与原件。摘要不是认证来源，安装器仍负责核验封存报告和回归审批。
+受信安装检查可同时固定已核验的[能力目录](distribution-certification.md)原件和单个认证上下文的 SHA-256，以及安装器实测的包名、版本、DSH、适配器、Provider 和运行摘要。监督器只从独立读取端接收生成器原件。父子进程核对目录、平台、Host、制品和必需能力，父进程在接受 Ready 前再次比对安装与原件。同一受管安装的不同 Host 共享包、能力目录原件和 Authority 地址，各自固定程序与认证上下文。安装器负责核验封存报告和回归审批。
 
 [私有交接](../../packages/distribution/src/internal/launch-evidence.ts)只向受管组合根传递一次性票据，绑定 Profile、HostRun、Host、安装、制品、配置和连接。实载 DSH 不匹配时在打开介质前拒绝。受管工具必须使用该绑定内的操作要求和能力目录。缺少真实 Native 方案 A 或工具调度时不启用能力，不能从测试确认、外部目录或客户端标记恢复 Ready。
 

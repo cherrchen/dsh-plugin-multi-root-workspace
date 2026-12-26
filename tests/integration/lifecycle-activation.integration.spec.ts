@@ -215,8 +215,8 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'journal-loss', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'journal-loss'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'journal-loss', 'shared-owner', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'journal-loss', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -247,6 +247,12 @@ describe('S6-4 real activation and migration', () => {
     const catalog = { schema: 1, contexts: [context], evidence: [proof], requirements: [requirement],
       definitions,
       rules: caps.map(cap => ({ id: randomUUID(), cap, contexts: [context.id], verdict: { status: 'SUPPORTED', evidence: [proof.id] } })),
+    }
+    const web = { ...context, id: randomUUID(), host: 'web', runtime: sha256Hex('web-flags') }
+    if (variant === 'shared-owner') {
+      catalog.contexts.push(web)
+      proof.contexts.push(web.id)
+      for (const rule of catalog.rules) rule.contexts.push(web.id)
     }
     let bytes: string = stableJson(catalog)
     let evidencePin = { packageName: context.packageName, version: context.version, dsh,
@@ -313,6 +319,41 @@ describe('S6-4 real activation and migration', () => {
             counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
           }
         } finally { db.close() }
+      }
+      if (cold && variant === 'shared-owner') {
+        expect(await child.ready).toBe(true)
+        expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
+        const args = [...launch.args.slice(0, -1), 'shared-follower']
+        const peerProgram = sha256Hex(canonicalJson({ entry: launch.entry, args, execArgv: launch.execArgv,
+          content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
+        const webPin = { ...evidencePin, runtime: web.runtime, certification: sha256Hex(canonicalJson(web)) }
+        const peerOptions = { ...cold, host: 'web' as const, args,
+          inspect: () => ({ ...cold.inspect(), program: peerProgram, evidencePin: webPin }) }
+        await expect(openInstalledSupervisor({ ...peerOptions, inspect: () => ({ ...cold.inspect(), program: peerProgram }) }))
+          .rejects.toThrow('capability-evidence-invalid')
+        const peer = await openInstalledSupervisor(peerOptions)
+        try {
+          const second = peer.start()
+          expect(await second.ready).toBe(true)
+          expect(second.run).not.toBe(child.run)
+          await expect.poll(() => existsSync(join(base, 'owner-rechecked')), { timeout: 10_000 }).toBe(true)
+          expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
+          expect(readFileSync(join(fixture.outside, 'shared.txt'), 'utf8')).toBe('peer')
+          const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+          try {
+            const roster = db.prepare('SELECT run, phase, last_gen FROM host_run WHERE run IN (?,?)')
+            const rows = roster.all(child.run, second.run)
+            expect(rows).toHaveLength(2)
+            expect(rows.every(row => row.last_gen === rows[0]!.last_gen && row.phase !== 'retired')).toBe(true)
+            const changed = await openInstalledSupervisor({ ...cold, args, inspect: () => ({ ...cold.inspect(), program: peerProgram }) })
+            try { expect(() => changed.start()).toThrow('installation-continuity-unknown') }
+            finally { await changed.close() }
+            expect(await second.stop()).toBe(true)
+            expect(await child.stop()).toBe(true)
+            expect(roster.all(child.run, second.run).every(row => row.phase === 'retired')).toBe(true)
+          } finally { db.close() }
+        } finally { await peer.close() }
+        return
       }
       if (variant === 'journal-loss') {
         expect(await child.ready).toBe(true)
