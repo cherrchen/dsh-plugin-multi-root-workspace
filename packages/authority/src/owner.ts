@@ -216,6 +216,7 @@ export type AuthorityOwnerOptions = {
 /** Running Authority Owner handle. */
 export type AuthorityOwner = Owned & {
   readonly facade: AuthorityControlFacade
+  proposeMigration(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
   readonly connected: boolean
   captureConnection(): () => boolean
   readonly generation: U64
@@ -2893,6 +2894,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   return {
     facade,
+    proposeMigration: (selection, origin, b) => doPropose(o.selfConnection, { kind: 'migrate', selection }, origin, b),
     captureConnection() {
       const connection = o.selfConnection
       return () => o.selfConnection === connection && !connection.closed

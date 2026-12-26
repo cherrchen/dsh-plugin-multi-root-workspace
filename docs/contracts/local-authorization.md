@@ -37,6 +37,8 @@ date: 2026-12-08
 
 **INV-LOCAL-007 Provider 品牌门禁。** `ctx.fs` 与 `ctx.sandbox` 必须带本插件品牌；任一外来 provider 占用这两个键时，拓宽授权的行不启动、scope 为空、注册表缺席，绝不把写权限交给外来实现。
 
+维护者批准的 AGENTS.md 第 6 条有限例外只适用于[受管 Native 私有入口](../architecture/distribution-production-wiring.md)。必须同时具备受信安装证明、精确版本和实例的原生 fs-sandbox 与 sandbox-local、真实工具守卫及同一 SQLite Authority。任一项缺失或失效即拒绝。该入口不授予品牌，不挂载普通 Registry 扩权行，不允许 Enhanced、远程或普通安装借用。
+
 **INV-LOCAL-008 兼容门禁。** 支持矩阵是精确版本 allowlist。宿主版本不在清单、核心包混装或安装树不完整时，注入 `multiRootCompat` 的安全相关行不启动，组合退化为“未装插件”。两个 provider 行是例外：它们不注入门禁，以保持 `ctx.fs` / `ctx.sandbox` 可用并退化为上游行为，避免死 profile。
 
 **INV-LOCAL-009 Registry authority 唯一写者。** 同一存储仅持内核 lease 的 owner 打开域并排序 mutation 与新操作准入；follower 经内核认证的本地 IPC 访问，不直接写介质。失权、断线或无法证明边界时，停止新的附加授权，保留拒绝边界，只允许主根回退。

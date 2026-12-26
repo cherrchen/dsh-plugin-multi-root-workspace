@@ -3,8 +3,8 @@
  * per-call policy copy whose `additionalWritableRoots` contains only the
  * currently admitted additional roots needed for this call.
  *
- * The provider instance, its method identity and the original policy are
- * never replaced or mutated. No Session-wide writable-root registration is
+ * The instance, prototype and original policy are preserved. Only the
+ * supervised Host can install its exact per-instance write delegate. No Session-wide writable-root registration is
  * performed; a later, concurrent or nested call must enter admission again.
  */
 
@@ -148,6 +148,8 @@ export type NativeLiveBinding = Readonly<{
 }>
 
 export type NativePlanAOptions = {
+  /** The one Host-local delegate installed after capturing the native method. */
+  readonly writeDelegate?: (this: object, ...args: unknown[]) => Promise<unknown>
   readonly enforcement: ExecutionEnforcement
   readonly capability: NativeCapabilityProfile
   readonly resolveLive: (input: {
@@ -361,7 +363,8 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
     }
     for (const [method, original] of originalMethods) {
       const current = (provider as Record<string, unknown>)[method]
-      if (current !== original) {
+      const expected = method === 'writeText' && options.writeDelegate ? options.writeDelegate : original
+      if (current !== expected) {
         throw new ExecutionError('native-contract-unsupported', `native method ${method} was replaced or wrapped after verification`)
       }
     }

@@ -3,8 +3,11 @@
  * Host graph with Registry and is never a public package export or loader row.
  * The caller owns installation inspection, retirement proof and confirmation.
  */
+import { serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 export { openLaunchSupervisor, serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 export { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { stageAuthorityLaunch } from './installed-authority.ts'
@@ -23,6 +26,52 @@ export function stageInheritedAuthority(ctx: Context): void {
 // graph. Only an explicit installer request needs the confirmation machinery.
 export const confirmInstalledMigration: typeof import('./migration.ts').confirmInstalledMigration =
   async (ctx, sessionId, budget) => {
+    const root = productionRootContext(ctx)
+    const original = root.get('sessions')?.get(sessionId as never)
+    if (!original) return fail('session-stale', 'installer session is unavailable')
     const migration = await import('./migration.ts')
+    if (original !== root.get('sessions')?.get(sessionId as never)) return fail('session-stale', 'installer session changed')
     return migration.confirmInstalledMigration(ctx, sessionId, budget)
   }
+
+/** Private Native bootstrap, called by serveManagedChild before loader rows. */
+async function openInheritedNative(ctx: Context, legacyRoot: string) {
+  const launch = takeInheritedAuthority()
+  if (!launch?.ticket) throw new Error('private-launch-required')
+  stageAuthorityLaunch(ctx, {
+    ...launch, nativeEntry: true,
+    budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
+  })
+  const { openNative } = await import('./native.ts')
+  return await openNative(ctx, legacyRoot)
+}
+
+/** The installer supplies an idle DSH world. Start serving only after both parent checks. */
+export async function serveInheritedNative(load: () => Promise<{
+  ctx: Context
+  legacyRoot: string
+  start(
+    host: Awaited<ReturnType<typeof openInheritedNative>>['host'],
+    originOf: Awaited<ReturnType<typeof openInheritedNative>>['originOf'],
+  ): Promise<void>
+  release(): Promise<void>
+}>) {
+  await serveManagedChild(async launch => {
+    if (!launch.evidencePin || !launch.authorityAddress || launch.mode !== 'native') throw new Error('private-launch-required')
+    const world = await load()
+    let instance: Awaited<ReturnType<typeof openInheritedNative>>
+    try {
+      instance = await openInheritedNative(world.ctx, world.legacyRoot)
+    } catch (error) {
+      await world.release()
+      throw error
+    }
+    return {
+      host: instance.host,
+      start: () => world.start(instance.host, instance.originOf),
+      async release() {
+        try { await instance.release() } finally { await world.release() }
+      },
+    }
+  })
+}

@@ -33,6 +33,8 @@ type Installation =
       confirm?: (decision: MigrationDecision, signal: AbortSignal) => Promise<{ plan: Id; digest: Hash; request: Id } | null> }
 
 type Launch = InstalledAuthority & {
+  nativeEntry?: true
+  ticket?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').takeInheritedAuthority>>['ticket']
   installation?: Installation
   config: Hash
   connection: Hash
@@ -70,6 +72,7 @@ export function installedAuthority(ctx: Context): Startup | undefined {
 export async function activateInstalledAuthority(ctx: Context, startup: Startup, legacyRoot: string | undefined): Promise<string | undefined> {
   if (startup.retired || startup.consumed) return 'authority-launch-consumed'
   startup.consumed = true
+  if (startup.launch.ticket && ctx.get('multiRootCompat')?.release !== startup.launch.ticket.release) return 'invalid-composition'
   const dir = profileDirectory(ctx)
   if (!dir) return 'profile-mismatch'
   const { installation, profile, install } = startup.launch

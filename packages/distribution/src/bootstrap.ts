@@ -17,6 +17,7 @@ import { provisionAuthorityStore } from './internal/provision.ts'
 import { inspectProfileDirectory } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
+import { authorizeLaunch, claimEvidence, mandatory, type issueEvidence } from './internal/launch-evidence.ts'
 import type {
   AuthorityControlFacade,
   AuthorityStore,
@@ -187,6 +188,7 @@ export type AuthorityHost = {
   readonly role: 'owner' | 'follower'
   readonly profile: Profile
   readonly facade: AuthorityControlFacade
+  readonly proposeMigration?: OwnerInstance['proposeMigration'] | undefined
   readonly connected: boolean
   captureConnection(): () => boolean
   readonly generation: U64
@@ -350,6 +352,7 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     get role() { return stateView().role },
     profile,
     get facade() { return stateView().facade },
+    get proposeMigration() { return state.owner?.proposeMigration },
     captureConnection() {
       const peer = state.owner ?? state.follower
       if (!peer) return () => false
@@ -571,6 +574,7 @@ export type ManagedEnhancedOptions = Readonly<{
 }>
 
 export type ManagedNativeOptions = Readonly<{
+  writeDelegate?: NativePlanAOptions['writeDelegate']
   capability?: 'development' | 'rc5' | NativeCapabilityProfile
   resolveLive: NativePlanAOptions['resolveLive']
   resolveInvocation: NativePlanAOptions['resolveInvocation']
@@ -621,6 +625,7 @@ export type ManagedHostOptions = Readonly<{
   running?: LifecycleInput['running']
   protection?: readonly Protection[]
   capabilities?: ManagedCapabilityState
+  ticket?: ReturnType<typeof issueEvidence>
   capabilityCatalog?: CapabilityCatalog
   capabilityContext?: Id
   capabilityBaseline?: Readonly<Record<string, string>>
@@ -925,8 +930,16 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     capabilityEpoch: binding.capabilityEpoch,
     enabled: [],
   }
-  const sourceCatalog = options.capabilityCatalog
-  const context = options.capabilityContext ?? binding.profile.id
+  const attested = options.ticket ? claimEvidence(options.ticket, {
+    profile: binding.profile, hostKind: options.hostKind, install: binding.install, artifact: binding.artifact,
+    config: binding.config, connection: binding.connection,
+  }) : undefined
+  if (options.ticket && (!attested || options.mode !== 'native' || options.capabilities || options.capabilityCatalog)) {
+    return fail('invalid-composition', 'installation evidence is absent, replayed or mixed')
+  }
+  const originalBinding = binding
+  const sourceCatalog = attested?.catalog ?? options.capabilityCatalog
+  const context = attested?.context ?? options.capabilityContext ?? binding.profile.id
   // Retain the original reference only for compatibility checks. Later edits to
   // a caller's catalog or baseline cannot change the installation evidence.
   const evidence = sourceCatalog === undefined ? undefined : structuredClone({
@@ -939,6 +952,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   let capabilityResolver = bindCapabilities()
   let lastObserved = options.lastObserved
   let disposed = false
+  let cleanup: Promise<void> | undefined
   let invalidated = false
   let dispatchCheck: (() => boolean) | undefined
   const hostContributions: HostContribution[] = []
@@ -947,7 +961,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   let nativePlanA: NativePlanA | undefined
   let opsGuard: ManagedOpsGuard | undefined
 
-  const required = [...(options.mandatoryCapabilities ?? [])]
+  const required = [...(attested ? mandatory : options.mandatoryCapabilities ?? [])]
   const authorityLive = options.authorityLive
   const connectionAvailable = () => {
     if (disposed || !connected) return false
@@ -956,6 +970,13 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   const live = (): LifecycleInput => {
     if (dispatchCheck && !invalidated) {
       try { invalidated = !dispatchCheck() } catch { invalidated = true }
+    }
+    if (attested) {
+      // A static certificate cannot stand in for the live Native dispatch guard.
+      const attached = attested.approved() && binding === originalBinding && !!nativePlanA && !!dispatchCheck && mountedDispatch.has(hostObject) &&
+        !invalidated && !disposed && !retirements.length && connectionAvailable()
+      verified = { context: attested.digest, capabilityEpoch: originalBinding.capabilityEpoch,
+        enabled: attached ? [...mandatory] : [] }
     }
     const missing = required.filter(id => verified.context === null || verified.capabilityEpoch !== binding.capabilityEpoch ||
       !verified.enabled.includes(id))
@@ -1006,6 +1027,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     ...(capabilityResolver && sourceCatalog ? {
       boundCapabilities: {
         catalog: sourceCatalog, resolver: capabilityResolver, context,
+        ...(attested ? { requirements: attested.requirements } : {}),
         correlation: callOptions.correlation ?? invocationCall ?? randomUUID() as Id,
       },
     } : {}),
@@ -1044,6 +1066,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     nativePlanA = createNativePlanA({
       enforcement,
       capability,
+      ...(attested && options.native.writeDelegate ? { writeDelegate: options.native.writeDelegate } : {}),
       resolveLive: options.native.resolveLive,
       resolveInvocation: options.native.resolveInvocation,
       verifyDispatch: options.native.verifyDispatch,
@@ -1133,6 +1156,9 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       body: (handle: Opaque) => Task<T>,
       callOptions: ManagedHostCallOptions = {},
     ): Task<T> {
+      if (attested && invocation.tool !== callOptions.need?.operation) {
+        return fail('capability-condition-unavailable', 'tool does not match the installed requirement')
+      }
       const selected = capabilityResolver
       const request = { ...callOptions, correlation: invocation.call }
       const preview = precheck(request)
@@ -1263,16 +1289,29 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     coldRecover(input) {
       return evaluateColdRecovery({ ...input, healthyAssembly: input.healthyAssembly && currentState().ready })
     },
-    async dispose() {
-      if (disposed) return
+    dispose() {
+      if (cleanup) return cleanup
       disposed = true
       activationState = 'inert'
       effective = null
       running = null
-      capabilityResolver?.invalidate('binding-change')
-      for (const restore of fenceRestores.splice(0).reverse()) restore()
-      for (const host of hostContributions.splice(0).reverse()) await host.dispose()
+      cleanup = Promise.resolve().then(async () => {
+        const failures: unknown[] = []
+        try { capabilityResolver?.invalidate('binding-change') } catch (error) { failures.push(error) }
+        for (const restore of fenceRestores.splice(0).reverse()) {
+          try { restore() } catch (error) { failures.push(error) }
+        }
+        for (const host of hostContributions.splice(0).reverse()) {
+          try { await host.dispose() } catch (error) { failures.push(error) }
+        }
+        if (failures.length) throw new AggregateError(failures, 'managed Host cleanup incomplete')
+      })
+      return cleanup
     },
+  }
+  if (attested) {
+    certifiedNeeds.set(hostObject, attested.requirements)
+    attested.attach(hostObject)
   }
   return ok(hostObject)
 }
@@ -1293,6 +1332,13 @@ export function editManagedSettings(state: SettingsState, key: string, value: un
 }
 
 /** Structural subset shared by both supported DSH dispatch generations. */
+export async function authorizeNativeDispatch(ticket: ReturnType<typeof issueEvidence>, host: ManagedHost) {
+  if (!mountedDispatch.has(host) || !host.nativePlanA) throw new Error('invalid-composition')
+  await authorizeLaunch(ticket, host)
+}
+
+const certifiedNeeds = new WeakMap<ManagedHost, readonly CapabilityNeed[]>()
+const mountedDispatch = new WeakSet<ManagedHost>()
 export type DispatchExecution = Readonly<{ name: string; callId: string; environment?: unknown; agent?: unknown; arguments?: unknown }>
 export type DispatchPort = {
   tools: { guard(callback: (exec: DispatchExecution) => string | undefined): () => void }
@@ -1305,12 +1351,15 @@ export type DispatchBinding = {
   /** Return the current unwrapped services, not a cached registration snapshot. */
   services(): { fs: unknown; sandbox: unknown; tools: object }
   native: { fs: Function; sandbox: Function }
-  catalog: CapabilityCatalog
-  context: Id
+  catalog?: CapabilityCatalog
+  context?: Id
+  preserveRead?(exec: DispatchExecution): boolean
+  prepare?(exec: DispatchExecution): Promise<void>
+  around?(exec: DispatchExecution, body: () => Promise<unknown>): Promise<unknown>
   resolve(exec: DispatchExecution): Result<{
     invocation: Invocation
     budget: Budget
-    need: CapabilityNeed
+    need?: CapabilityNeed
     facts: NonNullable<ManagedHostCallOptions['facts']>
   }>
 }
@@ -1318,6 +1367,10 @@ export type DispatchBinding = {
 /** Install before publishing the contribution. No tool definition is registered here. */
 export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): Result<() => void> {
   const { hostContext: ctx } = port
+  const needs = certifiedNeeds.get(host)
+  if (needs ? (port.catalog !== undefined || port.context !== undefined) : (!port.catalog || !port.context)) {
+    return fail('stale-composition', 'dispatch must use the installed capability source')
+  }
   const initial = port.services()
   const release = classifyInstallationVersions(port.installation())
   if (release.verdict !== 'supported' || typeof ctx.tools.guard !== 'function') {
@@ -1341,29 +1394,38 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
     if (exec.environment !== undefined) return fail<never>('native-contract-unsupported', 'non-local tool dispatch')
     const call = port.resolve(exec)
     if (!call.ok) return call
-    const { invocation, need, facts } = call.value
+    const { invocation, facts } = call.value
+    const need = needs ? needs.find(row => row.operation === exec.name) : call.value.need
+    if (!need) return fail<never>('capability-condition-unavailable', 'no installed requirement for this operation')
     if (invocation.tool !== exec.name || invocation.origin.hostRun !== host.binding.hostRun
       || !need.all.length || need.operation !== exec.name) {
       return fail<never>('invalid-composition', 'the live operation has no matching capability requirement')
     }
-    const check = { catalog: port.catalog, context: port.context, need, facts }
+    const check = needs ? { need, facts } : { catalog: port.catalog!, context: port.context!, need, facts }
     const verified = host.precheck(check)
     if (!verified.ok) return verified
     return ok({ ...call.value, check })
   }
   const removers: Array<() => void> = []
   const close = () => {
-    bound.value()
-    for (const remove of removers.splice(0).reverse()) remove()
+    mountedDispatch.delete(host)
+    const failures: unknown[] = []
+    for (const remove of [bound.value, ...removers.splice(0).reverse()]) {
+      try { remove() } catch (error) { failures.push(error) }
+    }
+    if (failures.length) throw new AggregateError(failures, 'dispatch cleanup incomplete')
   }
   try {
     removers.push(ctx.tools.guard(exec => {
       try {
+        if (needs && port.preserveRead?.(exec)) return undefined
         const checked = resolve(exec)
         return checked.ok ? undefined : checked.error.code
       } catch { return 'invalid-composition' }
     }))
      removers.push(ctx.on('tools/execute', async (exec, next) => {
+       if (needs && port.preserveRead?.(exec)) return await next()
+       if (needs) await port.prepare?.(exec)
        const prepared = resolve(exec)
        if (!prepared.ok) throw new Error(prepared.error.code)
        const { invocation, budget, check } = prepared.value
@@ -1375,7 +1437,7 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
          }
          const rechecked = host.precheck(check)
          if (!rechecked.ok) return rechecked
-         return ok(await next())
+         return ok(await (needs && port.around ? port.around(exec, next) : next()))
        }
       const result = await host.runManaged(invocation, budget, async () => {
         const guard = host.opsDispatchGuard()
@@ -1396,6 +1458,7 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
        if (!result.ok) throw new Error(result.error.code)
        return result.value
      }, { global: true }))
+    mountedDispatch.add(host)
     host.ownDispatch(close)
     // Provider scope withdrawal invalidates the run but must not remove the
     // refusal hooks while upstream tools can still dispatch on this Host.

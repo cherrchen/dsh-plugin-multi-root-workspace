@@ -18,7 +18,12 @@ import { mountDshNativeWorld, startLifecycleAuthority } from './lifecycle-fixtur
 
 const base = process.argv[2]!
 const primary = join(base, 'primary')
-await serveManagedChild(async input => {
+if (process.argv[3] === 'native-fixture') {
+  ensureWindowsUserOwner()
+  const { serveInheritedNative } = await import('../../src/production/launcher.ts')
+  const { inheritedNativeFixture } = await import('./inherited-native.ts')
+  await serveInheritedNative(() => inheritedNativeFixture(base))
+} else await serveManagedChild(async input => {
   if (input.authorityAddress) {
     ensureWindowsUserOwner()
     const stack = await mountRegistryStack(join(base, 'legacy'), {}, {
@@ -34,12 +39,30 @@ await serveManagedChild(async input => {
     const installed = installedAuthority(stack.ctx)
     const authority = installed?.host
     if (!authority || !installed.identity || existsSync(stack.storeFile)) throw new Error('inherited attachment failed')
-    // The inherited launch has no verified capability context. Check the actual
-    // Registry composition before exercising the standalone lifecycle fixture.
+    // The Registry composition has no real tool guard, including when the
+    // trusted installation supplied a verified catalog.
     const runtime = await getProductionRuntime(stack.ctx)
     if (!runtime.ok || runtime.value.identity !== installed.identity) throw new Error('wrong production identity')
     const state = runtime.value.managedHost.currentState()
     if (state.ready || state.refusal?.code !== 'capability-missing') throw new Error('unexpected production readiness')
+    if (input.evidencePin) {
+      if (state.verified.context !== input.evidencePin.certification || state.verified.enabled.length ||
+        !runtime.value.managedHost.capabilityResolver || 'catalogBytes' in input) throw new Error('wrong inherited catalog')
+      const ticket = installed.launch.ticket
+      if (!ticket) throw new Error('missing ticket')
+      const world = await mountDshNativeWorld(primary)
+      try {
+        for (const attempted of [ticket, { ...ticket }]) {
+          const replay = createManagedHost({
+            ...input, ticket: attempted, hostKind: input.host, budget: installed.launch.budget,
+            authority: authority.facade, providers: world, config: installed.identity.config, connection: installed.identity.connection,
+          })
+          if (replay.ok || replay.error.code !== 'invalid-composition') throw new Error('replayed evidence')
+        }
+      } finally { await world.dispose() }
+      writeFileSync(join(base, input.profile.run + '.evidence'), state.verified.context)
+      return { host: runtime.value.managedHost, async release() { await stack.dispose() } }
+    }
     const world = await mountDshNativeWorld(primary)
     const result = createManagedHost({
       ...input, hostKind: input.host, budget: installed.launch.budget, authority: authority.facade,

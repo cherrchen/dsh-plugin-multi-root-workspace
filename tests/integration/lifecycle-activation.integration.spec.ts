@@ -1,3 +1,4 @@
+import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { observeInstallationMedium } from '../../src/production/legacy-source.ts'
 import { fileURLToPath } from 'node:url'
@@ -9,9 +10,12 @@ import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { classifyInstallationContinuity, evaluateRollbackCompatibility } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
-import { createManagedHost, planProfileInstallation, provisionAuthorityStore } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { DatabaseSync } from 'node:sqlite'
+import { authorityStorePaths, createManagedHost, planProfileInstallation, provisionAuthorityStore } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { type, release } from 'node:os'
+import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
   openLaunchSupervisor,
   applyMigration,
@@ -139,7 +143,7 @@ function runClaimChild(script: string, config: unknown): Promise<{ child: Return
 }
 
 describe('S6-4 real activation and migration', () => {
-  it('passes the installed Profile only through child IPC and selects SQLite before the Registry opens JSON', async () => {
+  async function provisionCli() {
     ensureWindowsUserOwner()
     const primary = join(base, 'primary')
     const endpointDirectory = join(base, 'ipc')
@@ -155,6 +159,121 @@ describe('S6-4 real activation and migration', () => {
       must(await provisionAuthorityStore({ root, budget, ...plan, medium: observed.digest,
         verifyInstallation: () => observed.current() && lease.isCurrent() }))
     } finally { await lease.release() }
+    return { plan, root, endpointDirectory, oldLock, legacy }
+  }
+
+  it.each(['native-fixture', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const { plan, root, endpointDirectory, legacy } = await provisionCli()
+    const fixture = process.platform === 'darwin' ? { outside: join(base, 'additional'), dispose() {} }
+      : createFixtureWorkspace('supervised-native')
+    if (process.platform === 'darwin') mkdirSync(fixture.outside, { mode: 0o700 })
+    cleanups.push(fixture.dispose)
+    const artifact = sha256Hex('cli')
+    const dsh = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')!
+    const context = {
+      id: randomUUID(), dsh, hostVersion: dsh, mode: 'native', host: 'cli', source: 'verified',
+      packageName: '@dsh-electron/dsh-plugin-multi-root-workspace', version: 'fixture',
+      os: process.platform, osBuild: type() + ' ' + release(), arch: process.arch,
+      node: process.versions.node, abi: process.versions.modules, core: coreDigest, tarball: artifact,
+      adapter: sha256Hex('adapter'), provider: sha256Hex('fixture'), runtime: sha256Hex('flags'),
+    }
+    const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
+    const requirement = defaultRequirements().find((r: { operation: string }) => r.operation === 'write')
+    const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||
+      requirement.all.includes(def.id) || requirement.extra.some((item: { require: string[] }) => item.require.includes(def.id)))
+    const caps = definitions.map((def: { id: string }) => def.id) as string[]
+    const proof = { id: randomUUID(), report: sha256Hex('fixture'), revision: 'fixture', contexts: [context.id],
+      caps, scope: 'native', cases: [randomUUID()], negative: [randomUUID()], result: 'pass' }
+    const catalog = { schema: 1, contexts: [context], evidence: [proof], requirements: [requirement],
+      definitions,
+      rules: caps.map(cap => ({ id: randomUUID(), cap, contexts: [context.id], verdict: { status: 'SUPPORTED', evidence: [proof.id] } })),
+    }
+    let bytes: string = stableJson(catalog)
+    let evidencePin = { packageName: context.packageName, version: context.version, dsh,
+      provider: context.provider, runtime: context.runtime, adapter: context.adapter, catalog: sha256Hex(bytes), certification: sha256Hex(canonicalJson(context)) }
+    const changeAt = variant === 'changed' ? 2 : variant === 'assembled-change' ? 3 : variant === 'ready-change' ? 4 : 0
+    let changeOnApproval = false
+    let inspected = 0
+    const supervisor = await openLaunchSupervisor({
+      root: base, profile: plan.profile, host: 'cli',
+      entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
+      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, variant], execArgv: NODE_SOURCE_ARGS,
+      authorityAddress: { root, endpointDirectory, locator: plan.locator, config: sha256Hex('config'), health: sha256Hex('health') },
+      inspect: () => ({ install: changeOnApproval && ++inspected >= changeAt ? sha256Hex('changed') : install, coreDigest, overlayDigest, artifact, evidencePin }),
+      readVerifiedCatalog: () => bytes,
+      confirm: async () => false,
+    })
+    try {
+      const valid = bytes
+      const pin = evidencePin
+      bytes += ' '
+      expect(() => supervisor.start()).toThrow('capability-evidence-invalid')
+      for (const change of [{ host: 'web' }, { osBuild: 'other' }, { node: '0' }, { abi: '0' }, { arch: 'unknown' },
+        { provider: sha256Hex('different') }, { runtime: sha256Hex('different') }, { adapter: sha256Hex('different') },
+        { version: 'another' }, { packageName: 'another' }, { dsh: 'other', hostVersion: 'other' }, { core: sha256Hex('different') }, { tarball: sha256Hex('unknown') }, { source: 'SOURCE_MAPPING_UNVERIFIED' }]) {
+        const wrong = { ...context, ...change }
+        bytes = stableJson({ ...catalog, contexts: [wrong] })
+        evidencePin = { ...pin, catalog: sha256Hex(bytes), certification: sha256Hex(canonicalJson(wrong)) }
+        expect(() => supervisor.start()).toThrow('capability-evidence-invalid')
+      }
+      for (const invalid of [{ ...catalog, requirements: [] }, { ...catalog, requirements: [requirement, requirement] },
+        { ...catalog, evidence: [] }, { ...catalog, evidence: [{ ...proof, scope: 'portable' }] },
+        { ...catalog, enabled: caps }, { ...catalog, rules: catalog.rules.slice(1) }]) {
+        bytes = stableJson(invalid)
+        evidencePin = { ...pin, catalog: sha256Hex(bytes) }
+        expect(() => supervisor.start()).toThrow('capability-evidence-invalid')
+      }
+      bytes = valid
+      evidencePin = pin
+      changeOnApproval = changeAt !== 0
+      const child = supervisor.start()
+      const observe = () => {
+        const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+        try {
+          return {
+            run: db.prepare('SELECT phase, length(retirement_proof) AS proof FROM host_run WHERE run=?').get(child.run),
+            counts: db.prepare('SELECT rev, (SELECT count(*) FROM access_grant) AS grants, (SELECT count(*) FROM receipt) AS receipts FROM meta').get(),
+          }
+        } finally { db.close() }
+      }
+      if (variant === 'cleanup-error') {
+        expect(await child.ready).toBe(true)
+        expect(await child.stop()).toBe(false)
+        expect(readFileSync(join(base, 'delegate-restored'), 'utf8')).toBe('yes')
+        expect(observe()).toMatchObject({ run: { proof: null }, counts: { rev: 0, grants: 0, receipts: 0 } })
+        return
+      }
+      if (changeOnApproval) {
+        expect(await child.ready).toBe(false)
+        expect(await child.exited).toBe(false)
+        expect(inspected).toBe(changeAt)
+        expect(observe().counts).toEqual({ rev: 0, grants: 0, receipts: 0 })
+        expect(readFileSync(join(base, 'delegate-restored'), 'utf8')).toBe('yes')
+        expect(existsSync(join(base, 'primary', 'dispatch.txt'))).toBe(false)
+        expect(existsSync(join(fixture.outside, 'once.txt'))).toBe(false)
+        expect(existsSync(join(legacy, 'multi_root_workspace.json'))).toBe(false)
+        return
+      }
+      if (variant === 'native-fixture') {
+        expect(await child.ready).toBe(true)
+        expect(readFileSync(join(base, 'primary', 'dispatch.txt'), 'utf8')).toBe('isolated')
+        expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')
+        expect(await child.stop()).toBe(true)
+        expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 }, counts: { rev: 2, grants: 0, receipts: 2 } })
+      } else {
+        expect(await child.ready).toBe(false)
+        expect(await child.exited).toBe(false)
+        expect(readFileSync(join(base, child.run + '.evidence'), 'utf8')).toBe(pin.certification)
+      }
+      expect(existsSync(join(legacy, 'multi_root_workspace.json'))).toBe(false)
+      bytes = stableJson({ ...catalog, rules: [...catalog.rules].reverse() })
+      evidencePin = { ...pin, catalog: sha256Hex(bytes) }
+      expect(() => supervisor.start()).toThrow('installation-continuity-unknown')
+    } finally { await supervisor.close() }
+  }, 60_000)
+
+  it('passes the installed Profile only through child IPC and selects SQLite before the Registry opens JSON', async () => {
+    const { plan, root, endpointDirectory, oldLock } = await provisionCli()
     const supervisor = await openLaunchSupervisor({
       root: base, profile: plan.profile, host: 'cli',
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),

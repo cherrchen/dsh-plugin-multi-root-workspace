@@ -181,7 +181,12 @@ describe('S6-4 real composition across two live Hosts', () => {
     probeFailed = false
     must(checked.applyChange({ capabilities: { ...capabilities, context: null } }))
     expect(checked.currentState().ready).toBe(false)
-    await checked.dispose()
+    const restored: string[] = []
+    checked.ownDispatch(() => { restored.push('delegate') })
+    checked.ownDispatch(() => { restored.push('guard'); throw new Error('cleanup failed') })
+    await expect(checked.dispose()).rejects.toThrow('managed Host cleanup incomplete')
+    await expect(checked.dispose()).rejects.toThrow('managed Host cleanup incomplete')
+    expect(restored).toEqual(['guard', 'delegate'])
     const managedA = must(createManagedHost({
       ...sharedOptions,
       profile: hostA.profile,

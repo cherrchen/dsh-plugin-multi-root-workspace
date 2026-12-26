@@ -30,7 +30,7 @@ import { readFileSync, writeFileSync, existsSync, mkdtempSync, readdirSync, rmSy
 import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Budget, Lease, Plan, PlanExecution, RegistryTransaction } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { LocalReferenceTable, fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Hash, Id, Opaque, Platform, StoreId, U64, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
@@ -349,7 +349,7 @@ describe('legacy JSON migration on real SQLite', () => {
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
   })
 
-  it('holds the original writer lock across Registry activation, migration approval and shutdown', async () => {
+  it.each(['normal', 'lost reply', 'lost receipt'])('holds the original writer lock across Registry activation, migration approval and shutdown (%s)', async variant => {
     const dir = join(base, 'profile')
     const root = join(base, 'store')
     const endpointDirectory = join(base, 'ipc')
@@ -410,6 +410,12 @@ describe('legacy JSON migration on real SQLite', () => {
       const host = installedAuthority(active.ctx)?.host
       expect(host?.role, active.registry.unavailable).toBe('owner')
       const api = host!.facade
+      const second = prepareTestSession(active.ctx.sessions, SessionId('second'), { meta: { cwd: dir } })
+      const leave = active.ctx.sessions.enter(second)
+      active.ctx.sessions.announce(second)
+      active.ctx.effect(() => leave, 'second installer fixture session')
+      const other = take(rootOriginOf(active.ctx, 'second'))
+      take(await api.bindOrigin(managedSessionOrigin(active.ctx, take(resolveRootLiveSession(active.ctx, other))), b))
       const origin = take(rootOriginOf(active.ctx, 'installer'))
       const view = () => readInstalledRoots(active.ctx, origin, b, 'management')
       expect(await view()).toMatchObject({ error: { code: 'migration-pending' } })
@@ -424,9 +430,25 @@ describe('legacy JSON migration on real SQLite', () => {
       retired = true
       expect(await view()).toMatchObject({ error: { code: 'migration-pending' } })
       decision = 'confirmed'
-      const receipt = take(await confirmInstalledMigration(active.ctx, 'installer', b))
-      expect(new Set(plans).size).toBe(4)
+      const submit = api.submit.bind(api)
+      const attempts = vi.spyOn(api, 'submit').mockImplementation(async (...args) => {
+        const result = await submit(...args)
+        if (variant !== 'normal' && result.ok) throw new Error('reply lost after commit')
+        return result
+      })
       const bound = managedSessionOrigin(active.ctx, take(resolveRootLiveSession(active.ctx, origin)))
+      const unavailable = variant === 'lost receipt'
+        ? vi.spyOn(api, 'receipt').mockRejectedValueOnce(new Error('receipt interrupted')) : undefined
+      const result = await confirmInstalledMigration(active.ctx, 'installer', b)
+      unavailable?.mockRestore()
+      expect(attempts).toHaveBeenCalledTimes(1)
+      if (variant === 'lost receipt') {
+        expect(result).toMatchObject({ ok: false, error: { code: 'outcome-unknown', correlation: attempts.mock.calls[0]![2] } })
+      }
+      const receipt = result.ok ? result.value : take(await api.receipt(bound, result.error.correlation!, b))!
+      if (variant !== 'lost receipt') expect(result.ok).toBe(true)
+      attempts.mockRestore()
+      expect(new Set(plans).size).toBe(4)
       expect(take(await api.receipt(bound, receipt.request, b))).toEqual(receipt)
       expect(take(await view()).version.rev).toBe(receipt.rev)
       expect(readFileSync(file, 'utf8')).toBe(local)

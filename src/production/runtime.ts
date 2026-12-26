@@ -16,7 +16,7 @@ import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/do
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { authorizeNativeDispatch, createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { PROVIDER_BRAND, PROVIDER_META } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import type { ReviewForkGatePort, ReviewLoaderPort } from '@dsh-plugin-multi-root-workspace/features/review'
 import type { OpsFeature } from '@dsh-plugin-multi-root-workspace/features/ops'
@@ -190,7 +190,12 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     get desiredMode() { return root.get('multiRootSkills')?.desiredMode ?? 'native' },
   }
   const settingsState = () => settings
+  const ticket = installed?.launch.ticket
+  if (ticket && release !== ticket.release) return fail('invalid-composition', 'the installed DSH release differs from certification')
+  const native = ticket && installed?.launch.nativeEntry
+    ? (await import('./native.ts')).nativeBinding(root, ticket.release) : undefined
   const managedResult = createManagedHost({
+    ...(ticket ? { ticket } : {}),
     profile: identity.profile,
     hostKind: installedAuthority(root)?.launch.hostKind ?? 'web',
     bridge: { settingsState },
@@ -200,7 +205,8 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
       version: settings.version,
     },
     mode: 'native',
-    providers: { fs: providers.fs, sandbox: providers.sandbox },
+    providers: native?.providers ?? { fs: providers.fs, sandbox: providers.sandbox },
+    ...(native ? { native: native.native } : {}),
     artifact: identity.artifact,
     install: identity.install,
     config: identity.config,
@@ -218,6 +224,20 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   })
   if (!managedResult.ok) return managedResult
   const managedHost = managedResult.value
+  if (native && ticket) {
+    try {
+      const mounted = native.mount(managedHost)
+      if (!mounted.ok) {
+        await managedHost.dispose()
+        return mounted
+      }
+      await authorizeNativeDispatch(ticket, managedHost)
+      if (!managedHost.currentState().ready) throw new Error('dispatch unavailable')
+    } catch {
+      await managedHost.dispose()
+      return fail('invalid-composition', 'Native dispatch installation was not confirmed')
+    }
+  }
   const sharedOps = getSharedOpsFeature(root)
   const sharedContext = getSharedContextFeature(root)
   let hooks: AutoReviewHooks = {}

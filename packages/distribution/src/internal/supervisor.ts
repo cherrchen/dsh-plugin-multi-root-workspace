@@ -12,7 +12,9 @@ import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution
 import { parseCanonicalU64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { inheritedAuthorityConsumed, liveBoots, receiveAuthority } from './boot.ts'
 
-type Installation = Readonly<{ install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
+import { checkedPin, issueEvidence, matchesEvidence, verifyLaunchEvidence, type EvidencePin } from './launch-evidence.ts'
+
+type Installation = Readonly<{ evidencePin?: EvidencePin; install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
 type AuthorityAddress = Readonly<{ root: string; endpointDirectory: string; locator: Hash; config: Hash; health: Hash }>
 type Launch = Installation & {
   authorityAddress?: AuthorityAddress
@@ -21,7 +23,7 @@ type Launch = Installation & {
   mode: 'native' | 'enhanced'
   claim?: StartupClaim
 }
-type Receipt = { run: Id; pid: number; phase: 'ready' | 'clean' | 'failed' }
+type Receipt = { run: Id; pid: number; phase: 'prepared' | 'assembled' | 'started' | 'ready' | 'clean' | 'failed' }
 type Session = {
   run: Id
   ready: Promise<boolean>
@@ -41,6 +43,8 @@ export type SupervisorOptions = {
   execArgv?: readonly string[]
   /** Resolve exactly one compatible installation and validate the actual patch. */
   inspect(): Installation | undefined
+  /** Canonical catalog bytes. The separate protected inspection pins their digest. */
+  readVerifiedCatalog?(): string
   /** Both callbacks belong to the trusted management surface, never to the child. */
   desiredEnhancedVersion?(): U64 | undefined
   confirmRestart?(plan: Readonly<Installation & {
@@ -55,18 +59,19 @@ let received = false
 /** The fork's inherited IPC endpoint is the only source of a supervised boot. */
 export async function serveManagedChild(
   assemble: (input: Launch & { boot?: object; generation?: U64; activation?: Id }) =>
-    Promise<{ host: ManagedHost; release(): Promise<void> }>,
+    Promise<{ host: ManagedHost; start?(): Promise<void>; release(): Promise<void> }>,
 ): Promise<void> {
   if (received || !process.send || !process.connected) throw new Error('private-launch-required')
   received = true
-  const launch = await new Promise<Launch>((resolve, reject) => {
+  const wire = await new Promise<Launch & { catalogBytes?: string }>((resolve, reject) => {
     const lost = () => reject(new Error('launcher-disconnected'))
     process.once('disconnect', lost)
-    process.once('message', (message: Launch) => {
+    process.once('message', (message: Launch & { catalogBytes?: string }) => {
       process.off('disconnect', lost)
       resolve(message)
     })
   })
+  const { catalogBytes, ...launch } = wire
   const run = launch.profile.run
   const report = (phase: Receipt['phase']) => new Promise<void>((resolve, reject) => {
     process.send!({ phase, run, pid: process.pid }, (error: Error | null) => error ? reject(error) : resolve())
@@ -88,13 +93,37 @@ export async function serveManagedChild(
       })
     }
     const address = launch.authorityAddress
+    if ((catalogBytes !== undefined) !== (launch.evidencePin !== undefined) || (launch.evidencePin && !address)) {
+      throw new Error('capability-evidence-invalid')
+    }
+    const authorize = async (phase: 'prepared' | 'assembled' | 'ready' = 'prepared') => {
+      const answer = Promise.withResolvers<boolean>()
+      const receive = (m: { approved?: Id; phase?: string }) => { if (m?.approved === run && m.phase === phase) answer.resolve(true) }
+      const timeout = setTimeout(() => answer.resolve(false), 15_000)
+      process.on('message', receive)
+      try {
+        await report(phase)
+        if (!await Promise.race([answer.promise, stop.promise.then(() => false)]) || !process.connected) {
+          throw new Error('installation-changed')
+        }
+      } finally {
+        clearTimeout(timeout)
+        process.off('message', receive)
+      }
+    }
+    const connection = sha256Hex(randomUUID())
+    const ticket = launch.evidencePin && address ? issueEvidence({
+      profile: launch.profile, hostKind: launch.host, install: launch.install, artifact: launch.artifact,
+      config: address.config, connection,
+    }, verifyLaunchEvidence(launch.evidencePin, catalogBytes, launch), authorize) : undefined
     if (address) {
       if (launch.mode !== 'native') throw new Error('managed-provider-binding-required')
       receiveAuthority({
+        ...(ticket ? { ticket } : {}),
         root: address.root, endpointDirectory: address.endpointDirectory, locator: address.locator,
         config: address.config, health: address.health, hostKind: launch.host, profile: launch.profile,
         install: launch.install, artifact: launch.artifact, activation: launch.profile.bindingEpoch,
-        connection: sha256Hex(randomUUID()),
+        connection,
       })
     }
     const instance = await assemble({
@@ -105,6 +134,7 @@ export async function serveManagedChild(
       if (address && (!inheritedAuthorityConsumed() || !instance.host.authority || instance.host.profile.id !== launch.profile.id ||
         instance.host.profile.store !== launch.profile.store || instance.host.profile.bindingEpoch !== launch.profile.bindingEpoch ||
         instance.host.profile.anchor !== launch.profile.anchor)) throw new Error('assembly-mismatch')
+      if (ticket && !matchesEvidence(ticket, instance.host)) throw new Error('assembly-mismatch')
       const state = instance.host.currentState()
       if (instance.host.binding.hostRun !== run || instance.host.hostKind !== launch.host
         || !state.ready || state.effective !== launch.mode) throw new Error('assembly-mismatch')
@@ -114,7 +144,13 @@ export async function serveManagedChild(
           || pair.value.activation !== claim.activation || pair.value.generation !== claim.generation
           || pair.value.artifact !== launch.artifact) throw new Error('provider-pair-mismatch')
       }
-      await report('ready')
+      if (ticket) {
+        await authorize('assembled')
+        await authorize('ready')
+        if (!instance.host.currentState().ready) throw new Error('assembly-lost')
+        await instance.start?.()
+        await report('started')
+      } else await report('ready')
       await stop.promise
     } finally {
       try { await instance.host.dispose() } finally { await instance.release() }
@@ -174,7 +210,12 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const current = options.inspect()
     if (!current) throw new Error('installation-continuity-unknown')
     const { install, coreDigest, overlayDigest, artifact } = current
+    const pin = current.evidencePin
+    if ((pin !== undefined) !== (options.readVerifiedCatalog !== undefined) || (pin && !address)) {
+      throw new Error('capability-evidence-invalid')
+    }
     return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch,
+      ...(pin !== undefined ? { evidencePin: checkedPin(pin) } : {}),
       ...(address ? { authorityDigest: sha256Hex(JSON.stringify([address.root, address.endpointDirectory, address.locator, address.config])) } : {}) }
   }
   const removal = () => db.prepare('SELECT * FROM removal WHERE owner=?').get(owner)
@@ -195,6 +236,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const snapshot = JSON.stringify(installation)
     const run = randomUUID() as Id
     if (address && intent) throw new Error('managed-provider-binding-required')
+    const catalogBytes = options.readVerifiedCatalog?.()
+    if (installation.evidencePin) verifyLaunchEvidence(installation.evidencePin, catalogBytes, { ...installation, host })
     const launch: Launch = { ...installation, ...(address ? { authorityAddress: address } : {}), profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
     transaction(() => {
       checkActive(snapshot)
@@ -235,6 +278,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const ready = Promise.withResolvers<boolean>()
     const exited = Promise.withResolvers<boolean>()
     let stopping = false
+    let pending: 'prepared' | 'assembled' | undefined = 'prepared'
     let active = false
     let failed = false
     let cleaned = false
@@ -251,9 +295,26 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     sessions.set(run, session)
     child.on('message', (message: Receipt) => {
       if (message?.run !== run || message.pid !== child.pid) return
+      if (pending && message.phase === pending && !active && !failed && !stopping && installation.evidencePin) {
+        try {
+          if (JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes) throw new Error('installation-changed')
+          checkActive(snapshot)
+          if (intent) requireDesired(intent.version)
+          pending = pending === 'prepared' ? 'assembled' : undefined
+          child.send({ approved: run, phase: message.phase }, err => {
+            if (err) { failed = true; ready.resolve(false); void session.stop() }
+          })
+        } catch {
+          failed = true
+          ready.resolve(false)
+          void session.stop()
+        }
+        return
+      }
       if (message.phase === 'ready' && !active && !failed) {
         try {
-          if (JSON.stringify(inspect()) !== snapshot) throw new Error('installation-changed')
+          if (stopping || (installation.evidencePin && pending)) throw new Error('installation-not-approved')
+          if (JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes) throw new Error('installation-changed')
           checkActive(snapshot)
           if (intent) requireDesired(intent.version)
           db.prepare("UPDATE runs SET phase='active' WHERE run=?").run(run)
@@ -264,8 +325,12 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
           return
         }
         active = true
-        ready.resolve(true)
+        if (!installation.evidencePin) ready.resolve(true)
+        else child.send({ approved: run, phase: 'ready' }, error => {
+          if (error) { failed = true; ready.resolve(false); void session.stop() }
+        })
       }
+      if (message.phase === 'started' && active && !failed && !stopping && installation.evidencePin) ready.resolve(true)
       if (message.phase === 'clean' && active && stopping) cleaned = true
       if (message.phase === 'failed') failed = true
     })
@@ -283,7 +348,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     })
     if (child.pid) {
       db.prepare('UPDATE runs SET pid=? WHERE run=?').run(child.pid, run)
-      child.send(launch)
+      child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes })
     }
     return session
   }

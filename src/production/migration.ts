@@ -54,7 +54,8 @@ export async function confirmInstalledMigration(ctx: Context, sessionId: string,
     const selection = await api.bindSelection({ kind: 'migrate', op, sourceDigest }, budget)
     if (!selection.ok) return selection
     if (!valid()) return fail('legacy-conflict', 'installation changed before proposal')
-    const proposed = await api.propose({ kind: 'migrate', selection: selection.value }, budget)
+    if (!host.proposeMigration) return fail('authority-unavailable', 'the original Owner is required')
+    const proposed = await host.proposeMigration(selection.value, ref.value, budget)
     if (!proposed.ok) return proposed
     const { id: plan, digest } = proposed.value
     pendingPlan = plan
@@ -75,14 +76,21 @@ export async function confirmInstalledMigration(ctx: Context, sessionId: string,
     const approved = await api.approve(plan, interaction.value, budget)
     if (!approved.ok) return approved
     if (!valid()) return fail('legacy-conflict', 'installation changed before seal')
-    const submitted = await api.submit(plan, approved.value, request, budget)
+    let submitted: Result<Receipt>
+    try { submitted = await api.submit(plan, approved.value, request, budget) }
+    catch { submitted = fail('outcome-unknown', 'installer submission interrupted') }
     if (submitted.ok) pendingPlan = undefined
-    else if (submitted.error.code === 'outcome-unknown' && current()) {
-      const receipt = await api.receipt(origin, request, cleanupBudget())
-      if (receipt.ok && receipt.value) {
-        pendingPlan = undefined
-        return { ok: true, value: receipt.value }
+    else if (submitted.error.code === 'outcome-unknown') {
+      if (current()) {
+        try {
+          const receipt = await api.receipt(origin, request, cleanupBudget())
+          if (receipt.ok && receipt.value) {
+            pendingPlan = undefined
+            return { ok: true, value: receipt.value }
+          }
+        } catch { /* Preserve uncertainty and the original request for recovery. */ }
       }
+      return fail('outcome-unknown', 'check the original installer receipt before retrying', { correlation: request })
     }
     return submitted
   } catch {

@@ -13,6 +13,7 @@ export const liveBoots = new WeakMap<object, {
 }>()
 
 type InheritedAuthority = Omit<import('../bootstrap.ts').InstalledAuthority, 'budget'> & {
+  ticket?: ReturnType<typeof import('./launch-evidence.ts').issueEvidence>
   hostKind: HostKind
   config: Hash
   connection: Hash

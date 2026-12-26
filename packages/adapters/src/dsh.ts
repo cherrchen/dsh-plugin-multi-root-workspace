@@ -1175,7 +1175,7 @@ export function createCapabilityResolver(input: CapabilityResolverInput): Capabi
 /* -------------------------------------------------------------------------- */
 
 export type ManagedCallInput = Readonly<{
-  boundCapabilities?: Readonly<{ catalog: CapabilityCatalog; resolver: CapabilityResolver; context: Id; correlation: Id }>
+  boundCapabilities?: Readonly<{ catalog: CapabilityCatalog; resolver: CapabilityResolver; context: Id; correlation: Id; requirements?: readonly CapabilityNeed[] }>
   live: LifecycleInput
   cached?: CompositionState
   stamp?: Stamp
@@ -1250,6 +1250,10 @@ export function gateManagedCall(input: ManagedCallInput): Result<ManagedCallDeci
     })
   }
   if (bound && input.need) {
+    const required = bound.requirements?.find(row => row.operation === input.need!.operation)
+    if (bound.requirements && (!required || canonicalJson(required) !== canonicalJson(input.need))) {
+      return fail('capability-condition-unavailable', 'operation differs from installed requirements')
+    }
     const checked = bound.resolver.require({
       operation: input.need.operation, contract: input.need.contract, need: input.need,
       call: bound.correlation,
