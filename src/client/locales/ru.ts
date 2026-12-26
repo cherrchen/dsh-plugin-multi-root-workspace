@@ -695,6 +695,6 @@ export const ru = {
   'lifecycle.modeNative': 'Native',
   'lifecycle.restartGuidance': 'Для смены режима требуется перезапуск.',
   'lifecycle.restartRequiredTitle': 'Требуется перезапуск',
-  'lifecycle.restartRequiredDescription': 'Enhanced сохранён как предпочтение. Перезапустите DSH Host, чтобы применить его.',
+  'lifecycle.restartRequiredDescription': '{mode} сохранён как предпочтение. Перезапустите DSH Host, чтобы применить его.',
   'lifecycle.restartRequiredConfirm': 'Понятно',
 } satisfies Record<Key, string>

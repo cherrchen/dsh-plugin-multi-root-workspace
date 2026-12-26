@@ -695,6 +695,6 @@ export const ja = {
   'lifecycle.modeNative': 'Native',
   'lifecycle.restartGuidance': 'モードの変更には再起動が必要です。',
   'lifecycle.restartRequiredTitle': '再起動が必要です',
-  'lifecycle.restartRequiredDescription': 'Enhanced を設定として保存しました。反映するには DSH Host を再起動してください。',
+  'lifecycle.restartRequiredDescription': '{mode} を設定として保存しました。反映するには DSH Host を再起動してください。',
   'lifecycle.restartRequiredConfirm': '了解',
 } satisfies Record<Key, string>

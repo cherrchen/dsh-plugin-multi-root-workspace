@@ -1528,12 +1528,16 @@ async function dismissRestartPrompt(page, dialog) {
   await dialog.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {})
 }
 
-async function openModeSettings(page) {
-  const selector = '.mrfw-lifecycleMode select'
+// Install before the first navigation. Playwright retains this handler on reload.
+export async function handleWebOnboarding(page) {
   const onboarding = page.getByRole('dialog', { name: /^(?:Preview Notice|Get started)$/u })
   await page.addLocatorHandler(onboarding, async dialog => {
     await dialog.getByRole('button', { name: /^(?:Continue|Close)$/u }).first().click()
-  }, { noWaitAfter: true })
+  }, { noWaitAfter: true }) // The next onboarding step can match immediately.
+}
+
+async function openModeSettings(page) {
+  const selector = '.mrfw-lifecycleMode select'
   await page.locator('.mrfw-trigger').first().waitFor({ timeout: 30_000 })
   const close = page.locator('.mrfw-dialog .mrfw-close').first()
   if (await close.isVisible().catch(() => false)) await close.click()
@@ -1545,12 +1549,19 @@ async function openModeSettings(page) {
   return selector
 }
 
-async function waitForRestartPrompt(page) {
+export function restartPreferenceObserved(description, mode) {
+  return ['Native', 'Enhanced'].includes(mode) &&
+    description.split('\n').some(line => line.trim().startsWith(mode + ' mode is saved as your preference.')) &&
+    !description.includes((mode === 'Native' ? 'Enhanced' : 'Native') + ' mode is saved')
+}
+
+async function waitForRestartPrompt(page, mode) {
   const dialog = page.getByRole('dialog', { name: RESTART_PROMPT_TITLE })
   await dialog.waitFor({ state: 'visible', timeout: 10_000 })
   const title = await dialog.locator('h1,h2,h3,[role="heading"]').first().innerText().catch(() => '')
   const description = await dialog.innerText().catch(() => '')
   await dismissRestartPrompt(page, dialog)
+  if (!restartPreferenceObserved(description, mode)) throw new Error('restart prompt does not confirm ' + mode)
   return { title, description }
 }
 
@@ -1567,13 +1578,13 @@ async function probeModePreference(page) {
   }
   await expectMode('native')
   await field.selectOption('enhanced')
-  const enhanced = await waitForRestartPrompt(page)
+  const enhanced = await waitForRestartPrompt(page, 'Enhanced')
   await expectMode('enhanced')
   await page.reload({ waitUntil: 'domcontentloaded' })
   await openModeSettings(page)
   await expectMode('enhanced')
   await field.selectOption('native')
-  const native = await waitForRestartPrompt(page)
+  const native = await waitForRestartPrompt(page, 'Native')
   await expectMode('native')
   return { enhanced, native }
 }
@@ -1584,7 +1595,7 @@ async function probeEnhancedRestartPrompt(page) {
   const current = await field.inputValue()
   if (current === 'native') {
     await field.selectOption('enhanced')
-    const prompt = await waitForRestartPrompt(page)
+    const prompt = await waitForRestartPrompt(page, 'Enhanced')
     await page.waitForFunction(selector => document.querySelector(selector)?.value === 'enhanced', selector, { timeout: 10_000 })
     return prompt
   }
@@ -1664,7 +1675,7 @@ async function handleHost018(state) {
   checkResult(checks, 'web-host-mode-preference-roundtrip', 'state',
     'the installed settings card persists Enhanced across reload and restores Native while the displayed mode marker remains Native',
     'Native -> Enhanced -> reload -> Native, Native marker throughout',
-    preferenceVerified ? 'round trip verified' : 'preference round trip failed', preferenceVerified)
+    preferenceVerified ? 'Enhanced and Native restart prompts verified across reload' : 'preference round trip failed', preferenceVerified)
   checkResult(checks, 'web-host-enhanced-restart-prompt', 'state',
     'selecting Enhanced in the real Web settings card opens the restart-required modal without restarting the host',
     'restart-required modal shown after selecting Enhanced',
@@ -2689,6 +2700,7 @@ async function probeLocaleRenders(state, dictionaries) {
         storageState: { cookies },
       })
       const page = await context.newPage()
+      await handleWebOnboarding(page)
       await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 60_000 })
       await page.locator('.mrfw-trigger').first().waitFor({ state: 'visible', timeout: 90_000 })
       const opened = await clickPanelTrigger(page, 20_000)
@@ -2844,7 +2856,11 @@ async function driveUi(state, authUrl, artifact, createLiveSession) {
   }
   state.browser = browser
   try {
-    const newPage = () => browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' })
+    const newPage = async () => {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US' })
+      await handleWebOnboarding(page)
+      return page
+    }
     let page = await newPage()
     state.page = page
     // A fresh Host can create its default session before the first click.

@@ -76,6 +76,19 @@ describe('namespaced Web Skills', () => {
     expect(calls).toEqual([])
   })
 
+  it.each(['native', 'enhanced'])('names the accepted %s preference even before the form refreshes', async mode => {
+    const snapshot = { value: { preferEnhanced: mode === 'native' }, status: 'ready', writable: true, revision: 7 }
+    const form = { getSnapshot: () => snapshot, subscribe: () => () => {}, mutate: async () => true }
+    const translate: Translate = (key, params) => key === 'lifecycle.restartRequiredDescription'
+      ? 'saved ' + String(params?.mode) : key
+    render(<SkillsSettingsCard form={form} t={translate} />)
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: mode } })
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('saved ' + (mode === 'native' ? 'lifecycle.modeNative' : 'Enhanced'))
+    fireEvent.click(screen.getByText('lifecycle.restartRequiredConfirm'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('saves the desired mode with CAS and prompts for a restart', async () => {
     const writes: unknown[] = []
     let snapshot = { value: { enabled: false, preferEnhanced: false }, status: 'ready', writable: true, revision: 7 }

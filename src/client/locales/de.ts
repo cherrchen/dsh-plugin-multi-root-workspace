@@ -695,6 +695,6 @@ export const de = {
   'lifecycle.modeNative': 'Native',
   'lifecycle.restartGuidance': 'Ein Moduswechsel erfordert einen Neustart.',
   'lifecycle.restartRequiredTitle': 'Neustart erforderlich',
-  'lifecycle.restartRequiredDescription': 'Enhanced wurde als Präferenz gespeichert. Starten Sie den DSH Host neu, damit die Änderung wirksam wird.',
+  'lifecycle.restartRequiredDescription': '{mode} wurde als Präferenz gespeichert. Starten Sie den DSH Host neu, damit die Änderung wirksam wird.',
   'lifecycle.restartRequiredConfirm': 'Verstanden',
 } satisfies Record<Key, string>

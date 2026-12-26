@@ -695,6 +695,6 @@ export const fr = {
   'lifecycle.modeNative': 'Native',
   'lifecycle.restartGuidance': 'Changer de mode nécessite un redémarrage.',
   'lifecycle.restartRequiredTitle': 'Redémarrage requis',
-  'lifecycle.restartRequiredDescription': 'Enhanced est enregistré comme préférence. Redémarrez le DSH Host pour l’appliquer.',
+  'lifecycle.restartRequiredDescription': '{mode} est enregistré comme préférence. Redémarrez le DSH Host pour l’appliquer.',
   'lifecycle.restartRequiredConfirm': 'Compris',
 } satisfies Record<Key, string>

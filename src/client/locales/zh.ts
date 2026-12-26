@@ -694,7 +694,7 @@ export const zh = {
   'lifecycle.modeNative': 'Native',
   'lifecycle.restartGuidance': '更改模式需要重启。',
   'lifecycle.restartRequiredTitle': '需要重启',
-  'lifecycle.restartRequiredDescription': 'Enhanced 模式已保存为偏好。请重启 DSH Host 使其生效。',
+  'lifecycle.restartRequiredDescription': '{mode} 模式已保存为偏好。请重启 DSH Host 使其生效。',
   'lifecycle.restartRequiredConfirm': '知道了',
 } satisfies Record<string, string>
 

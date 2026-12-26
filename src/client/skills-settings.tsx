@@ -241,7 +241,7 @@ function LifecycleModeSetting({ form, t }: { form: SkillsForm; t: Translate }) {
   const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot())
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  const [restartPrompt, setRestartPrompt] = useState(false)
+  const [savedMode, setSavedMode] = useState<'enhanced' | 'native'>()
   const desiredMode = snapshot.value?.preferEnhanced === true ? 'enhanced' : 'native'
   return (
     <>
@@ -260,7 +260,7 @@ function LifecycleModeSetting({ form, t }: { form: SkillsForm; t: Translate }) {
             void form.mutate([{ op: 'set', path: ['preferEnhanced'], value }], snapshot.revision)
               .then(ok => {
                 if (!ok) { setFailed(true); return }
-                setRestartPrompt(true)
+                setSavedMode(value ? 'enhanced' : 'native')
               }, () => setFailed(true))
               .finally(() => setBusy(false))
           }}>
@@ -269,12 +269,12 @@ function LifecycleModeSetting({ form, t }: { form: SkillsForm; t: Translate }) {
         </select>
       </div>
       <Modal
-        open={restartPrompt}
-        onClose={() => { setRestartPrompt(false) }}
+        open={savedMode !== undefined}
+        onClose={() => { setSavedMode(undefined) }}
         title={t('lifecycle.restartRequiredTitle')}
-        description={t('lifecycle.restartRequiredDescription')}
+        description={t('lifecycle.restartRequiredDescription', { mode: savedMode === 'enhanced' ? 'Enhanced' : t('lifecycle.modeNative') })}
         closeLabel={t('panel.close')}
-        footer={<Button variant="primary" size="sm" onClick={() => { setRestartPrompt(false) }}>{t('lifecycle.restartRequiredConfirm')}</Button>}
+        footer={<Button variant="primary" size="sm" onClick={() => { setSavedMode(undefined) }}>{t('lifecycle.restartRequiredConfirm')}</Button>}
       />
     </>
   )

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import {
   frozenListDenial,
+  handleWebOnboarding,
+  restartPreferenceObserved,
   snapshotTree,
   CASE_PLATFORMS,
   CASE_VERSIONS,
@@ -87,6 +89,43 @@ describe('Web session handoff', () => {
     await expect(finishDeferredCreates([{ response: async () => ({ ok: () => false }) }])).rejects.toThrow('did not finish')
     await expect(finishDeferredCreates([{ response: () => new Promise(() => {}) }], 10)).rejects.toThrow('timed out')
   })
+})
+
+it('matches only onboarding dialogs and their own continuation controls', async () => {
+  const handlers: ((dialog: unknown) => Promise<void>)[] = []
+  let clicks = 0
+  await handleWebOnboarding({
+    getByRole(role: string, { name }: { name: RegExp }) {
+      expect(role).toBe('dialog')
+      expect(name.test('Preview Notice')).toBe(true)
+      expect(name.test('Get started')).toBe(true)
+      expect(name.test('Restart required')).toBe(false)
+      return 'onboarding'
+    },
+    addLocatorHandler(locator: string, handler: (dialog: unknown) => Promise<void>) {
+      expect(locator).toBe('onboarding')
+      handlers.push(handler)
+    },
+  })
+  expect(handlers).toHaveLength(1)
+  await handlers[0]!({ getByRole(role: string, { name }: { name: RegExp }) {
+    expect(role).toBe('button')
+    expect(name.test('Continue')).toBe(true)
+    expect(name.test('Close')).toBe(true)
+    expect(name.test('Confirm')).toBe(false)
+    return { first: () => ({ click: () => { clicks++ } }) }
+  } })
+  expect(clicks).toBe(1)
+})
+
+it('verifies both saved modes and rejects an ambiguous restart prompt', () => {
+  const native = 'Native mode is saved as your preference. Restart the DSH host to apply it.'
+  const enhanced = native.replace('Native', 'Enhanced')
+  expect(restartPreferenceObserved(native, 'Native')).toBe(true)
+  expect(restartPreferenceObserved(enhanced, 'Enhanced')).toBe(true)
+  expect(restartPreferenceObserved(enhanced, 'Native')).toBe(false)
+  expect(restartPreferenceObserved(native + '\n' + enhanced, 'Enhanced')).toBe(false)
+  expect(restartPreferenceObserved('Restart required', 'Enhanced')).toBe(false)
 })
 
 it('binds the browser list to its exact live Session, RPC and full primary path', () => {

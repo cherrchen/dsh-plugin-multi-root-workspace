@@ -695,6 +695,6 @@ export const en = {
   'lifecycle.modeNative': 'Native',
   'lifecycle.restartGuidance': 'A mode change requires a restart.',
   'lifecycle.restartRequiredTitle': 'Restart required',
-  'lifecycle.restartRequiredDescription': 'Enhanced mode is saved as your preference. Restart the DSH host to apply it.',
+  'lifecycle.restartRequiredDescription': '{mode} mode is saved as your preference. Restart the DSH host to apply it.',
   'lifecycle.restartRequiredConfirm': 'Got it',
 } satisfies Record<Key, string>
