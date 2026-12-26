@@ -1079,13 +1079,18 @@ export interface CapabilityResolver {
  * verdicts immediately.
  */
 export function createCapabilityResolver(input: CapabilityResolverInput): CapabilityResolver {
-  const cache = new Map<string, ReadonlySet<CapabilityId>>()
+  // Cache only the static certificate ceiling. A probe result belongs to one
+  // call, even when the same binding and capability epoch remain live.
+  const cache = new Map<Id, ReadonlySet<CapabilityId>>()
   const binding = input.binding
   const key = `${binding.hostRun}:${binding.compositionEpoch}:${binding.capabilityEpoch}:${binding.authorityGeneration}`
   const contextId = () => input.context ?? input.binding.profile.id
+  let retired = false
+  const stale = () => fail<never>('stale-composition', 'the capability binding has ended')
   const resolver: CapabilityResolver = {
     get key() { return key },
     compile(context = contextId()) {
+      if (retired) return stale()
       const compiled = compileCapabilityRules(input.catalog.rules, context)
       if (!compiled.ok) return fail('invalid-capability-registry', 'capability rules are invalid for this context')
       const verdicts = new Map<CapabilityId, CapabilityVerdict>()
@@ -1101,17 +1106,26 @@ export function createCapabilityResolver(input: CapabilityResolverInput): Capabi
       return ok(verdicts)
     },
     narrow({ facts }: { facts: Readonly<Partial<Record<Fact, boolean>>> }) {
-      const cached = cache.get(contextId())
-      if (cached !== undefined) return ok(cached)
+      if (retired) return stale()
+      let ceiling = cache.get(contextId())
+      if (ceiling === undefined) {
+        const compiled = resolver.compile()
+        if (!compiled.ok) return compiled
+        ceiling = new Set([...compiled.value].filter(([, verdict]) =>
+          verdict.status === 'supported' || verdict.status === 'conditional').map(([cap]) => cap))
+        cache.set(contextId(), ceiling)
+      }
       const resolved = resolveCapabilitySet(input.catalog.rules, contextId(), facts)
       if (!resolved.ok) return fail('invalid-capability-registry', resolved.error.message)
       const checked = evidenceFailure(input.catalog.rules, contextId(), input.catalog.evidence)
       const available = new Set<CapabilityId>()
-      if (checked === undefined) for (const cap of resolved.value.available) available.add(cap)
-      cache.set(contextId(), available)
+      if (checked === undefined) for (const cap of resolved.value.available) {
+        if (ceiling.has(cap)) available.add(cap)
+      }
       return ok(available)
     },
     require(requireInput) {
+      if (retired) return stale()
       if (requireInput.probes?.freshness !== undefined && requireInput.probes.freshness !== 'fresh') {
         return fail('capability-condition-unavailable', 'capability probes are not fresh', {
           contract: requireInput.contract,
@@ -1122,7 +1136,10 @@ export function createCapabilityResolver(input: CapabilityResolverInput): Capabi
         const checked = validateRunStamp(stamp, binding, requireInput.expectation)
         if (!checked.ok) return checked as Result<never>
       }
-      const context = requireInput.context ?? contextId()
+      const context = contextId()
+      if (requireInput.context !== undefined && requireInput.context !== context) {
+        return fail('stale-composition', 'capability context differs from the bound Host')
+      }
       const gates = evaluateSixGates({
         catalog: input.catalog,
         context,
@@ -1140,11 +1157,10 @@ export function createCapabilityResolver(input: CapabilityResolverInput): Capabi
         }
         return fail(error.code, error.message, error)
       }
-      const available = resolver.narrow({ facts: requireInput.facts })
-      if (!available.ok) return available
-      return ok(available.value)
+      return ok(gates.available)
     },
-    invalidate(_reason) {
+    invalidate(reason) {
+      if (reason === 'binding-change') retired = true
       cache.clear()
     },
     cacheSize() {
@@ -1159,6 +1175,7 @@ export function createCapabilityResolver(input: CapabilityResolverInput): Capabi
 /* -------------------------------------------------------------------------- */
 
 export type ManagedCallInput = Readonly<{
+  boundCapabilities?: Readonly<{ catalog: CapabilityCatalog; resolver: CapabilityResolver; context: Id; correlation: Id }>
   live: LifecycleInput
   cached?: CompositionState
   stamp?: Stamp
@@ -1221,7 +1238,25 @@ export function gateManagedCall(input: ManagedCallInput): Result<ManagedCallDeci
     const checked = validateRunStamp(input.stamp, input.binding, input.expectation)
     if (!checked.ok) return checked as Result<never>
   }
-  if (input.catalog !== undefined && input.need !== undefined) {
+  const bound = input.boundCapabilities
+  if (bound && ((input.context !== undefined && input.context !== bound.context) ||
+    (input.catalog !== undefined && input.catalog !== bound.catalog))) {
+    return fail('stale-composition', 'capability evidence differs from the bound Host')
+  }
+  if (input.need && input.probes?.freshness !== undefined && input.probes.freshness !== 'fresh') {
+    return fail('capability-condition-unavailable', 'capability probes are stale', {
+      contract: input.need.contract,
+      scope: input.need.denialScope,
+    })
+  }
+  if (bound && input.need) {
+    const checked = bound.resolver.require({
+      operation: input.need.operation, contract: input.need.contract, need: input.need,
+      call: bound.correlation,
+      context: bound.context, facts: input.facts ?? {},
+    })
+    if (!checked.ok) return checked
+  } else if (input.catalog !== undefined && input.need !== undefined) {
     const facts = input.facts ?? {}
     const gates = evaluateSixGates({
       catalog: input.catalog,
@@ -1237,12 +1272,6 @@ export function gateManagedCall(input: ManagedCallInput): Result<ManagedCallDeci
   } else if (input.need !== undefined) {
     if (input.capability === undefined) {
       return fail('capability-condition-unavailable', 'capability availability was not resolved from live evidence', {
-        contract: input.need.contract,
-        scope: input.need.denialScope,
-      })
-    }
-    if (input.probes?.freshness !== undefined && input.probes.freshness !== 'fresh') {
-      return fail('capability-condition-unavailable', 'capability probes are stale', {
         contract: input.need.contract,
         scope: input.need.denialScope,
       })

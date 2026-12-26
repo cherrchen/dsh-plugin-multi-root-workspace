@@ -642,7 +642,21 @@ describe('capability gates, resolver and host integration', () => {
     expect(narrowed.ok).toBe(true)
     if (narrowed.ok) expect(narrowed.value.has('dialect.probe' as never)).toBe(true)
     expect(resolver.cacheSize()).toBe(1)
-    expect(resolver.narrow({ facts: { 'dialect.subtracts': false } }).ok).toBe(true)
+    const changed = mustOk(resolver.narrow({ facts: { 'dialect.subtracts': false } }))
+    expect(changed.has('dialect.probe' as never)).toBe(false)
+    const restored = mustOk(resolver.narrow({ facts: { 'dialect.subtracts': true } }))
+    expect(restored.has('dialect.probe' as never)).toBe(true)
+    const checked = mustOk(resolver.require({
+      operation: 'write', contract: 'TGT-LOCAL-AUTH', call: asId('00000000-0000-4000-8000-000000000111'),
+      need, facts: { 'dialect.subtracts': false }, stamps: [stampOf(binding)],
+    }))
+    expect(checked.has('dialect.probe' as never)).toBe(false)
+    const foreign = resolver.require({
+      operation: 'write', contract: 'TGT-LOCAL-AUTH', call: asId('00000000-0000-4000-8000-000000000111'),
+      need, facts: {}, context: asId('00000000-0000-4000-8000-000000000199'),
+    })
+    expect(foreign).toMatchObject({ ok: false, error: { code: 'stale-composition' } })
+    expect(restored.has('dialect.probe' as never)).toBe(true)
     expect(resolver.cacheSize()).toBe(1)
     resolver.invalidate('test')
     expect(resolver.cacheSize()).toBe(0)

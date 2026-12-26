@@ -925,15 +925,18 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     capabilityEpoch: binding.capabilityEpoch,
     enabled: [],
   }
-  let capabilityResolver: CapabilityResolver | undefined = options.capabilityCatalog === undefined
-    ? undefined
-      : createCapabilityResolver({
-        catalog: options.capabilityCatalog,
-        binding,
-        ...(options.capabilityContext === undefined ? {} : { context: options.capabilityContext }),
-        ...(options.capabilityBaseline === undefined ? {} : { baseline: options.capabilityBaseline }),
-        ...(options.approvedCapabilities === undefined ? {} : { approvedChanges: options.approvedCapabilities }),
-      })
+  const sourceCatalog = options.capabilityCatalog
+  const context = options.capabilityContext ?? binding.profile.id
+  // Retain the original reference only for compatibility checks. Later edits to
+  // a caller's catalog or baseline cannot change the installation evidence.
+  const evidence = sourceCatalog === undefined ? undefined : structuredClone({
+    catalog: sourceCatalog, context,
+    ...(options.capabilityBaseline === undefined ? {} : { baseline: options.capabilityBaseline }),
+    ...(options.approvedCapabilities === undefined ? {} : { approvedChanges: options.approvedCapabilities }),
+  })
+  const bindCapabilities = (): CapabilityResolver | undefined => evidence === undefined
+    ? undefined : createCapabilityResolver({ ...evidence, binding })
+  let capabilityResolver = bindCapabilities()
   let lastObserved = options.lastObserved
   let disposed = false
   let invalidated = false
@@ -1000,6 +1003,12 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   const callInput = (callOptions: ManagedHostCallOptions = {}, authorization?: ManagedCallInput['authorization'], invocationCall?: Id): ManagedCallInput => ({
     live: live(),
     binding,
+    ...(capabilityResolver && sourceCatalog ? {
+      boundCapabilities: {
+        catalog: sourceCatalog, resolver: capabilityResolver, context,
+        correlation: callOptions.correlation ?? invocationCall ?? randomUUID() as Id,
+      },
+    } : {}),
     ...(callOptions.stamp === undefined ? {} : { stamp: callOptions.stamp }),
     ...(callOptions.expectation === undefined ? {} : { expectation: callOptions.expectation }),
     ...(callOptions.need === undefined ? {} : { need: callOptions.need }),
@@ -1124,11 +1133,17 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       body: (handle: Opaque) => Task<T>,
       callOptions: ManagedHostCallOptions = {},
     ): Task<T> {
-      const preview = precheck(callOptions)
+      const selected = capabilityResolver
+      const request = { ...callOptions, correlation: invocation.call }
+      const preview = precheck(request)
       if (!preview.ok) return fail(preview.error.code, preview.error.message, preview.error) as Result<T>
+      if (selected && !request.need) {
+        return fail('capability-condition-unavailable', 'the bound Host requires operation capabilities')
+      }
       return await enforcement.withOperation(invocation, budget, async handle => {
         const view = enforcement.assertActive(handle)
-        const post = gateManagedCall(callInput(callOptions, view.admission, invocation.call))
+        if (selected !== capabilityResolver) return fail('stale-composition', 'capability binding changed during admission')
+        const post = gateManagedCall(callInput(request, view.admission, invocation.call))
         if (!post.ok) return fail(post.error.code, post.error.message, post.error) as Result<T>
         return await body(handle)
       })
@@ -1208,15 +1223,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       if (change.managed !== undefined) managed = change.managed
       capabilityResolver?.invalidate('binding-change')
       binding = next.value
-      if (options.capabilityCatalog !== undefined) {
-        capabilityResolver = createCapabilityResolver({
-          catalog: options.capabilityCatalog,
-          binding,
-          ...(options.capabilityContext === undefined ? {} : { context: options.capabilityContext }),
-          ...(options.capabilityBaseline === undefined ? {} : { baseline: options.capabilityBaseline }),
-          ...(options.approvedCapabilities === undefined ? {} : { approvedChanges: options.approvedCapabilities }),
-        })
-      }
+      capabilityResolver = bindCapabilities()
       currentState()
       return ok(binding)
     },
@@ -1242,6 +1249,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     retire(request) {
       const record = evaluateRetirement(request)
       retirements.push(record)
+      capabilityResolver?.invalidate('binding-change')
       activationState = 'inert'
       effective = null
       running = null

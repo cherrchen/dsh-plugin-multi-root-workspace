@@ -105,7 +105,7 @@ type Fixture = {
   install: ReturnType<typeof sha256Hex>
 }
 
-async function setup(options: { restart?: Fixture; withProcess?: boolean; capabilityCatalog?: CapabilityCatalog; capabilityContext?: Id } = {}): Promise<Fixture> {
+async function setup(options: { restart?: Fixture; withProcess?: boolean; capabilityCatalog?: CapabilityCatalog; capabilityContext?: Id; capabilityBaseline?: Record<string, string>; approvedCapabilities?: string[] } = {}): Promise<Fixture> {
   const auth = await startLifecycleAuthority({
     root: join(base, 'authority'),
     endpointDirectory: join(base, 'endpoints'),
@@ -153,6 +153,8 @@ async function setup(options: { restart?: Fixture; withProcess?: boolean; capabi
     scopeResolver: () => ok(scope),
     protection,
     ...(options.capabilityCatalog === undefined ? {} : { capabilityCatalog: options.capabilityCatalog }),
+    ...(options.capabilityBaseline === undefined ? {} : { capabilityBaseline: options.capabilityBaseline }),
+    ...(options.approvedCapabilities === undefined ? {} : { approvedCapabilities: options.approvedCapabilities }),
     ...(options.capabilityContext === undefined ? {} : { capabilityContext: options.capabilityContext }),
   }))
   managedHosts.push(managed)
@@ -770,6 +772,30 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     }
   }, 30_000)
 
+  it.each([true, false])('pins evidence across caller edits and disposal (approved=%s)', async approved => {
+    const { capabilityCatalog, context } = dispatchCatalog()
+    const capabilityBaseline = { 'composition.guard': 'UNVERIFIED' }
+    const approvedCapabilities = approved ? ['composition.guard:upgrade'] : []
+    const f = await setup({ capabilityCatalog, capabilityContext: context, capabilityBaseline, approvedCapabilities })
+    const args = {
+      need: { operation: 'write', contract: 'TGT-LOCAL-AUTH', all: ['composition.guard' as never], extra: [], denialScope: 'operation' as const },
+      facts: { 'dispatch.known': true },
+    }
+    const expected = approved ? { ok: true } : { ok: false, error: { code: 'capability-regression' } }
+    expect(f.managed.precheck(args)).toMatchObject(expected)
+    approvedCapabilities.splice(0, approvedCapabilities.length, ...(approved ? [] : ['composition.guard:upgrade']))
+    expect(f.managed.precheck(args)).toMatchObject(expected)
+    capabilityBaseline['composition.guard'] = 'CONDITIONAL'
+    expect(f.managed.precheck(args)).toMatchObject(expected)
+    Object.assign(capabilityCatalog, { rules: [], evidence: [] })
+    expect(f.managed.precheck(args)).toMatchObject(expected)
+    expect(f.managed.applyChange({ config: sha256Hex('rebind') }).ok).toBe(true)
+    expect(f.managed.precheck(args)).toMatchObject(expected)
+    const current = f.managed.capabilityResolver!
+    await f.managed.dispose()
+    expect(current.narrow(args)).toMatchObject({ ok: false, error: { code: 'stale-composition' } })
+  })
+
   it('checks six capability gates and the final dispatch policy for direct nested queued and background calls', async () => {
     const { capabilityCatalog, context: ctx } = dispatchCatalog()
     const f = await setup({ capabilityCatalog, capabilityContext: ctx })
@@ -804,8 +830,20 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     if (!denied.ok) expect(denied.error.code).toBe('capability-condition-unavailable')
     expect(admits).toBe(0)
 
+    const bound = { need, facts: { 'dispatch.known': true } } as const
+    for (const [args, code] of [
+      [{ ...bound, context: asId(randomUUID()) }, 'stale-composition'],
+      [{ ...bound, catalog: { ...capabilityCatalog } }, 'stale-composition'],
+      [{ ...callOptions, ...bound, probes: { freshness: 'stale' } }, 'capability-condition-unavailable'],
+      [{ ...bound, probes: { freshness: 'unknown' } }, 'capability-condition-unavailable'],
+      [{}, 'capability-condition-unavailable'],
+    ] as const) {
+      const rejected = await f.managed.runManaged(invocation(), f.auth.budget, async () => ok('never'), args)
+      expect(rejected).toMatchObject({ ok: false, error: { code } })
+      expect(admits).toBe(0)
+    }
     const direct = await f.managed.runManaged(invocation(), f.auth.budget, async () => ok('direct'), {
-      ...callOptions,
+      need,
       facts: { 'dispatch.known': true },
     })
     expect(direct).toEqual(ok('direct'))
@@ -832,7 +870,16 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     expect(queued).toEqual(ok('queued'))
 
     const oldStamp = stampOf(f.managed.binding)
+    const previous = f.managed.capabilityResolver!
+    const probe = { facts: { 'dispatch.known': true } } as const
+    expect(previous.narrow(probe).ok).toBe(true)
     const changed = f.managed.applyChange({ config: sha256Hex('final-dispatch-policy') })
+    const stale = { ok: false, error: { code: 'stale-composition' } }
+    expect(previous.cacheSize()).toBe(0)
+    expect(previous.narrow(probe)).toMatchObject(stale)
+    expect(previous.compile()).toMatchObject(stale)
+    expect(previous.require({ operation: 'write', contract: need.contract, need, call: callOptions.correlation, ...probe })).toMatchObject(stale)
+    expect(f.managed.capabilityResolver!.narrow(probe).ok).toBe(true)
     expect(changed.ok).toBe(true)
     const staleCheck = f.managed.precheck({ ...callOptions, facts: { 'dispatch.known': true }, stamp: oldStamp })
     expect(staleCheck.ok).toBe(false)
@@ -893,6 +940,29 @@ describe('S6-4 real Host surfaces and capability gates', () => {
     expect(memoryOrigin().key.primarySpelling.length).toBeGreaterThan(0)
     const reveal: RevealView = { kind: 'reveal', path: extra, opened: true }
     expect(parseRevealView(reveal).ok).toBe(true)
+    let entered = false
+    f.auth.facade.admit = async (request, budget) => {
+      const admitted = await originalAdmit(request, budget)
+      expect(admitted.ok).toBe(true)
+      expect(f.managed.applyChange({ config: sha256Hex('while-admitting') }).ok).toBe(true)
+      return admitted
+    }
+    const interrupted = await f.managed.runManaged(invocation(), f.auth.budget, async () => {
+      entered = true
+      return ok('never')
+    }, bound)
+    expect(interrupted).toMatchObject(stale)
+    expect(entered).toBe(false)
+    const current = f.managed.capabilityResolver!
+    f.managed.retire({
+      event: 'window-exit', domains: ['files'], trustedManagementEntry: false, explicitUser: false,
+      cleanup: { registrations: true, guards: true, subscriptions: true, services: false, temporary: true },
+      oldRefsClosed: false, nativeCompositionClean: false, processExited: false, handoffProven: false,
+    })
+    expect(current.narrow(probe)).toMatchObject(stale)
+    await f.managed.dispose()
+    expect(current.narrow(probe)).toMatchObject(stale)
+    expect(current.cacheSize()).toBe(0)
   }, 30_000)
 
   it.runIf(providerVersion === '0.2.2-rc.5' || providerVersion === '0.2.3-alpha.4')('wires Native Plan A through the managed composition root and real dispatch seam', async () => {
