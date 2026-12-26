@@ -2000,7 +2000,7 @@ describe('S6-2 Authority shared logic', () => {
         scope,
         version: ZERO_U64,
         use: 'grant',
-        routes: [{ id: asId('route-local'), class: 'local' }],
+        routes: [{ id: asId('route-local'), class: 'local' }, { id: asId('route-ordered'), class: 'ordered' }],
       }
       expect((await harness.owner.facade.bindOrigin(harness.origin, harness.budget())).ok).toBe(true)
       const registered = await registerHost(harness, [domain])
@@ -2024,6 +2024,11 @@ describe('S6-2 Authority shared logic', () => {
       expect(harness.store.commitCalls).toBe(1)
 
       const normalizedDomains = [{ ...domain, version: asU64('1') }]
+      for (const drift of [{ mode: 'enhanced' as const }, { capabilities: fakeHash('drift') }]) {
+        const renew = registrationOf(harness.profile, normalizedDomains, asU64('1'))
+        expect(await harness.owner.facade.register({ ...renew, runtime: { ...renew.runtime, ...drift } }, harness.budget()))
+          .toMatchObject({ error: { code: 'registration-changed' } })
+      }
       const roster = computeRoster([{
         run: harness.profile.run,
         bindingDigest: binding,
@@ -2070,7 +2075,7 @@ describe('S6-2 Authority shared logic', () => {
       }, harness.budget())
       expect(blocked.ok).toBe(true)
       const other = { ...domain, key: { ...domain.key, primarySpelling: '/unrelated' }, scope: fakeHash('other') }
-      const expanded = [...normalizedDomains, other]
+      const expanded = [{ ...normalizedDomains[0]!, routes: [...domain.routes].reverse() }, other]
       const changed = { ...registrationOf(harness.profile, expanded, asU64('1')), binding: fakeHash('changed') }
       expect(await harness.owner.facade.register(changed, harness.budget())).toMatchObject({ error: { code: 'closing-required' } })
       expect(await registerHost(harness, expanded, asU64('1'))).toEqual(ok(asU64('2')))

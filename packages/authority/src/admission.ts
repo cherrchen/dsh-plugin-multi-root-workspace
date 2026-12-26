@@ -117,7 +117,7 @@ function useCovers(next: AdmissionDomain['use'], previous: AdmissionDomain['use'
   return next === 'both'
 }
 
-function routeSetEqual(left: readonly { id: Id; class: 'ordered' | 'local' }[], right: readonly { id: Id; class: 'ordered' | 'local' }[]): boolean {
+export function routeSetEqual(left: readonly { id: Id; class: 'ordered' | 'local' }[], right: readonly { id: Id; class: 'ordered' | 'local' }[]): boolean {
   if (left.length !== right.length) return false
   const leftMap = new Map(left.map(route => [route.id, route.class]))
   for (const route of right) {

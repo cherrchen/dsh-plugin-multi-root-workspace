@@ -170,6 +170,7 @@ import {
   planRegistration,
   planRetirement,
   recordBlocked,
+  routeSetEqual,
   resumeBarrier,
   verifyClosingForCommit,
   type BarrierRegistry,
@@ -2191,11 +2192,15 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const prior = registrations.get(connection.hostRun)
     const runtime = o.runtimes.get(connection.hostRun)
     const unchangedBinding = prior?.connection === connection && prior.record.version === registration.version &&
-      prior.record.bindingDigest === registration.binding && runtime && canonicalJson(runtime) === canonicalJson(registration.runtime)
+      prior.record.bindingDigest === registration.binding
+    if (unchangedBinding && (!runtime || canonicalJson(runtime) !== canonicalJson(registration.runtime))) {
+      return fail('registration-changed', 'a changed runtime cannot retain the same binding')
+    }
     // Reserve only changed keys when the same authenticated runtime keeps
     // its other domains. A pure renewal still touches its full declaration.
     const changed = unchangedBinding ? registration.domains.filter(domain => !prior.record.domains.some(old =>
-      workspaceKeyEquals(old.key, domain.key) && canonicalJson(old) === canonicalJson(domain))) : registration.domains
+      workspaceKeyEquals(old.key, domain.key) && old.scope === domain.scope && old.version === domain.version &&
+      old.use === domain.use && routeSetEqual(old.routes, domain.routes))) : registration.domains
     const keys = (changed.length ? changed : registration.domains).map(domain => domain.key)
     const available = () => !connection.closed && (!registrations.has(connection.hostRun) || registered(connection))
     return runQueued({ hostRun: connection.hostRun, keys }, async () => {
