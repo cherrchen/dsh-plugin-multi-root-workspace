@@ -20,7 +20,7 @@ import { type, release } from 'node:os'
 import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
-  openLaunchSupervisor,
+  openLaunchSupervisor, verifyInstalledModes,
   applyMigration,
   checkNativeEquivalence,
   checkRollbackCompatibility,
@@ -306,6 +306,23 @@ describe('S6-4 real activation and migration', () => {
     let bytes: string = stableJson(catalog)
     let evidencePin = { packageName: context.packageName, version: context.version, dsh,
       provider: context.provider, runtime: context.runtime, adapter: context.adapter, catalog: sha256Hex(bytes), certification: sha256Hex(canonicalJson(context)) }
+    if (variant === 'installed') {
+      const enhanced = { ...context, id: randomUUID(), mode: 'enhanced', provider: sha256Hex('enhanced') }
+      const verify = (row: typeof enhanced, swap = false) => {
+        const paired = stableJson({ ...catalog, contexts: [context, row],
+          evidence: [{ ...proof, contexts: [context.id, row.id] }],
+          rules: catalog.rules.map(rule => ({ ...rule, contexts: [context.id, row.id] })) })
+        const primary = { ...evidencePin, catalog: sha256Hex(paired) }
+        const overlay = { ...primary, provider: row.provider, packageName: row.packageName,
+          certification: sha256Hex(canonicalJson(row)) }
+        verifyInstalledModes(swap ? overlay : primary, swap ? primary : overlay, paired, { host: 'cli', artifact, coreDigest })
+      }
+      verify(enhanced)
+      expect(() => verify(enhanced, true)).toThrow('capability-evidence-invalid')
+      for (const diff of [{ mode: 'native' }, { mode: 'other' }, { host: 'desktop' }, { packageName: 'other' }]) {
+        expect(() => verify({ ...enhanced, ...diff })).toThrow('capability-evidence-invalid')
+      }
+    }
     const changeAt = variant === 'changed' ? 2 : variant === 'assembled-change' ? 3 : variant === 'ready-change' ? 4 : 0
     let changeOnApproval = false
     let inspected = 0

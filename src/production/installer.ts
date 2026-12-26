@@ -6,7 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { canonicalJson, parseRootLimit, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { Budget, Hash, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { inspectProfileDirectory, planProfileInstallation, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { pendingCreation, inspectHostProgram, openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyLaunchEvidence,
+import { pendingCreation, inspectHostProgram, openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyInstalledModes,
   type SupervisorOptions } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 import { existingStoreIdentity } from '../authority/native.ts'
 import { isMultiRootProvider } from '../providers.ts'
@@ -186,9 +186,10 @@ export async function openInstalledSupervisor(options: Management &
       observeInstallationMedium(legacyRoot).digest !== record.medium) reject()
     const { value, digest } = inspect(input, reservation)
     if (digest !== record.inspection || value.program !== program || !value.evidencePin) reject()
-    verifyLaunchEvidence(value.evidencePin, readVerifiedCatalog(), { ...value, host })
+    verifyInstalledModes(value.evidencePin, value.enhancedEvidencePin, readVerifiedCatalog(), { ...value, host })
     const { install, coreDigest, artifact, overlayDigest, evidencePin } = value
-    return { install, coreDigest, artifact, overlayDigest, evidencePin }
+    return { install, coreDigest, artifact, overlayDigest, evidencePin,
+      ...(value.enhancedEvidencePin !== undefined && { enhancedEvidencePin: value.enhancedEvidencePin }) }
   }
   inspectCurrent()
   requireLive(budget)

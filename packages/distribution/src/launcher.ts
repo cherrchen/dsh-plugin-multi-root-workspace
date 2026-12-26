@@ -875,4 +875,4 @@ export function evaluateColdRecovery(input: ColdRecoveryInput): Result<Readonly<
 
 export { installedRunCurrent, inspectHostProgram, openLaunchSupervisor, serveManagedChild, type SupervisorOptions } from './internal/supervisor.ts'
 export { pendingCreation, sealRequest, type SealRequest, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, type InstallationPlan } from './internal/installation-plan.ts'
-export { verifyLaunchEvidence } from './internal/launch-evidence.ts'
+export { verifyLaunchEvidence, verifyInstalledModes } from './internal/launch-evidence.ts'

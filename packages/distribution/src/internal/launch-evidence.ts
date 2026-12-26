@@ -9,7 +9,7 @@ import type { HostKind } from '../launcher.ts'
 
 export type EvidencePin = Readonly<{ catalog: Hash; certification: Hash
   packageName: string; version: string; dsh: string; adapter: Hash; provider: Hash; runtime: Hash }>
-type Selection = Readonly<{ host: HostKind; coreDigest: Hash; artifact: Hash }>
+type Selection = Readonly<{ mode?: 'native' | 'enhanced'; host: HostKind; coreDigest: Hash; artifact: Hash }>
 export const mandatory = ['identity.origin', 'composition.guard', 'authority.live', 'store.private', 'admission.ordered', 'dispatch.bound'] as const
 export type LaunchEvidence = Readonly<{
   context: Id
@@ -65,7 +65,7 @@ export function verifyLaunchEvidence(pin: EvidencePin, bytes: string | undefined
       ![c.adapter, c.provider, c.runtime, c.core, c.tarball].every(v => digest.test(v!)) ||
       c.dsh !== pin.dsh || c.packageName !== pin.packageName || c.version !== pin.version ||
       c.adapter !== pin.adapter || c.provider !== pin.provider || c.runtime !== pin.runtime ||
-      c.source !== 'verified' || c.mode !== 'native' || c.host !== selection.host ||
+      c.source !== 'verified' || !['native', 'enhanced'].includes(c.mode!) || c.mode !== (selection.mode ?? 'native') || c.host !== selection.host ||
       c.tarball !== selection.artifact || c.core !== selection.coreDigest ||
       c.os !== process.platform || c.arch !== process.arch || c.osBuild !== type() + ' ' + release() ||
       c.node !== process.versions.node || c.abi !== process.versions.modules || c.hostVersion !== c.dsh) reject()
@@ -89,9 +89,19 @@ export function verifyLaunchEvidence(pin: EvidencePin, bytes: string | undefined
   } catch { return reject() }
 }
 
+/** Optional overlay verification cannot supply or replace the Native proof. */
+export function verifyInstalledModes(primary: EvidencePin, overlay: EvidencePin | undefined,
+  bytes: string | undefined, selection: Selection) {
+  verifyLaunchEvidence(primary, bytes, { ...selection, mode: 'native' })
+  if (overlay === undefined) return
+  verifyLaunchEvidence(overlay, bytes, { ...selection, mode: 'enhanced' })
+  if (overlay.packageName !== primary.packageName || overlay.version !== primary.version ||
+    overlay.dsh !== primary.dsh || overlay.certification === primary.certification) reject()
+}
+
 // Do not expose the mutable wire document to the Host. A copied ticket is inert.
 type Ticket = Readonly<{ release: string }>
-type LaunchIdentity = { profile: Profile; hostKind: HostKind; install: Hash; artifact: Hash; config: Hash; connection: Hash }
+type LaunchIdentity = { mode: 'native' | 'enhanced'; profile: Profile; hostKind: HostKind; install: Hash; artifact: Hash; config: Hash; connection: Hash }
 const tickets = new WeakMap<Ticket, { authorize: () => Promise<void>; approved: boolean; identity: string; evidence: LaunchEvidence; claimed: boolean; host?: object }>()
 export function issueEvidence(selection: LaunchIdentity, evidence: LaunchEvidence, authorize: () => Promise<void>): Ticket {
   const ticket = Object.freeze({ release: evidence.release })

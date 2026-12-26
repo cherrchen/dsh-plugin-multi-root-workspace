@@ -109,7 +109,7 @@ export async function manageInstalledProfile(deployment, action, budget) {
   if (!approved || !approved.evidencePin || ![approved.exclusion, approved.install, approved.artifact,
     approved.program, approved.coreDigest, approved.overlayDigest].every(v => typeof v === 'string' && digest.test(v))) refuse()
   const { dir, host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots,
-    entry, args = [], execArgv = [], program, evidencePin, install, artifact, coreDigest, overlayDigest, exclusion } = approved
+    entry, args = [], execArgv = [], program, evidencePin, enhancedEvidencePin, install, artifact, coreDigest, overlayDigest, exclusion } = approved
   const media = await verifyInstalledDistribution(approved)
   const current = () => media.current() && isDeepStrictEqual(deployment.inspect(), approved)
   if (signal.aborted || !current()) refuse()
@@ -117,9 +117,9 @@ export async function manageInstalledProfile(deployment, action, budget) {
   const readVerifiedCatalog = () => deployment.readVerifiedCatalog()
   if (api.inspectHostProgram(entry, args, execArgv) !== program || !current()) refuse()
   const catalog = readVerifiedCatalog()
-  api.verifyLaunchEvidence(evidencePin, catalog, { host, artifact, coreDigest })
+  api.verifyInstalledModes(evidencePin, enhancedEvidencePin, catalog, { host, artifact, coreDigest })
   const inspect = () => current() && api.inspectHostProgram(entry, args, execArgv) === program && readVerifiedCatalog() === catalog
-    ? { program, evidencePin, install, artifact, coreDigest, overlayDigest, exclusion } : undefined
+    ? { program, evidencePin, enhancedEvidencePin, install, artifact, coreDigest, overlayDigest, exclusion } : undefined
   const common = { host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots, inspect, budget }
   if (action.kind === 'open') {
     return api.openInstalledSupervisor({ ...common, dir, entry, args, execArgv, readVerifiedCatalog,

@@ -13,9 +13,9 @@ import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution
 import { parseCanonicalU64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { inheritedAuthorityConsumed, liveBoots, receiveAuthority } from './boot.ts'
 
-import { checkedPin, issueEvidence, matchesEvidence, verifyLaunchEvidence, type EvidencePin } from './launch-evidence.ts'
+import { checkedPin, issueEvidence, matchesEvidence, verifyInstalledModes, verifyLaunchEvidence, type EvidencePin } from './launch-evidence.ts'
 
-type Installation = Readonly<{ evidencePin?: EvidencePin; install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
+type Installation = Readonly<{ evidencePin?: EvidencePin; enhancedEvidencePin?: EvidencePin; install: Hash; coreDigest: Hash; overlayDigest: Hash; artifact: Hash }>
 type AuthorityAddress = Readonly<{ journalDigest?: Hash; program?: Hash; root: string; endpointDirectory: string; locator: Hash; config: Hash; health: Hash; maxAdditionalRoots?: number }>
 type Launch = Installation & {
   authorityAddress?: AuthorityAddress
@@ -144,7 +144,7 @@ export async function serveManagedChild(
     }
     const connection = sha256Hex(randomUUID())
     const ticket = launch.evidencePin && address ? issueEvidence({
-      profile: launch.profile, hostKind: launch.host, install: launch.install, artifact: launch.artifact,
+      mode: launch.mode, profile: launch.profile, hostKind: launch.host, install: launch.install, artifact: launch.artifact,
       config: address.config, connection,
     }, verifyLaunchEvidence(launch.evidencePin, catalogBytes, launch), authorize) : undefined
     if (address) {
@@ -307,11 +307,14 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     if (!current) throw new Error('installation-continuity-unknown')
     const { install, coreDigest, overlayDigest, artifact } = current
     const pin = current.evidencePin
+    const overlay = current.enhancedEvidencePin
+    if (overlay !== undefined && (!pin || !address?.journalDigest || !address.program)) throw new Error('capability-evidence-invalid')
     if ((pin !== undefined) !== (options.readVerifiedCatalog !== undefined) || (pin && !address)) {
       throw new Error('capability-evidence-invalid')
     }
     return { install, coreDigest, overlayDigest, artifact, bindingEpoch: profile.bindingEpoch,
       ...(address?.program && { host, program: address.program, journalDigest: address.journalDigest }),
+      ...(overlay !== undefined ? { enhancedEvidencePin: checkedPin(overlay) } : {}),
       ...(pin !== undefined ? { evidencePin: checkedPin(pin) } : {}),
       ...(address ? { authorityDigest: sha256Hex(JSON.stringify([address.root, address.endpointDirectory, address.locator, address.config,
         ...(address.maxAdditionalRoots === undefined ? [] : [address.maxAdditionalRoots])])) } : {}) }
@@ -324,9 +327,10 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     if (!address?.journalDigest || !address.program || typeof previous !== 'string') return false
     try {
       const shared = (bytes: string) => {
-        const { host: kind, program, evidencePin, ...common } = JSON.parse(bytes) as ReturnType<typeof inspect>
+        const { host: kind, program, evidencePin, enhancedEvidencePin, ...common } = JSON.parse(bytes) as ReturnType<typeof inspect>
         if (!evidencePin || !kind || !program || !common.journalDigest) throw new Error('installation-continuity-unknown')
         const { packageName, version, dsh, catalog } = checkedPin(evidencePin)
+        if (enhancedEvidencePin) checkedPin(enhancedEvidencePin)
         return { kind, value: canonicalJson({ ...common, packageName, version, dsh, catalog }) }
       }
       const before = shared(previous)
@@ -354,7 +358,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const run = randomUUID() as Id
     if (address && intent) throw new Error('managed-provider-binding-required')
     const catalogBytes = options.readVerifiedCatalog?.()
-    if (installation.evidencePin) verifyLaunchEvidence(installation.evidencePin, catalogBytes, { ...installation, host })
+    if (installation.evidencePin) verifyInstalledModes(installation.evidencePin, installation.enhancedEvidencePin, catalogBytes, { ...installation, host })
     const launch: Launch = { ...installation, ...(address ? { authorityAddress: address } : {}), profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
     transaction(() => {
       checkActive(snapshot)

@@ -958,7 +958,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     enabled: [],
   }
   const attested = options.ticket ? claimEvidence(options.ticket, {
-    profile: binding.profile, hostKind: options.hostKind, install: binding.install, artifact: binding.artifact,
+    mode: options.mode, profile: binding.profile, hostKind: options.hostKind, install: binding.install, artifact: binding.artifact,
     config: binding.config, connection: binding.connection,
   }) : undefined
   if (options.ticket && (!attested || options.mode !== 'native' || options.capabilities || options.capabilityCatalog)) {

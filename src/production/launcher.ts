@@ -4,7 +4,7 @@
  * The caller owns installation inspection, retirement proof and confirmation.
  */
 import { serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
-export { inspectHostProgram, verifyLaunchEvidence, openLaunchSupervisor, serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
+export { inspectHostProgram, verifyInstalledModes, verifyLaunchEvidence, openLaunchSupervisor, serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 export { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { productionRootContext } from './root-context.ts'
