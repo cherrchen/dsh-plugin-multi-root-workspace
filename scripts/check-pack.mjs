@@ -31,6 +31,7 @@ const REQUIRED = [
   'package/README.en.md', 'package/CHANGELOG.md', 'package/CHANGELOG.en.md',
   'package/LICENSE', 'package/THIRD_PARTY_LICENSE', 'package/public/multi-root-mark.svg',
   'package/lib/index.js', 'package/lib/client.js', 'package/lib/windows-runner.js',
+  'package/lib/authority-launcher.js',
   'package/lib/install-ssh-deps.js', 'package/lib/wsl-deployment.js', 'package/lib/wsl-bridge.js',
   'package/scripts/install-ssh-deps.mjs', 'package/scripts/initialize-wsl-bridge.mjs',
   'package/runtime/wsl-bridge/bootstrap.cjs', 'package/runtime/wsl-bridge/package.json',

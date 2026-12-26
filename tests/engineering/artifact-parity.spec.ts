@@ -1,3 +1,4 @@
+import { privateLauncherFixture } from '../support/packed-launcher.ts'
 import { createHash } from 'node:crypto'
 import {
   mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync,
@@ -131,6 +132,7 @@ function fixtureFiles(): Map<string, Buffer> {
               : `fixture:${required}\n`
     files.set(required, Buffer.from(content))
   }
+  files.set('package/lib/authority-launcher.js', Buffer.from(privateLauncherFixture))
   files.set('package/lib/compat.js', Buffer.from('export const compat = 1\n'))
   files.set('package/lib/types/index.d.ts', Buffer.from('export declare const root: number\n'))
   files.set('package/lib/types/compat.d.ts', Buffer.from('export declare const compat: number\n'))

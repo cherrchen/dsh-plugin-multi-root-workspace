@@ -64,6 +64,7 @@ export const REQUIRED_MEMBERS = Object.freeze([
   'package/README.en.md', 'package/CHANGELOG.md', 'package/CHANGELOG.en.md',
   'package/LICENSE', 'package/THIRD_PARTY_LICENSE', 'package/public/multi-root-mark.svg',
   'package/lib/index.js', 'package/lib/client.js', 'package/lib/windows-runner.js',
+  'package/lib/authority-launcher.js',
   'package/lib/install-ssh-deps.js', 'package/lib/wsl-deployment.js', 'package/lib/wsl-bridge.js',
   'package/scripts/install-ssh-deps.mjs', 'package/scripts/initialize-wsl-bridge.mjs',
   'package/runtime/wsl-bridge/bootstrap.cjs', 'package/runtime/wsl-bridge/package.json',
@@ -2388,7 +2389,7 @@ function patchRowSpecifiers({ packageDir, packageManifest, packageName, failures
 
 const CONSUMER_CHECKER_SOURCE = `import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const resultPath = process.env.DSH_CONSUMER_CHECK_RESULT
 const result = {
@@ -2432,6 +2433,24 @@ try {
   result.resolvedRoot = rootFile
   if (!inside(consumerRoot, rootFile)) fail('package root realpath escapes consumer')
   if (!inside(packageDir, rootFile)) fail('package root realpath escapes installed package')
+  const privateEntry = realpathSync(joinPath(packageDir, 'lib/authority-launcher.js'))
+  if (!inside(packageDir, privateEntry)) throw new Error('private launcher escapes installation')
+  if (config.inspectLauncher) {
+    const api = await import(pathToFileURL(privateEntry).href)
+    for (const name of ['inspectHostProgram', 'verifyInstalledModes', 'installProfile',
+      'openInstalledSupervisor', 'serveInheritedHost', 'confirmInstalledMigration']) {
+      if (typeof api[name] !== 'function') throw new Error('private launcher lacks ' + name)
+    }
+    let loaded = false
+    let refused = false
+    try {
+      await api.serveInheritedHost(() => { loaded = true })
+    } catch (error) {
+      refused = error instanceof Error && error.message === 'private-launch-required'
+    }
+    if (!refused || loaded) throw new Error('private launcher admitted a consumer without supervised IPC')
+    result.privateLauncherRejected = true
+  }
   for (const check of config.exportChecks || []) {
     const label = 'export ' + check.subpath
     try {
@@ -2459,6 +2478,7 @@ try {
       const resolvedUrl = import.meta.resolve(check.specifier)
       const resolvedFile = realpathSync(fileURLToPath(resolvedUrl))
       const expectedFile = realpathSync(expectedRuntime)
+      if (resolvedFile === privateEntry) fail(label + ' exposes the private launcher')
       if (resolvedFile !== expectedFile) {
         fail(label + ' resolved to ' + resolvedFile + ' instead of ' + expectedFile)
       } else {
@@ -2709,6 +2729,7 @@ export async function verifyPackedConsumption(scopedTarball, aliasTarball, {
       const primaryUnexported = `${item.name}/lib/index.js`
       const unexportedSpecifiers = [...new Set([
         primaryUnexported,
+        `${item.name}/lib/authority-launcher.js`,
         `${item.name}/lib/client.js`,
         `${item.name}/lib/compat.js`,
         `${item.name}/lib/types/index.d.ts`,
@@ -2722,6 +2743,7 @@ export async function verifyPackedConsumption(scopedTarball, aliasTarball, {
         packageName: item.name,
         consumerRoot: item.consumerRoot,
         packageDir,
+        inspectLauncher: true,
         importSpecifiers,
         exportChecks,
         unexportedSpecifier: primaryUnexported,
@@ -2760,7 +2782,7 @@ export async function verifyPackedConsumption(scopedTarball, aliasTarball, {
         importSpecifiers,
         exportChecks,
         unexportedSpecifier: primaryUnexported,
-        unexportedSpecifiers: [primaryUnexported],
+        unexportedSpecifiers: [primaryUnexported, `${item.name}/lib/authority-launcher.js`],
         rowSpecifiers: [],
         checkClientLoader: importSpecifiers.some(specifier =>
           specifier === item.name || specifier === `${item.name}/client`),
@@ -2801,6 +2823,7 @@ export async function verifyPackedConsumption(scopedTarball, aliasTarball, {
         conditionMap: sortedExportConditions(packageManifest),
         unexportedSpecifier: primaryUnexported,
         unexportedSpecifiers,
+        privateLauncherRejected: childResult.privateLauncherRejected === true,
         unexportedRejected: childResult.unexportedRejected === true,
         unexportedCode: childResult.unexportedCode,
         unexportedChecks: childResult.unexportedChecks ?? [],

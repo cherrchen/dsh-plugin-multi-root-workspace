@@ -15,7 +15,7 @@ date: 2026-12-26
 
 ## 组件与依赖
 
-两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`，由 Registry 同步引用并共享启动记录。仅在安装器显式发起确认时加载迁移模块。该文件不在公开 exports 或默认加载行中。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
+两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`，由 Registry 同步引用并共享启动记录。仅在安装器显式发起确认时加载迁移模块。该文件不在公开 exports 或默认加载行中。[双包消费检查](../../scripts/lib/artifact-parity.mjs)从独立安装目录核对私有方法，并验证无监督通道时在加载 Host 前拒绝，公开子路径导入也须拒绝。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
 
 受信安装检查可同时固定已核验的[能力目录](distribution-certification.md)原件和对应模式认证上下文的 SHA-256，以及安装器实测的包名、版本、DSH、适配器、Provider 和运行摘要。监督器只从独立读取端接收生成器原件。父子进程核对目录、平台、Host、制品和必需能力，父进程在接受 Ready 前再次比对安装与原件。同一受管安装的不同 Host 共享包、能力目录原件和 Authority 地址，各自固定程序与认证上下文。安装器负责核验封存报告和回归审批。可选的 Enhanced 上下文须与 Native 共用同一份目录原件、包、版本、Host、DSH、制品与 Core，分别核对模式、认证行和各自 Provider 摘要。只提供 Native 证据不证明 Enhanced。
 

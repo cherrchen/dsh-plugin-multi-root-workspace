@@ -1,3 +1,4 @@
+import { privateLauncherFixture } from '../support/packed-launcher.ts'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -112,6 +113,7 @@ function fixtureFiles(manifest: Record<string, any> = baseManifest(), extras: Re
               : `fixture:${required}\n`
     files.set(required, Buffer.from(content))
   }
+  files.set('package/lib/authority-launcher.js', Buffer.from(privateLauncherFixture))
   files.set('package/lib/compat.js', Buffer.from('export const compat = 1\n'))
   files.set('package/lib/types/index.d.ts', Buffer.from('export declare const root: number\n'))
   files.set('package/lib/types/compat.d.ts', Buffer.from('export declare const compat: number\n'))
@@ -146,6 +148,26 @@ describe('packed consumer hardening', () => {
     expect(scopedResult.packageName).toBe(SCOPED_PACKAGE_NAME)
   }, 60_000)
 
+  it('rejects private launchers that are absent, incomplete or start without a supervisor', async () => {
+    const root = scratchRoot('private-launch')
+    const file = 'package/lib/authority-launcher.js'
+    const scoped = fixtureFiles()
+    const source = scoped.get(file)!.toString()
+    scoped.delete(file)
+    expect(() => verifyArtifactPairFromMaps(scoped, transformAliasFiles(scoped))).toThrow(/authority-launcher/u)
+    for (const [change, reason] of [
+      [source.replace('verifyInstalledModes', 'missing'), /private launcher lacks verifyInstalledModes/u],
+      [source.replace("throw new Error('private-launch-required')", 'return true'), /without supervised IPC/u],
+    ] as const) {
+      scoped.set(file, Buffer.from(change))
+      const a = join(root, 'scoped.tgz')
+      const b = join(root, 'alias.tgz')
+      writeTarFromFiles(a, scoped)
+      writeTarFromFiles(b, transformAliasFiles(scoped))
+      await expect(verifyPackedConsumption(a, b, { root: REPO_ROOT })).rejects.toThrow(reason)
+    }
+  })
+
   it('supports import+default export conditions and rejects missing/hidden targets', async () => {
     const root = scratchRoot('condition-exports')
     const manifest = baseManifest()
@@ -168,6 +190,10 @@ describe('packed consumer hardening', () => {
       default: './lib/index.js',
     })
     expect(summary.packages[0].exportsResolved).toContain('.')
+    for (const item of summary.packages) {
+      expect(item.privateLauncherRejected).toBe(true)
+      expect(item.unexportedSpecifiers).toContain(item.name + '/lib/authority-launcher.js')
+    }
 
     const missing = baseManifest()
     missing.exports['.'] = {
