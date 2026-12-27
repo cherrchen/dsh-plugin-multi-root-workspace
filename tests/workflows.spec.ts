@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { parse } from 'yaml'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -9,11 +9,12 @@ import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
 import { distTagFor, isPrerelease } from '../scripts/release-channel.mjs'
 import { planMatrix, nodeForRelease, versionLanePolicy, coverageVersion, refactorLane, certificationProfile } from '../scripts/ci/plan.mjs'
 import { artifactName, platformForImage, productionCases, verifyProductionCases, verifyResults } from '../scripts/ci/gate.mjs'
-import { REQUIRED_COMMANDS } from '../scripts/ci/platform-lanes.mjs'
+import { REQUIRED_COMMANDS, planPlatformLanes, recordRequiredChecks } from '../scripts/ci/platform-lanes.mjs'
 import { atomicWriteJson } from '../scripts/lib/test-evidence.mjs'
 import ubuntuOnly from '../scripts/ci/ubuntu-only.json' with { type: 'json' }
 
 const read = (path: string): string => readFileSync(path, 'utf8')
+const artifactSuffix = '-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}'
 
 describe('CI workflow gates', () => {
   it('chooses the PR destination and keeps main and unknown refs on full compatibility', () => {
@@ -30,6 +31,28 @@ describe('CI workflow gates', () => {
     const plan = planMatrix(true, true)
     expect(plan.map(entry => entry.os)).toEqual(['ubuntu-latest', 'ubuntu-22.04', 'macos-latest', 'windows-latest'])
     for (const entry of plan) expect(entry).toMatchObject({ versions: ['0.2.2-rc.5'], node: '24.9.0' })
+  })
+
+  it('uses windows-2025 only on develop and PRs targeting develop', () => {
+    const branch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop' }
+    const pr = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'develop', GITHUB_REF: 'refs/pull/17/merge' }
+    for (const env of [branch, { ...branch, GITHUB_EVENT_NAME: 'push' }, pr]) {
+      const matrix = planMatrix(true, refactorLane(env), env)
+      expect(matrix.map(row => row.os)).toEqual(['ubuntu-latest', 'ubuntu-22.04', 'macos-latest', 'windows-2025'])
+      expect(matrix.every(row => row.versions.length === 1 && row.versions[0] === '0.2.2-rc.5')).toBe(true)
+      expect(planMatrix(false, refactorLane(env), env)).toEqual(matrix.slice(0, 3))
+      expect(planPlatformLanes(env).map(lane => lane.os)).toEqual(['macos-latest', 'ubuntu-latest', 'windows-2025'])
+    }
+    for (const env of [
+      { ...pr, GITHUB_REF: branch.GITHUB_REF, GITHUB_BASE_REF: 'main' },
+      { ...branch, GITHUB_REF: 'refs/heads/main' }, { ...branch, GITHUB_REF: 'refs/tags/develop' },
+      { ...branch, GITHUB_EVENT_NAME: 'unknown' }, { ...branch, GITHUB_REF: 'refs/heads/feat/refactor-ci' },
+    ]) {
+      expect(planMatrix(true, refactorLane(env), env)).toEqual(planMatrix(true, refactorLane(env)))
+      expect(planPlatformLanes(env).find(lane => lane.platform === 'win32')?.os).toBe('windows-latest')
+    }
+    expect(platformForImage('windows-2025')).toBe('win32')
+    expect(() => platformForImage('windows-2022')).toThrow('Unknown CI image')
   })
 
   it('requires the complete production composition suite on each refactor image', () => {
@@ -141,7 +164,7 @@ describe('CI workflow gates', () => {
       'node scripts/ci/plan.mjs', 'pnpm ci:platform-lanes', 'pnpm install --frozen-lockfile', 'pnpm compat:check', 'pnpm lint',
       'pnpm docs:check', 'pnpm docs:format:test', 'pnpm agents:test', 'pnpm resources:check',
       ...REQUIRED_COMMANDS.map(command => `pnpm ${command}`),
-      'pnpm resources:gate -- --static', expect.stringContaining('node scripts/build-artifacts.mjs --json'),
+      'pnpm resources:gate -- --static', expect.stringContaining('node scripts/build-artifacts.mjs --fresh --json'),
       'node scripts/ci/install-runtime.mjs --already-installed', 'pnpm exec playwright install --with-deps chromium',
       'pnpm test:panel-browser', 'pnpm test:remote-tree-browser',
     ])
@@ -337,6 +360,52 @@ describe('CI workflow gates', () => {
     } : result))).toThrow('Failed or pending test case')
    })
 
+  it('checks the actual develop branch plan against the current attempt before aggregation', () => {
+    const sha = 'c'.repeat(40)
+    const develop = {
+      GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop',
+      GITHUB_SHA: sha, GITHUB_RUN_ID: '987', GITHUB_RUN_ATTEMPT: '2',
+    }
+    const root = mkdtempSync(join(tmpdir(), 'develop-group-attempt-'))
+    try {
+      const base = {
+        ...process.env, ...develop, GITHUB_OUTPUT: '', DSH_WINDOWS_CI: '1',
+        PLAN_RESULT: 'success', VERIFY_RESULT: 'success', NODE26_RESULT: 'success', PLATFORM_RESULT: 'success',
+        CI_FOUNDATION_EVIDENCE: join(root, 'foundation.jsonl'),
+      }
+      const matrix = execFileSync(process.execPath, ['scripts/ci/plan.mjs'], { env: base, encoding: 'utf8' }).trim()
+      const plan = planMatrix(true, true, develop)
+      expect(JSON.parse(matrix)).toEqual({ include: plan })
+      const checks = Object.fromEntries(REQUIRED_COMMANDS.map(command => ['CHECK_' + command.replaceAll(':', '_').toUpperCase(), 'success']))
+      recordRequiredChecks(base.CI_FOUNDATION_EVIDENCE, { ...base, ...checks })
+      const dir = join(root, 'groups')
+      const cases = productionCases.map((name: string) => ({
+        file: 'tests/integration/production-composition.integration.spec.ts', name, state: 'passed',
+      }))
+      for (const row of plan) {
+        const version = row.versions[0]!
+        const lane = join(dir, artifactName(row), row.os, 'group-' + row.group, version)
+        const platform = platformForImage(row.os)
+        atomicWriteJson(join(lane, 'result.json'), {
+          ...row, version, platform, sha, status: 'success', runner: row.os, ciRunId: '987', ciAttempt: 2,
+        })
+        atomicWriteJson(join(lane, 'vitest-cases.json'), {
+          schemaVersion: 1, complete: true, cases,
+          identity: { runId: `${sha}-${row.os}-group-${row.group}-987-2`, group: String(row.group), scope: 'group', platform, version },
+        })
+      }
+      const verify = (attempt: string, contract = matrix) => execFileSync(process.execPath, ['scripts/ci/gate.mjs', dir, '--branch-plan'], {
+        env: { ...base, GITHUB_RUN_ATTEMPT: attempt, CI_MATRIX: contract }, stdio: 'pipe',
+      })
+      expect(() => verify('3')).toThrow('Mismatched command evidence identity')
+      expect(() => verify('2', matrix.replace('windows-2025', 'windows-latest'))).toThrow('branch contract')
+      verify('2')
+      const aggregate = JSON.parse(read(join(dir, '0.2.2-rc.5', 'vitest-cases.json')))
+      expect(aggregate.identities).toHaveLength(4)
+      expect(aggregate.cases).toHaveLength(4 * cases.length)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('reads nested CI artifacts and writes the final per-version aggregate', () => {
     const root = mkdtempSync(join(tmpdir(), 'ci-gate-'))
     const foundationPath = join(tmpdir(), `ci-foundation-${process.pid}.json`)
@@ -357,7 +426,7 @@ describe('CI workflow gates', () => {
         cases: [{ file: 'tests/example.spec.ts', name: 'works', state: 'passed' }],
       })
       const env = {
-        ...process.env, CI_MATRIX: JSON.stringify({ include: plan }), GITHUB_SHA: sha,
+        ...process.env, GITHUB_EVENT_NAME: '', CI_MATRIX: JSON.stringify({ include: plan }), GITHUB_SHA: sha,
         PLAN_RESULT: 'success', VERIFY_RESULT: 'success', NODE26_RESULT: 'success', PLATFORM_RESULT: 'success',
         CI_FOUNDATION_EVIDENCE: foundationPath,
       }
@@ -411,16 +480,81 @@ describe('CI workflow gates', () => {
     }
     const artifactNames = ci.jobs.releases.steps.filter((step: { uses?: string }) => step.uses === 'actions/upload-artifact@v4').map((step: { with: { name: string } }) => step.with.name)
     expect(new Set(artifactNames).size).toBe(artifactNames.length)
-    expect(artifactNames).toContain('ci-foundation-checks')
-    expect(ci.jobs.gate.steps.find((step: { uses?: string }) => step.uses === 'actions/download-artifact@v4').with.name).toBe('ci-foundation-checks')
+    expect(artifactNames).toContain('ci-foundation-checks' + artifactSuffix)
+    expect(ci.jobs.gate.steps.find((step: { uses?: string }) => step.uses === 'actions/download-artifact@v4').with.name).toBe('ci-foundation-checks' + artifactSuffix)
     expect(ci.jobs.platform.env).not.toHaveProperty('CI_PLATFORM_EVIDENCE')
     const harness = ci.jobs.platform.steps.find((step: { run?: string }) => step.run === 'pnpm harness:platform-safety')
     const upload = ci.jobs.platform.steps.find((step: { uses?: string }) => step.uses === 'actions/upload-artifact@v4')
     expect(harness.env.CI_PLATFORM_EVIDENCE).toBe('${{ runner.temp }}/platform-safety.jsonl')
     expect(upload.with.path).toBe(harness.env.CI_PLATFORM_EVIDENCE)
-    expect(upload.with.name).toBe('ci-platform-${{ matrix.id }}')
+    expect(upload.with.name).toBe('ci-platform-${{ matrix.id }}' + artifactSuffix)
     expect(ci.jobs.gate.steps.at(-1).run).toContain('pnpm ci:platform-evidence ci-platform-evidence')
-    expect(ci.jobs.gate.steps.find((step: { uses?: string; with?: { pattern?: string } }) => step.with?.pattern === 'ci-platform-*')?.with['merge-multiple']).toBe(false)
+    expect(ci.jobs.gate.steps.find((step: { uses?: string; with?: { pattern?: string } }) => step.with?.pattern === 'ci-platform-*' + artifactSuffix)?.with['merge-multiple']).toBe(false)
+  })
+
+  it('requires an exact run suffix and separate directories for every CI artifact family', () => {
+    const ci = parse(read('.github/workflows/ci.yml'))
+    const authority = parse(read('.github/workflows/authority-runtime.yml'))
+    const image = "${{ ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/develop')) && 'windows-2025' || 'windows-latest' }}"
+    expect(ci.jobs.s66.strategy.matrix.include.find((row: { platform: string }) => row.platform === 'win32').os).toBe(image)
+    expect(authority.jobs.windows['runs-on']).toBe(image)
+    expect(ci.jobs.platform.env.CI_PLATFORM_RUNNER).toBe('${{ matrix.os }}')
+    type Step = { uses?: string, with?: Record<string, unknown> }
+    const steps = (jobs: Record<string, { steps?: Step[] }>, action: string) =>
+      Object.values(jobs).flatMap(job => job.steps ?? []).filter(step => step.uses === action)
+    const uploads = steps({ ...ci.jobs, ...authority.jobs }, 'actions/upload-artifact@v4')
+    expect(uploads.map(step => step.with?.name).sort()).toEqual([
+      'ci-foundation-checks', 's66-candidate', 'ci-group-${{ matrix.os }}-${{ matrix.group }}', 'ci-platform-${{ matrix.id }}',
+      'stage6-product-${{ matrix.platform }}', 's66-evidence-${{ matrix.platform }}', 's66-coverage',
+      'authority-runtime-${{ runner.os }}', 'authority-runtime-Windows',
+    ].map(name => name + artifactSuffix).sort())
+    for (const step of uploads) expect(step.with).not.toHaveProperty('overwrite')
+    const downloads = steps(ci.jobs, 'actions/download-artifact@v4').map(step => step.with)
+    expect(downloads).toEqual([
+      { name: 's66-candidate' + artifactSuffix, path: '${{ runner.temp }}/pair' },
+      { name: 'ci-foundation-checks' + artifactSuffix, path: 'foundation-evidence' },
+      { pattern: 'ci-platform-*' + artifactSuffix, path: 'ci-platform-evidence', 'merge-multiple': false },
+      { pattern: 'ci-group-*' + artifactSuffix, path: 'ci-results', 'merge-multiple': false },
+      { pattern: 's66-evidence-*' + artifactSuffix, path: 's66-evidence', 'merge-multiple': false },
+    ])
+  })
+
+  it('checks every directory before restoring logical names for the existing gate', () => {
+    const { steps } = parse(read('.github/workflows/ci.yml')).jobs.gate
+    const normalize = steps.find((step: { env?: { PLATFORM_MATRIX?: string } }) => step.env?.PLATFORM_MATRIX)
+    expect(normalize.env).toEqual({
+      PLATFORM_MATRIX: '${{ needs.releases.outputs.platform_matrix }}', CI_MATRIX: '${{ needs.releases.outputs.matrix }}',
+    })
+    expect(steps.indexOf(normalize)).toBeLessThan(steps.findIndex((step: { run?: string }) => step.run?.includes('verify-s66-evidence.mjs')))
+    const source = /^node --input-type=module <<'NODE'\n([\s\S]+)\nNODE$/u.exec(normalize.run.trim())?.[1]
+    expect(source).toBeTruthy()
+    const root = mkdtempSync(join(tmpdir(), 'ci-attempt-'))
+    try {
+      const sha = 'b'.repeat(40)
+      const suffix = '-' + sha + '-1234-2'
+      const platform = planPlatformLanes({})
+      const matrix = planMatrix(true, true)
+      const env = {
+        GITHUB_SHA: sha, GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2',
+        PLATFORM_MATRIX: JSON.stringify({ include: platform }), CI_MATRIX: JSON.stringify({ include: matrix }),
+      }
+      const run = () => execFileSync(process.execPath, ['--input-type=module'], { input: source, cwd: root, env, stdio: 'pipe' })
+      const logical = [
+        ...platform.map(lane => 'ci-platform-evidence/ci-platform-' + lane.id),
+        ...matrix.map(row => 'ci-results/' + artifactName(row)),
+        ...['darwin', 'linux', 'win32'].map(os => 's66-evidence/s66-evidence-' + os),
+      ]
+      for (const name of logical) mkdirSync(join(root, name + suffix), { recursive: true })
+      const last = join(root, logical.at(-1)!)
+      for (const stale of ['-' + sha + '-1234-1', '-' + sha + '-999-2', '-' + 'a'.repeat(40) + '-1234-2', '']) {
+        renameSync(last + suffix, last + stale)
+        expect(run).toThrow()
+        expect(existsSync(join(root, logical[0]! + suffix))).toBe(true)
+        renameSync(last + stale, last + suffix)
+      }
+      run()
+      for (const name of logical) expect(existsSync(join(root, name))).toBe(true)
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
   it('drops stale push branches and keeps main', () => {

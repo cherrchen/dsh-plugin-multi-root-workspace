@@ -6,10 +6,16 @@ import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { planMatrix } from '../../scripts/ci/plan.mjs'
 import { artifactName, platformForImage, verifyFoundationResults, verifyResults } from '../../scripts/ci/gate.mjs'
-import { DSH_BASELINE_VERSION, ENTRY_COMMIT, ENTRY_SIGNATURE, FROZEN_COMMIT, REQUIRED_COMMANDS, planPlatformLanes } from '../../scripts/ci/platform-lanes.mjs'
+import { DSH_BASELINE_VERSION, ENTRY_COMMIT, ENTRY_SIGNATURE, FROZEN_COMMIT, REQUIRED_COMMANDS, planPlatformLanes, recordRequiredChecks, verifyFoundationEvidence } from '../../scripts/ci/platform-lanes.mjs'
+import { verifyPlatformEvidence } from '../../scripts/ci/check-platform-evidence.mjs'
 import { atomicWriteJson } from '../../scripts/lib/test-evidence.mjs'
 
 const sha = 'a'.repeat(40)
+const develop = {
+  GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', GITHUB_SHA: sha,
+  GITHUB_RUN_ID: '987', GITHUB_RUN_ATTEMPT: '2',
+}
+const workflow = { ciRunId: '987', ciAttempt: 2 }
 
 function versionFixtures() {
   const plan = [{ os: 'ubuntu-latest', group: 1, node: '24.22.3', versions: ['1.0.0'] }]
@@ -67,12 +73,84 @@ describe('same-commit CI gate fixtures', () => {
     assert.throws(() => verifyFoundationResults(sha, results, [{ ...evidence, commands: { ...evidence.commands, 'coverage:check': { status: 'success', sha, platform: 'other' } } }]), /Mismatched command evidence/u)
   })
 
+  it('binds every develop result and Vitest report to the exact run, attempt and image', () => {
+    const { plan, records, reports } = versionFixtures()
+    const record = records[0]!.record
+    const identity = reports[0]!.report.identity
+    const runId = identity.runId + '-987-2'
+    Object.assign(record, workflow, { runner: 'ubuntu-latest' })
+    identity.runId = runId
+    const check = (env = develop) => verifyResults(plan, sha, records, reports, env)
+    assert.equal(check(), 1)
+    for (const change of [{ ciRunId: '988' }, { ciAttempt: 1 }, { ciAttempt: '2' }, { runner: 'ubuntu-22.04' }]) {
+      Object.assign(record, change)
+      assert.throws(() => check(), /mismatched result/u)
+      Object.assign(record, workflow, { runner: 'ubuntu-latest' })
+    }
+    for (const suffix of ['', '-987-1', '-986-2']) {
+      identity.runId = sha + '-ubuntu-latest-group-1' + suffix
+      assert.throws(() => check(), /Mismatched report identity/u)
+    }
+    identity.runId = runId
+    for (const invalid of ['', '0', '01', '1.1', '-1', '9007199254740992']) {
+      assert.throws(() => check({ ...develop, GITHUB_RUN_ATTEMPT: invalid }), /Invalid develop workflow/u)
+      assert.throws(() => check({ ...develop, GITHUB_RUN_ID: invalid }), /Invalid develop workflow/u)
+    }
+    assert.throws(() => check({ ...develop, GITHUB_SHA: 'e'.repeat(40) }), /Invalid develop workflow/u)
+  })
+
+  it('pins the foundation file and every observed command to the same develop attempt', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'foundation-attempt-'))
+    try {
+      const path = join(directory, 'foundation.jsonl')
+      const checks = Object.fromEntries(REQUIRED_COMMANDS.map(command => ['CHECK_' + command.replaceAll(':', '_').toUpperCase(), 'success']))
+      recordRequiredChecks(path, { ...develop, ...checks })
+      const evidence = JSON.parse(readFileSync(path, 'utf8'))
+      assert.equal(verifyFoundationEvidence(evidence, sha, develop), REQUIRED_COMMANDS.length)
+      const pr = { ...develop, GITHUB_EVENT_NAME: 'pull_request', GITHUB_BASE_REF: 'develop' }
+      assert.equal(verifyFoundationEvidence(evidence, sha, pr), REQUIRED_COMMANDS.length)
+      assert.throws(() => verifyFoundationEvidence({ ...evidence, ciAttempt: 1 }, sha, develop), /foundation workflow/u)
+      for (const change of [{ ciRunId: '986' }, { ciAttempt: 1 }, { runner: 'ubuntu-22.04' }]) {
+        const copy = structuredClone(evidence)
+        Object.assign(copy.commands['acceptance:check'], change)
+        assert.throws(() => verifyFoundationEvidence(copy, sha, develop), /command evidence identity/u)
+      }
+      assert.throws(() => verifyFoundationEvidence(foundationFixtures().evidence, sha, develop), /foundation workflow/u)
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  })
+
+  it('rejects a different attempt or Windows label inside a platform artifact', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'platform-attempt-'))
+    try {
+      const path = (id: string) => join(directory, 'ci-platform-' + id, 'platform-safety.jsonl')
+      const lanes = planPlatformLanes(develop)
+      for (const lane of lanes) {
+        atomicWriteJson(path(lane.id), {
+          schemaVersion: 1, complete: true, status: 'PASS', certification: 'NOT_RUN',
+          ...workflow, runner: lane.os, sha, platform: lane.platform, mode: lane.mode,
+          backend: lane.plannedBackend, plannedBackend: lane.plannedBackend,
+          entry: ENTRY_COMMIT, entrySignature: ENTRY_SIGNATURE, frozenCommit: FROZEN_COMMIT,
+          checks: ['normal-child', 'timeout-cleanup', 'crash-point', 'refusal-probe'],
+        })
+      }
+      assert.equal(verifyPlatformEvidence(directory, sha, develop), 3)
+      const win = path(lanes.find(lane => lane.platform === 'win32')!.id)
+      const record = JSON.parse(readFileSync(win, 'utf8'))
+      assert.equal(record.runner, 'windows-2025')
+      for (const change of [{ ciRunId: '986' }, { ciAttempt: 1 }, { runner: 'windows-latest' }, { ciAttempt: undefined }]) {
+        atomicWriteJson(win, { ...record, ...change })
+        assert.throws(() => verifyPlatformEvidence(directory, sha, develop), /platform workflow/u)
+      }
+    } finally { rmSync(directory, { recursive: true, force: true }) }
+  })
+
   it('runs the real platform safety fixtures and keeps certification NOT_RUN', () => {
     const evidencePath = join(tmpdir(), `stage6-safety-${process.pid}.jsonl`)
     try {
       execFileSync(process.execPath, ['scripts/harness/platform-safety.mjs'], {
         env: {
-          ...process.env, GITHUB_SHA: sha, DSH_PLATFORM: process.platform,
+          ...process.env, ...develop, DSH_PLATFORM: process.platform,
+          CI_PLATFORM_RUNNER: planPlatformLanes(develop).find(lane => lane.platform === process.platform)!.os,
           DSH_PLATFORM_MODE: 'source-safety-scaffold', DSH_PLATFORM_BACKEND: 'planned-backend',
           CI_PLATFORM_EVIDENCE: evidencePath,
         },
@@ -80,6 +158,9 @@ describe('same-commit CI gate fixtures', () => {
       })
       const evidence = JSON.parse(readFileSync(evidencePath, 'utf8').trim())
       assert.equal(evidence.status, 'PASS')
+      assert.equal(evidence.ciRunId, workflow.ciRunId)
+      assert.equal(evidence.ciAttempt, workflow.ciAttempt)
+      assert.equal(evidence.runner, planPlatformLanes(develop).find(lane => lane.platform === process.platform)!.os)
       assert.equal(evidence.certification, 'NOT_RUN')
       assert.deepEqual(evidence.checks, ['normal-child', 'timeout-cleanup', 'crash-point', 'refusal-probe'])
     } finally {
@@ -119,7 +200,7 @@ describe('same-commit CI gate fixtures', () => {
       const evidencePath = join(tmpdir(), `stage6-foundation-${process.pid}.json`)
       writeFileSync(evidencePath, JSON.stringify(evidence))
       const env = {
-        ...process.env, CI_MATRIX: JSON.stringify({ include: plan }), GITHUB_SHA: sha,
+        ...process.env, GITHUB_EVENT_NAME: '', CI_MATRIX: JSON.stringify({ include: plan }), GITHUB_SHA: sha,
         PLAN_RESULT: 'success', VERIFY_RESULT: 'success', NODE26_RESULT: 'success', PLATFORM_RESULT: 'success',
         CI_FOUNDATION_EVIDENCE: evidencePath,
       }

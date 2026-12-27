@@ -77,7 +77,7 @@ B 与 C 各自证明独立证据链，不互相回退、不借用对方证据。
 
 ### 验证边界
 
-- CI 计划 `ubuntu-latest`、`ubuntu-22.04`、`macos-latest`；只有 `DSH_WINDOWS_CI=1` 时加入 `windows-latest`。Ubuntu 22.04 用于原生 bwrap 证据，latest 保留 Landlock。
+- CI 版本分组与 Windows 镜像选择见[兼容矩阵](compatibility-matrix.md)。Windows 版本组开关不控制平台安全脚手架、原生 Authority 和双制品的 Windows 作业。三者使用相同的目标分支选镜规则。Ubuntu 22.04 用于原生 bwrap 证据，latest 保留 Landlock。
 - 每个版本运行源码/安装/compat/build、`registry:probe --required`、`kernel:probe`、Vitest、三个 smoke、pack 与 packed smoke；`gate` 要求每个计划镜像 × 版本都有成功结果。
 - `kernel:probe` 只导出真正执行过的方言；已验证方言在测试中不可 skip，未验证方言允许显式 skip 并说明原因。
 - 当前 HEAD 的 CI 结果未在本阶段重跑；历史运行不是当前提交证据。

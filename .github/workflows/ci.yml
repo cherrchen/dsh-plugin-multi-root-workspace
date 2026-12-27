@@ -90,7 +90,7 @@ jobs:
         run: pnpm ci:platform-lanes --record-checks
       - uses: actions/upload-artifact@v4
         with:
-          name: ci-foundation-checks
+          name: ci-foundation-checks-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/foundation-checks.jsonl
           if-no-files-found: error
           retention-days: 7
@@ -108,13 +108,14 @@ jobs:
         run: |
           pnpm licenses:check
           mkdir -p "$RUNNER_TEMP/pair"
-          node scripts/build-artifacts.mjs --json > "$RUNNER_TEMP/pair/build.json"
+          node scripts/build-artifacts.mjs --fresh --json > "$RUNNER_TEMP/pair/build.json"
           dir=$(node -p "require(process.env.RUNNER_TEMP + '/pair/build.json').directory")
           cp "$dir"/{manifest.json,scoped.tgz,alias.tgz} "$RUNNER_TEMP/pair/"
+          cp .engineering/build.json "$RUNNER_TEMP/pair/builder.json"
           cp -R .engineering/metafile "$RUNNER_TEMP/pair/"
       - uses: actions/upload-artifact@v4
         with:
-          name: s66-candidate
+          name: s66-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pair
           if-no-files-found: error
           retention-days: 7
@@ -183,10 +184,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-group-${{ matrix.os }}-${{ matrix.group }}
+          name: ci-group-${{ matrix.os }}-${{ matrix.group }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-results
           if-no-files-found: error
-          overwrite: true
           retention-days: 7
 
   # Release checks this job on the same commit's main push run.
@@ -241,6 +241,7 @@ jobs:
     env:
       CI: 'true'
       DSH_PLATFORM: ${{ matrix.platform }}
+      CI_PLATFORM_RUNNER: ${{ matrix.os }}
       DSH_BASELINE_VERSION: '0.2.2-rc.5'
       DSH_PLATFORM_MODE: ${{ matrix.mode }}
       DSH_PLATFORM_BACKEND: ${{ matrix.backend }}
@@ -269,7 +270,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-platform-${{ matrix.id }}
+          name: ci-platform-${{ matrix.id }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/platform-safety.jsonl
           if-no-files-found: error
           retention-days: 7
@@ -292,7 +293,7 @@ jobs:
             os: ubuntu-latest
             platform: linux
           - id: win32
-            os: windows-latest
+            os: ${{ ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/develop')) && 'windows-2025' || 'windows-latest' }}
             platform: win32
     runs-on: ${{ matrix.os }}
     env:
@@ -343,8 +344,15 @@ jobs:
       - run: pnpm workspace:build
       - uses: actions/download-artifact@v4
         with:
-          name: s66-candidate
+          name: s66-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pair
+      - name: Select a private Windows Authority fixture root
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $homePath = node -p "require('node:os').homedir()"
+          if ($LASTEXITCODE -ne 0 -or -not $homePath) { throw 'Missing Windows home directory' }
+          "DSH_AUTHORITY_FIXTURE_ROOT=$homePath" >> $env:GITHUB_ENV
       - name: Install exact rc.5 test host
         shell: bash
         run: |
@@ -545,17 +553,16 @@ jobs:
       - if: always() && hashFiles('stage6-product/index.json') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: stage6-product-${{ matrix.platform }}-${{ github.run_attempt }}
+          name: stage6-product-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: stage6-product
           if-no-files-found: error
           retention-days: 7
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: s66-evidence-${{ matrix.platform }}
+          name: s66-evidence-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: s66-evidence
           if-no-files-found: warn
-          overwrite: true
           retention-days: 7
 
   gate:
@@ -580,26 +587,54 @@ jobs:
           cache: pnpm
       - uses: actions/download-artifact@v4
         with:
-          name: ci-foundation-checks
+          name: ci-foundation-checks-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: foundation-evidence
       - uses: actions/download-artifact@v4
         if: needs.platform.result == 'success'
         with:
-          pattern: ci-platform-*
+          pattern: ci-platform-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-platform-evidence
           merge-multiple: false
       - uses: actions/download-artifact@v4
         if: needs.releases.result == 'success' && needs.verify.result == 'success'
         with:
-          pattern: ci-group-*
+          pattern: ci-group-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-results
           merge-multiple: false
       - uses: actions/download-artifact@v4
         if: needs.s66.result == 'success'
         with:
-          pattern: s66-evidence-*
+          pattern: s66-evidence-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: s66-evidence
           merge-multiple: false
+      - name: Verify the exact attempt before reading platform, group and distribution evidence
+        env:
+          PLATFORM_MATRIX: ${{ needs.releases.outputs.platform_matrix }}
+          CI_MATRIX: ${{ needs.releases.outputs.matrix }}
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { readdirSync, renameSync } from 'node:fs'
+          import { join } from 'node:path'
+          const { GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, PLATFORM_MATRIX, CI_MATRIX } = process.env
+          assert.match(GITHUB_SHA, /^[0-9a-f]{40}$/)
+          for (const id of [GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT]) assert.match(id, /^[1-9][0-9]*$/)
+          const suffix = '-' + [GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT].join('-')
+          const moves = []
+          function check(dir, expected) {
+            assert.ok(expected.length > 0 && new Set(expected).size === expected.length)
+            for (const name of expected) assert.match(name, /^[A-Za-z0-9][A-Za-z0-9.-]+$/)
+            const entries = readdirSync(dir, { withFileTypes: true })
+            assert.ok(entries.every(item => item.isDirectory()))
+            assert.deepEqual(entries.map(item => item.name).sort(), expected.map(name => name + suffix).sort())
+            for (const name of expected) moves.push([join(dir, name + suffix), join(dir, name)])
+          }
+          check('ci-platform-evidence', JSON.parse(PLATFORM_MATRIX).include.map(lane => 'ci-platform-' + lane.id))
+          check('ci-results', JSON.parse(CI_MATRIX).include.map(row => 'ci-group-' + row.os + '-' + row.group))
+          check('s66-evidence', ['darwin', 'linux', 'win32'].map(platform => 's66-evidence-' + platform))
+          for (const [source, target] of moves) renameSync(source, target)
+          NODE
       - name: Select certification matrix profile
         shell: bash
         run: |
@@ -614,10 +649,9 @@ jobs:
           node scripts/ci/verify-s66-evidence.mjs s66-evidence --aggregate s66-coverage.json "${extra[@]}"
       - uses: actions/upload-artifact@v4
         with:
-          name: s66-coverage
+          name: s66-coverage-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: s66-coverage.json
           if-no-files-found: error
-          overwrite: true
           retention-days: 7
       - name: Require exact success for every planned image and version
         env:

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import { nodeForRelease, versionLanePolicy, coverageVersion } from './plan.mjs'
+import { groupRunId, workflowAttempt } from './platform-lanes.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../lib/auto-review-development.mjs'
 import { policyEnvironment, policySummary, resolveResourcePolicy } from '../lib/resource-policy.mjs'
 import { runCommand, runLocalBin } from '../lib/spawn-child.mjs'
@@ -12,6 +13,7 @@ import { aggregateTestReports, atomicWriteJson, readTestReport, testEvidence } f
 const minute = 60_000
 const { CI_GROUP, GITHUB_SHA: sha, GITHUB_WORKSPACE, GITHUB_STEP_SUMMARY, RUNNER_TEMP } = process.env
 const { os, group, versions, node } = JSON.parse(CI_GROUP)
+const attempt = workflowAttempt(process.env, sha)
 if (process.versions.node !== node || versions.length < 1 || versions.length > 4
   || versions.some(version => !/^\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(version) || nodeForRelease(version) !== node)) {
   throw new Error('Invalid CI group or Node version')
@@ -50,10 +52,11 @@ async function verify(version) {
   const temp = mkdtempSync(join(tempRoot, 'mr-'))
   const prefix = `${os}/${version}`
   const started = Date.now()
-  const record = { os, group, node, version, sha, platform: process.platform, status: 'failure', dialects: [] }
+  const record = { os, group, node, version, sha, platform: process.platform, status: 'failure', dialects: [],
+    ...(attempt && { ...attempt, runner: os }) }
   const evidence = testEvidence({
     root: join(output, 'evidence'),
-    group: String(group), scope: 'group', runId: `${sha}-${os}-group-${group}`, version,
+    group: String(group), scope: 'group', runId: groupRunId(sha, os, group, attempt), version,
   })
   let stage = 'source'
   try {

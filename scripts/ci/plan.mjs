@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { DSH_BASELINE_VERSION } from './platform-lanes.mjs'
+import { DSH_BASELINE_VERSION, windowsImage, workflowTarget } from './platform-lanes.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../lib/auto-review-development.mjs'
 
 export function versionLanePolicy(policy, versionCount) {
@@ -36,11 +36,7 @@ export const REFACTOR_DSH = DSH_BASELINE_VERSION
 // A PR is governed by its destination. A feature branch must never reduce
 // the checks on a merge into main. Unknown events and tags default to full.
 export function refactorLane(env = process.env) {
-  const branch = env.GITHUB_EVENT_NAME === 'pull_request'
-    ? env.GITHUB_BASE_REF
-    : ['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME)
-      ? /^refs\/heads\/(.+)$/u.exec(env.GITHUB_REF ?? '')?.[1]
-      : undefined
+  const branch = workflowTarget(env)
   return branch === 'develop' || Boolean(branch?.startsWith('feat/refactor-'))
 }
 
@@ -52,14 +48,14 @@ export function certificationProfile(env = process.env) {
   return refactorLane(env) ? 'dsh-0.2.2-rc.5' : 'full'
 }
 
-export function planMatrix(windows, refactor = false) {
+export function planMatrix(windows, refactor = false, env = {}) {
   const list = fileURLToPath(new URL('../list-dsh-releases.mjs', import.meta.url))
   const releases = JSON.parse(execFileSync(process.execPath, [list], { encoding: 'utf8' }))
   for (const reviewRelease of AUTO_REVIEW_CONTRACT_DATA.releases) {
     if (!releases.includes(reviewRelease)) throw new Error(`The CI plan must include every joint Auto Review release: ${reviewRelease}`)
   }
   const images = ['ubuntu-latest', 'ubuntu-22.04', 'macos-latest']
-  if (windows) images.push('windows-latest')
+  if (windows) images.push(windowsImage(env))
 
   if (refactor && !releases.includes(REFACTOR_DSH)) throw new Error('Refactor baseline outside support contract')
   const byNode = Map.groupBy(refactor ? [REFACTOR_DSH] : releases, nodeForRelease)
@@ -73,7 +69,7 @@ export function planMatrix(windows, refactor = false) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const matrix = JSON.stringify({ include: planMatrix(process.env.DSH_WINDOWS_CI === '1', refactorLane()) })
+  const matrix = JSON.stringify({ include: planMatrix(process.env.DSH_WINDOWS_CI === '1', refactorLane(), process.env) })
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${matrix}\n`)
   else console.log(matrix)
 }

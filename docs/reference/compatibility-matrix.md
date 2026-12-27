@@ -178,7 +178,9 @@ CI 版本轴直接来自 allowlist：
 | `0.2.2` | `24.9.0` | 7 |
 | `0.2.3+` | `24.22.3` | 3 |
 
-镜像固定 `ubuntu-latest`、`ubuntu-22.04`、`macos-latest`；`windows-latest` 仅在仓库变量 `DSH_WINDOWS_CI=1` 时加入。每镜像按 Node 分组、每组最多四个版本；默认 24 个 verify job、87 个版本结果，启用 Windows 后 32 个 job、116 个结果。`gate` 要求每个计划镜像 × 版本都有成功记录，跳过/取消/缺失都不能通过。
+版本组固定使用 `ubuntu-latest`、`ubuntu-22.04`、`macos-latest`。只有仓库变量 `DSH_WINDOWS_CI=1` 时才加入 Windows 版本组。推送或手动运行的目标为 `develop`、或 PR 合入 `develop` 时选用 `windows-2025`，其他目标沿用 `windows-latest`。
+
+完整矩阵按 Node 分组，每组最多四个版本。默认共 24 个 verify 作业、87 个版本结果，启用 Windows 后共 32 个作业、116 个结果。重构矩阵只跑 `0.2.2-rc.5`，每个镜像一组，默认三组，启用 Windows 后四组。`gate` 要求每个计划镜像 × 版本都有成功记录，跳过/取消/缺失都不能通过。
 
 每个版本运行：非开发 pin 先 `repoint`，开发 pin 直接以 `--frozen-lockfile` install → `compat:check` →（full image）typecheck →（full + joint）Auto Review fork gate → build →（dev pin）licenses → registry probe → kernel probe → Vitest → 三个 smoke → `pack:check` → packed smoke →（joint）Auto Review smoke。
 

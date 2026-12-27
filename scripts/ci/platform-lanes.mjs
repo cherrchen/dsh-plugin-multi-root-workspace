@@ -13,40 +13,78 @@ export const REQUIRED_COMMANDS = Object.freeze([
   'acceptance:matrix', 'workspace:check', 'workspace:build', 'coverage:check',
 ])
 
+// A PR follows its destination. A tag, a source branch name and an
+// unrecognized event cannot opt into the develop-only runner policy.
+export function workflowTarget(env) {
+  return env.GITHUB_EVENT_NAME === 'pull_request'
+    ? env.GITHUB_BASE_REF
+    : ['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME)
+      ? /^refs\/heads\/(.+)$/u.exec(env.GITHUB_REF ?? '')?.[1]
+      : undefined
+}
+
+export function windowsImage(env) {
+  return workflowTarget(env) === 'develop' ? 'windows-2025' : 'windows-latest'
+}
+
+// Never infer the current attempt from the evidence being checked.
+export function workflowAttempt(env, sha = env.GITHUB_SHA) {
+  if (workflowTarget(env) !== 'develop') return undefined
+  const { GITHUB_RUN_ID: ciRunId, GITHUB_RUN_ATTEMPT: attempt } = env
+  const decimal = value => typeof value === 'string' && /^[1-9]\d*$/u.test(value) && Number.isSafeInteger(Number(value))
+  if (!decimal(ciRunId) || !decimal(attempt) || typeof sha !== 'string' || sha !== env.GITHUB_SHA || !/^[0-9a-f]{40}$/u.test(sha)) {
+    throw new Error('Invalid develop workflow SHA, run ID or attempt')
+  }
+  return { ciRunId, ciAttempt: Number(attempt) }
+}
+
+export function matchesAttempt(value, attempt, runner) {
+  return !attempt || (value?.ciRunId === attempt.ciRunId && value?.ciAttempt === attempt.ciAttempt && value?.runner === runner)
+}
+
+export function groupRunId(sha, os, group, attempt) {
+  return `${sha}-${os}-group-${group}` + (attempt ? `-${attempt.ciRunId}-${attempt.ciAttempt}` : '')
+}
+
 const platforms = [
   { platform: 'darwin', os: 'macos-latest', backend: 'posix-process-group' },
   { platform: 'linux', os: 'ubuntu-latest', backend: 'posix-process-group' },
-  { platform: 'win32', os: 'windows-latest', backend: 'windows-job-object' },
+  { platform: 'win32', backend: 'windows-job-object' },
 ]
 
-export function planPlatformLanes() {
+export function planPlatformLanes(env = process.env) {
   return platforms.map(host => ({
     id: `${host.platform}-source-safety-scaffold-${host.backend}`,
-    ...host, backend: 'planned-backend', plannedBackend: host.backend,
+    platform: host.platform, os: host.os ?? windowsImage(env), backend: 'planned-backend', plannedBackend: host.backend,
     mode: 'source-safety-scaffold', version: DSH_BASELINE_VERSION,
     required: true, certification: false, status: 'NOT_RUN',
   }))
 }
 
-export function recordRequiredChecks(path) {
+export function recordRequiredChecks(path, env = process.env) {
   if (path === undefined) throw new Error('CI_CHECKS_FILE is required')
+  const attempt = workflowAttempt(env)
+  const identity = { sha: env.GITHUB_SHA, platform: process.platform,
+    ...(attempt && { ...attempt, runner: 'ubuntu-latest' }) }
   const evidence = {
     schemaVersion: 1, complete: true,
-    sha: process.env.GITHUB_SHA, platform: process.platform,
+    ...identity,
     commands: Object.fromEntries(REQUIRED_COMMANDS.map(command => [command, {
-      status: process.env[`CHECK_${command.replaceAll(':', '_').toUpperCase()}`] === 'success' ? 'success' : 'missing',
-      sha: process.env.GITHUB_SHA, platform: process.platform,
+      status: env[`CHECK_${command.replaceAll(':', '_').toUpperCase()}`] === 'success' ? 'success' : 'missing',
+      ...identity,
     }])),
   }
   appendFileSync(path, `${JSON.stringify(evidence)}\n`)
 }
 
-export function verifyFoundationEvidence(value, sha) {
+export function verifyFoundationEvidence(value, sha, env = process.env) {
+  const attempt = workflowAttempt(env, sha)
   const errors = []
   if (value?.schemaVersion !== 1 || value.complete !== true) errors.push('Invalid or incomplete foundation evidence')
   if (value?.commands === null || typeof value?.commands !== 'object' || Array.isArray(value?.commands)) errors.push('Invalid foundation command collection')
   if (value?.sha !== sha) errors.push('Mismatched foundation evidence SHA')
   if (value?.platform !== process.platform) errors.push('Mismatched foundation evidence platform')
+  if (!matchesAttempt(value, attempt, 'ubuntu-latest')) errors.push('Mismatched foundation workflow attempt or runner')
   for (const command of REQUIRED_COMMANDS) {
     const result = value?.commands?.[command]
     if (result === undefined) {
@@ -58,7 +96,7 @@ export function verifyFoundationEvidence(value, sha) {
       continue
     }
     if (result?.status !== 'success') errors.push(`Missing required command result: ${command}`)
-    if (result?.sha !== sha || result?.platform !== process.platform) errors.push(`Mismatched command evidence identity: ${command}`)
+    if (result?.sha !== sha || result?.platform !== process.platform || !matchesAttempt(result, attempt, 'ubuntu-latest')) errors.push(`Mismatched command evidence identity: ${command}`)
   }
   for (const command of Object.keys(value?.commands ?? {})) {
     if (!REQUIRED_COMMANDS.includes(command)) errors.push(`Unexpected foundation command result: ${command}`)

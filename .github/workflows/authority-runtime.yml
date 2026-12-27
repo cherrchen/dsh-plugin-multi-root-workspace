@@ -111,11 +111,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: authority-runtime-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: authority-runtime-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: runtime-results
           if-no-files-found: error
   windows:
-    runs-on: windows-latest
+    runs-on: ${{ ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name != 'pull_request' && github.ref == 'refs/heads/develop')) && 'windows-2025' || 'windows-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -130,6 +130,12 @@ jobs:
           node-version: 24.22.3
           cache: pnpm
       - run: node scripts/ci/install-runtime.mjs
+      - name: Select a private Windows Authority fixture root
+        shell: pwsh
+        run: |
+          $homePath = node -p "require('node:os').homedir()"
+          if ($LASTEXITCODE -ne 0 -or -not $homePath) { throw 'Missing Windows home directory' }
+          "DSH_AUTHORITY_FIXTURE_ROOT=$homePath" >> $env:GITHUB_ENV
       - name: Run NTFS Authority fixtures
         shell: bash
         run: |
@@ -164,6 +170,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: authority-runtime-Windows-${{ github.sha }}-${{ github.run_attempt }}
+          name: authority-runtime-Windows-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: runtime-results
           if-no-files-found: error

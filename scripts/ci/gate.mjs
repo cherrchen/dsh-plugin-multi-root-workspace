@@ -4,13 +4,13 @@ import { pathToFileURL } from 'node:url'
 import { nodeForRelease, planMatrix, refactorLane } from './plan.mjs'
 import { resolveResourcePolicy } from '../lib/resource-policy.mjs'
 import { atomicWriteJson, aggregateTestReports, readTestReport } from '../lib/test-evidence.mjs'
-import { REQUIRED_COMMANDS, verifyFoundationEvidence } from './platform-lanes.mjs'
+import { REQUIRED_COMMANDS, groupRunId, matchesAttempt, verifyFoundationEvidence, workflowAttempt } from './platform-lanes.mjs'
 import { parseFoundationEvidenceLine } from './check-foundation.mjs'
 
 export const artifactName = ({ os, group }) => `ci-group-${os}-${group}`
 
 export function platformForImage(os) {
-  if (os === 'windows-latest') return 'win32'
+  if (os === 'windows-latest' || os === 'windows-2025') return 'win32'
   if (os.startsWith('macos-')) return 'darwin'
   if (os.startsWith('ubuntu-')) return 'linux'
   throw new Error(`Unknown CI image: ${os}`)
@@ -33,7 +33,8 @@ function identityErrors(plan) {
   return errors
 }
 
-export function verifyResults(plan, sha, records, reports) {
+export function verifyResults(plan, sha, records, reports, env = {}) {
+  const attempt = workflowAttempt(env, sha)
   const errors = identityErrors(plan)
   const expected = new Map(plan.flatMap(entry => entry.versions.map(version => [`${artifactName(entry)}/${version}`, entry])))
   if (expected.size === 0) errors.push('The CI plan is empty')
@@ -44,7 +45,7 @@ export function verifyResults(plan, sha, records, reports) {
     if (entry === undefined || identities.has(key)) errors.push(`Unexpected or duplicate result: ${key}`)
     else identities.set(key, record)
     if (record.sha !== sha || entry === undefined || artifact !== artifactName(record)
-      || record.os !== entry.os || record.group !== entry.group || record.node !== entry.node
+      || !matchesAttempt(record, attempt, entry.os) || record.os !== entry.os || record.group !== entry.group || record.node !== entry.node
       || record.platform !== platformForImage(entry.os) || record.status !== 'success') {
       errors.push(`Unsuccessful or mismatched result: ${key} (${record.status})`)
     }
@@ -57,7 +58,7 @@ export function verifyResults(plan, sha, records, reports) {
     if (entry === undefined || reportKeys.has(key)) errors.push(`Unexpected or duplicate report: ${key}`)
     reportKeys.add(key)
     const identity = report.identity
-    const runId = `${sha}-${entry?.os}-group-${entry?.group}`
+    const runId = groupRunId(sha, entry?.os, entry?.group, attempt)
     if (entry === undefined || identity.runId !== runId || identity.group !== String(entry.group)
       || identity.scope !== 'group' || identity.platform !== platformForImage(entry.os) || identity.version !== version) {
       errors.push(`Mismatched report identity: ${key}`)
@@ -105,20 +106,21 @@ export function aggregateResults(plan, sha, reports) {
 }
 
 /** Every foundation command must have one successful same-commit result. */
-export function verifyFoundationResults(sha, results, evidence = []) {
+export function verifyFoundationResults(sha, results, evidence = [], env = {}) {
+  const attempt = workflowAttempt(env, sha)
   const errors = []
   const seen = new Set()
   for (const result of results) {
     if (!REQUIRED_COMMANDS.includes(result.command)) errors.push(`Unexpected foundation command: ${result.command}`)
     if (seen.has(result.command)) errors.push(`Duplicate foundation command result: ${result.command}`)
     seen.add(result.command)
-    if (result.sha !== sha || result.platform !== process.platform || result.status !== 'success') {
+    if (result.sha !== sha || result.platform !== process.platform || result.status !== 'success' || !matchesAttempt(result, attempt, 'ubuntu-latest')) {
       errors.push(`Unsuccessful or mismatched foundation command: ${result.command}`)
     }
   }
   for (const command of REQUIRED_COMMANDS) if (!seen.has(command)) errors.push(`Missing required command result: ${command}`)
   for (const item of evidence) {
-    try { verifyFoundationEvidence(item, sha) } catch (error) { errors.push(error.message) }
+    try { verifyFoundationEvidence(item, sha, env) } catch (error) { errors.push(error.message) }
   }
   if (errors.length > 0) throw new Error(errors.join('\n'))
   return results.length
@@ -140,10 +142,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (CI_FOUNDATION_EVIDENCE === undefined) throw new Error('Missing required foundation evidence path')
   const foundation = readResult(CI_FOUNDATION_EVIDENCE)
   parseFoundationEvidenceLine(readFileSync(CI_FOUNDATION_EVIDENCE, 'utf8').trim())
-  verifyFoundationResults(GITHUB_SHA, Object.entries(foundation.commands ?? {}).map(([command, result]) => ({ command, ...result })), [foundation])
+  verifyFoundationResults(GITHUB_SHA, Object.entries(foundation.commands ?? {}).map(([command, result]) => ({ command, ...result })), [foundation], process.env)
   const plan = JSON.parse(CI_MATRIX).include
   if (process.argv.includes('--branch-plan')) {
-    const expectedPlan = planMatrix(process.env.DSH_WINDOWS_CI === '1', refactorLane())
+    const expectedPlan = planMatrix(process.env.DSH_WINDOWS_CI === '1', refactorLane(), process.env)
     if (JSON.stringify(plan) !== JSON.stringify(expectedPlan)) throw new Error('CI matrix differs from branch contract')
     if (refactorLane()) console.log('Refactor regression only. Full release compatibility remains unverified.')
   }
@@ -162,7 +164,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const extras = readdirSync(dir).filter(artifact => !artifacts.has(artifact))
   if (extras.length > 0) throw new Error(`Unexpected CI artifacts: ${extras.join(', ')}`)
-  const count = verifyResults(plan, GITHUB_SHA, records, reports)
+  const count = verifyResults(plan, GITHUB_SHA, records, reports, process.env)
   if (process.argv.includes('--branch-plan') && refactorLane()) {
     for (const { artifact, report } of reports) verifyProductionCases(artifact, report.cases)
   }
