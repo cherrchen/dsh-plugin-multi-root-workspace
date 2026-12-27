@@ -737,6 +737,18 @@ describe('S6-4 real activation and migration', () => {
             return
           }
           const recheck = join(base, 'owner-rechecked')
+          expect(readFileSync(join(base, 'removed-by-follower'), 'utf8')).toBe('yes')
+          expect(existsSync(recheck)).toBe(false)
+          // Removal happens in the follower's start() callback. Its parent
+          // still has to publish the startup receipt, and ready alone also
+          // allows an active run after a failed publication. Verify both
+          // serving rows before triggering the Owner's single list and write.
+          const published = new DatabaseSync(activationPath, { readOnly: true })
+          try {
+            const runs = published.prepare("SELECT run FROM runs WHERE run IN (?,?) AND phase='serving'")
+            expect(runs.all(child.run, second.run)).toHaveLength(2)
+          } finally { published.close() }
+          writeFileSync(join(base, 'peer-published'), '', { flag: 'wx' })
           await expect.poll(() => existsSync(recheck) && readFileSync(recheck, 'utf8').length > 0, { timeout: 10_000 }).toBe(true)
           expect(readFileSync(recheck, 'utf8')).toBe('revoked')
           expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })

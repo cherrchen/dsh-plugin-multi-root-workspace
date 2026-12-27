@@ -310,8 +310,11 @@ export async function inheritedNativeFixture(base: string) {
             })().catch(() => { process.exitCode = 1 })
           }, 25)
           host.ownDispatch(() => clearInterval(closing))
+          // A foreign manager cannot acknowledge startup to this parent.
+          // Keep its original notification from the follower itself.
+          const trigger = fault === 'shared-owner-foreign' ? 'removed-by-follower' : 'peer-published'
           const timer = setInterval(() => {
-            if (!existsSync(join(base, 'removed-by-follower'))) return
+            if (!existsSync(join(base, trigger))) return
             clearInterval(timer)
             void (async () => {
               const view = await list()
