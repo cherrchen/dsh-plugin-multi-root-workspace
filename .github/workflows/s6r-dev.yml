@@ -45,9 +45,12 @@ jobs:
               tests/e2e/authority-process.e2e.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
-              tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/production-identity.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
+          - lane: activation-macos
+            os: macos-latest
+            files: >-
+              tests/integration/lifecycle-activation.integration.spec.ts
           - lane: authority-windows
             os: windows-2025
             files: >-
@@ -107,7 +110,7 @@ jobs:
               export DSH_EXT4_ACCEPTANCE=1
             fi
           fi
-          if [[ "$LANE" == authority || "$LANE" == native-macos || "$LANE" == authority-windows ]]; then
+          if [[ "$LANE" == authority || "$LANE" == native-macos || "$LANE" == activation-macos || "$LANE" == authority-windows ]]; then
             export DSH_NATIVE_AUTHORITY=1
           fi
           if [[ "$LANE" == authority-windows ]]; then
@@ -207,7 +210,7 @@ jobs:
             assert.equal(peer?.length, 2)
             for (const test of peer) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
-          if (['native-linux', 'native-macos', 'authority-windows'].includes(LANE)) {
+          if (['native-linux', 'activation-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(retirement?.length, 9)
             for (const test of retirement) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
