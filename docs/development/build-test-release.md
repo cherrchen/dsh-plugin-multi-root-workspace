@@ -4,7 +4,7 @@ id: dev-build-test-release
 type: development
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-27
 ---
 
 # 构建、测试与发版门禁
@@ -55,7 +55,7 @@ pnpm test:remote-tree-browser # 单个 Chromium 远端文件树套件
 pnpm clean              # 删除 lib、TS 缓存、coverage、.engineering 与测试日志
 pnpm resources:inventory
 pnpm resources:check
-pnpm resources:measure -- --scenario build-cold # Registry 驱动的逐任务资源测量
+pnpm resources:measure --scenario docs --repeat 3 --out /tmp/docs.json
 pnpm resources:gate -- --static                    # 静态治理 + 可选 PR Base Ratchet
 pnpm resources:gate -- --scenario docs --measurement /tmp/docs.json
 pnpm kernel:probe       # 本机受限执行能力
@@ -74,7 +74,7 @@ pnpm verify:all -- --fresh # 同一入口的独立干净构建路径
 
 `verify:all` 由 `scripts/verify-all.mjs` 驱动，已登记阶段直接执行 Node script/local bin，减少嵌套 pnpm；每个阶段仍是独立进程。私有包仅为 `packages/` 下的空边界脚手架，不进入根包依赖或公开发布面；冻结目标树的 `packages/<group>/<pkg>/` 中组名与包名相同，因此实际目录为 `packages/<group>/`，不增加第三层目录。`workspace:check` 直接读取八个 manifest 与 tsconfig 并验证入口和依赖方向，`workspace:build` 通过 `runCommand` 独立调用各包 TypeScript 项目生成声明与 JavaScript，输入摘要包含 `packages/` 源码与配置而不包含生成物。同一次运行只构建一次根制品、打包一次，`pack:check`、`smoke:packed` 与 Auto Review packed lane 复用 `.engineering/artifacts/<key>/artifact.tgz`。资源策略、测试分组、覆盖率合并与制品摘要的唯一事实见[工程资源治理](../reference/engineering-resource-governance.md)，测量口径见[资源测量指南](./resource-measurement.md)。
 
-CI 的 `releases` job 只运行 `resources:check`、静态 `resources:gate -- --static`，并在 PR 上用 `--base` 做独立 Ratchet 比较；它不生成动态资源证据，因此 CI 绿灯只证明静态资源治理。Accepted Budget 为空期间，`verify:all`、覆盖率、浏览器套件和 CI 矩阵仍是功能验收，资源数值只是 candidate 诊断。维护者接受预算后，未来 Development Pin 动态车道可直接复用 `resources:measure -- --scenario verify --repeat <n> --out <file>` 与 `resources:gate -- --scenario verify --measurement <file> --commit <sha>`，无需新增测量脚本或 CI 矩阵。
+CI 的 `releases` job 只运行 `resources:check`、静态 `resources:gate -- --static`，并在 PR 上用 `--base` 做独立 Ratchet 比较；它不生成动态资源证据，因此 CI 绿灯只证明静态资源治理。Accepted Budget 为空期间，`verify:all`、覆盖率、浏览器套件和 CI 矩阵仍是功能验收，资源数值只是 candidate 诊断。维护者接受预算后，未来 Development Pin 动态车道可直接复用 `resources:measure --scenario verify --repeat <n> --out <file>` 与 `resources:gate -- --scenario verify --measurement <file> --commit <sha>`，无需新增测量脚本或 CI 矩阵。
 
 ### 门禁职责
 

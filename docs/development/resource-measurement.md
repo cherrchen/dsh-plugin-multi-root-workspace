@@ -4,7 +4,7 @@ id: dev-resource-measurement
 type: development
 lang: zh
 status: current
-date: 2026-12-12
+date: 2026-12-27
 ---
 
 # 工程资源测量指南
@@ -18,11 +18,13 @@ date: 2026-12-12
 ```sh
 pnpm resources:inventory
 pnpm resources:check
-pnpm resources:measure -- --scenario docs --repeat 3 --out /tmp/docs.json
+pnpm resources:measure --scenario docs --repeat 3 --out /tmp/docs.json
 pnpm resources:gate -- --static                     # Windows/CI：只做静态治理检查
 pnpm resources:gate -- --scenario docs --measurement /tmp/docs.json
 pnpm resources:gate -- --static --base origin/develop   # PR：独立 Ratchet 比较
 ```
+
+把 `--scenario`、`--repeat` 和 `--out` 直接放在 `pnpm resources:measure` 后。测量脚本会将独立的 `--` 之后的参数全部转交给被测任务。
 
 场景由 `scripts/engineering/task-registry.json` 解析；包括 build-cold、build-incremental、build-types、typecheck、bundle、test、test-agent、test-group、test-browser、coverage、coverage-merge、coverage-report、docs 及三个子检查、imports、lint、licenses、compat、kernel-probe、registry-probe、pack、packed-types、smoke 及子任务、package-manager-startup、install、verify、ci-version-lane。未知场景直接失败。冷构建会清理工程构建状态，必须在独占工作树执行。
 
