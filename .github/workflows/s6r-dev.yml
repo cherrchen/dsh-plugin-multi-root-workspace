@@ -24,6 +24,9 @@ jobs:
               tests/contracts/authority-follower.spec.ts
               tests/contracts/file-effects-stage6.spec.ts
               tests/contracts/process-fence-stage6.spec.ts
+              tests/contracts/managed-composition-stage6.spec.ts
+              tests/contracts/files-context-stage6.spec.ts
+              tests/contracts/local-features-stage6.spec.ts
               tests/e2e/authority-process.e2e.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
@@ -171,6 +174,9 @@ jobs:
             'rechecks writer exclusion before publication and only resumes unpublished work',
             'rechecks writer exclusion after publication and only resumes unpublished work',
           ])
+          const managedGuard = observe('tests/contracts/managed-composition-stage6.spec.ts', [
+            'keeps the real DSH guard and dispatch closed on missing evidence, loss of authority and provider replacement',
+          ])
           const panel = observe('tests/client-panel.spec.tsx', [
             'keeps a new committed receipt when a pre-commit list arrives after reopening',
             'keeps a replacement committed receipt when a pre-commit list arrives after reopening',
@@ -199,7 +205,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, certification: false,
+            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, managedGuard, certification: false,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -221,9 +227,18 @@ jobs:
             for (const test of installation) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'authority') {
-            for (const file of ['tests/contracts/file-effects-stage6.spec.ts', 'tests/contracts/process-fence-stage6.spec.ts']) {
+            assert.equal(managedGuard?.length, 1)
+            assert.deepEqual(managedGuard[0].statuses, ['passed'])
+            const suites = [
+              ['tests/contracts/file-effects-stage6.spec.ts', 4],
+              ['tests/contracts/process-fence-stage6.spec.ts', 4],
+              ['tests/contracts/managed-composition-stage6.spec.ts', 39],
+              ['tests/contracts/files-context-stage6.spec.ts', 6],
+              ['tests/contracts/local-features-stage6.spec.ts', 5],
+            ]
+            for (const [file, minimum] of suites) {
               const row = rows.find(test => test.file === file)
-              assert.ok(row && row.passed === row.total && row.passed > 0, file)
+              assert.ok(row && row.passed === row.total && row.passed >= minimum, file)
             }
           }
           if (LANE === 'management') {

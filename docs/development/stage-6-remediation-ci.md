@@ -21,7 +21,17 @@ Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.ym
 
 上述三个系统还启用严格的本机对端校验，要求[三进程撤权与接管](../../tests/e2e/authority-process.e2e.ts)恰好通过一次。观察顺序可在作业日志按 `authority-recovery` 定位。三平台同时验证[独立子进程及默认严格策略](../../tests/integration/ipc-peer-auth.spec.ts)。各系统的[受管启动测试](../../tests/integration/lifecycle-activation.integration.spec.ts)须分别执行九个共享 Owner 变体，覆盖正常、故障和管理交接。每个指定项均须恰好通过一次。各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数及指定回归的结果。Linux 驱动与 Windows 原生作业另核对退出码、子进程退出和测量回收。
 
-Linux 的 Authority 作业还检查[分步文件效果](../../tests/contracts/file-effects-stage6.spec.ts)和[进程准入与复用](../../tests/contracts/process-fence-stage6.spec.ts)两组专项，要求各组均有执行且全部通过。文件使用私有临时目录，进程使用模拟句柄。两组均模拟准入，受管 Host 与各平台真实执行另行取证。
+Linux 的 Authority 作业还逐文件检查五组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。受管装配另核对真实 DSH guard 拒绝场景，要求该项恰好通过一次。
+
+| 专项 | 最少用例数 | 观察范围 |
+|---|---:|---|
+| [分步文件效果](../../tests/contracts/file-effects-stage6.spec.ts) | 4 | 私有临时文件与模拟准入 |
+| [进程准入与复用](../../tests/contracts/process-fence-stage6.spec.ts) | 4 | 模拟准入和进程句柄 |
+| [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 39 | 两种模式的模拟投影与真实 DSH guard 拒绝 |
+| [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |
+| [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |
+
+这些检查只覆盖各自的交错顺序。受管 Host、平台执行、真实安装和独立信任证明另行取证。
 
 Linux 迁移作业、macOS 和 Windows 原生作业逐项核对[安装与中断恢复](../../tests/integration/installation-recovery.integration.spec.ts)的八个场景，每项均须恰好通过一次。夹具使用真实旧锁、登记服务和 SQLite，并模拟批准端口。结果只说明这些边界下的拒绝与续办行为，不能证明生产部署已经获批或旧写入方永久停写。
 
