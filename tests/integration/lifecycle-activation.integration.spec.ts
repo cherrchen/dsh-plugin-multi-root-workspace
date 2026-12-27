@@ -271,9 +271,9 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
       'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
@@ -359,14 +359,14 @@ describe('S6-4 real activation and migration', () => {
     const launch = {
       root: base, profile: plan.profile, host: 'cli' as const,
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
-      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, variant],
+      args: [base, variant === 'no-guard' ? variant : 'native-fixture', fixture.outside, variant === 'reinstall-restore' ? 'cold-restore' : variant],
       // Keep Node's require(ESM) cache shared with the real DSH imports. The
       // full tsx CJS hook produces different constructors for the same service.
       execArgv: [...NODE_CHILD_WARNING_ARGS, '--import', 'tsx/esm', '--import', pathToFileURL(SOURCE_LOADER_PATH).href],
       authorityAddress: { root, endpointDirectory, locator: plan.locator, config: sha256Hex('config'), health: sha256Hex('health') },
       inspect: () => ({ install: changeOnApproval && ++inspected >= changeAt ? sha256Hex('changed') : install, coreDigest, overlayDigest, artifact, evidencePin }),
       readVerifiedCatalog: () => bytes,
-      confirm: async () => variant.startsWith('retire-') || variant === 'activation-loss' || variant === 'shared-owner-first',
+      confirm: async () => variant.startsWith('retire-') || variant === 'activation-loss' || variant === 'shared-owner-first' || variant === 'reinstall-restore',
     }
     const program = sha256Hex(canonicalJson({ entry: launch.entry, args: launch.args, execArgv: launch.execArgv,
       content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
@@ -624,14 +624,29 @@ describe('S6-4 real activation and migration', () => {
         expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
         return
       }
-      if (cold && variant === 'cold-restore') {
+      if (cold && (variant === 'cold-restore' || variant === 'reinstall-restore')) {
         expect(await child.ready).toBe(true)
         expect(observe().counts).toEqual({ rev: 2, grants: 2, receipts: 2 })
-        expect(await child.stop()).toBe(true)
+        if (variant === 'reinstall-restore') {
+          const planId = asId(randomUUID())
+          const receipt = await supervisor.uninstall(planId)
+          expect(await child.exited).toBe(true)
+          expect(supervisor.removal()).toMatchObject({ phase: 'uninstalled', plan: planId, receipt })
+          expect(() => supervisor.start()).toThrow('installation-inert')
+          const restore = asId(randomUUID())
+          await supervisor.reinstall(restore)
+          expect(supervisor.removal()).toMatchObject({ phase: 'confirmed', restorePlan: restore, receipt })
+          expect(observe()).toEqual({ run: { phase: 'retired', proof: 32 }, counts: { rev: 2, grants: 2, receipts: 2 } })
+        } else expect(await child.stop()).toBe(true)
         renameSync(join(base, 'delegate-restored'), join(base, 'first-retired'))
         const next = supervisor.start()
         expect(next.run).not.toBe(child.run)
         expect(await next.ready).toBe(true)
+        if (variant === 'reinstall-restore') {
+          const journal = installerDirectory(legacy)
+          const digest = sha256Hex(canonicalJson(readInstallationPlan(journal)))
+          expect(installedRunCurrent(journal, { ...plan.profile, run: next.run }, 'cli', digest)).toBe(true)
+        }
         expect(await next.stop()).toBe(true)
         expect(observe().counts).toEqual({ rev: 3, grants: 2, receipts: 3 })
         expect(readFileSync(join(fixture.outside, 'first', 'test.txt'), 'utf8')).toBe('restored')
@@ -1036,6 +1051,144 @@ describe('S6-4 real activation and migration', () => {
       }
     } finally { await supervisor.close() }
   }, 60_000)
+
+  async function removalFixture() {
+    const { plan: { profile } } = await provisionCli()
+    const version = asU64('3')
+    const confirm = vi.fn(async () => true)
+    const supervisor = await openLaunchSupervisor({
+      root: base, profile, host: 'cli',
+      entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
+      args: [base], execArgv: NODE_SOURCE_ARGS,
+      inspect: () => ({ install, coreDigest, overlayDigest, artifact: sha256Hex('cli') }),
+      desiredEnhancedVersion: () => version,
+      confirmRestart: async () => true,
+      confirm,
+    })
+    const db = new DatabaseSync(authorityStorePaths(join(base, 'activation-v1'), profile.store).database)
+    const close = async () => { try { db.close() } finally { await supervisor.close() } }
+    return { supervisor, db, close, confirm, version }
+  }
+
+  it.each(['consumption', 'stale-consumption', 'closing', 'intent'])('refuses to stop the CLI before durable removal (%s)', async fault => {
+    const { supervisor, db, close, version } = await removalFixture()
+    try {
+      const child = supervisor.start()
+      expect(await child.ready).toBe(true)
+      const pending = await supervisor.request(child.run, version, Date.now() + 60_000)
+      const plan = asId(randomUUID())
+      const stale = fault === 'stale-consumption'
+      if (stale) expect(db.prepare('INSERT INTO consumed VALUES(?)').run(plan).changes).toBe(1)
+      const write = fault === 'consumption' || stale ? 'INSERT ON consumed'
+        : fault === 'closing' ? 'INSERT ON removal' : 'UPDATE OF state ON intents'
+      db.exec(`CREATE TRIGGER omit_write BEFORE ${write} BEGIN SELECT RAISE(IGNORE); END`)
+      await expect(supervisor.uninstall(plan)).rejects.toThrow('retirement-incomplete')
+      expect(supervisor.removal()).toBeUndefined()
+      expect(db.prepare('SELECT plan FROM consumed WHERE plan=?').get(plan)).toEqual(stale ? { plan } : undefined)
+      expect(db.prepare('SELECT phase FROM runs WHERE run=?').get(child.run)).toEqual({ phase: 'active' })
+      expect(db.prepare('SELECT state FROM intents WHERE id=?').get(pending.id)).toEqual({ state: 'pending' })
+      db.exec('DROP TRIGGER omit_write')
+      const retry = stale ? asId(randomUUID()) : plan
+      const receipt = await supervisor.uninstall(retry)
+      expect(JSON.parse(receipt)).toMatchObject({ plan: retry, runs: [child.run] })
+      expect(await child.exited).toBe(true)
+      expect(db.prepare('SELECT state FROM intents WHERE id=?').get(pending.id)).toEqual({ state: 'cancelled' })
+    } finally { await close() }
+  })
+
+  it('rechecks the committed removal receipt before reporting CLI retirement', async () => {
+    const { supervisor, db, close, confirm } = await removalFixture()
+    try {
+      const child = supervisor.start()
+      expect(await child.ready).toBe(true)
+      const plan = asId(randomUUID())
+      db.exec(`CREATE TRIGGER lose_receipt AFTER UPDATE OF receipt ON removal WHEN NEW.receipt IS NOT NULL
+        BEGIN UPDATE removal SET receipt=NULL WHERE owner=NEW.owner; END`)
+      await expect(supervisor.uninstall(plan)).rejects.toThrow('retirement-incomplete')
+      expect(await child.exited).toBe(true)
+      expect(supervisor.removal()).toMatchObject({ phase: 'closing', receipt: null, plan })
+      db.exec('DROP TRIGGER lose_receipt')
+      confirm.mockResolvedValueOnce(false)
+      await expect(supervisor.resumeUninstall(plan)).rejects.toThrow('confirmation-required')
+      expect(() => supervisor.start()).toThrow('installation-inert')
+      const receipt = await supervisor.resumeUninstall(plan)
+      expect(JSON.parse(receipt)).toMatchObject({ plan, reconciled: { count: 1, digest: sha256Hex(JSON.stringify(child.run) + '\n') } })
+      expect(supervisor.removal()).toMatchObject({ phase: 'uninstalled', plan, receipt })
+      const restore = asId(randomUUID())
+      await supervisor.reinstall(restore)
+      expect(supervisor.removal()).toMatchObject({ phase: 'confirmed', restorePlan: restore, receipt })
+    } finally { await close() }
+  })
+
+  it('rejects an unconsumed removal before asking to resume the old plan', async () => {
+    const { supervisor, db, close, confirm } = await removalFixture()
+    try {
+      const child = supervisor.start()
+      expect(await child.ready).toBe(true)
+      const plan = asId(randomUUID())
+      db.exec('CREATE TRIGGER omit_receipt BEFORE UPDATE OF receipt ON removal BEGIN SELECT RAISE(IGNORE); END')
+      await expect(supervisor.uninstall(plan)).rejects.toThrow('retirement-incomplete')
+      expect(await child.exited).toBe(true)
+      expect(supervisor.removal()).toMatchObject({ phase: 'closing', receipt: null, plan })
+      db.exec('DROP TRIGGER omit_receipt')
+      expect(db.prepare('DELETE FROM consumed WHERE plan=?').run(plan).changes).toBe(1)
+      await expect(supervisor.resumeUninstall(plan)).rejects.toThrow('retirement-incomplete')
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(supervisor.removal()).toMatchObject({ phase: 'closing', receipt: null, plan })
+      expect(() => supervisor.start()).toThrow('installation-inert')
+    } finally { await close() }
+  })
+
+  it.each(['wrong-batch', 'receipt', 'consumption', 'uncertain', 'late-uncertain', 'restore-write', 'restore-loss'])('keeps the CLI inert across a lost reinstall proof (%s)', async fault => {
+    const { supervisor, db, close, confirm } = await removalFixture()
+    try {
+      const child = supervisor.start()
+      expect(await child.ready).toBe(true)
+      const plan = asId(randomUUID())
+      const receipt = await supervisor.uninstall(plan)
+      expect(await child.exited).toBe(true)
+      const restore = asId(randomUUID())
+      if (fault === 'wrong-batch') {
+        const wrong = JSON.stringify({ ...JSON.parse(receipt), runs: [randomUUID()] })
+        expect(db.prepare('UPDATE removal SET receipt=? WHERE plan=?').run(wrong, plan).changes).toBe(1)
+        await expect(supervisor.reinstall(restore)).rejects.toThrow('retirement-incomplete')
+        expect(confirm).toHaveBeenCalledTimes(1)
+        expect(supervisor.removal()).toMatchObject({ phase: 'uninstalled', plan, receipt: wrong, restorePlan: null })
+        expect(db.prepare('SELECT plan FROM consumed WHERE plan=?').get(restore)).toBeUndefined()
+        expect(() => supervisor.start()).toThrow('installation-inert')
+        return
+      }
+      if (fault === 'restore-loss') {
+        await supervisor.reinstall(restore)
+        expect(db.prepare('DELETE FROM consumed WHERE plan=?').run(restore).changes).toBe(1)
+        expect(() => supervisor.start()).toThrow('installation-inert')
+        expect(db.prepare('SELECT run, phase FROM runs').all()).toEqual([{ run: child.run, phase: 'clean' }])
+        return
+      }
+      const answer = Promise.withResolvers<boolean>()
+      confirm.mockImplementationOnce(() => answer.promise)
+      const attempt = supervisor.reinstall(restore)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      if (fault === 'receipt') {
+        expect(db.prepare('UPDATE removal SET receipt=NULL WHERE plan=?').run(plan).changes).toBe(1)
+      } else if (fault === 'consumption') {
+        expect(db.prepare('DELETE FROM consumed WHERE plan=?').run(plan).changes).toBe(1)
+      } else if (fault === 'uncertain') {
+        expect(db.prepare("UPDATE runs SET phase='uncertain' WHERE run=?").run(child.run).changes).toBe(1)
+      } else if (fault === 'late-uncertain') {
+        db.exec(`CREATE TRIGGER lose_exit AFTER UPDATE OF restorePlan ON removal WHEN NEW.phase='confirmed'
+          BEGIN UPDATE runs SET phase='uncertain' WHERE owner=NEW.owner; END`)
+      } else {
+        db.exec('CREATE TRIGGER omit_restore BEFORE INSERT ON consumed BEGIN SELECT RAISE(IGNORE); END')
+      }
+      answer.resolve(true)
+      await expect(attempt).rejects.toThrow('retirement-incomplete')
+      expect(db.prepare('SELECT phase FROM runs WHERE run=?').get(child.run)).toEqual({ phase: fault === 'uncertain' ? 'uncertain' : 'clean' })
+      expect(supervisor.removal()).toMatchObject({ phase: 'uninstalled', plan, receipt: fault === 'receipt' ? null : receipt, restorePlan: null })
+      expect(db.prepare('SELECT plan FROM consumed WHERE plan=?').get(restore)).toBeUndefined()
+      expect(() => supervisor.start()).toThrow('installation-inert')
+    } finally { await close() }
+  })
 
   it('supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall', async () => {
     const { host } = await realAuthority()

@@ -286,6 +286,13 @@ function openExistingActivation(media: ActivationMedia) {
   }
 }
 
+// A confirmed phase alone does not establish the two independent plan
+// consumptions. Use the same predicate for cold starts and live observations.
+const confirmedRemoval = `removal.phase='confirmed' AND typeof(removal.receipt)='text' AND length(removal.receipt)>0
+  AND removal.restorePlan IS NOT NULL AND removal.restorePlan!=removal.plan
+  AND EXISTS (SELECT 1 FROM consumed WHERE consumed.plan=removal.plan)
+  AND EXISTS (SELECT 1 FROM consumed WHERE consumed.plan=removal.restorePlan)`
+
 /** Read only the activation state for the original supervised run. Retirement
  * and receipt queries do not use this business gate. Never create a missing DB. */
 export function installedRunCurrent(root: string, profile: Profile, host: HostKind, journalDigest: Hash): boolean {
@@ -298,7 +305,7 @@ export function installedRunCurrent(root: string, profile: Profile, host: HostKi
       db.exec('PRAGMA busy_timeout=100; PRAGMA trusted_schema=OFF')
       const row = db.prepare(`SELECT installation FROM runs
         WHERE run=? AND owner=? AND host=? AND phase IN ('starting','active','serving')
-        AND NOT EXISTS (SELECT 1 FROM removal WHERE owner=runs.owner AND phase!='confirmed')`)
+        AND NOT EXISTS (SELECT 1 FROM removal WHERE owner=runs.owner AND NOT (${confirmedRemoval}))`)
         .get(profile.run, JSON.stringify([profile.id, profile.store]), host)
       if (typeof row?.installation !== 'string') return false
       const installed = JSON.parse(row.installation)
@@ -385,7 +392,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   }
   const checkActive = (installation: string) => {
     const row = removal()
-    if (row && (row.phase !== 'confirmed' || !compatible(row.installation, installation))) throw new Error('installation-inert')
+    if (row && (!compatible(row.installation, installation) ||
+      !db.prepare(`SELECT 1 FROM removal WHERE owner=? AND ${confirmedRemoval}`).get(owner))) throw new Error('installation-inert')
     if (row?.installation === installation) return
     const latest = db.prepare('SELECT installation FROM runs WHERE owner=? ORDER BY rowid DESC LIMIT 1').get(owner)
     if (latest && !compatible(latest.installation, installation)) throw new Error('installation-continuity-unknown')
@@ -693,33 +701,68 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     if (last.length > 1) throw new Error('retirement-incomplete')
     await stop(last)
   }
-  const finishRemoval = (plan: Id, snapshot: string, stopped?: readonly Id[]) => transaction(() => {
+  const consume = (plan: Id) => {
+    if (db.prepare('INSERT INTO consumed VALUES(?)').run(plan).changes !== 1) throw new Error('retirement-incomplete')
+  }
+  const consumed = (plan: string) => !!db.prepare('SELECT 1 FROM consumed WHERE plan=?').get(plan)
+  const pending = () => db.prepare(`SELECT 1 FROM intents WHERE state='pending'
+    AND predecessor IN (SELECT run FROM runs WHERE owner=?) LIMIT 1`).get(owner)
+  const requireClosing = (plan: Id, snapshot: string) => {
     const row = removal()
-    if (row?.plan !== plan || row.phase !== 'closing' || row.installation !== snapshot || row.receipt !== null ||
-      JSON.stringify(inspect()) !== snapshot ||
-      !db.prepare('SELECT plan FROM consumed WHERE plan=?').get(plan) ||
-      db.prepare("SELECT run FROM runs WHERE owner=? AND phase!='clean'").get(owner)) {
+    if (row?.plan !== plan || row.phase !== 'closing' || row.installation !== snapshot ||
+      row.receipt !== null || row.restorePlan !== null || !consumed(plan) || pending()) {
       throw new Error('retirement-incomplete')
     }
-    // After a management restart we have no local Session map. Record the
-    // complete reconciled history separately from a normal local stop batch.
-    if (!db.prepare('SELECT run FROM runs WHERE owner=? AND host=? AND installation=?').get(owner, host, snapshot)) {
+  }
+  // Both receipt forms are issued only after all runs have closed. A local
+  // batch names the runs this manager actually stopped. Reconciliation after
+  // a management restart commits to the entire ordered history.
+  const retirementReceipt = (plan: string, snapshot: string, stopped: unknown, at: unknown) => {
+    if (typeof at !== 'number' || !Number.isSafeInteger(at) || !consumed(plan) || pending() ||
+      db.prepare("SELECT 1 FROM runs WHERE owner=? AND phase!='clean'").get(owner) ||
+      !db.prepare('SELECT 1 FROM runs WHERE owner=? AND installation=?').get(owner, snapshot)) {
       throw new Error('retirement-incomplete')
     }
-    const reconcile = () => {
-      const hash = createHash('sha256')
-      let count = 0
-      for (const item of db.prepare('SELECT run FROM runs WHERE owner=? ORDER BY rowid').iterate(owner)) {
-        if (typeof item.run !== 'string') throw new Error('retirement-incomplete')
-        hash.update(JSON.stringify(item.run) + '\n')
-        count++
-      }
-      return { count, digest: hash.digest('hex') }
+    if (stopped !== undefined) {
+      const known = db.prepare('SELECT 1 FROM runs WHERE run=? AND owner=? AND installation=?')
+      if (!Array.isArray(stopped) || !stopped.length || new Set(stopped).size !== stopped.length ||
+        stopped.some(run => typeof run !== 'string' || !known.get(run, owner, snapshot))) throw new Error('retirement-incomplete')
+      return JSON.stringify({ plan, runs: stopped, at })
     }
-    const receipt = JSON.stringify({ plan, ...(stopped ? { runs: stopped } : { reconciled: reconcile() }), at: Date.now() })
+    const hash = createHash('sha256')
+    let count = 0
+    for (const item of db.prepare('SELECT run FROM runs WHERE owner=? ORDER BY rowid').iterate(owner)) {
+      if (typeof item.run !== 'string') throw new Error('retirement-incomplete')
+      hash.update(JSON.stringify(item.run) + '\n')
+      count++
+    }
+    return JSON.stringify({ plan, reconciled: { count, digest: hash.digest('hex') }, at })
+  }
+  const verifyReceipt = (plan: string, installation: string, receipt: string) => {
+    let parsed: { runs?: unknown; at?: unknown } | null
+    try { parsed = JSON.parse(receipt) } catch { throw new Error('retirement-incomplete') }
+    if (retirementReceipt(plan, installation, parsed?.runs, parsed?.at) !== receipt) throw new Error('retirement-incomplete')
+  }
+  const retired = () => {
+    const row = removal()
+    if (row?.phase !== 'uninstalled' || row.restorePlan !== null || typeof row.plan !== 'string' ||
+      typeof row.installation !== 'string' || typeof row.receipt !== 'string') throw new Error('retirement-incomplete')
+    const { plan, installation, receipt } = row
+    verifyReceipt(plan, installation, receipt)
+    return { plan, installation, receipt }
+  }
+  const finishRemoval = (plan: Id, snapshot: string, stopped?: readonly Id[]) => transaction(() => {
+    requireClosing(plan, snapshot)
+    if (JSON.stringify(inspect()) !== snapshot ||
+      !db.prepare('SELECT 1 FROM runs WHERE owner=? AND host=? AND installation=?').get(owner, host, snapshot)) {
+      throw new Error('retirement-incomplete')
+    }
+    const receipt = retirementReceipt(plan, snapshot, stopped, Date.now())
     const updated = db.prepare("UPDATE removal SET phase='uninstalled',receipt=? WHERE owner=? AND plan=? AND phase='closing' AND receipt IS NULL")
       .run(receipt, owner, plan)
     if (updated.changes !== 1) throw new Error('retirement-incomplete')
+    const saved = retired()
+    if (saved.plan !== plan || saved.installation !== snapshot || saved.receipt !== receipt) throw new Error('retirement-incomplete')
     return receipt
   })
   const requesting = new Set<Id>()
@@ -791,42 +834,54 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       if (!sessions.size || JSON.stringify(inspect()) !== snapshot) throw new Error('retirement-incomplete')
       transaction(() => {
         checkActive(snapshot)
-        db.prepare('INSERT INTO consumed VALUES(?)').run(plan)
-        db.prepare(`INSERT INTO removal(owner,plan,installation,phase) VALUES(?,?,?,'closing')
+        consume(plan)
+        const marked = db.prepare(`INSERT INTO removal(owner,plan,installation,phase) VALUES(?,?,?,'closing')
           ON CONFLICT(owner) DO UPDATE SET plan=excluded.plan,installation=excluded.installation,
           phase='closing',receipt=NULL,restorePlan=NULL`).run(owner, plan, snapshot)
+        if (marked.changes !== 1) throw new Error('retirement-incomplete')
         db.prepare("UPDATE intents SET state='cancelled' WHERE state='pending' AND predecessor IN (SELECT run FROM runs WHERE owner=?)").run(owner)
+        requireClosing(plan, snapshot)
       })
       const owned = [...sessions.values()]
       await drain(owned)
       return finishRemoval(plan, snapshot, owned.map(session => session.run))
     },
     async resumeUninstall(plan: Id) {
-      const prior = removal()
       const snapshot = JSON.stringify(inspect())
-      if (prior?.phase !== 'closing' || prior.plan !== plan || prior.installation !== snapshot ||
-        (!address?.journalDigest && sessions.size) ||
-        db.prepare("SELECT run FROM runs WHERE owner=? AND phase NOT IN ('clean','active','serving')").get(owner)) {
-        throw new Error('retirement-incomplete')
+      const check = () => {
+        requireClosing(plan, snapshot)
+        if ((!address?.journalDigest && sessions.size) ||
+          db.prepare("SELECT run FROM runs WHERE owner=? AND phase NOT IN ('clean','active','serving')").get(owner)) {
+          throw new Error('retirement-incomplete')
+        }
       }
+      check()
       if (await options.confirm('uninstall', plan) !== true) throw new Error('confirmation-required')
-      if (JSON.stringify(inspect()) !== snapshot || removal()?.plan !== plan || removal()?.phase !== 'closing') {
-        throw new Error('retirement-incomplete')
-      }
+      if (JSON.stringify(inspect()) !== snapshot) throw new Error('retirement-incomplete')
+      check()
       await drain([...sessions.values()])
       return finishRemoval(plan, snapshot)
     },
     async reinstall(plan: Id) {
-      const prior = removal()
-      if (prior?.phase !== 'uninstalled' || !prior.receipt) throw new Error('retirement-incomplete')
+      const prior = retired()
       const expected = JSON.stringify(inspect())
       if (await options.confirm('reinstall', plan) !== true) throw new Error('confirmation-required')
       transaction(() => {
         if (expected !== JSON.stringify(inspect())) throw new Error('installation-continuity-unknown')
-        db.prepare('INSERT INTO consumed VALUES(?)').run(plan)
+        const current = retired()
+        if (current.plan !== prior.plan || current.installation !== prior.installation || current.receipt !== prior.receipt) {
+          throw new Error('retirement-incomplete')
+        }
+        consume(plan)
         const updated = db.prepare(`UPDATE removal SET phase='confirmed',restorePlan=?,installation=?
-          WHERE owner=? AND plan=? AND phase='uninstalled'`).run(plan, expected, owner, prior.plan!)
+          WHERE owner=? AND plan=? AND phase='uninstalled' AND installation=? AND receipt=?`)
+          .run(plan, expected, owner, prior.plan, prior.installation, prior.receipt)
         if (updated.changes !== 1) throw new Error('confirmation-consumed')
+        if (!db.prepare(`SELECT 1 FROM removal WHERE owner=? AND plan=? AND restorePlan=? AND installation=?
+          AND receipt=? AND ${confirmedRemoval}`).get(owner, prior.plan, plan, expected, prior.receipt)) {
+          throw new Error('retirement-incomplete')
+        }
+        verifyReceipt(prior.plan, prior.installation, prior.receipt)
       })
     },
     close() {

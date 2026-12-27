@@ -223,6 +223,22 @@ jobs:
             'rechecks writer exclusion before publication and only resumes unpublished work',
             'rechecks writer exclusion after publication and only resumes unpublished work',
           ])
+          const retirementContinuity = observe('tests/integration/lifecycle-activation.integration.spec.ts', [
+            'binds the inspected catalog to the inherited Host (reinstall-restore)',
+            'refuses to stop the CLI before durable removal (consumption)',
+            'refuses to stop the CLI before durable removal (closing)',
+            'refuses to stop the CLI before durable removal (intent)',
+            'rechecks the committed removal receipt before reporting CLI retirement',
+            'rejects an unconsumed removal before asking to resume the old plan',
+            'keeps the CLI inert across a lost reinstall proof (wrong-batch)',
+            'keeps the CLI inert across a lost reinstall proof (receipt)',
+            'keeps the CLI inert across a lost reinstall proof (consumption)',
+            'keeps the CLI inert across a lost reinstall proof (uncertain)',
+            'keeps the CLI inert across a lost reinstall proof (restore-write)',
+            'keeps the CLI inert across a lost reinstall proof (restore-loss)',
+            'refuses to stop the CLI before durable removal (stale-consumption)',
+            'keeps the CLI inert across a lost reinstall proof (late-uncertain)',
+          ])
           const managedGuard = observe('tests/contracts/managed-composition-stage6.spec.ts', [
             'keeps the real DSH guard and dispatch closed on missing evidence, loss of authority and provider replacement',
           ])
@@ -255,6 +271,7 @@ jobs:
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, managedGuard, certification: false,
+            retirementContinuity,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -278,6 +295,12 @@ jobs:
           if (LANE === 'migration') {
             const row = rows.find(test => test.file === 'tests/engineering/managed-installation.spec.ts')
             assert.ok(row && row.passed === row.total && row.passed >= 31, 'deployment evidence checks')
+          }
+          if (['native-linux', 'activation-macos', 'authority-windows'].includes(LANE)) {
+            assert.equal(retirementContinuity?.length, 14)
+            for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
+            const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')
+            assert.ok(row && row.passed === row.total && row.passed >= 68, 'retirementContinuity')
           }
           if (LANE === 'authority') {
             assert.equal(managedGuard?.length, 1)
