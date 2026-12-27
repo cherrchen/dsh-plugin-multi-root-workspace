@@ -8,20 +8,32 @@ import { resolveResourcePolicy } from '../../lib/resource-policy.mjs'
 // Run in the job's own security context. Only the fixed fields below leave PowerShell.
 const readSystem = String.raw`$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$readFailed = $false
-function Get-S2Feature([string] $name) {
+
+function Write-S3Source([string] $source, [string[]] $values, [bool] $failed) {
+  $state = if ($failed) { 'read-error' } else { 'ok' }
+  $fields = @('s3', $source) + $values + $state
+  [Console]::Out.WriteLine(($fields -join '|'))
+  [Console]::Out.Flush()
+}
+
+function Write-S3Feature([string] $source, [string] $name) {
+  $value = 'unknown'
+  $failed = $true
   try {
-    $rows = @(Get-CimInstance -ClassName Win32_OptionalFeature -Property InstallState -Filter "Name='$name'" -OperationTimeoutSec 3)
-    if ($rows.Count -eq 1) {
+    $instance = New-CimInstance -ClientOnly -ClassName Win32_OptionalFeature -Key Name -Property @{ Name = $name } -Namespace 'root/CIMV2'
+    $rows = @(Get-CimInstance -InputObject $instance -OperationTimeoutSec 3)
+    if ($rows.Count -eq 1 -and $rows[0].Name -ceq $name) {
       switch ($rows[0].InstallState) {
-        1 { return 'enabled' }
-        2 { return 'disabled' }
-        3 { return 'absent' }
+        1 { $value = 'enabled'; $failed = $false }
+        2 { $value = 'disabled'; $failed = $false }
+        3 { $value = 'absent'; $failed = $false }
+        4 { $failed = $false }
       }
     }
-  } catch { $script:readFailed = $true }
-  return 'unknown'
+  } catch { $value = 'unknown'; $failed = $true }
+  Write-S3Source $source @($value) $failed
 }
+
 function Get-S2Flag([object[]] $rows, [string] $field) {
   if ($rows.Count -eq 0) { return 'unknown' }
   $value = $rows[0].$field
@@ -31,17 +43,11 @@ function Get-S2Flag([object[]] $rows, [string] $field) {
   if ($value) { return 'yes' }
   return 'no'
 }
-$processors = @()
-$machine = @()
-try {
-  $processors = @(Get-CimInstance -ClassName Win32_Processor -Property VirtualizationFirmwareEnabled,VMMonitorModeExtensions,SecondLevelAddressTranslationExtensions -OperationTimeoutSec 3)
-} catch { $readFailed = $true }
-try {
-  $machine = @(Get-CimInstance -ClassName Win32_ComputerSystem -Property HypervisorPresent -OperationTimeoutSec 3)
-} catch { $readFailed = $true }
+
 $count = 'unknown'
 $default = 'unknown'
 $key = $null
+$failed = $false
 try {
   $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Lxss', $false)
   if ($null -ne $key) {
@@ -51,36 +57,85 @@ try {
     if ($null -eq $id) { $default = 'absent' }
     elseif ($ids -contains $id) { $default = 'present' }
   }
-} catch { $readFailed = $true }
-finally { if ($null -ne $key) { $key.Dispose() } }
-$fields = @(
-  'v1'
-  Get-S2Feature 'VirtualMachinePlatform'
-  Get-S2Feature 'Microsoft-Windows-Subsystem-Linux'
-  Get-S2Flag $machine 'HypervisorPresent'
-  Get-S2Flag $processors 'VirtualizationFirmwareEnabled'
-  Get-S2Flag $processors 'VMMonitorModeExtensions'
-  Get-S2Flag $processors 'SecondLevelAddressTranslationExtensions'
-  $count
-  $default
-  if ($readFailed) { 'read-error' } else { 'ok' }
-)
-[Console]::Out.WriteLine(($fields -join '|'))`
+} catch {
+  $failed = $true
+  $count = 'unknown'
+  $default = 'unknown'
+} finally { if ($null -ne $key) { $key.Dispose() } }
+Write-S3Source 'registry' @($count, $default) $failed
 
-function systemFacts(text) {
-  const parts = text.split('|')
-  const [schema, virtualMachinePlatform, subsystem, hypervisorPresent, firmware, vmMonitor, slat,
-    count, defaultEntry, result] = parts
-  if (parts.length !== 10 || schema !== 'v1' ||
-    ![virtualMachinePlatform, subsystem].every(v => ['enabled', 'disabled', 'absent', 'unknown'].includes(v)) ||
-    ![hypervisorPresent, firmware, vmMonitor, slat].every(v => ['yes', 'no', 'unknown'].includes(v)) ||
-    !/^(?:unknown|0|[1-9]\d{0,5})$/u.test(count) || !['absent', 'present', 'unknown'].includes(defaultEntry) ||
-    !['ok', 'read-error'].includes(result)) return null
-  return {
-    ...(result === 'read-error' ? { state: 'ERROR', reason: 'read-failed' } : {}),
-    virtualMachinePlatform, subsystem, hypervisorPresent, firmware, vmMonitor, slat,
-    registryCount: count === 'unknown' ? count : Number(count), defaultEntry,
+try {
+  $machine = @(Get-CimInstance -ClassName Win32_ComputerSystem -Property HypervisorPresent -OperationTimeoutSec 3)
+  $hypervisor = Get-S2Flag $machine 'HypervisorPresent'
+  Write-S3Source 'machine' @($hypervisor) $false
+} catch { Write-S3Source 'machine' @('unknown') $true }
+
+try {
+  $processors = @(Get-CimInstance -ClassName Win32_Processor -Property VirtualizationFirmwareEnabled,VMMonitorModeExtensions,SecondLevelAddressTranslationExtensions -OperationTimeoutSec 3)
+  $flags = @(
+    Get-S2Flag $processors 'VirtualizationFirmwareEnabled'
+    Get-S2Flag $processors 'VMMonitorModeExtensions'
+    Get-S2Flag $processors 'SecondLevelAddressTranslationExtensions'
+  )
+  Write-S3Source 'processor' $flags $false
+} catch { Write-S3Source 'processor' @('unknown', 'unknown', 'unknown') $true }
+
+Write-S3Feature 'virtualMachinePlatform' 'VirtualMachinePlatform'
+Write-S3Feature 'subsystem' 'Microsoft-Windows-Subsystem-Linux'`
+
+const flags = ['yes', 'no', 'unknown']
+const features = ['enabled', 'disabled', 'absent', 'unknown']
+const sourceFields = {
+  registry: { registryCount: null, defaultEntry: ['present', 'absent', 'unknown'] },
+  machine: { hypervisorPresent: flags },
+  processor: { firmware: flags, vmMonitor: flags, slat: flags },
+  virtualMachinePlatform: { virtualMachinePlatform: features },
+  subsystem: { subsystem: features },
+}
+
+// On timeout only a strictly ordered, newline-terminated prefix can supply facts.
+// A valid truncated next line can be ignored but must never be used as evidence.
+function systemFacts(text, partial = false) {
+  const rows = text.split('\n')
+  const tail = rows.pop()
+  const keys = Object.keys(sourceFields)
+  if (!rows.length || (!partial && (tail || rows.length !== keys.length))) return null
+  if (tail) rows.push(tail)
+  if (rows.length > keys.length) return null
+
+  const facts = {}
+  const sources = Object.fromEntries(keys.map(key => [key, 'UNRECORDED']))
+  for (const [index, row] of rows.entries()) {
+    const source = keys[index]
+    const fields = sourceFields[source]
+    const truncated = tail && index === rows.length - 1
+    // CR can only precede the LF of an otherwise complete, valid row.
+    const waitingForLF = truncated && row.endsWith('\r')
+    const fragment = truncated && !waitingForLF
+    const parts = (waitingForLF ? row.slice(0, -1) : row).split('|')
+    // Even a prefix of read-error is impossible when any field has a known value.
+    const allUnknown = parts.slice(2, -1).every(part => part === 'unknown')
+    const expected = [['s3'], [source], ...Object.values(fields), allUnknown ? ['ok', 'read-error'] : ['ok']]
+    if (parts.length > expected.length || (!fragment && parts.length !== expected.length)) return null
+    for (const [i, part] of parts.entries()) {
+      const choices = expected[i]
+      if (choices === null) {
+        if (!/^(?:unknown|0|[1-9]\d{0,5})$/u.test(part)) return null
+      } else if (fragment && i === parts.length - 1) {
+        if (!choices.some(value => value.startsWith(part))) return null
+      } else if (!choices.includes(part)) return null
+    }
+    if (truncated) continue
+    const failed = parts.at(-1) === 'read-error'
+    sources[source] = failed ? 'ERROR' : 'OBSERVED'
+    for (const [i, field] of Object.keys(fields).entries()) {
+      const value = parts[i + 2]
+      facts[field] = field === 'registryCount' && value !== 'unknown' ? Number(value) : value
+    }
   }
+  if (partial) return { ...facts, sources }
+  if (Object.values(sources).includes('ERROR')) return { ...facts, sources, state: 'ERROR', reason: 'read-failed' }
+  return facts
 }
 
 function defaultVersion(text) {
@@ -104,11 +159,20 @@ function listCount(text) {
   return { count: names.size }
 }
 
-function decode(bytes) {
+function decode(bytes, format = 'trim') {
   const wide = (bytes[0] === 255 && bytes[1] === 254) || bytes.includes(0)
-  const text = new TextDecoder(wide ? 'utf-16le' : 'utf-8', { fatal: true }).decode(bytes)
+  const decoder = new TextDecoder(wide ? 'utf-16le' : 'utf-8', { fatal: true })
+  const split = wide && format === 'timeout' && bytes.length % 2 === 1
+  const text = decoder.decode(split ? bytes.subarray(0, -1) : bytes)
   if (text.includes('\0')) throw new Error('Invalid output')
-  return text.replace(/\r+\n/gu, '\n').trimEnd()
+  if (format === 'trim') return text.replace(/\r+\n/gu, '\n').trimEnd()
+  const normalized = text.replace(/\r\n/gu, '\n')
+  if (!split) return normalized
+  // System records are ASCII. The low byte constrains the next character,
+  // but half an LF cannot terminate a record or turn it into evidence.
+  const next = String.fromCharCode(bytes.at(-1))
+  if (next === '\n') return normalized.endsWith('\r') ? normalized : normalized + '\r'
+  return normalized + next
 }
 
 function compareRegistrations({ system, status, list }) {
@@ -168,7 +232,13 @@ export function inspectWslPrerequisites(env, host, execute = spawnSync) {
     if (result.error || result.signal || !Number.isInteger(result.status)) {
       const reason = result.error?.code === 'ETIMEDOUT' ? 'timeout'
         : result.error?.code === 'ENOBUFS' ? 'oversize' : 'execution-failed'
-      return { state: 'ERROR', reason, exit: null }
+      const failure = { state: 'ERROR', reason, exit: null }
+      if (reason === 'timeout' && parser === systemFacts && result.stderr?.length === 0 &&
+        result.stdout?.length <= settings.maxBuffer) {
+        try { return { ...failure, ...systemFacts(decode(result.stdout, 'timeout'), true) } }
+        catch { /* Keep the timeout without trusting an invalid prefix. */ }
+      }
+      return failure
     }
     const exit = result.status
     if (exit !== 0) {
@@ -183,7 +253,7 @@ export function inspectWslPrerequisites(env, host, execute = spawnSync) {
     }
     try {
       if (result.stderr.length !== 0) return { state: 'ERROR', reason: 'diagnostic-output', exit }
-      const value = parser(decode(result.stdout))
+      const value = parser(decode(result.stdout, parser === systemFacts ? 'records' : 'trim'))
       if (value) return { state: 'OBSERVED', exit, ...value }
     } catch { /* Unknown data cannot become an observation. */ }
     return { state: 'ERROR', reason: 'unknown-output', exit }

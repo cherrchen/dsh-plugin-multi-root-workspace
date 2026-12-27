@@ -14,7 +14,15 @@ const env = {
   USERNAME: 'excluded', USERPROFILE: 'excluded', GITHUB_TOKEN: 'excluded',
 }
 const host = { platform: 'win32', arch: 'x64', node: '24.22.3', osBuild: '10.0.26100', cwd: env.GITHUB_WORKSPACE }
-const system = 'v1|enabled|enabled|yes|no|unknown|yes|0|absent|ok'
+const groupedRows = [
+  's3|registry|0|absent|ok',
+  's3|machine|yes|ok',
+  's3|processor|no|unknown|yes|ok',
+  's3|virtualMachinePlatform|enabled|ok',
+  's3|subsystem|enabled|ok',
+]
+const lines = rows => rows.join('\r\n') + (rows.length ? '\r\n' : '')
+const system = lines(groupedRows)
 const empty = 'Windows Subsystem for Linux has no installed distributions.'
 const result = (text, status = 0, error = '', encoding = 'utf8') => ({
   status, signal: null, stdout: Buffer.from(text, encoding), stderr: Buffer.from(error, encoding),
@@ -115,7 +123,10 @@ test('counts WSL registrations without exposing their names and retains disagree
 
 test('keeps feature states independent of each CPU flag and hypervisor presence', () => {
   for (const hypervisor of ['yes', 'no', 'unknown']) {
-    const facts = result('v1|disabled|absent|' + hypervisor + '|unknown|no|yes|0|absent|ok')
+    const facts = result(lines([
+      groupedRows[0], 's3|machine|' + hypervisor + '|ok', 's3|processor|unknown|no|yes|ok',
+      's3|virtualMachinePlatform|disabled|ok', 's3|subsystem|absent|ok',
+    ]))
     const report = fixture({ 1: facts }).get()
     assert.deepEqual(report.probes.system, {
       state: 'OBSERVED', exit: 0, virtualMachinePlatform: 'disabled', subsystem: 'absent',
@@ -128,7 +139,7 @@ test('keeps feature states independent of each CPU flag and hypervisor presence'
 })
 
 test('preserves partial read failures and distinguishes unavailable, failed and malformed queries', () => {
-  const partial = fixture({ 1: result(system.replace('|ok', '|read-error')) }).get()
+  const partial = fixture({ 1: result(system.replace('machine|yes|ok', 'machine|unknown|read-error')) }).get()
   assert.equal(partial.probes.system.state, 'ERROR')
   assert.equal(partial.probes.system.reason, 'read-failed')
   assert.equal(partial.probes.system.firmware, 'no')
@@ -204,7 +215,11 @@ test('records incomplete observations and never marks stale or unwritable files 
   }
 })
 
-const registry = (count, entry, read = 'ok') => result(system.replace('|0|absent|ok', '|' + [count, entry, read].join('|')))
+// For a partially failed system query, the registry can be intact while another source failed.
+const registry = (count, entry, read = 'ok') => {
+  const response = system.replace('|0|absent|', '|' + count + '|' + entry + '|')
+  return result(read === 'ok' ? response : response.replace('machine|yes|ok', 'machine|unknown|read-error'))
+}
 const missing = { error: { code: 'ENOENT' } }
 const failed = result('marker', 5)
 const hasDefault = result('Default Distribution: marker\nDefault Version: 2')
@@ -256,5 +271,166 @@ test('requires sufficient observations after ruling out conflicts and never infe
     const report = fixture({ 1: facts, 2: status, 3: list }).get()
     assert.deepEqual([report.registration, report.complete], [expected, complete])
     if (!complete) assert.equal(report.probes.system.reason, 'read-failed')
+  }
+})
+
+const sourceKeys = ['registry', 'machine', 'processor', 'virtualMachinePlatform', 'subsystem']
+const sourceFields = [
+  ['registryCount', 'defaultEntry'], ['hypervisorPresent'], ['firmware', 'vmMonitor', 'slat'],
+  ['virtualMachinePlatform'], ['subsystem'],
+]
+const timeout = (text, err = '') => ({ ...result(text, null, err), error: { code: 'ETIMEDOUT' } })
+const timeFailure = { state: 'ERROR', reason: 'timeout', exit: null }
+const failedRows = index => groupedRows.map((line, i) => i !== index ? line :
+  ['s3', sourceKeys[i], ...sourceFields[i].map(() => 'unknown'), 'read-error'].join('|'))
+
+test('uses local client-only Name keys for the two known features within the original budget', () => {
+  const { get, calls } = fixture()
+  get()
+  assert.equal(calls.length, 4)
+  const ps = calls[1]
+  assert.equal(ps.options.timeout, 20_000)
+  assert.equal(ps.options.maxBuffer, 64 * 1024)
+  const code = ps.args[4]
+  assert.match(code, /New-CimInstance -ClientOnly -ClassName Win32_OptionalFeature -Key Name -Property @\{ Name = \$name \}/u)
+  assert.match(code, /Get-CimInstance -InputObject \$instance -OperationTimeoutSec 3/u)
+  assert.doesNotMatch(code, /-ComputerName|-CimSession|Get-CimInstance -ClassName Win32_OptionalFeature|-Filter|-Query|Set-Cim|Remove-Cim/iu)
+  assert.equal(code.match(/New-CimInstance/gu)?.length, 1)
+  assert.equal(code.match(/Get-CimInstance/gu)?.length, 3)
+  assert.equal(code.match(/-OperationTimeoutSec 3/gu)?.length, 3)
+  assert.match(code, /Write-S3Feature 'virtualMachinePlatform' 'VirtualMachinePlatform'/u)
+  assert.match(code, /Write-S3Feature 'subsystem' 'Microsoft-Windows-Subsystem-Linux'/u)
+  assert.match(code, /\[Console\]::Out\.Flush\(\)/u)
+})
+
+test('keeps every complete source on timeout without crediting even a fully flushed process', () => {
+  for (let n = 0; n <= groupedRows.length; n++) {
+    const response = timeout(lines(groupedRows.slice(0, n)))
+    const report = fixture({ 1: response }).get()
+    const { system: facts, list, status } = report.probes
+    assert.equal(report.complete, false)
+    assert.equal(report.registration, 'unknown')
+    assert.equal(report.execution.boot, 'NOT_RUN')
+    assert.deepEqual(list, { state: 'FAILED', reason: 'no-registrations-message', exit: 4294967295 })
+    assert.equal(status.defaultVersion, 2)
+    if (!n) assert.deepEqual(facts, timeFailure)
+    else {
+      assert.deepEqual([facts.state, facts.exit, facts.reason], ['ERROR', null, 'timeout'])
+      assert.equal(facts.registryCount, 0)
+      assert.equal(facts.defaultEntry, 'absent')
+      for (const [index, key] of sourceKeys.entries()) {
+        assert.equal(facts.sources[key], index < n ? 'OBSERVED' : 'UNRECORDED')
+        for (const field of sourceFields[index]) assert.equal(Object.hasOwn(facts, field), index < n)
+      }
+    }
+  }
+})
+
+test('keeps a failed source unknown and preserves later independent observations', () => {
+  for (const [i, key] of sourceKeys.entries()) {
+    const report = fixture({ 1: result(lines(failedRows(i))) }).get()
+    const facts = report.probes.system
+    assert.deepEqual([facts.state, facts.exit, facts.reason], ['ERROR', 0, 'read-failed'])
+    assert.deepEqual([report.complete, report.registration], [false, 'unknown'])
+    assert.equal(facts.sources[key], 'ERROR')
+    for (const field of sourceFields[i]) assert.equal(facts[field], 'unknown')
+    for (const other of sourceKeys) if (other !== key) assert.equal(facts.sources[other], 'OBSERVED')
+    if (i !== 0) assert.equal(facts.registryCount, 0)
+    if (i !== 4) assert.equal(facts.subsystem, 'enabled')
+  }
+  const partial = fixture({ 1: timeout(lines(failedRows(0).slice(0, 1))) }).get().probes.system
+  assert.equal(partial.sources.registry, 'ERROR')
+  assert.equal(partial.sources.machine, 'UNRECORDED')
+  assert.equal(partial.registryCount, 'unknown')
+  assert.equal(partial.reason, 'timeout')
+})
+
+test('never uses a partial, duplicated, reordered, mixed or invalid output line', () => {
+  const prefix = lines(groupedRows.slice(0, 1))
+  for (const raw of [groupedRows[0], 'marker\n', prefix + 'marker\n', prefix + prefix,
+    prefix + lines([groupedRows[2]]), prefix.replace('|ok', '|read-error'),
+    lines(groupedRows) + 'marker\n', prefix.replace('|0|', '|marker|')]) {
+    const report = fixture({ 1: timeout(raw) }).get()
+    assert.deepEqual(report.probes.system, timeFailure)
+    assert.equal(report.complete, false)
+    assert.doesNotMatch(JSON.stringify(report), /marker/u)
+  }
+  assert.deepEqual(fixture({ 1: timeout(prefix, 'marker') }).get().probes.system, timeFailure)
+  const cut = fixture({ 1: timeout(prefix + 's3|machine|ye') }).get().probes.system
+  assert.equal(cut.registryCount, 0)
+  assert.equal(cut.sources.machine, 'UNRECORDED')
+  assert.equal(Object.hasOwn(cut, 'hypervisorPresent'), false)
+  const malformed = fixture({ 1: result(prefix) }).get().probes.system
+  assert.deepEqual(malformed, { state: 'ERROR', reason: 'unknown-output', exit: 0 })
+})
+
+test('keeps contradictions from a timed-out prefix and emits the upload receipt only for the failed report', () => {
+  const data = timeout(lines(['s3|registry|1|absent|ok']))
+  const events = []
+  const failure = runWslStep(env, host, {
+    execute: fixture({ 1: data }).execute,
+    write(path, text, options) {
+      const report = JSON.parse(text)
+      assert.equal(options.flag, 'wx')
+      events.push([report.registration, report.complete, report.probes.system.reason])
+    },
+    append(path, value) { events.push([path, value]) },
+  })
+  assert.equal(failure, 'probe')
+  assert.deepEqual(events, [['conflict', false, 'timeout'], [env.GITHUB_OUTPUT, 'collected=true\n']])
+})
+
+test('retains complete records when timeout cuts CRLF or a UTF-16 code unit in half', () => {
+  for (const encoding of ['utf8', 'utf16le']) {
+    const bytes = Buffer.from(lines(groupedRows), encoding)
+    const ends = groupedRows.map((_, i) => Buffer.byteLength(lines(groupedRows.slice(0, i + 1)), encoding))
+    for (let cut = 0; cut <= bytes.length; cut++) {
+      const complete = ends.filter(end => end <= cut).length
+      const response = { ...timeout(''), stdout: bytes.subarray(0, cut) }
+      const report = fixture({ 1: response }).get()
+      const observed = Object.values(report.probes.system.sources ?? {}).filter(value => value === 'OBSERVED')
+      assert.equal(observed.length, complete, encoding + ' offset ' + cut)
+      assert.deepEqual([report.probes.system.reason, report.complete, report.registration], ['timeout', false, 'unknown'])
+    }
+  }
+})
+
+const conflictPrefix = lines(['s3|registry|1|absent|ok'])
+for (const [label, suffix] of [
+  ['an impossible read-error', 's3|machine|yes|read-error'],
+  ['an impossible read-error prefix', 's3|machine|yes|read-e'],
+  ['CR after an incomplete source', 's3|mach\r'],
+  ['CR after a partial state', 's3|machine|unknown|read-e\r'],
+  ['a repeated CR', 's3|machine|yes|ok\r\r\n'],
+  ['one known field of a failed processor source', 's3|machine|yes|ok\r\ns3|processor|unknown|yes|unknown|r'],
+]) {
+  test('discards all timeout fields for ' + label, () => {
+    for (const encoding of ['utf8', 'utf16le']) {
+      const response = { ...timeout(''), stdout: Buffer.from(conflictPrefix + suffix, encoding) }
+      const report = fixture({ 1: response }).get()
+      assert.deepEqual([report.registration, report.complete, report.probes.system], ['unknown', false, timeFailure])
+    }
+  })
+}
+
+test('validates the low byte of a split UTF-16 code unit before retaining a conflicting prefix', () => {
+  for (const suffix of ['s3|mach!', 's3|mach\r', 's3|machine|yes|r', 's3|machine|yes|ok\r!']) {
+    const stdout = Buffer.from(conflictPrefix + suffix, 'utf16le').subarray(0, -1)
+    const report = fixture({ 1: { ...timeout(''), stdout } }).get()
+    assert.deepEqual([report.registration, report.complete, report.probes.system], ['unknown', false, timeFailure])
+  }
+})
+
+test('retains the earlier conflict across every valid cut of an all-unknown read error', () => {
+  for (const encoding of ['utf8', 'utf16le']) {
+    const bytes = Buffer.from(conflictPrefix + lines(['s3|machine|unknown|read-error']), encoding)
+    for (let cut = Buffer.byteLength(conflictPrefix, encoding); cut <= bytes.length; cut++) {
+      const report = fixture({ 1: { ...timeout(''), stdout: bytes.subarray(0, cut) } }).get()
+      assert.deepEqual([report.registration, report.complete, report.probes.system.reason], ['conflict', false, 'timeout'])
+      const facts = report.probes.system
+      assert.equal(facts.sources.registry, 'OBSERVED')
+      assert.equal(facts.sources.machine, cut === bytes.length ? 'ERROR' : 'UNRECORDED')
+      assert.equal(facts.hypervisorPresent, cut === bytes.length ? 'unknown' : undefined)
+    }
   }
 })
