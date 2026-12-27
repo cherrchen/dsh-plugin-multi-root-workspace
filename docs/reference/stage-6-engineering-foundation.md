@@ -74,6 +74,22 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 - `scopeSha256` 固定独立复核的 T 清单。正式对账从原件重读清单，按[运行前核对程序](../development/stage-6-testing.md#运行前核对组合与测试位置)比对完整投影和 UTF-8 字节。局部附件核对不能代替全量对账。清单含 schema 1 和 246 个用例的 `cases`。每例含 level、combinations，每项含 kind、basis、targetId、axes。mandatory 另含 verificationClass 和实际 variant，两包分别列项。冻结排除另含 exclusionCode。实际决定须完整匹配清单，必需组合另以 runId、executor、reviewer、适用的 artifactSha256 和逐断言 observations 关联原件。每项观察须有 index、actualSha256、rawSha256，deny 另有 absenceSha256。optional 和 excluded 提供适用性原件 basisSha256，不附运行。
 - `identitySha256` 固定外部身份清单。清单含 source、finalSigner、scope 和按历史顺序列出的本次 executions，每行有 runId、executor、reviewer、recordSha256 及外部可核验的 provenance。scope 绑定 candidate、historySha256、ciRunId、ciAttempt、scopeSha256、coverageSha256。四域报告分别绑定 scope、domain、reviewer、status、identitySha256、decisionsSha256 和 finding。决定摘要按 Host 图摘要、用例、义务三项组成的紧凑 JSON 数组计算。四域复核者须相互独立且不得执行对应工作。finalSigner 只指定独立的最终签认人，不代表已签认。
 
+#### 实际运行附证
+
+T 清单要求的 Windows 替代环境及 TUI 运行须保存 `slot.receiptSha256`。附证以 scope、caseId、runId、targetId、axes、executor、reviewer、hostRun 和 recordSha256 定位记录，并含 source、finding、rawSha256。最后一项必须指回本次运行的 JSONL 证据。身份事件以 `kind=identity` 及 `expect` 定位，每种观察恰有一条通过记录。观察者须独立，事件介于运行和复核之间。
+
+- PLAT-004、012、017 用 `Windows runner` 核对当次 s66 作业、运行编号、尝试、平台、架构、实际系统名与构建号。附证含 runner、jobId、jobName、platform、cpuArch、osBuild、system，与 jobs API 的 `s66 distribution certification (win32)` 和分片逐项对应。限已批准的 `windows-2025`，如实记录 Windows Server 2025 和 `Windows_NT` 构建号。
+- PLAT-017 再按 lane 核对 `Windows initiator`。B 要求 `openssh` 与 `System32/OpenSSH/ssh.exe`，C 要求 `wsl-bridge`、wslVersion 2 与实际以 `-microsoft-standard-WSL2` 结尾的内核版本。两条路径不能复用运行身份或观察原件。
+- TUI 附证含 hostVersion、dshVersion、packageName、integrity、entry 和 backend。用 `exact TUI npm tarball identity` 核对前端版本、npm 完整性、已验证的来源映射及候选工作流 `jobs.s66.env.DSH_CERT_TUI_SHA256`。另核对 `TUI entry` 为 `bin/dsh-tui.js` 及 `DSH backend package version` 与 `tui-dsh-backend` 的实际结果。
+
+另有对照义务的用例以 `companionSha256` 关联主记录的 runId、recordSha256 和独立的 hostRun、执行者、复核者及观察。外部身份清单的 `companions` 按 caseId 核对这些执行、附证摘要与外部来源 provenance。桌面手工对照要有八种语言的实际结果，拒绝对照要有首拒和未产生效果的原件。同次桌面执行可用一段连续录像覆盖多种语言。不同执行不可共用原件。HOST-019、025 跨目标的运行标识与 B、C 及对照执行按同一身份规则去重，改变大小写、兼容字符或外层空白不产生独立运行。
+
+#### 独立复算
+
+在受信管理环境调用 `await reconcile(root, file, digest, { managedSource, evidenceDirectory })`。复核文件与其摘要由独立渠道保管。按[工件身份规则](../development/stage-6-testing.md)先核对原始名称与完整集合，再把同次三份原件分别置于 `evidenceDirectory` 下的 `s66-evidence-darwin`、`s66-evidence-linux` 和 `s66-evidence-win32`。该目录不混放其他材料。
+
+受信部署方附着可重复读取的 `managedSource`。每次读取都要核实同一授权主体、依据和原始索引摘要。管理执行者即使没有出现在产品运行清单中，也不得参与复核或最终签认。独立重开三平台原件与本地干净检出的认证登记，逐记录比对，再分别重算本地门禁和三平台聚合。两者都须与同一候选的外部覆盖报告一致。缺少来源时拒绝，`readReview` 仅供结构及局部附证检查。
+
 #### 适用性与计数
 
 RDR-01 只允许 HOST-012 的 Linux Desktop rc.5 在无官方制品原件、独立复核和后续验证责任齐全时登记 LIMITED。保留完整适用范围与三条 NOT_RUN。相关 VOR-08、CD-A05 仍须独立核算其他到期责任，不能因此判 PASS。HOST-019 两个精确版本与 HOST-025 开发 pin 逐目标保留独立产品实测，不改变正式认证分母。

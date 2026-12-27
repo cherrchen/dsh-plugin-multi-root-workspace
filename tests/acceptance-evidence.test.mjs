@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { artifactKey } from '../scripts/lib/artifact-store.mjs'
 import { MANDATORY_CAPABILITIES } from '../scripts/lib/capability-catalog.mjs'
+import { TUI_ADAPTATION_BASELINE, TUI_NPM_INTEGRITY_SHA512 } from '../scripts/lib/tui-provenance.mjs'
 import { buildCertificationRequirements } from '../scripts/lib/certification-requirements.mjs'
 import { CERTIFICATION_ARTIFACTS, normalizeDualManifest } from '../scripts/lib/certification.mjs'
 import { checkEvidence, evidenceIndexWriter, historyDigest, indexRuns, MAX_EVIDENCE_BYTES, MAX_INDEX_BYTES, readEvidenceRegistry, recordEvidence, sha256, summarizeEvidenceFrom, verifiedProductHistory } from '../scripts/lib/acceptance-evidence.mjs'
@@ -985,7 +986,7 @@ function coverageFixture(scope, blob) {
   const manifest = { schema: 1, packages, normalized, build, provenance }
   const shards = ['darwin', 'linux', 'win32'].map(platform => {
     const observed = { platform, arch: platform === 'darwin' ? 'arm64' : 'x64', node: runtime.node, abi: runtime.abi,
-      osBuild: 'test build', registrySha256: sha256('sealed registry ' + platform),
+      osBuild: platform === 'win32' ? winBuild : 'test build', registrySha256: sha256('sealed registry ' + platform),
       manifestSha256: blob({ ...manifest, packages: packages.map(row => ({ ...row, path: platform + '/' + row.tarball })) }) }
     const metaSha256 = blob({ schema: 1, sha: commit, tree, runId: scope.ciRunId, attempt: scope.ciAttempt, ...observed })
     return { ...observed, metaSha256, records: 80, buildKey, inputDigest, libDigest, artifacts: structuredClone(artifacts) }
@@ -997,6 +998,7 @@ function coverageFixture(scope, blob) {
     return { targetId: id, status: 'PASS', certified: true, required, covered: required, missing: [], conflicts: [] }
   })
   const capability = { ok: true, counts: { SUPPORTED: 7 }, unverifiedSourceSupported: 0, errors: [],
+    managedIndexSha256: sha256('isolated index reference'),
     mandatory: Object.fromEntries(MANDATORY_CAPABILITIES.map(id => [id, 'SUPPORTED'])),
     gates: Object.fromEntries(['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression'].map(id => [id, { ok: true }])) }
   const complete = { targets: 11, certified: 11, requirements: 215, covered: 215 }
@@ -1050,7 +1052,9 @@ function reviewFixture(readReview, root, runs, decisions, finalSigner = 'maintai
   const ci = { databaseId: Number(scope.ciRunId), attempt: scope.ciAttempt, headSha: candidate.commit,
     workflowName: 'CI', conclusion: 'success', status: 'completed', event: 'workflow_dispatch', headBranch: 'develop',
     url: 'https://github.com/cherrchen/dsh-plugin-multi-root-workspace/actions/runs/' + scope.ciRunId, jobs }
+  const { companionRoster, ...outcome } = decide(blob, scope, details)
   const identities = { source: 'external review roster', finalSigner, scope,
+    ...(companionRoster ? { companions: companionRoster } : {}),
     executions: runs.map(row => ({ runId: row.runId, executor: row.executor, reviewer: row.review.reviewer ?? null,
       recordSha256: sha256(JSON.stringify(row)), provenance: 'external personnel record ' + row.runId })) }
   const identitySha256 = blob(identities)
@@ -1058,7 +1062,7 @@ function reviewFixture(readReview, root, runs, decisions, finalSigner = 'maintai
     schema: 1, candidate, historySha256: scope.historySha256, waivers: [], openIssues: [],
     ci: { commit: candidate.commit, tree: candidate.tree, gate: 'success', runId: scope.ciRunId,
       attempt: scope.ciAttempt, evidenceSha256: blob(ci), jobsSha256: blob(details), coverageSha256: scope.coverageSha256 },
-    finalSigner: identities.finalSigner, identitySha256, scopeSha256: scope.scopeSha256, ...decide(blob, scope),
+    finalSigner: identities.finalSigner, identitySha256, scopeSha256: scope.scopeSha256, ...outcome,
   }
   const decisionsSha256 = sha256(JSON.stringify([review.hostGraphDigest, review.cases, review.obligations]))
   review.reviews = Object.fromEntries(['architecture', 'security', 'hosts', 'evidence'].map(domain => {
@@ -1381,6 +1385,7 @@ function plannedRuns(base, item, plan) {
     return { ...base, runId, caseId: item.id, stage: 'stage-6', targetId: slot.targetId, axes: slot.axes,
       verificationClass: slot.verificationClass,
       runtime: { ...base.runtime, hostRun: runId, cpuArch: slot.axes.platforms[0] === 'darwin' ? 'arm64' : 'x64',
+        build: slot.axes.platforms[0] === 'win32' ? winBuild : base.runtime.build,
         variant: slot.variant, artifactSha256: slot.variant === CERTIFICATION_ARTIFACTS[0] ? 'd'.repeat(64) : sha256('tarball alias') },
       assertionObjects: item.verification.assertions.map(a => ({ actual: a.expect, result: 'pass' })) }
   })
@@ -1441,10 +1446,231 @@ test('only HOST-002 and HOST-014 can exclude both missing Linux Desktop modes wh
   }
 })
 
+const winBuild = 'Windows_NT 10.0.26100'
+const expectedTuiSha256 = 'f289a94805d4e233c64ff5faa3be3dc2f3652581bf73f0f906182ec3a7449ba3'
+
+// Isolated verifier inputs only. Re-seal altered originals so tests exercise
+// their content as well as byte binding to the reviewed execution.
+function receiptTranscript(run, alter) {
+  const { runId, caseId, specCommit, testedCommit, stage, entry, targetId, runtime, axes, executor,
+    verificationClass, correctionOf, retryOf, time } = run
+  const event = { runId, caseId, specCommit, testedCommit, stage, entry, targetId, runtime, axes, executor,
+    verificationClass, correctionOf, retryOf, time, observer: 'external-auditor', result: 'pass', output: 'observed' }
+  const rows = []
+  const add = (expect, value) => rows.push({ ...event, kind: 'identity', expect,
+    actual: typeof value === 'string' ? value : JSON.stringify(value) })
+  if (axes.hosts[0] === 'tui') {
+    add('exact TUI npm tarball identity', { name: '@deepseek-harness-tui/dsh-tui', version: '0.20.2',
+      integrity: 'sha512-' + Buffer.from(TUI_NPM_INTEGRITY_SHA512, 'hex').toString('base64'),
+      tarballSha256: expectedTuiSha256, sourcePin: TUI_ADAPTATION_BASELINE, source: 'verified' })
+    add('DSH backend package version', '0.2.2-rc.5')
+    add('TUI entry', 'bin/dsh-tui.js')
+  } else if (caseId.startsWith('ACC-PLAT-')) {
+    add('Windows runner', { job: 's66', runId: runtime.ciRunId, attempt: runtime.ciAttempt, platform: 'win32',
+      arch: runtime.cpuArch, osBuild: runtime.build, system: 'Microsoft Windows Server 2025 Datacenter' })
+    const backend = axes.backends[0]
+    if (caseId === 'ACC-PLAT-017') add('Windows initiator', backend === 'openssh'
+      ? { backend, entry: 'System32/OpenSSH/ssh.exe' } : { backend, kernel: '6.6.87.2-microsoft-standard-WSL2' })
+  }
+  for (const assertion of run.assertionObjects) rows.push({ ...event, ...assertion, kind: 'state' })
+  const body = rows.map(row => JSON.stringify(row)).join('\n') + '\n'
+  return alter ? alter(body, run) : body
+}
+
+function receiptFixtures(readReview, root, runs, change = {}, companion, alter) {
+  const { caseId } = runs[0]
+  const originals = new Map(runs.map(run => [run.runId, receiptTranscript(run, alter)]))
+  runs = runs.map(run => ({ ...run, evidenceSha256: sha256(originals.get(run.runId)) }))
+  return reviewFixture(readReview, root, runs, (blob, scope, details) => {
+    const combinations = runs.map(run => {
+      const slot = mandatory(run, blob('observations for ' + run.runId))
+      const { axes, runtime, targetId, runId } = run
+      const binding = { scope, caseId, runId, targetId, axes, executor: run.executor, reviewer: run.review.reviewer,
+        hostRun: runtime.hostRun, recordSha256: sha256(JSON.stringify(run)), source: 'external logs',
+        finding: 'observed installed component', rawSha256: blob(originals.get(runId)) }
+      if (axes.hosts[0] === 'tui') {
+        slot.receiptSha256 = blob({ ...binding, hostVersion: 'tui-0.20.2', dshVersion: 'dsh-0.2.2-rc.5',
+          packageName: '@deepseek-harness-tui/dsh-tui', integrity: 'sha512-' + Buffer.from(TUI_NPM_INTEGRITY_SHA512, 'hex').toString('base64'),
+          entry: 'bin/dsh-tui.js', backend: { id: 'tui-dsh-backend', actual: '0.2.2-rc.5', result: 'pass' }, ...(!companion && change) })
+      } else if (caseId.startsWith('ACC-PLAT-')) {
+        const jobName = 's66 distribution certification (win32)'
+        const lane = caseId === 'ACC-PLAT-017' ? axes.backends[0] === 'openssh'
+          ? { name: 'B', entry: 'System32/OpenSSH/ssh.exe' } : { name: 'C', wslVersion: 2 } : undefined
+        slot.receiptSha256 = blob({ ...binding, runner: 'windows-2025', jobId: details?.jobs.find(row => row.name === jobName).id,
+          jobName, platform: 'win32', osBuild: winBuild, cpuArch: 'x64', system: 'Microsoft Windows Server 2025 Datacenter',
+          lane, ...change })
+      }
+      if (change.omit) delete slot.receiptSha256
+      return slot
+    })
+    const decision = { level: 'integration', status: 'PASS', combinations }
+    const cases = { [caseId]: decision }
+    if (!companion) return { cases }
+    const companionRoster = [companionFixture(blob, scope, runs[0], decision, companion, change)]
+    return { cases, companionRoster }
+  })
+}
+
+function companionFixture(blob, scope, run, decision, companion, change = {}, hostRun = 'other host') {
+  const { caseId } = run
+  const executor = 'other operator'
+  const reviewer = 'other auditor'
+  const desktop = companion === 'desktop'
+  const keys = desktop ? ['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt'] : ['denial', 'absence']
+  const observations = Object.fromEntries(keys.map(key =>
+    [key, { actual: 'observed ' + key, rawSha256: blob('retained output ' + key) }]))
+  decision.companionSha256 = blob({ scope, caseId, companion, runId: run.runId, recordSha256: sha256(JSON.stringify(run)),
+    hostRun, executor, reviewer, source: 'manual observation roster', finding: 'observed separately',
+    host: desktop ? 'desktop' : run.axes.hosts[0], version: desktop ? 'dsh-0.2.2-rc.5' : companion,
+    platform: run.axes.platforms[0], mode: run.axes.modes[0], variant: run.runtime.variant,
+    artifactSha256: run.runtime.artifactSha256, cpuArch: run.runtime.cpuArch, osBuild: run.runtime.build,
+    kind: desktop ? 'manual' : 'deny', observations, ...change })
+  return { caseId, hostRun, executor, reviewer, receiptSha256: decision.companionSha256,
+    provenance: 'independent roster' }
+}
+
+test('windows-2025 substitution requires the actual product job, OS, package run and distinct B and WSL2 originals', async t => {
+  const { stage6ProductTrace } = await import('../scripts/lib/stage6-trace.mjs')
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const { scope } = stage6ProductTrace()
+  const root = rootWith(t)
+  const base = sealedInput(root)
+  for (const item of loadRegistry().cases.filter(row => ['ACC-PLAT-004', 'ACC-PLAT-012', 'ACC-PLAT-017'].includes(row.id))) {
+    const runs = plannedRuns(base, item, scope.cases[item.id])
+    const check = change => receiptFixtures(readReview, root, runs, change).verify()
+    assert.ok(check())
+    for (const change of [{ omit: true }, { runner: 'windows-latest' }, { jobId: 3 }, { jobName: 'authority / windows' },
+      { scope: {} }, { targetId: null }, { axes: {} }, { caseId: 'ACC-PLAT-005' }, { runId: randomUUID() },
+      { recordSha256: sha256('other') }, { platform: 'linux' }, { system: 'Windows 11' }, { osBuild: 'unknown' },
+      { cpuArch: 'arm64' }, { lane: { name: 'C', wslVersion: 1 } }]) {
+      assert.throws(() => check(change), /receipt|lane/)
+    }
+    if (item.id === 'ACC-PLAT-017') {
+      const shared = sha256('runtime output for ' + runs[0].runId)
+      assert.throws(() => check({ rawSha256: shared }), /shared B\/C/)
+    }
+  }
+})
+
+test('TUI companions pin the npm entry and real DSH backend for both CT and non-CT runs', async t => {
+  const { stage6ProductTrace } = await import('../scripts/lib/stage6-trace.mjs')
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const { scope } = stage6ProductTrace()
+  const root = rootWith(t)
+  for (const item of loadRegistry().cases.filter(row => ['ACC-HOST-003', 'ACC-CORE-013'].includes(row.id))) {
+    const run = plannedRuns(sealedInput(root), item, scope.cases[item.id]).find(row => row.axes.hosts[0] === 'tui')
+    const check = change => receiptFixtures(readReview, root, [run], change).verify()
+    assert.ok(check())
+    for (const change of [{ omit: true }, { hostVersion: 'tui-0.20.1' }, { dshVersion: 'dsh-0.2.3-alpha.4' },
+      { packageName: 'source' }, { entry: 'other' }, { integrity: 'source' }, { backend: { actual: '0.20.2' } },
+      { rawSha256: undefined }, { hostRun: 'borrowed' }, { source: '' }]) {
+      assert.throws(() => check(change), /receipt|attachment/)
+    }
+  }
+})
+
+test('run receipt transcripts must contain same-execution TUI and Windows observations', async t => {
+  const { stage6ProductTrace } = await import('../scripts/lib/stage6-trace.mjs')
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const { scope } = stage6ProductTrace()
+  const root = rootWith(t)
+  const base = sealedInput(root)
+  const { cases } = loadRegistry()
+  const select = id => plannedRuns(base, cases.find(item => item.id === id), scope.cases[id])
+  const tui = select('ACC-HOST-003').find(run => run.axes.hosts[0] === 'tui')
+  const windows = select('ACC-PLAT-017')
+  const b = windows.find(run => run.axes.backends[0] === 'openssh')
+  const c = windows.find(run => run.axes.backends[0] === 'wsl-bridge')
+  const check = (runs, alter, change = {}) => receiptFixtures(readReview, root, runs, change, undefined, alter).verify()
+  for (const run of [tui, b, c]) {
+    assert.ok(check([run]))
+    assert.throws(() => check([run], undefined, { rawSha256: sha256('unbound') }), /unbound run receipt/)
+    for (const alter of [() => 'arbitrary text', body => body.replace(run.runId, randomUUID()),
+      body => body.replace('external-auditor', run.executor), body => body.replace('2026-12-14', '2026-12-13'),
+      body => body.replace('"ciAttempt":2', '"ciAttempt":1'), body => body.replace('"pass"', '"fail"'),
+      body => body + body]) assert.throws(() => check([run], alter), /transcript|identity observation/)
+  }
+  const replaceActual = (before, after) => body => body.trimEnd().split('\n').map(line => {
+    const event = JSON.parse(line)
+    if (event.kind === 'identity') event.actual = event.actual.replace(before, after)
+    return JSON.stringify(event)
+  }).join('\n') + '\n'
+  for (const [before, after] of [['bin/dsh-tui.js', 'bin/other.js'], ['0.2.2-rc.5', '0.2.3-alpha.4'],
+    [expectedTuiSha256, sha256('another tarball')], ['verified', 'SOURCE_MAPPING_UNVERIFIED'],
+    [TUI_ADAPTATION_BASELINE, 'unrelated'], ['sha512-', 'invalid-']]) {
+    assert.throws(() => check([tui], replaceActual(before, after)), /TUI|transcript/)
+  }
+  for (const [run, before, after] of [[b, 'System32/OpenSSH/ssh.exe', 'other/ssh.exe'], [c, 'WSL2', 'WSL1'],
+    [c, 'microsoft-standard-WSL2', 'custom-WSL2-extra'], [c, 'WSL2', 'WSL2-other'],
+    [b, 's66', 's65'], [c, '"attempt":2', '"attempt":1'], [b, 'win32', 'linux'], [b, 'Server 2025', '11'], [c, 'x64', 'arm64'], [c, '26100', '26101']]) {
+    assert.throws(() => check([run], replaceActual(before, after)), /receipt|transcript|lane/)
+  }
+  const wrong = receiptTranscript(b)
+  assert.throws(() => check([b, c], () => wrong), /shared B\/C/)
+})
+
+test('independent Desktop language reviews and legacy denials stay separate from the supported product slots', async t => {
+  const { stage6ProductTrace } = await import('../scripts/lib/stage6-trace.mjs')
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const { scope, receipts } = stage6ProductTrace()
+  const root = rootWith(t)
+  const base = sealedInput(root)
+  for (const item of loadRegistry().cases) {
+    const companion = receipts[item.id]?.find(row => row.companion)?.companion
+    if (!companion) continue
+    const run = plannedRuns(base, item, scope.cases[item.id]).find(row => row.axes.platforms[0] === 'darwin')
+    const check = change => receiptFixtures(readReview, root, [run], change, companion).verify()
+    assert.ok(check())
+    assert.throws(() => receiptFixtures(readReview, root, [run]).verify(), /missing companion/)
+    for (const change of [{ kind: 'unit' }, { hostRun: run.runtime.hostRun }, { runId: randomUUID() },
+      { version: 'dsh-0.2.3-alpha.4' }, { observations: {} }, { reviewer: run.executor }, { reviewer: 'unrelated' }]) {
+      assert.throws(() => check(change), /companion|cannot review/)
+    }
+  }
+})
+
+test('one continuous language recording cannot serve a different companion execution', async t => {
+  const { stage6ProductTrace } = await import('../scripts/lib/stage6-trace.mjs')
+  const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
+  const { readReview } = await import('../scripts/check-stage6-product.mjs')
+  const { scope, receipts } = stage6ProductTrace()
+  const root = rootWith(t)
+  const base = sealedInput(root)
+  const { cases } = loadRegistry()
+  const controls = ['ACC-HOST-020', 'ACC-OPS-001'].map(id =>
+    plannedRuns(base, cases.find(item => item.id === id), scope.cases[id]).find(row => row.axes.platforms[0] === 'darwin'))
+  const check = (host, reuse) => reviewFixture(readReview, root, controls, (blob, binding) => {
+    const decisions = {}
+    const companionRoster = []
+    const recording = blob('single continuous Desktop recording')
+    for (const [index, run] of controls.entries()) {
+      const id = run.caseId
+      const decision = { level: scope.cases[id].level, status: 'PASS', combinations: [mandatory(run, blob(run.runId))] }
+      const companion = receipts[id].find(note => note.companion).companion
+      const languages = ['zh', 'en', 'ja', 'es', 'fr', 'de', 'ru', 'pt']
+      const observations = Object.fromEntries((index ? ['denial', 'absence'] : languages).map(actual =>
+        [actual, { actual, rawSha256: index && !reuse ? blob('legacy ' + actual) : recording }]))
+      companionRoster.push(companionFixture(blob, binding, run, decision, companion, { observations }, index ? host : 'Desktop'))
+      decisions[id] = decision
+    }
+    return { cases: decisions, companionRoster }
+  }).verify()
+  assert.ok(check('legacy'))
+  assert.throws(() => check('legacy', true), /companion original/)
+  for (const host of ['desktop', 'Ｄesktop', 'Desktop ', controls[0].runtime.hostRun.toUpperCase()]) {
+    assert.throws(() => check(host), /companion execution/)
+  }
+})
+
 test('HOST-019 and HOST-025 require their own exact product observations across each version and target', async () => {
   const { loadRegistry } = await import('../scripts/check-acceptance.mjs')
   const { verifyCombinations } = await import('../scripts/check-stage6-product.mjs')
   const { cases, certification, model } = loadRegistry()
+  const acceptedAliases = []
   for (const item of cases.filter(row => ['ACC-HOST-019', 'ACC-HOST-025'].includes(row.id))) {
     const runs = item.targets.map(id => {
       const target = certification.targets.find(row => row.id === id)
@@ -1474,7 +1700,24 @@ test('HOST-019 and HOST-025 require their own exact product observations across 
     const other = structuredClone(runs)
     other.at(-1).axes.versions = ['dsh-0.2.2-rc.5']
     assert.equal(verify(other), false)
+
+    // Same Linux CLI across the two exact versions, then two distinct Host
+    // targets of the development pin. Run IDs and retained bytes differ.
+    const independent = structuredClone(runs)
+    const first = independent.find(row => row.targetId ===
+      (item.id === 'ACC-HOST-019' ? 'CT-cli-linux-rc5' : 'CT-web-darwin-alpha4'))
+    const second = independent.find(row => row.targetId === 'CT-cli-linux-alpha4')
+    assert.notEqual(first.runId, second.runId)
+    assert.notEqual(first.evidenceSha256, second.evidenceSha256)
+    first.runtime.hostRun = 'Host session 1'
+    second.runtime.hostRun = 'Host session 2'
+    assert.equal(verify(independent), true)
+    for (const alias of ['HOST SESSION 1', 'Ｈost session 1', ' Host session 1 ', ' ＨOST SESSION 1 ']) {
+      second.runtime.hostRun = alias
+      if (verify(independent)) acceptedAliases.push([item.id, alias])
+    }
   }
+  assert.deepEqual(acceptedAliases, [])
 })
 
 test('parallel processes serialize independent appends or report contention without losing either observation', async t => {
@@ -1726,6 +1969,74 @@ test('a full 64-part registry rejects part 65 before writing a copy and can stil
   assert.equal(verifiedProductHistory({ root }).runs.length, 66)
 })
 
+test('an archived managed index cannot supply independent approval or three-platform originals', async t => {
+  const { readReview, verifyManagedCoverage } = await import('../scripts/check-stage6-product.mjs')
+  const root = rootWith(t)
+  const run = sealedInput(root)
+  const { review, candidate, coverage } = reviewFixture(readReview, root, [run])
+  const checked = { review, coverage, executors: new Set([run.executor.toLowerCase()]),
+    reviewers: new Set([run.review.reviewer, review.reviews.hosts.reviewer]) }
+  const pin = { authority: 'isolated-admin', authorizationSha256: sha256('isolated negative test'),
+    indexSha256: coverage.capability.managedIndexSha256 }
+  const verify = (managedSource, subject = candidate, receipt = checked, evidenceDirectory) =>
+    verifyManagedCoverage(root, subject, receipt, { managedSource, evidenceDirectory })
+  // Only pre-flight rejection paths. No approval or positive managed proof
+  // is constructed by this test or by the candidate CLI.
+  const malformed = fields => ({ inspectManagedEvidence: () => ({ ...pin, ...fields }),
+    readManagedEvidence: () => assert.fail('unbound evidence should not be opened') })
+  for (const source of [undefined, pin.indexSha256, pin, coverage.capability, { inspectManagedEvidence: () => pin }]) {
+    await assert.rejects(verify(source), /missing independent management source/)
+  }
+  for (const change of [{ authority: '' }, { authority: run.executor.toUpperCase() }, { indexSha256: sha256('unrelated') },
+    { authorizationSha256: '' }, { authorizationSha256: pin.indexSha256 }, { authorizationSha256: review.ci.coverageSha256 },
+    { authorizationSha256: review.identitySha256 }, { authorizationSha256: review.ci.jobsSha256 }]) {
+    await assert.rejects(verify(malformed(change)), /independent approval mismatch/)
+  }
+  const source = malformed()
+  for (const change of [{ dirty: true }, { commit: 'a'.repeat(40) }, { tree: 'b'.repeat(40) }]) {
+    await assert.rejects(verify(source, { ...candidate, ...change }), /candidate or attempt mismatch/)
+  }
+  for (const change of [{ runId: '456' }, { attempt: 3 }, { profile: 'full' }]) {
+    await assert.rejects(verify(source, candidate, { ...checked, coverage: { ...coverage, ...change } }), /candidate or attempt mismatch/)
+  }
+  const directory = join(root, 'downloaded')
+  mkdirSync(directory)
+  const check = () => verify(source, candidate, checked, directory)
+  for (const { platform } of coverage.shards) {
+    await assert.rejects(check(), /three-platform evidence directory/)
+    const dir = join(directory, 's66-evidence-' + platform)
+    mkdirSync(dir)
+    writeFileSync(join(dir, 's66-meta.json'), JSON.stringify({ platform, attempt: 1 }))
+  }
+  await assert.rejects(check(), /platform shard mismatch/)
+  for (const { platform, metaSha256 } of coverage.shards) {
+    writeFileSync(join(directory, 's66-evidence-' + platform, 's66-meta.json'), readFileSync(join(root, 'blobs', metaSha256)))
+  }
+  let calls = 0
+  const changed = { ...source, inspectManagedEvidence: () => ++calls === 2 ? { ...pin, authority: run.executor } : pin }
+  await assert.rejects(verify(changed, candidate, checked, directory), /management approval changed/)
+  assert.equal(calls, 2)
+  for (const bytes of ['{}', Buffer.from('{}')]) {
+    await assert.rejects(verify({ ...source, readManagedEvidence: () => bytes }, candidate, checked, directory),
+      /unbound management index/)
+  }
+  const rejectRoles = (executor, change = {}) => {
+    // Truncated index entries intentionally lack every managed observation.
+    const bytes = Buffer.from(JSON.stringify({ authority: pin.authority, authorizationSha256: pin.authorizationSha256,
+      testedCommit: candidate.commit, testedTree: candidate.tree, runs: [{ executor }], ...change }))
+    const indexSha256 = sha256(bytes)
+    const report = { ...coverage, capability: { ...coverage.capability, managedIndexSha256: indexSha256 } }
+    return verify({ ...malformed({ indexSha256 }), readManagedEvidence: () => bytes }, candidate,
+      { ...checked, coverage: report }, directory)
+  }
+  for (const executor of [review.finalSigner, run.review.reviewer, review.reviews.hosts.reviewer, pin.authority]) {
+    await assert.rejects(rejectRoles(executor.toUpperCase()), /managed executor cannot review or sign/)
+  }
+  for (const change of [{ authority: run.executor }, { testedCommit: 'e'.repeat(40) }, { testedTree: 'c'.repeat(40) }]) {
+    await assert.rejects(rejectRoles(run.executor, change), /management approval or candidate/)
+  }
+})
+
 test('same-attempt aggregate coverage must match all three platform manifests, local media, mandatory capabilities and actual CPUs', async t => {
   const { readReview } = await import('../scripts/check-stage6-product.mjs')
   const root = rootWith(t)
@@ -1749,6 +2060,8 @@ test('same-attempt aggregate coverage must match all three platform manifests, l
     row => { row.capability.mandatory['authority.live'] = 'UNVERIFIED' },
     row => { row.capability.gates.regression.ok = false },
     row => { row.capability.unverifiedSourceSupported = 1 },
+    row => { delete row.capability.managedIndexSha256 },
+    row => { row.capability.managedIndexSha256 = 'self' },
     row => { row.verdicts[0].covered-- },
     row => { row.verdicts[0].targetId = row.verdicts[1].targetId },
     row => { row.shards.pop() },

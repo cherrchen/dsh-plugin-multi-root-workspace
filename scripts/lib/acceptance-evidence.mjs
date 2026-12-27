@@ -327,7 +327,7 @@ function validateIdentity(run, item, root, batch) {
   }
 }
 
-function sameIdentity(run, record) {
+export function sameIdentity(run, record) {
   const fields = ['runId', 'caseId', 'specCommit', 'testedCommit', 'stage', 'entry', 'targetId', 'runtime', 'axes', 'executor', 'correctionOf']
   // Older unbound transcripts may omit the class. They cannot be used for
   // a formal decision. Every new CI-bound record seals it in every event.
