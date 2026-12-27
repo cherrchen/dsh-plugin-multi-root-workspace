@@ -36,6 +36,7 @@ jobs:
           - lane: migration
             os: ubuntu-latest
             files: >-
+              tests/engineering/managed-installation.spec.ts
               tests/integration/migration.spec.ts
               tests/integration/profile-identity.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
@@ -225,6 +226,10 @@ jobs:
           if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(installation?.length, 8)
             for (const test of installation) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
+          if (LANE === 'migration') {
+            const row = rows.find(test => test.file === 'tests/engineering/managed-installation.spec.ts')
+            assert.ok(row && row.passed === row.total && row.passed >= 6, 'deployment evidence checks')
           }
           if (LANE === 'authority') {
             assert.equal(managedGuard?.length, 1)
