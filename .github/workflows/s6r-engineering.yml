@@ -477,3 +477,329 @@ jobs:
           path: ${{ runner.temp }}/s0-windows.json
           if-no-files-found: error
           retention-days: 7
+
+  native:
+    name: S6-R engineering / native ${{ matrix.os }}
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-native]')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    env:
+      DSH_NATIVE_AUTHORITY: '1'
+      DSH_TEST_MAX_WORKERS: '1'
+      LABEL: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - id: install
+        run: node scripts/ci/install-runtime.mjs
+      - name: Verify the Windows fixture and temporary volumes
+        id: volume
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dirs = node -p "JSON.stringify([require('node:os').homedir(), require('node:os').tmpdir()])" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $dirs.Count -ne 2) { throw 'Missing fixture roots' }
+          foreach ($dir in $dirs) {
+            $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($dir))
+            if ($disk.DriveType.ToString() -ne 'Fixed' -or $disk.DriveFormat -ne 'NTFS') { throw 'Fixed NTFS required' }
+          }
+          'storage=fixed-ntfs' >> $env:GITHUB_OUTPUT
+      - name: Exercise actual media, lease and separate IPC implementations
+        id: ordinary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            grep -Eq '^NoNewPrivs:[[:space:]]+0$' /proc/self/status
+            # Hosted images can expose a cloned root UUID. Keep the ambiguity
+            # denial and use a new, independently identifiable ext4 filesystem.
+            scratch=''
+            volume=''
+            cleanup_native_disk() {
+              local disk_dir=$1 disk_image=$2
+              if [[ -z "$disk_dir" ]]; then return 0; fi
+              if [[ -L "$disk_dir" || -L "$disk_image" ]]; then return 1; fi
+              if [[ ! -d "$disk_dir" ]]; then
+                [[ ! -e "$disk_dir" && ! -e "$disk_image" ]]
+                return
+              fi
+              if mountpoint -q -- "$disk_dir"; then
+                sudo umount -- "$disk_dir" || return 1
+              elif (( $? != 32 )); then
+                # Only util-linux status 32 confirms a non-mountpoint.
+                return 1
+              fi
+              rmdir -- "$disk_dir" || return 1
+              if [[ -f "$disk_image" ]]; then unlink -- "$disk_image" || return 1; fi
+            }
+            cleanup_native_volumes() {
+              local prior=$? failed=0
+              trap - EXIT
+              if [[ -n "$scratch" ]]; then
+                cleanup_native_disk "$scratch/b" "$scratch/b.img" || failed=1
+                cleanup_native_disk "$scratch/a" "$scratch/a.img" || failed=1
+                cleanup_native_disk "$volume" "$scratch/primary.img" || failed=1
+                rmdir -- "$scratch" || failed=1
+              fi
+              if (( failed )); then echo 'Native fixture cleanup incomplete' >&2; fi
+              if (( prior != 0 )); then exit "$prior"; fi
+              exit "$failed"
+            }
+            trap cleanup_native_volumes EXIT
+            scratch=$(mktemp -d)
+            volume=$(mktemp -d /tmp/m.XXXXXX)
+            image="$scratch/primary.img"
+            truncate -s 512M "$image"
+            mkfs.ext4 -q "$image"
+            sudo mount -o loop,nodev,nosuid "$image" "$volume"
+            device=$(findmnt -n -o SOURCE --target "$volume")
+            sudo udevadm trigger --action=change "$(udevadm info -q path -n "$device" | sed 's|^|/sys|')"
+            sudo udevadm settle
+            sudo chown "$(id -u):$(id -g)" "$volume"
+            export TMPDIR="$volume"
+            # Only these two throwaway images share this fresh UUID.
+            pair=$(cat /proc/sys/kernel/random/uuid)
+            for dir in "$scratch/a" "$scratch/b"; do
+              mkdir "$dir"
+              truncate -s 64M "$dir.img"
+              mkfs.ext4 -q -U "$pair" "$dir.img"
+              sudo mount -o loop,nodev,nosuid "$dir.img" "$dir"
+              loop=$(findmnt -n -o SOURCE --target "$dir")
+              sudo udevadm trigger --action=change "$(udevadm info -q path -n "$loop" | sed 's|^|/sys|')"
+            done
+            sudo udevadm settle
+            export DSH_DUPLICATE_EXT4="$scratch/a"
+            export DSH_AUTHORITY_FIXTURE_ROOT="$volume" DSH_EXT4_ACCEPTANCE=1
+            [[ "$(findmnt -n -o FSTYPE --mountpoint "$volume")" == ext4 ]]
+            echo 'storage=dedicated-ext4' >> "$GITHUB_OUTPUT"
+            pnpm exec vitest run tests/integration/physical-identity.spec.ts tests/integration/platform-lease.spec.ts tests/integration/platform-creation.spec.ts tests/integration/ipc-peer-auth.spec.ts tests/authority-native.spec.ts \
+              --testNamePattern 'pins ext4 export handles and detects|revalidates ext4 after a remount in|elects one holder across real OS|releases the kernel lock when the|keeps the lock while the holder|observes private automatic SQLite sidecars on|creates 0700 directories and 0600 files|rejects a wrong-mode, symlinked, hard-linked or|rejects unsafe root, store and identity|tolerates private SQLite sidecars and rejects|accepts a same-uid unrestricted child under|rejects a tampered handshake transcript proof|authenticates a same-user unrestricted Host and|refuses a same-user NoNewPrivs child before' \
+              --reporter=json --outputFile.json="$RUNNER_TEMP/ordinary.json" > "$RUNNER_TEMP/ordinary.log" 2>&1
+          else
+            DSH_AUTHORITY_FIXTURE_ROOT=$(node -p "require('node:os').homedir()")
+            export DSH_AUTHORITY_FIXTURE_ROOT
+            pnpm exec vitest run tests/integration/windows-authority.spec.ts tests/integration/sqlite-storage.spec.ts tests/integration/ipc-peer-auth.spec.ts tests/authority-native.spec.ts \
+              --testNamePattern 'rejects a restricted Windows token and|rejects NTFS junctions and stale case|binds NTFS volume, full FileIdInfo and|creates private media and detects an|attests both Windows pipe peers before|keeps an exclusive lease until the|excludes concurrent holders and verifies SQLite|refuses unprotected Windows directories before creating|accepts a same-uid unrestricted child under|rejects a tampered handshake transcript proof|authenticates a same-user unrestricted Host and|refuses a real Windows ACL runner' \
+              --reporter=json --outputFile.json="$RUNNER_TEMP/ordinary.json" > "$RUNNER_TEMP/ordinary.log" 2>&1
+          fi
+      - name: Exercise strict mrw-authority/2 rejection under NoNewPrivs
+        id: restricted
+        if: always() && runner.os == 'Linux' && steps.install.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v setpriv > /dev/null
+          echo 'setpriv=1' >> "$GITHUB_OUTPUT"
+          setpriv --no-new-privs -- bash -ec '
+            grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+            echo "nnp=1" >> "$GITHUB_OUTPUT"
+            exec pnpm exec vitest run tests/integration/ipc-peer-auth.spec.ts \
+              --testNamePattern "rejects a restricted child at kernel attestation before any frame" \
+              --reporter=json --outputFile.json="$RUNNER_TEMP/restricted.json" > "$RUNNER_TEMP/restricted.log" 2>&1
+          '
+      - name: Build the Windows runner
+        id: build
+        if: always() && runner.os == 'Windows' && steps.install.outcome == 'success'
+        run: pnpm workspace:build
+      - name: Require the Windows Full refusal on a clean host without a broker
+        id: broker
+        if: always() && runner.os == 'Windows' && steps.build.outcome == 'success'
+        shell: bash
+        run: node scripts/ci/check-execution-no-broker.mjs > "$RUNNER_TEMP/broker.json" 2> "$RUNNER_TEMP/broker.log"
+      - name: Check each required title and preserve only bounded observations
+        id: collect_native
+        if: always()
+        shell: bash
+        env:
+          SETPRIV: ${{ steps.restricted.outputs.setpriv }}
+          HOSTED: ${{ runner.environment }}
+          INSTALL: ${{ steps.install.outcome }}
+          VOLUME: ${{ steps.volume.outcome }}
+          STORAGE: ${{ steps.volume.outputs.storage || steps.ordinary.outputs.storage }}
+          ORDINARY: ${{ steps.ordinary.outcome }}
+          RESTRICTED: ${{ steps.restricted.outcome }}
+          NNP: ${{ steps.restricted.outputs.nnp }}
+          BUILD: ${{ steps.build.outcome }}
+          BROKER: ${{ steps.broker.outcome }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          import { createHash } from 'node:crypto'
+          import { writeFileSync, appendFileSync } from 'node:fs'
+          import { join, relative } from 'node:path'
+          import { release } from 'node:os'
+          import { readBounded } from './scripts/lib/bounded-read.mjs'
+          import { resolveResourcePolicy } from './scripts/lib/resource-policy.mjs'
+          const required = {
+            linux: {
+              'tests/integration/physical-identity.spec.ts': [
+                'pins ext4 export handles and detects directory replacement',
+                'revalidates ext4 after a remount in a private namespace and rejects a duplicate UUID',
+              ],
+              'tests/integration/platform-lease.spec.ts': [
+                'elects one holder across real OS processes and refuses a child blocker',
+                'releases the kernel lock when the holder process is killed with SIGKILL',
+                'keeps the lock while the holder is SIGSTOPped without timing out or stealing it',
+              ],
+              'tests/integration/platform-creation.spec.ts': [
+                'observes private automatic SQLite sidecars on initial recovery and reopen under three parent umasks',
+                'creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask',
+                'rejects a wrong-mode, symlinked, hard-linked or non-regular database without chmod or write',
+                'rejects unsafe root, store and identity directories and replaceable ancestors without chmod',
+                'tolerates private SQLite sidecars and rejects widened or unexpected ones',
+              ],
+              'tests/integration/ipc-peer-auth.spec.ts': [
+                'accepts a same-uid unrestricted child under the strict default peer policy',
+                'rejects a tampered handshake transcript proof with peer-rejected',
+              ],
+              'tests/authority-native.spec.ts': [
+                'authenticates a same-user unrestricted Host and bounds requests to its epoch',
+                'refuses a same-user NoNewPrivs child before management dispatch',
+              ],
+            },
+            win32: {
+              'tests/integration/windows-authority.spec.ts': [
+                'rejects a restricted Windows token and denies its write access to private media',
+                'rejects NTFS junctions and stale case spellings and withholds changed USN evidence',
+                'binds NTFS volume, full FileIdInfo and USN evidence and detects replacement',
+                'creates private media and detects an added hard link',
+                'attests both Windows pipe peers before an authenticated exchange',
+                'keeps an exclusive lease until the holding process exits',
+                'excludes concurrent holders and verifies SQLite sidecars through recovery and reopen',
+              ],
+              'tests/integration/sqlite-storage.spec.ts': [
+                'refuses unprotected Windows directories before creating SQLite files',
+              ],
+              'tests/integration/ipc-peer-auth.spec.ts': [
+                'accepts a same-uid unrestricted child under the strict default peer policy',
+                'rejects a tampered handshake transcript proof with peer-rejected',
+              ],
+              'tests/authority-native.spec.ts': [
+                'authenticates a same-user unrestricted Host and bounds requests to its epoch',
+                'refuses a real Windows ACL runner child at the IPC token boundary',
+              ],
+            },
+            noNewPrivs: {
+              'tests/integration/ipc-peer-auth.spec.ts': [
+                'rejects a restricted child at kernel attestation before any frame',
+              ],
+            },
+          }
+          function failureClass(results) {
+            const text = results.flatMap(r => Array.isArray(r.failureMessages) ? r.failureMessages.slice(0, 2) : [])
+              .filter(s => typeof s === 'string').map(s => s.slice(0, 4096)).join('\n')
+            if (/timed out|timeout|ETIMEDOUT/iu.test(text)) return 'timeout'
+            if (/MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|Cannot find module|ENOENT/iu.test(text)) return 'missing-input'
+            if (/EACCES|EPERM|access denied|permission denied|operation not permitted/iu.test(text)) return 'access-refused'
+            if (/capability-missing|native-unavailable|SANDBOX_UNAVAILABLE|unavailable on this host/iu.test(text)) return 'native-unavailable'
+            if (/AssertionError|expected .+ to /iu.test(text)) return 'assertion'
+            return 'test-error'
+          }
+          function issuesFor(summary) {
+            const win = summary.platform === 'win32'
+            const issues = []
+            if (summary.steps.install !== 'success') issues.push('runtime-install')
+            if (win && (summary.steps.volume !== 'success' || summary.storage !== 'fixed-ntfs')) issues.push('ntfs-prerequisite')
+            if (!win && summary.storage !== 'dedicated-ext4') issues.push('ext4-prerequisite')
+            if (!win && !summary.setpriv) issues.push('setpriv-prerequisite')
+            if (!win && summary.setpriv && summary.noNewPrivs !== 1) issues.push('restriction-not-observed')
+            if (win && summary.steps.build !== 'success') issues.push('runner-build')
+            for (const key of win ? ['ordinary', 'broker'] : ['ordinary', 'restricted']) {
+              const result = summary[key]
+              if (summary.steps[key] !== 'success') issues.push(key + '-step-' + summary.steps[key])
+              if (!result.ok) issues.push(key + '-' + (result.state === 'recorded' ? (key === 'broker' ? 'refusal-mismatch' : 'test-mismatch') : result.state))
+            }
+            return issues
+          }
+          function select(gate, report) {
+            const source = report.value
+            const suites = Array.isArray(source?.testResults) ? source.testResults : []
+            const name = s => typeof s?.name === 'string' ? relative(process.cwd(), s.name).replaceAll('\\', '/') : ''
+            const rows = Object.entries(required[gate]).flatMap(([file, titles]) => {
+              const matching = suites.filter(s => name(s) === file)
+              return titles.map(title => {
+                const hits = matching.flatMap(s => (Array.isArray(s.assertionResults) ? s.assertionResults : [])
+                  .filter(t => t?.title === title))
+                const statuses = hits.map(t => ['passed', 'failed', 'pending', 'skipped', 'todo', 'disabled'].includes(t.status) ? t.status : 'unknown')
+                const state = !source ? report.state : matching.length > 1 || statuses.length > 1 ? 'duplicate'
+                  : statuses.length === 0 ? 'missing' : statuses[0]
+                return { file, title, statuses, state, ...(state === 'failed' ? { failure: failureClass(hits) } : {}) }
+              })
+            })
+            const expected = rows.length
+            const ok = source?.success === true && source.numFailedTests === 0 && source.numPassedTests === expected
+              && suites.length === Object.keys(required[gate]).length && rows.every(row => row.state === 'passed')
+            return { state: report.state, hash: report.hash, rows, ok }
+          }
+          function brokerResult(report) {
+            const expected = { caseId: 'ACC-PLAT-005', broker: 'absent', exitCode: 127, marker: false }
+            let ok = false
+            try { assert.deepEqual(report.value, expected); ok = true } catch {}
+            return { state: report.state, hash: report.hash, ok, ...(ok ? { observation: expected } : {}) }
+          }
+          const e = process.env
+          const read = name => {
+            let bytes
+            try { bytes = readBounded(join(e.RUNNER_TEMP, name + '.json'), resolveResourcePolicy().maxFileReadBytes) }
+            catch (err) { return { state: err.code === 'ENOENT' ? 'missing-report' : 'unreadable' } }
+            const hash = createHash('sha256').update(bytes).digest('hex')
+            try {
+              const value = JSON.parse(bytes)
+              if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error()
+              return { value, hash, state: 'recorded' }
+            } catch { return { hash, state: 'invalid-report' } }
+          }
+          const git = ref => execFileSync('git', ['rev-parse', ref], { encoding: 'utf8' }).trim()
+          const windows = process.platform === 'win32'
+          const summary = {
+            sha: git('HEAD'), tree: git('HEAD^{tree}'), runId: e.GITHUB_RUN_ID, attempt: Number(e.GITHUB_RUN_ATTEMPT),
+            platform: process.platform, arch: process.arch, release: release(), runner: e.LABEL, image: e.ImageOS,
+            imageVersion: e.ImageVersion, node: process.versions.node, pin: e.INSTALL === 'success' ? '0.2.2-rc.5' : null,
+            kind: 'native-development-regression', certification: false, complete: false,
+            steps: { install: e.INSTALL, volume: e.VOLUME, ordinary: e.ORDINARY, restricted: e.RESTRICTED, build: e.BUILD, broker: e.BROKER },
+            storage: ['fixed-ntfs', 'dedicated-ext4'].includes(e.STORAGE) ? e.STORAGE : null,
+            setpriv: windows ? null : e.SETPRIV === '1', noNewPrivs: e.NNP === '1' ? 1 : null,
+          }
+          assert.equal(summary.sha, e.GITHUB_SHA)
+          assert.match(summary.tree, /^[0-9a-f]{40}$/)
+          assert.match(summary.runId, /^[1-9][0-9]*$/)
+          assert.match(e.GITHUB_RUN_ATTEMPT, /^[1-9][0-9]*$/)
+          assert.ok(Number.isSafeInteger(summary.attempt))
+          assert.equal(e.HOSTED, 'github-hosted')
+          assert.equal(e.LABEL, windows ? 'windows-2025' : 'ubuntu-latest')
+          assert.ok(['linux', 'win32'].includes(process.platform) && process.arch === 'x64')
+          assert.equal(process.versions.node, '24.22.3')
+          assert.match(summary.image, /^[\w.-]+$/)
+          assert.match(summary.imageVersion, /^[\w.-]+$/)
+          summary.ordinary = select(process.platform, read('ordinary'))
+          if (windows) summary.broker = brokerResult(read('broker'))
+          else summary.restricted = select('noNewPrivs', read('restricted'))
+          summary.issues = issuesFor(summary)
+          summary.complete = summary.issues.length === 0 && e.INSTALL === 'success' && e.ORDINARY === 'success' && summary.ordinary.ok && (windows
+            ? e.VOLUME === 'success' && e.STORAGE === 'fixed-ntfs' && e.BUILD === 'success' && e.BROKER === 'success' && summary.broker.ok
+            : e.STORAGE === 'dedicated-ext4' && e.RESTRICTED === 'success' && summary.noNewPrivs === 1 && summary.restricted.ok)
+          writeFileSync(join(e.RUNNER_TEMP, 'native.json'), JSON.stringify(summary) + '\n', { flag: 'wx' })
+          appendFileSync(process.env.GITHUB_OUTPUT, 'collected=true\n')
+          assert.ok(summary.complete, 'Inspect the native development summary for missing, skipped, duplicated or failed observations')
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.collect_native.outputs.collected == 'true'
+        with:
+          name: s6r-native-${{ matrix.os }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native.json
+          if-no-files-found: error
+          retention-days: 14

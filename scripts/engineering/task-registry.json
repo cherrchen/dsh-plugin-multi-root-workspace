@@ -2455,14 +2455,18 @@
         "baseline:multi-environment",
         "helper:measure-skills",
         "ci:version-lane",
-        "ci:s6r-remote"
+        "ci:s6r-remote",
+        "ci:install-runtime",
+        "ci:execution-no-broker"
       ],
       "outputs": [
         "separate G0, Ubuntu group 1 and hosted runner inventory records per run and attempt",
-        "isolated Windows remote inventory with tool status and no guest execution"
+        "isolated Windows remote inventory with tool status and no guest execution",
+        "per-platform native.json for temporary Linux and Windows development checks"
       ],
       "sideEffects": [
-        "isolated CI checkouts, disposable G0 profiles and temporary ext4 volumes"
+        "isolated CI checkouts, disposable G0 profiles and temporary ext4 volumes",
+        "temporary Linux loop mounts and isolated native process and SQLite fixtures"
       ],
       "measurement": "ci-version-lane",
       "defaultAcceptance": false,
