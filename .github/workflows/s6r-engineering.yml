@@ -111,7 +111,9 @@ jobs:
                 count: items.length, passed: items.filter(test => test.status === 'passed').length,
                 titleDigest: sha256(JSON.stringify(titles)),
               }
-              assert.ok(titles.length >= 26 && new Set(titles).size === titles.length)
+              assert.equal(titles.length, 71)
+              assert.equal(new Set(titles).size, titles.length)
+              assert.equal(summary.capabilityGates.titleDigest, 'ea16ac4c687c00c7a2cecbee9e6f108ffd195267444825dc212650b6490fa2f6')
               assert.equal(summary.capabilityGates.passed, titles.length)
               for (const observation of summary.lifecycle) assert.deepEqual(observation.statuses, ['passed'], observation.title)
               for (const suite of ['process-lifecycle', 'resource-governance']) {
@@ -192,6 +194,144 @@ jobs:
         with:
           name: s6r-baseline-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/baseline.json
+          if-no-files-found: error
+          retention-days: 7
+
+  capabilities:
+    name: S6-R engineering / capability gates (${{ matrix.platform }})
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-capabilities]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux, os: ubuntu-latest }
+          - { platform: darwin, os: macos-latest }
+          - { platform: win32, os: windows-2025 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      DSH_TEST_MAX_WORKERS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run all capability checks on the development pin
+        id: checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/capabilities-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          test ! -e "$report"
+          pnpm exec vitest run tests/engineering/capability-{gates,catalog,inputs}.spec.ts \
+            --reporter=verbose --reporter=json --outputFile.json="$report"
+      - name: Check the complete test list and retain only digests and outcomes
+        id: collect
+        if: always() && (steps.checks.outcome == 'success' || steps.checks.outcome == 'failure')
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.checks.outcome }}
+          LABEL: ${{ matrix.os }}
+          SYSTEM: ${{ matrix.platform }}
+          HOSTED: ${{ runner.environment }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          import { createHash } from 'node:crypto'
+          import { appendFileSync, writeFileSync } from 'node:fs'
+          import { join, resolve } from 'node:path'
+          import { release } from 'node:os'
+          import { readBounded } from './scripts/lib/bounded-read.mjs'
+          import { resolveResourcePolicy } from './scripts/lib/resource-policy.mjs'
+          const e = process.env
+          const policy = resolveResourcePolicy()
+          const limit = policy.maxFileReadBytes
+          const git = (...args) => execFileSync('git', args, {
+            encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: Math.min(5000, policy.timeoutMs), maxBuffer: limit,
+          }).trim()
+          const hash = data => createHash('sha256').update(data).digest('hex')
+          const commit = git('rev-parse', 'HEAD')
+          const tree = git('rev-parse', 'HEAD^{tree}')
+          const runId = e.GITHUB_RUN_ID
+          const attempt = Number(e.GITHUB_RUN_ATTEMPT)
+          assert.equal(e.GITHUB_REPOSITORY, 'cherrchen/dsh-plugin-multi-root-workspace')
+          assert.equal(e.GITHUB_JOB, 'capabilities')
+          assert.equal(e.GITHUB_REF, 'refs/heads/develop')
+          assert.equal(e.GITHUB_EVENT_NAME, 'push')
+          assert.equal(e.HOSTED, 'github-hosted')
+          assert.equal(e.SYSTEM, process.platform)
+          assert.equal(e.RUNNER_OS, { linux: 'Linux', darwin: 'macOS', win32: 'Windows' }[e.SYSTEM])
+          assert.equal(e.LABEL, { linux: 'ubuntu-latest', darwin: 'macos-latest', win32: 'windows-2025' }[e.SYSTEM])
+          assert.equal(commit, e.GITHUB_SHA)
+          assert.ok([commit, tree].every(id => /^[a-f0-9]{40}$/.test(id)))
+          assert.match(runId, /^[1-9]\d*$/)
+          assert.ok(Number.isSafeInteger(attempt) && attempt > 0)
+          for (const token of [e.ImageOS, e.ImageVersion]) assert.match(token, /^[\w.-]{1,100}$/)
+          const summary = {
+            certification: false, complete: false, commit, tree, runId, attempt, outcome: e.OUTCOME,
+            runner: e.LABEL, platform: process.platform, arch: process.arch, release: release(),
+            image: e.ImageOS, imageVersion: e.ImageVersion, node: process.versions.node, suites: [],
+          }
+          const expected = {
+            gates: [71, 'ea16ac4c687c00c7a2cecbee9e6f108ffd195267444825dc212650b6490fa2f6'],
+            catalog: [15, 'b500c6889f4a5a13bca0287a20051eaa7a516637a7aac38c2e249f9f814ed278'],
+            inputs: [17, 'b71ea493a98623826047c2d84363207e2cd5f8e34c2cbb3a339580c3de04c6db'],
+          }
+          try {
+            const pin = JSON.parse(readBounded('package.json', limit)).devDependencies['@deepseek-ai/dsh']
+            const installed = JSON.parse(readBounded('node_modules/@deepseek-ai/dsh/package.json', limit)).version
+            assert.equal(pin, '0.2.3-alpha.4')
+            assert.equal(installed, pin)
+            summary.pin = installed
+            assert.equal(summary.node, '24.22.3')
+            const bytes = readBounded(join(e.RUNNER_TEMP, 'capabilities-' + runId + '-' + attempt + '.json'), limit)
+            summary.reportSha256 = hash(bytes)
+            const report = JSON.parse(bytes)
+            const entries = Object.entries(expected)
+            assert.equal(report.testResults.length, entries.length)
+            for (const [suite, [count, digest]] of entries) {
+              const file = 'tests/engineering/capability-' + suite + '.spec.ts'
+              const rows = report.testResults.filter(t => resolve(t.name) === resolve(file))
+              assert.equal(rows.length, 1)
+              const items = rows[0].assertionResults
+              const titles = items.map(test => test.title).sort()
+              const passed = items.filter(test => test.status === 'passed').length
+              const titleDigest = hash(JSON.stringify(titles))
+              summary.suites.push({ suite, count: items.length, passed, titleDigest })
+              assert.equal(items.length, count)
+              assert.equal(new Set(titles).size, count)
+              assert.equal(titleDigest, digest)
+              assert.equal(passed, count)
+              assert.equal(rows[0].status, 'passed')
+            }
+            const total = entries.reduce((sum, [, [count]]) => sum + count, 0)
+            assert.equal(report.numTotalTests, total)
+            assert.equal(report.numPassedTests, total)
+            assert.equal(report.numFailedTests, 0)
+            assert.equal(report.numPendingTests, 0)
+            assert.equal(report.numTodoTests, 0)
+            assert.equal(report.success, true)
+            assert.equal(summary.outcome, 'success')
+            assert.ok(!git('status', '--porcelain'))
+            summary.complete = true
+          } finally {
+            writeFileSync(join(e.RUNNER_TEMP, 'capability.json'), JSON.stringify(summary) + '\n', { flag: 'wx' })
+            appendFileSync(e.GITHUB_OUTPUT, 'collected=true\n')
+          }
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.collect.outputs.collected == 'true'
+        with:
+          name: s6r-capability-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/capability.json
           if-no-files-found: error
           retention-days: 7
 

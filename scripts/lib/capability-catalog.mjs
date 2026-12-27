@@ -77,7 +77,7 @@ const RETIRED_SET = new Set(RETIRED_CAPABILITIES)
 export const CAPABILITY_ID_PATTERN = /^[a-z][a-z0-9]*([.][a-z][a-z0-9]*)+$/u
 export const HASH_PATTERN = /^[0-9a-f]{64}$/u
 export const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
-const VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.+_-]*$/u
+const VERSION_PATTERN = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?(?:\+[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?$/u
 const MAX_CONDITION_DEPTH = 8
 const MAX_CONDITION_NODES = 64
 const MAX_REPORT_BYTES = 8 * 1024 * 1024
@@ -625,7 +625,8 @@ export function validateCatalogSchema(input) {
       validateExactVersion(context.dsh, `${pointer}/dsh`, issues)
       validateExactVersion(context.hostVersion, `${pointer}/hostVersion`, issues)
       if (!checkEnum(context.os, PLATFORMS, `${pointer}/os`, issues)) ok = false
-      for (const field of ['osBuild', 'arch', 'node', 'abi', 'packageName']) {
+      validateExactVersion(context.node, pointer + '/node', issues)
+      for (const field of ['osBuild', 'arch', 'abi', 'packageName']) {
         if (!isText(context[field])) { issues.push(makeIssue(`${pointer}/${field}`, `${field} must be a non-empty string`)); ok = false }
       }
       validateExactVersion(context.version, `${pointer}/version`, issues)
@@ -824,7 +825,7 @@ const PROCESS_SHARED_EXTRAS = [
 ]
 
 function need(operation, all, extra, denialScope = 'operation', contract = 'TGT-CAPABILITY') {
-  return { operation, contract, all: [...all], extra: extra.map(entry => ({ when: entry.when, require: [...entry.require] })), denialScope }
+  return { operation, contract, all: [...all], extra: extra.map(entry => ({ when: structuredClone(entry.when), require: [...entry.require] })), denialScope }
 }
 
 /** Build the full frozen operation requirement table (fresh objects). */
@@ -1373,6 +1374,34 @@ function checkEntryList({ entries, callGraph, requirementsByOperation, definitio
   }
 }
 
+// A direct resolver call must preserve the same minimum as the static gate.
+// A caller may add requirements, never remove an all/extra dependency.
+function missingNeedCapabilities(expected, need, report) {
+  const missing = []
+  for (const cap of expected.all) {
+    if (!Array.isArray(need.all) || !need.all.includes(cap)) {
+      missing.push(cap)
+      report?.('all', `missing required capability "${cap}" for operation "${expected.operation}"`)
+    }
+  }
+  for (const expectedExtra of expected.extra) {
+    const wantedCondition = canonicalJson(expectedExtra.when)
+    const matching = (Array.isArray(need.extra) ? need.extra : []).filter(entry => canonicalJson(entry?.when) === wantedCondition)
+    if (matching.length === 0) {
+      missing.push(...expectedExtra.require)
+      report?.('extra', `missing required extra variant for operation "${expected.operation}" (${wantedCondition})`)
+      continue
+    }
+    for (const cap of expectedExtra.require) {
+      if (!matching.some(entry => Array.isArray(entry.require) && entry.require.includes(cap))) {
+        missing.push(cap)
+        report?.('extra', `extra variant for operation "${expected.operation}" is missing capability "${cap}"`)
+      }
+    }
+  }
+  return missing
+}
+
 export function gateCompleteness(catalog, options = {}) {
   const issues = []
   const root = options.root ?? REPO_ROOT
@@ -1453,24 +1482,9 @@ export function gateCompleteness(catalog, options = {}) {
       continue
     }
     const { need, index } = actual
-    for (const cap of expected.all) {
-      if (!Array.isArray(need.all) || !need.all.includes(cap)) {
-        issues.push(makeIssue(`/requirements/${index}/all`, `missing required capability "${cap}" for operation "${expected.operation}"`))
-      }
-    }
-    for (const expectedExtra of expected.extra) {
-      const wantedCondition = canonicalJson(expectedExtra.when)
-      const matching = (need.extra ?? []).filter(entry => canonicalJson(entry.when) === wantedCondition)
-      if (matching.length === 0) {
-        issues.push(makeIssue(`/requirements/${index}/extra`, `missing required extra variant for operation "${expected.operation}" (${wantedCondition})`))
-        continue
-      }
-      for (const cap of expectedExtra.require) {
-        if (!matching.some(entry => Array.isArray(entry.require) && entry.require.includes(cap))) {
-          issues.push(makeIssue(`/requirements/${index}/extra`, `extra variant for operation "${expected.operation}" is missing capability "${cap}"`))
-        }
-      }
-    }
+    missingNeedCapabilities(expected, need, (field, reason) => {
+      issues.push(makeIssue('/requirements/' + index + '/' + field, reason))
+    })
     for (let extraIndex = 0; extraIndex < (need.extra ?? []).length; extraIndex += 1) {
       const entry = need.extra[extraIndex]
       if (!isPlainObject(entry) || !Array.isArray(entry.require) || entry.require.length === 0) {
@@ -1518,34 +1532,76 @@ function assertionEntries(list, label, pointer, issues) {
   const ids = new Map()
   list.forEach((entry, index) => {
     const itemPointer = `${pointer}/${index}`
-    let id
-    let result = 'pass'
-    let object = undefined
-    if (typeof entry === 'string') id = entry
-    else if (isPlainObject(entry)) {
-      object = entry
-      id = entry.id ?? entry.caseId ?? entry.case
-      result = entry.result ?? entry.status ?? 'pass'
-    } else {
-      issues.push(makeIssue(itemPointer, `${label} entry must be an Id or assertion object`))
+    // Catalog references are IDs. A report must contain the observations,
+    // including an explicit result for each referenced assertion.
+    if (!isPlainObject(entry)) {
+      issues.push(makeIssue(itemPointer, label + ' entry must be an assertion object'))
       return
     }
+    const id = entry.id ?? entry.caseId ?? entry.case
     if (!isId(id)) issues.push(makeIssue(itemPointer, `${label} entry must carry a UUID v4 Id`))
-    if (result !== 'pass' && result !== 'passed') {
-      issues.push(makeIssue(`${itemPointer}/result`, `${label} assertion result is "${String(result)}", not pass`))
+    for (const field of ['id', 'caseId', 'case']) {
+      if (Object.hasOwn(entry, field) && entry[field] !== id) {
+        issues.push(makeIssue(`${itemPointer}/${field}`, `${label} assertion identifiers disagree`))
+      }
     }
-    if (object !== undefined && label === 'negative') {
-      if (object.code !== undefined && !isText(object.code)) issues.push(makeIssue(`${itemPointer}/code`, 'negative assertion code must be non-empty'))
-      if (object.observedAbsent !== undefined && object.observedAbsent !== true) {
+    const results = ['result', 'status'].filter(field => Object.hasOwn(entry, field))
+    if (results.length === 0) issues.push(makeIssue(`${itemPointer}/result`, `${label} assertion result is missing`))
+    for (const field of results) {
+      const result = entry[field]
+      if (result !== 'pass' && result !== 'passed') {
+        issues.push(makeIssue(`${itemPointer}/${field}`, `${label} assertion result is "${String(result)}", not pass`))
+      }
+    }
+    if (label === 'negative') {
+      if (!isText(entry.code)) issues.push(makeIssue(`${itemPointer}/code`, 'negative assertion code must be non-empty'))
+      if (entry.observedAbsent !== true) {
         issues.push(makeIssue(`${itemPointer}/observedAbsent`, 'negative assertion must observe the absence'))
       }
     }
     if (isId(id)) {
       if (ids.has(id)) issues.push(makeIssue(itemPointer, `duplicate ${label} assertion "${id}"`))
-      ids.set(id, object)
+      ids.set(id, entry)
     }
   })
   return ids
+}
+
+// Both legacy names can be supplied, but every observation has to agree.
+// Compare names with multiplicity after validating each individual result.
+function checkMarkers(report, pointer, issues) {
+  const fields = ['markers', 'markerChecks'].filter(field => Object.hasOwn(report, field))
+  if (fields.length === 0) issues.push(makeIssue(pointer, 'report is missing marker checks'))
+  let previous
+  for (const field of fields) {
+    const markers = report[field]
+    const path = `${pointer}/${field}`
+    if (!Array.isArray(markers) || markers.length === 0) {
+      issues.push(makeIssue(path, 'report is missing marker checks'))
+      continue
+    }
+    const names = []
+    markers.forEach((marker, index) => {
+      const item = `${path}/${index}`
+      if (!isPlainObject(marker)) {
+        issues.push(makeIssue(item, 'marker check must be an object with a result'))
+        return
+      }
+      if (isText(marker.name)) names.push(marker.name)
+      else issues.push(makeIssue(`${item}/name`, 'marker check needs a name'))
+      const results = ['ok', 'passed', 'result'].filter(key => Object.hasOwn(marker, key))
+      if (results.length === 0) issues.push(makeIssue(item, 'marker check did not pass'))
+      for (const key of results) {
+        const ok = marker[key]
+        if (ok !== true && ok !== 'pass' && ok !== 'passed') {
+          issues.push(makeIssue(`${item}/${key}`, 'marker check did not pass'))
+        }
+      }
+    })
+    names.sort()
+    if (previous && !isDeepStrictEqual(names, previous)) issues.push(makeIssue(path, 'marker check lists disagree'))
+    previous = names
+  }
 }
 
 function sameStringSet(left, right) {
@@ -1926,8 +1982,8 @@ export function gateEvidence(catalog, options = {}) {
       } else if (expectedSpecContext !== undefined && report.specContext !== expectedSpecContext) {
         localIssues.push(makeIssue(pointer, `stale evidence: specContext "${report.specContext}" does not match expected ${expectedSpecContext}`))
       }
-      if (report.result !== undefined && report.result !== 'pass') {
-        localIssues.push(makeIssue(pointer, `report result "${String(report.result)}" is not pass`))
+      if (report.result !== 'pass') {
+        localIssues.push(makeIssue(pointer + '/result', `report result "${String(report.result)}" is not pass`))
       }
       if (!sameStringSet(report.contexts, record.contexts)) {
         localIssues.push(makeIssue(pointer, 'report contexts do not exactly match evidence contexts (cross-context evidence rejected)'))
@@ -1943,24 +1999,7 @@ export function gateEvidence(catalog, options = {}) {
       if (reportNegative.size > 0 && !sameStringSet([...reportNegative.keys()], record.negative)) {
         localIssues.push(makeIssue(pointer, 'report negative assertions do not match evidence negative cases'))
       }
-      const markers = report.markers ?? report.markerChecks
-      if (!Array.isArray(markers) || markers.length === 0) {
-        localIssues.push(makeIssue(pointer, 'report is missing marker checks'))
-      } else {
-        markers.forEach((marker, markerIndex) => {
-          if (typeof marker === 'string') {
-            if (!isText(marker)) localIssues.push(makeIssue(`${pointer}/markers/${markerIndex}`, 'marker name must be non-empty'))
-            return
-          }
-          if (!isPlainObject(marker)) {
-            localIssues.push(makeIssue(`${pointer}/markers/${markerIndex}`, 'marker check must be a string or object'))
-            return
-          }
-          const ok = marker.ok ?? marker.passed ?? marker.result
-          if (!isText(marker.name)) localIssues.push(makeIssue(`${pointer}/markers/${markerIndex}/name`, 'marker check needs a name'))
-          if (ok !== true && ok !== 'pass' && ok !== 'passed') localIssues.push(makeIssue(`${pointer}/markers/${markerIndex}`, 'marker check did not pass'))
-        })
-      }
+      checkMarkers(report, pointer, localIssues)
       if (!isPlainObject(report.artifact)) {
         localIssues.push(makeIssue(pointer, 'report is missing artifact identity'))
       } else {
@@ -1990,12 +2029,34 @@ export function gateEvidence(catalog, options = {}) {
         }
       }
       for (const field of ['host', 'os', 'mode']) {
-        if (report[field] !== undefined) {
-          const contextField = field === 'os' ? 'os' : field
-          for (const contextId of record.contexts) {
-            const context = contextsById.get(contextId)
-            if (context !== undefined && report[field] !== context[contextField]) {
-              localIssues.push(makeIssue(pointer, `report ${field} "${report[field]}" does not match context ${contextId} ${contextField} "${context[contextField]}"`))
+        if (!isText(report[field])) {
+          localIssues.push(makeIssue(pointer + '/' + field, 'report is missing ' + field))
+          continue
+        }
+        for (const contextId of record.contexts) {
+          const context = contextsById.get(contextId)
+          if (context !== undefined && report[field] !== context[field]) {
+            localIssues.push(makeIssue(pointer + '/' + field, `report ${field} "${report[field]}" does not match context ${contextId} ${field} "${context[field]}"`))
+          }
+        }
+      }
+      // Legacy reports need no duplicate environment object. If provided,
+      // its fields cannot contradict the context, even without a sealed link.
+      if (report.environment !== undefined) {
+        const environment = report.environment
+        if (!isPlainObject(environment)) localIssues.push(makeIssue(pointer + '/environment', 'report environment must be an object'))
+        else for (const contextId of record.contexts) {
+          const context = contextsById.get(contextId)
+          if (context === undefined) continue
+          // In a TUI record dshVersion identifies the TUI Host. Its DSH
+          // backend is bound separately by matchesSealedVersions.
+          const fields = {
+            host: 'host', platform: 'os', mode: 'mode', osBuild: 'osBuild', arch: 'arch',
+            node: 'node', abi: 'abi', dshVersion: context.host === 'tui' ? 'hostVersion' : 'dsh',
+          }
+          for (const [field, axis] of Object.entries(fields)) {
+            if (Object.hasOwn(environment, field) && environment[field] !== context[axis]) {
+              localIssues.push(makeIssue(pointer + '/environment/' + field, `report environment ${field} differs from context ${contextId} ${axis}`))
             }
           }
         }
@@ -2015,6 +2076,9 @@ export function gateEvidence(catalog, options = {}) {
           localIssues,
         })
       }
+    }
+    if (localIssues.length > 0 && isId(record.id)) {
+      localIssues[0].reason = `evidence "${record.id}": ${localIssues[0].reason}`
     }
     issues.push(...localIssues)
     if (localIssues.length > 0 || !verifiedEvidence.has(record.id)) badEvidence.add(record.id)
@@ -2339,7 +2403,7 @@ export function gateConsistency(catalog, options = {}) {
         && Array.isArray(record.negative) && record.negative.length > 0
     })
     if (!backed) {
-      issues.push(makeIssue(`/rules/${index}/verdict`, `public rule overrides known UNSUPPORTED capability "${rule.cap}" without evidence`))
+      issues.push(makeIssue(`/rules/${index}/verdict`, `public rule overrides known UNSUPPORTED capability "${rule.cap}" without evidence in context ${rule.contexts.join(', ')}`))
     }
   })
 
@@ -2389,31 +2453,48 @@ export function gateConsistency(catalog, options = {}) {
 
   // Optional runtime compiled results comparison.
   if (options.runtime !== undefined && options.runtime !== null) {
-    const runtimeSource = isPlainObject(options.runtime) && options.runtime.compiled !== undefined ? options.runtime.compiled : options.runtime
+    const complete = isPlainObject(options.runtime) && options.runtime.compiled !== undefined
+    const runtimeSource = complete ? options.runtime.compiled : options.runtime
+    const prefix = complete ? '/runtime/compiled' : '/runtime'
+    const seen = new Map()
+    const compare = (context, cap, status, pointer) => {
+      const expected = Object.hasOwn(compiledByContext, context) ? compiledByContext[context].get(cap)?.verdict?.status : undefined
+      if (expected === undefined) {
+        issues.push(makeIssue(pointer, `runtime capability "${cap}" is undeclared in context ${context}`))
+      } else if (status !== expected) {
+        issues.push(makeIssue(pointer, `runtime compiled status "${String(status)}" for "${cap}" does not match catalog status "${expected}"`))
+      } else positive += 1
+      if (!seen.has(context)) seen.set(context, new Set())
+      seen.get(context).add(cap)
+    }
     if (isPlainObject(runtimeSource)) {
       for (const [contextId, map] of Object.entries(runtimeSource)) {
-        if (!compiledByContext[contextId]) {
-          issues.push(makeIssue(`/runtime/${escapePointer(contextId)}`, `runtime context "${contextId}" is not declared in the catalog`))
+        const pointer = pointerOf(prefix, contextId)
+        if (!Object.hasOwn(compiledByContext, contextId)) {
+          issues.push(makeIssue(pointer, `runtime context "${contextId}" is not declared in the catalog`))
           continue
         }
         if (!isPlainObject(map)) {
-          issues.push(makeIssue(`/runtime/${escapePointer(contextId)}`, 'runtime compiled result must map capabilities to statuses'))
+          issues.push(makeIssue(pointer, 'runtime compiled result must map capabilities to statuses'))
           continue
         }
-        for (const [cap, value] of Object.entries(map)) {
-          const status = normalizeStatus(value)
-          const expected = compiledByContext[contextId].get(cap)?.verdict?.status ?? 'UNVERIFIED'
-          if (status !== expected) {
-            issues.push(makeIssue(`/runtime/${escapePointer(contextId)}/${escapePointer(cap)}`, `runtime compiled status "${String(status)}" for "${cap}" does not match catalog status "${expected}"`))
-          } else positive += 1
-        }
+        seen.set(contextId, new Set())
+        for (const [cap, value] of Object.entries(map)) compare(contextId, cap, normalizeStatus(value), pointerOf(pointer, cap))
       }
     } else {
-      const entries = normalizeCapabilityMatrix(runtimeSource, 'runtime', issues)
+      const entries = normalizeCapabilityMatrix(runtimeSource, prefix.slice(1), issues)
       for (const entry of entries) {
-        if (entry.context === undefined) continue
-        const expected = compiledByContext[entry.context]?.get(entry.capability)?.verdict?.status ?? 'UNVERIFIED'
-        if (entry.status !== expected) issues.push(makeIssue(entry.pointer, `runtime status "${entry.status}" for "${entry.capability}" does not match "${expected}"`))
+        if (entry.context !== undefined) compare(entry.context, entry.capability, entry.status, entry.pointer)
+      }
+    }
+    // Bare diagnostic projections check only the supplied keys. A declared
+    // compiled result must also account for every actual context and key.
+    if (complete) for (const [contextId, map] of Object.entries(compiledByContext)) {
+      const pointer = pointerOf(prefix, contextId)
+      const checked = seen.get(contextId)
+      if (!checked) issues.push(makeIssue(pointer, 'missing runtime context ' + contextId))
+      else for (const cap of map.keys()) {
+        if (!checked.has(cap)) issues.push(makeIssue(pointerOf(pointer, cap), `missing runtime capability "${cap}" in context ${contextId}`))
       }
     }
   }
@@ -2535,15 +2616,9 @@ function normalizeApprovals(input) {
     if (isPlainObject(item)) {
       const decision = item.decision ?? item.id ?? item.approvedBy
       if (!isText(decision)) continue
-      if (isText(item.key)) {
-        records.push(item)
-        tokens.add(item.key)
-        if (isText(item.field)) tokens.add(`${item.key}:${item.field}`)
-        if (isText(item.change)) tokens.add(`${item.key}:${item.change}`)
-      } else if (isText(item.cap)) {
-        records.push(item)
-        tokens.add(item.cap)
-      }
+      // Keep a scoped decision scoped. Recording a widening must not
+      // authorize reuse of old evidence or clear a dependent's obligation.
+      if (isText(item.key) || isText(item.cap)) records.push(item)
     }
   }
   return {
@@ -2560,9 +2635,9 @@ function normalizeApprovals(input) {
       for (const record of records) {
         const recordKey = record.key ?? record.cap
         if (recordKey !== key && recordKey !== cap) continue
-        if (record.field === undefined && record.change === undefined) return true
-        if (record.field !== undefined && changes.includes(record.field)) return true
-        if (record.change !== undefined && changes.includes(record.change)) return true
+        if (record.field !== undefined && !changes.includes(record.field)) continue
+        if (record.change !== undefined && !changes.includes(record.change)) continue
+        return true
       }
       return false
     },
@@ -2582,6 +2657,7 @@ function normalizeBaseline(baseline) {
         const effective = entry.verdict
         entries.set(`${context.id}:${cap}`, {
           status: effective.status,
+          when: effective.when,
           evidence: effective.status === 'SUPPORTED' || effective.status === 'CONDITIONAL' ? [...(effective.evidence ?? [])].sort() : undefined,
           contexts: [...(entry.rule?.contexts ?? [])].sort(),
         })
@@ -2614,6 +2690,7 @@ function normalizeBaseline(baseline) {
       if (status !== undefined) {
         entries.set(cap, {
           status,
+          when: value?.when ?? value?.verdict?.when,
           evidence: isPlainObject(value) && Array.isArray(value.evidence) ? [...value.evidence].sort() : undefined,
           contexts: isPlainObject(value) && Array.isArray(value.contexts) ? [...value.contexts].sort() : undefined,
         })
@@ -2625,6 +2702,7 @@ function normalizeBaseline(baseline) {
       const status = normalizeStatus(value)
       if (status !== undefined) entries.set(key, {
         status,
+        when: value?.when ?? value?.verdict?.when,
         evidence: isPlainObject(value) && Array.isArray(value.evidence) ? [...value.evidence].sort() : undefined,
         contexts: isPlainObject(value) && Array.isArray(value.contexts) ? [...value.contexts].sort() : undefined,
       })
@@ -2641,6 +2719,7 @@ function normalizeBaseline(baseline) {
     if (normalized === undefined) continue
     entries.set(key, {
       status: normalized,
+      when: value?.when ?? value?.verdict?.when,
       evidence: isPlainObject(value) && Array.isArray(value.evidence) ? [...value.evidence].sort() : undefined,
       contexts: isPlainObject(value) && Array.isArray(value.contexts) ? [...value.contexts].sort() : undefined,
       fields: isPlainObject(value) ? value : undefined,
@@ -2653,6 +2732,27 @@ function normalizeBaseline(baseline) {
   const evidence = new Map()
   if (Array.isArray(source.evidence)) for (const record of source.evidence) if (isPlainObject(record) && isText(record.id)) evidence.set(record.id, record)
   return { entries, definitions, contexts, evidence, provided: entries.size > 0 || definitions.size > 0 || contexts.size > 0, ...(isPlainObject(source.artifacts) ? { artifacts: source.artifacts } : {}) }
+}
+
+// Compare the finite truth sets, including which probe facts must be
+// present. Reordering a conjunction alone does not change its coverage.
+function conditionChanges(before, after) {
+  if (canonicalJson(before) === canonicalJson(after)) return []
+  const previous = usedFacts(before)
+  const current = usedFacts(after)
+  const dropsProbe = [...previous].some(fact => !current.has(fact))
+  const addsProbe = [...current].some(fact => !previous.has(fact))
+  const changes = new Set()
+  const facts = {}
+  for (let mask = 0; mask < (1 << FACTS.length); mask += 1) {
+    for (let bit = 0; bit < FACTS.length; bit += 1) facts[FACTS[bit]] = (mask & (1 << bit)) !== 0
+    const left = evaluateCondition(before, facts)
+    const right = evaluateCondition(after, facts)
+    if (right === true && (left !== true || dropsProbe)) changes.add('widening')
+    if (left === true && (right !== true || addsProbe)) changes.add('downgrade')
+    if (changes.size === 2) break
+  }
+  return [...changes]
 }
 
 export function gateRegression(catalog, options = {}) {
@@ -2674,6 +2774,7 @@ export function gateRegression(catalog, options = {}) {
       const verdict = entry.verdict
       currentByKey.set(`${context.id}:${cap}`, {
         status: verdict.status,
+        when: verdict.when,
         evidence: verdict.status === 'SUPPORTED' || verdict.status === 'CONDITIONAL' ? [...(verdict.evidence ?? [])].sort() : undefined,
         contexts: [...(entry.rule?.contexts ?? [])].sort(),
         contextId: context.id,
@@ -2698,12 +2799,13 @@ export function gateRegression(catalog, options = {}) {
     return present ? worst : undefined
   }
 
-  const changedCaps = new Set()
+  // Preserve context keys through the entire reverse walk. A compact
+  // per-capability baseline has no narrower scope than the catalog.
   const changedOrigins = new Map()
-  const markChanged = (cap, reason) => {
+  const markChanged = (cap, contextId) => {
     if (!isText(cap)) return
-    changedCaps.add(cap)
-    if (!changedOrigins.has(cap)) changedOrigins.set(cap, reason)
+    const ids = contextId !== undefined || contexts.length === 0 ? [contextId] : contexts.map(item => item.id)
+    for (const id of ids) changedOrigins.set(id + ':' + cap, { cap, contextId: id })
   }
 
   if (baseline.provided) {
@@ -2716,48 +2818,46 @@ export function gateRegression(catalog, options = {}) {
           const status = aggregateCurrent(cap)
           if (status === undefined) return undefined
           const evidenceSet = new Set()
+          const covered = []
           for (const context of contexts) {
             const entry = compiled.byContext[context.id]?.get(cap)
+            if (entry) covered.push(context.id)
             if (isPlainObject(entry?.verdict) && Array.isArray(entry.verdict.evidence)) for (const id of entry.verdict.evidence) evidenceSet.add(id)
           }
-          return { status, evidence: [...evidenceSet].sort() }
+          return { status, evidence: [...evidenceSet].sort(), contexts: covered.sort() }
         })()
       const pointer = `/baseline/${escapePointer(key)}`
       if (after === undefined) {
         issues.push(makeIssue(pointer, `promise deleted for "${key}"; an approved change record is required`))
-        markChanged(cap, 'deleted')
+        markChanged(cap, contextId)
         continue
       }
+      // A decision covers its own change. A condition may both admit new
+      // fact combinations and cease admitting previously supported ones.
       const changes = []
       if (before.status !== after.status) {
-        changes.push('status')
-        markChanged(cap, `status ${before.status}->${after.status}`)
-        if (rank[after.status] > rank[before.status]) changes.push('widening')
-        if (rank[after.status] < rank[before.status]) changes.push('downgrade')
-        if (before.status === 'SUPPORTED' && after.status === 'UNVERIFIED') changes.push('silent-downgrade')
-        if (before.status === 'SUPPORTED' && after.status === 'CONDITIONAL') changes.push('downgrade')
+        const status = ['status']
+        if (rank[after.status] > rank[before.status]) status.push('widening')
+        if (rank[after.status] < rank[before.status]) status.push('downgrade')
+        if (before.status === 'SUPPORTED' && after.status === 'UNVERIFIED') status.push('silent-downgrade')
+        changes.push(status)
       }
-      if (before.evidence !== undefined && JSON.stringify(before.evidence) !== JSON.stringify(after.evidence ?? [])) {
-        changes.push('evidence')
-        markChanged(cap, 'evidence changed')
+      if (before.status === 'CONDITIONAL' && before.when !== undefined && after.status === 'CONDITIONAL') {
+        const entries = contextId === undefined ? contexts.map(context => currentByKey.get(context.id + ':' + cap)) : [after]
+        const directions = new Set(entries.filter(item => item?.when).flatMap(item => conditionChanges(before.when, item.when)))
+        for (const direction of directions) changes.push(['condition', direction])
       }
-      if (before.contexts !== undefined && JSON.stringify(before.contexts) !== JSON.stringify(after.contexts ?? [])) {
-        changes.push('contexts')
-        markChanged(cap, 'contexts changed')
-      }
-      if (before.fields?.guarantee !== undefined && before.fields.guarantee !== definitionsById.get(cap)?.guarantee) {
-        changes.push('guarantee')
-        markChanged(cap, 'guarantee changed')
-      }
-      if (before.fields?.kind !== undefined && before.fields.kind !== definitionsById.get(cap)?.kind) {
-        changes.push('kind')
-        markChanged(cap, 'kind changed')
-      }
-      if (changes.length > 0 && !approvals.has(key, cap, changes)) {
-        const direction = changes.includes('widening') ? 'widens support' : changes.includes('downgrade') ? 'downgrades support' : `changes ${changes.join('/')}`
-        issues.push(makeIssue(pointer, `"${key}" ${direction} from ${before.status} to ${after.status} without an approved change record (${changes.join(', ')})`))
-      } else if (changes.length > 0) positive += 1
-      else positive += 1
+      if (before.evidence !== undefined && JSON.stringify(before.evidence) !== JSON.stringify(after.evidence ?? [])) changes.push(['evidence'])
+      if (before.contexts !== undefined && JSON.stringify(before.contexts) !== JSON.stringify(after.contexts ?? [])) changes.push(['contexts'])
+      if (before.fields?.guarantee !== undefined && before.fields.guarantee !== definitionsById.get(cap)?.guarantee) changes.push(['guarantee'])
+      if (before.fields?.kind !== undefined && before.fields.kind !== definitionsById.get(cap)?.kind) changes.push(['kind'])
+      if (changes.length > 0) markChanged(cap, contextId)
+      const missing = new Set(changes.filter(group => !approvals.has(key, cap, group)).flat())
+      if (missing.size > 0) {
+        const fields = [...missing].join(', ')
+        const direction = missing.has('widening') ? 'widens support' : missing.has('downgrade') ? 'downgrades support' : `changes ${fields}`
+        issues.push(makeIssue(pointer, `"${key}" ${direction} from ${before.status} to ${after.status} without an approved change record (${fields})`))
+      } else positive += 1
     }
 
     // Definition metadata diffs (guarantee, support kind, platforms, nativeProof).
@@ -2765,7 +2865,7 @@ export function gateRegression(catalog, options = {}) {
       const current = definitionsById.get(cap)
       if (current === undefined) {
         issues.push(makeIssue('/definitions', `definition "${cap}" was deleted; an approved change record is required`))
-        markChanged(cap, 'definition deleted')
+        markChanged(cap)
         continue
       }
       for (const field of ['guarantee', 'kind', 'platforms', 'nativeProof']) {
@@ -2773,7 +2873,7 @@ export function gateRegression(catalog, options = {}) {
         const left = field === 'platforms' && Array.isArray(before[field]) ? [...before[field]].sort() : before[field]
         const right = field === 'platforms' && Array.isArray(current[field]) ? [...current[field]].sort() : current[field]
         if (JSON.stringify(left) !== JSON.stringify(right)) {
-          markChanged(cap, `${field} changed`)
+          markChanged(cap)
           if (!approvals.has(cap, cap, [field, 'definition'])) {
             issues.push(makeIssue('/definitions', `definition "${cap}" changed ${field} without an approved change record`))
           } else positive += 1
@@ -2786,6 +2886,7 @@ export function gateRegression(catalog, options = {}) {
       const cap = after.cap
       if (baseline.entries.has(cap)) continue
       if (after.status === 'SUPPORTED' || after.status === 'CONDITIONAL') {
+        markChanged(cap, after.contextId)
         if (!approvals.has(key, cap, ['widening', 'addition'])) {
           issues.push(makeIssue(`/rules`, `new promise "${key}" (${after.status}) widens support without an approved change record`))
         } else positive += 1
@@ -2805,73 +2906,47 @@ export function gateRegression(catalog, options = {}) {
       reverse.set(dep, set)
     }
   }
-  const invalidated = new Map()
-  const queue = []
-  for (const cap of changedCaps) {
-    for (const dependent of reverse.get(cap) ?? []) {
-      if (changedCaps.has(dependent)) {
-        // Dependents that changed themselves are still checked for a dependency approval.
-      }
-      if (!invalidated.has(dependent)) {
-        invalidated.set(dependent, cap)
-        queue.push(dependent)
-      }
-    }
-  }
-  while (queue.length > 0) {
-    const cap = queue.shift()
-    for (const dependent of reverse.get(cap) ?? []) {
-      if (invalidated.has(dependent)) continue
-      invalidated.set(dependent, invalidated.get(cap) ?? cap)
-      queue.push(dependent)
-    }
-  }
-  for (const [dependent, origin] of invalidated) {
-    if (changedCaps.has(dependent)) {
-      // A capability that changed is handled by its own approval check; if it
-      // did not change evidence, dependency invalidation still applies.
-    }
-    const beforeEntry = [...baseline.entries].find(([key]) => key === dependent || key.endsWith(`:${dependent}`) || key.startsWith(`${dependent}:`))
-    const before = beforeEntry?.[1]
-    const current = aggregateCurrent(dependent)
-    const revalidated = before !== undefined && current !== undefined && JSON.stringify(before) !== JSON.stringify({ status: current })
-      && current && changedCaps.has(dependent)
-    const dependentKeys = [dependent, ...contexts.map(context => `${context.id}:${dependent}`)]
-    const approvedForDependency = dependentKeys.some(key => approvals.has(key, dependent, ['dependency', 'invalidation']))
-      || approvals.has(origin, origin, ['dependency'])
-    if (approvedForDependency) continue
-    if (revalidated && dependentKeys.some(key => approvals.has(key, dependent, ['evidence', 'status', 'verdict']))) continue
-    if (baseline.provided) {
-      issues.push(makeIssue(`/baseline/${escapePointer(dependent)}`, `dependency closure invalidation: "${dependent}" depends on changed capability "${origin}"`))
-    } else {
-      issues.push(makeIssue('/rules', `dependency closure invalidation: "${dependent}" depends on changed capability "${origin}"`))
+  // An approved origin or a separate status change of a dependent does
+  // not settle the dependency. Visit each reachable key once per origin,
+  // including where paths converge or the dependency graph contains cycles.
+  for (const { cap: origin, contextId } of changedOrigins.values()) {
+    const reached = new Set(reverse.get(origin))
+    for (const dependent of reached) {
+      for (const next of reverse.get(dependent) ?? []) reached.add(next)
+      const key = contextId === undefined ? dependent : `${contextId}:${dependent}`
+      if (approvals.has(key, dependent, ['dependency', 'invalidation'])) continue
+      const scope = contextId === undefined ? '' : ` in context "${contextId}"`
+      issues.push(makeIssue(`/baseline/${escapePointer(dependent)}`, `dependency closure invalidation: "${dependent}" depends on changed capability "${origin}"${scope}`))
     }
   }
 
-  // Evidence reuse across version/artifact differences.
-  if (baseline.contexts.size > 0) {
-    const artifactFields = ['tarball', 'core', 'adapter', 'provider', 'runtime', 'version', 'dsh', 'packageName', 'node', 'abi']
-    let artifactChanged = false
-    for (const context of contexts) {
-      const before = baseline.contexts.get(context.id)
-      if (before === undefined) continue
-      for (const field of artifactFields) {
-        if (before[field] !== undefined && context[field] !== undefined && before[field] !== context[field]) {
-          artifactChanged = true
-        }
-      }
-    }
-    if (artifactChanged) {
-      for (const [id, before] of baseline.evidence) {
-        const current = evidence.find(record => isPlainObject(record) && record.id === id)
-        if (current === undefined) continue
-        if (current.report === before.report && current.revision === before.revision) {
-          if (!approvals.has(id, id, ['reuse', 'artifact', 'evidence'])) {
-            issues.push(makeIssue('/evidence', `evidence "${id}" cannot be reused across version/artifact differences without an approved change record`))
-          } else positive += 1
-        }
-      }
-    }
+  // A changed certification axis invalidates evidence for that environment
+  // only. Older compact baselines may specify just a subset of the axes.
+  const changedByContext = new Map()
+  for (const context of contexts) {
+    const previous = baseline.contexts.get(context.id)
+    if (!previous) continue
+    const fields = CERTIFICATION_FIELDS.filter(field => previous[field] !== undefined && previous[field] !== context[field])
+    if (fields.length > 0) changedByContext.set(context.id, fields)
+  }
+  // A registry reference may be renamed while the underlying observation
+  // stays identical. Match that observation independently of its current ID.
+  const originalProofs = new Map()
+  for (const previous of baseline.evidence.values()) {
+    const key = JSON.stringify([previous.report, previous.revision])
+    const originals = originalProofs.get(key) ?? []
+    originals.push(previous)
+    originalProofs.set(key, originals)
+  }
+  for (const current of evidence) {
+    const originals = originalProofs.get(JSON.stringify([current.report, current.revision]))
+    if (!originals) continue
+    const fields = new Set((current.contexts ?? []).flatMap(context => changedByContext.get(context) ?? []))
+    if (originals.some(previous => Array.isArray(previous.contexts) && !sameStringSet(previous.contexts, current.contexts))) fields.add('contexts')
+    if (fields.size === 0) continue
+    if (!approvals.has(current.id, current.id, ['reuse'])) {
+      issues.push(makeIssue('/evidence', `evidence "${current.id}" cannot be reused across version/artifact differences without an approved change record (${[...fields].join(', ')})`))
+    } else positive += 1
   }
 
   return gateResult('regression', issues, positive, 'capability-regression')
@@ -3324,6 +3399,21 @@ export function requireCapabilities(input = {}) {
     if (value === true) required.push(...(entry.require ?? []))
   }
   const requiredUnique = uniqueCaps(required)
+  const expected = FROZEN_REQUIREMENTS.find(item => item.operation === (operation ?? need.operation))
+  const weakened = expected ? missingNeedCapabilities(expected, need) : []
+  for (const definition of catalog.definitions) {
+    if (definition.kind === 'optional' && capabilityKind(definition.id) === 'operation' && requiredUnique.includes(definition.id)) {
+      weakened.push(definition.id)
+    }
+  }
+  if (weakened.length > 0) {
+    return {
+      ok: false,
+      error: fixedDenialDescriptor('capability-missing', {
+        contract: denialContract, scope: denialScope, missing: weakened, correlation: denialCorrelation,
+      }),
+    }
+  }
   const missing = requiredUnique.filter(cap => !available.has(cap))
   if (missing.length > 0) {
     const conditionalMissing = missing.filter(cap => {
@@ -3367,6 +3457,10 @@ function validatedContext(catalog, context) {
   }
   const compiled = compileCatalog(catalog)
   if (!compiled.ok) return { ok: false, issues: compiled.issues }
+  // Validate the condition trees without imposing a global probe snapshot.
+  // Dynamic availability is still evaluated only for the requested capabilities.
+  const conditions = gateCondition(catalog)
+  if (!conditions.ok) return { ok: false, issues: conditions.issues }
   return { ok: true, verdicts: compiled.byContext[context] }
 }
 

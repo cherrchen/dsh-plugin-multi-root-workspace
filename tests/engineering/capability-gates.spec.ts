@@ -5,12 +5,14 @@ import {
   buildCatalog,
   compileCapabilities,
   digestReport,
+  gateRegression,
   loadReleaseTargets,
+  narrowCapabilities,
   requireCapabilities,
   runSixGates,
   stableId,
 } from '../../scripts/lib/capability-catalog.mjs'
-import { gateExample, runGateCommand } from './fixtures/capability-gates.mjs'
+import { dependencyExample, gateExample, relabeledExample, runGateCommand } from './fixtures/capability-gates.mjs'
 
 const gates = {
   schema: 'invalid-capability-registry',
@@ -266,5 +268,353 @@ describe('capability gates through the explicit-input CLI', () => {
     Object.assign(example.input, { baseline })
     const issues = reject(runGateCommand(example), 'regression')
     expect(issues.some(issue => issue.reason.includes(example.evidence.id) && issue.reason.includes('cannot be reused'))).toBe(true)
+  })
+})
+
+describe('exact context and operation checks', () => {
+  it.each([
+    ['node', '>=24'], ['version', '0.1.x'], ['dsh', '0.2.X'], ['hostVersion', '0.2.x'],
+  ])('rejects a floating %s before compilation', (field, value) => {
+    const example = gateExample()
+    example.catalog.contexts[0][field] = value
+    const issues = reject(runGateCommand(example), 'schema')
+    expect(issues).toContainEqual({ pointer: '/contexts/0/' + field, reason: expect.stringMatching(/exact/u) })
+    expect(compileCapabilities(example.catalog, example.context)).not.toHaveProperty('value')
+  })
+
+  it('reports the offending replacement and rejects the entire chain at runtime', () => {
+    const example = gateExample()
+    const { catalog, context, input } = example
+    const base = catalog.rules.find((row: { cap: string }) => row.cap === 'fs.path')
+    const first = { ...base, id: stableId('first'), replaces: base.id }
+    const second = { ...base, id: stableId('second'), replaces: first.id }
+    const index = catalog.rules.push(first, second) - 1
+    const issues = reject(runGateCommand(example), 'consistency')
+    expect(issues).toContainEqual({ pointer: '/rules/' + index + '/replaces', reason: expect.stringContaining(second.id) })
+    expect(compileCapabilities(catalog, context)).not.toHaveProperty('value')
+    expect(requireCapabilities({ catalog, context, operation: 'files', facts: input.facts }).ok).toBe(false)
+  })
+
+  it('accounts for all entry points, unconditional needs and conditional variants', () => {
+    const { catalog, input } = gateExample()
+    const entries: string[] = []
+    const callGraph: Record<string, string[]> = {}
+    const differences: string[] = []
+    const used = new Set<string>(MANDATORY_CAPABILITIES)
+    for (const [index, need] of catalog.requirements.entries()) {
+      const caps = new Set<string>(need.all)
+      differences.push(...need.all.map(() => '/requirements/' + index + '/all'))
+      for (const extra of need.extra) {
+        differences.push('/requirements/' + index + '/extra')
+        for (const cap of extra.require) caps.add(cap)
+      }
+      for (const cap of caps) used.add(cap)
+      entries.push(need.operation)
+      callGraph[need.operation] = [...caps]
+    }
+    expect([...used].sort()).toEqual([...ACTIVE_CAPABILITIES].sort())
+    expect(runSixGates({ ...input, catalog, entries, callGraph }).ok).toBe(true)
+    for (const need of catalog.requirements) Object.assign(need, { all: [], extra: [] })
+    const result = runSixGates({ ...input, catalog, entries, callGraph })
+    const paths = result.gates.completeness.issues.map((issue: { pointer: string }) => issue.pointer)
+    expect(paths.filter((path: string) => path.startsWith('/requirements/')).sort()).toEqual(differences.sort())
+    expect(paths.filter((path: string) => path.startsWith('/callGraph/'))).toHaveLength(Object.values(callGraph).flat().length)
+    expect(result.compiled).toEqual({})
+
+    const variant = gateExample()
+    const index = variant.catalog.requirements.findIndex((item: { operation: string }) => item.operation === 'write')
+    const condition = variant.catalog.requirements[index].extra[0].when
+    const initial = condition.fact
+    try {
+      condition.fact = 'peer.current'
+      const altered = runSixGates({ ...variant.input, catalog: variant.catalog })
+      expect(altered.gates.completeness.issues).toContainEqual(expect.objectContaining({ pointer: '/requirements/' + index + '/extra' }))
+    } finally { condition.fact = initial }
+  })
+
+  it.each([
+    ['files', 'all', 'files.local', 'operation'],
+    ['refresh', 'extra', 'identity.root', 'root'],
+    ['files', 'kind', 'files.local', 'operation'],
+  ])('denies %s with a weakened %s even when the other requirements pass', (operation, field, cap, scope) => {
+    const { catalog, context, input } = gateExample()
+    if (field === 'kind') catalog.definitions.find((entry: { id: string }) => entry.id === cap).kind = 'optional'
+    else catalog.requirements.find((entry: { operation: string }) => entry.operation === operation)[field] = []
+    const facts = { ...input.facts, 'targets.pinned': true }
+    expect(runSixGates({ ...input, catalog, facts }).ok).toBe(false)
+    expect(requireCapabilities({ catalog, context, operation, facts })).toMatchObject({
+      ok: false, error: { contract: 'TGT-CAPABILITY', scope, missing: [cap] },
+    })
+  })
+
+  it('rejects a tautology at its exact condition and denies narrowing', () => {
+    const example = gateExample()
+    const { catalog, context, conditional, input } = example
+    conditional.verdict.when = { any: [true, false].map(equals => ({ fact: 'dispatch.known', equals })) }
+    const issues = reject(runGateCommand(example), 'condition')
+    const index = catalog.rules.indexOf(conditional)
+    expect(issues).toContainEqual({ pointer: '/rules/' + index + '/verdict/when', reason: expect.stringMatching(/tautolog/u) })
+    expect(compileCapabilities(catalog, context)).not.toHaveProperty('value')
+    expect(narrowCapabilities({ catalog, context, facts: input.facts }).ok).toBe(false)
+    expect(requireCapabilities({ catalog, context, operation: 'skills', facts: input.facts }).ok).toBe(false)
+  })
+})
+
+describe('evidence after report digest recomputation', () => {
+  type Report = ReturnType<typeof gateExample>['report']
+  const omissions: [string, (report: Report) => void][] = [
+    ['os', report => Reflect.deleteProperty(report, 'os')],
+    ['result', report => Reflect.deleteProperty(report, 'result')],
+    ['cases/0', report => { report.cases = [report.cases[0].id] }],
+    ['cases/0/result', report => Reflect.deleteProperty(report.cases[0], 'result')],
+    ['negative/0', report => { report.negative = [report.negative[0].id] }],
+    ['negative/0/result', report => Reflect.deleteProperty(report.negative[0], 'result')],
+    ['negative/0/code', report => Reflect.deleteProperty(report.negative[0], 'code')],
+    ['negative/0/observedAbsent', report => Reflect.deleteProperty(report.negative[0], 'observedAbsent')],
+    ['markers/0', report => { report.markers = [report.markers[0].name] }],
+    ['environment/platform', report => { report.environment = { host: 'web', mode: 'native', platform: 'win32' } }],
+  ]
+  it.each(omissions)('requires an explicit matching observation for %s', (path, change) => {
+    const example = gateExample()
+    change(example.report)
+    example.evidence.report = digestReport(example.report)
+    const issues = reject(runGateCommand(example), 'evidence')
+    expect(issues[0]).toEqual({ pointer: '/evidence/0/' + path, reason: expect.stringContaining(example.evidence.id) })
+    expect(issues.some(issue => issue.reason.includes('digest mismatch'))).toBe(false)
+  })
+})
+
+describe('consistency and per-key regression', () => {
+  it('locates a runtime disagreement without requiring an optional runtime matrix', () => {
+    const example = gateExample()
+    const { context, input, catalog } = example
+    expect(runSixGates({ ...input, catalog, runtime: undefined }).ok).toBe(true)
+    input.runtime[context]['files.local'] = 'UNVERIFIED'
+    const issues = reject(runGateCommand(example), 'consistency')
+    expect(issues).toContainEqual({
+      pointer: '/runtime/' + context + '/files.local', reason: expect.stringMatching(/"UNVERIFIED".*"SUPPORTED"/u),
+    })
+  })
+
+  it.each(['hostVersion', 'arch', 'osBuild'])('invalidates reused evidence when %s changes', field => {
+    const example = gateExample()
+    const baseline = structuredClone(example.catalog)
+    expect(runSixGates({ ...example.input, catalog: example.catalog, baseline }).ok).toBe(true)
+    baseline.contexts[0][field] = { hostVersion: '0.2.3-alpha.4', arch: 'arm64', osBuild: 'previous' }[field]
+    Object.assign(example.input, { baseline })
+    const issues = reject(runGateCommand(example), 'regression')
+    expect(issues.some(issue => issue.reason.includes(example.evidence.id) && issue.reason.includes(field))).toBe(true)
+  })
+
+  it.each(['addition', 'widening'])('preserves transitive invalidation after approving only the source %s', change => {
+    const example = gateExample()
+    const key = example.context + ':dispatch.bound'
+    const baseline = Object.fromEntries(Object.entries(example.input.docs).map(([cap, status]) => [example.context + ':' + cap, status]))
+    if (change === 'addition') delete baseline[key]
+    else baseline[key] = 'UNVERIFIED'
+    Object.assign(example.input, {
+      baseline, approvedChanges: [{ cap: 'dispatch.bound', change, decision: 'fixture-origin' }],
+      dependencyGraph: { 'skills.route': ['files.local'], 'files.local': ['dispatch.bound'] },
+    })
+    const issues = reject(runGateCommand(example), 'regression')
+    expect(issues.map(issue => issue.pointer).sort()).toEqual(['/baseline/files.local', '/baseline/skills.route'])
+    for (const issue of issues) expect(issue.reason).toContain('dispatch.bound')
+  })
+
+  it('detects conditional widening even when the status and evidence identifiers are unchanged', () => {
+    const example = gateExample()
+    const baseline = structuredClone(example.catalog)
+    baseline.rules.find((rule: { cap: string }) => rule.cap === 'skills.route').verdict.when = {
+      all: [{ fact: 'dispatch.known', equals: true }, { fact: 'peer.current', equals: true }],
+    }
+    Object.assign(example.input, { baseline })
+    const issues = reject(runGateCommand(example), 'regression')
+    expect(issues).toContainEqual({
+      pointer: '/baseline/' + example.context + ':skills.route', reason: expect.stringMatching(/widens support/u),
+    })
+  })
+
+  it('checks every key of a declared compiled result and accepts a partial diagnostic projection', () => {
+    const example = gateExample()
+    const { catalog, context, input } = example
+    const partial = { [context]: { 'files.local': 'SUPPORTED' } }
+    expect(runSixGates({ ...input, catalog, runtime: partial }).ok).toBe(true)
+    const complete = structuredClone(input.runtime)
+    expect(runSixGates({ ...input, catalog, runtime: { compiled: complete } }).ok).toBe(true)
+    delete complete[context]['files.local']
+    complete[context]['retired.key'] = 'UNVERIFIED'
+    const issues = reject(runGateCommand({ catalog, input: { ...input, runtime: { compiled: complete } } }), 'consistency')
+    const paths = issues.map(issue => issue.pointer)
+    for (const cap of ['files.local', 'retired.key']) expect(paths).toContain('/runtime/compiled/' + context + '/' + cap)
+    const absent = reject(runGateCommand({ catalog, input: { ...input, runtime: { compiled: {} } } }), 'consistency')
+    expect(absent).toContainEqual(expect.objectContaining({ pointer: '/runtime/compiled/' + context }))
+  })
+
+  it('names the context and capability of a public rule with insufficient proof', () => {
+    const example = gateExample()
+    const { context, catalog, evidence, input } = example
+    Object.assign(input, { knownUnsupported: ['files.local'] })
+    evidence.result = 'partial'
+    const index = catalog.rules.findIndex((rule: { cap: string }) => rule.cap === 'files.local')
+    const issue = reject(runGateCommand(example), 'consistency').find(item => item.pointer === '/rules/' + index + '/verdict')
+    expect(issue?.reason).toContain(context)
+    expect(issue?.reason).toContain('files.local')
+  })
+
+  it('keeps the actual aggregate context set when checking a per-capability baseline', () => {
+    const example = gateExample()
+    const baseline = Object.fromEntries(example.catalog.rules.map((rule: {
+      cap: string, contexts: string[], verdict: { status: string, evidence?: string[] },
+    }) => [rule.cap, { status: rule.verdict.status, contexts: rule.contexts, evidence: rule.verdict.evidence }]))
+    Object.assign(example.input, { baseline })
+    expect(runGateCommand(example).exit).toBe(0)
+    baseline['files.local'].contexts = [stableId('different')]
+    expect(reject(runGateCommand(example), 'regression')).toContainEqual({
+      pointer: '/baseline/files.local', reason: expect.stringContaining('contexts'),
+    })
+  })
+
+  it('limits evidence revalidation to changed environments and separately checks reuse decisions', () => {
+    const { catalog, evidence } = gateExample()
+    const id = stableId('unchanged')
+    catalog.contexts.push({ ...catalog.contexts[0], id, osBuild: 'independent' })
+    catalog.evidence.push({ ...evidence, id: stableId('other'), report: '4'.repeat(64), contexts: [id] })
+    const baseline = structuredClone(catalog)
+    baseline.contexts[0].tarball = 'f'.repeat(64)
+    const check = (change: string) => gateRegression(catalog, {
+      baseline, approvedChanges: [{ key: evidence.id, change, decision: 'fixture-decision' }],
+    })
+    expect(check('widening').issues).toEqual([{ pointer: '/evidence', reason: expect.stringContaining(evidence.id) }])
+    expect(check('reuse').ok).toBe(true)
+  })
+
+  it('distinguishes a narrowed conditional promise from a reordered expression', () => {
+    const { catalog, conditional } = gateExample()
+    const baseline = structuredClone(catalog)
+    const first = conditional.verdict.when
+    const second = { fact: 'peer.current', equals: true }
+    conditional.verdict.when = { all: [first, second] }
+    const narrower = gateRegression(catalog, { baseline })
+    expect(narrower.issues).toContainEqual(expect.objectContaining({ reason: expect.stringContaining('downgrades support') }))
+    baseline.rules.find((rule: { cap: string }) => rule.cap === 'skills.route').verdict.when = { all: [second, first] }
+    expect(gateRegression(catalog, { baseline }).ok).toBe(true)
+  })
+})
+
+describe('consistent assertion and marker aliases', () => {
+  type Report = ReturnType<typeof gateExample>['report']
+  const conflicts: [string, (report: Report) => void][] = [
+    ['cases/0/status', r => { r.cases[0].status = 'fail' }],
+    ['negative/0/status', r => { r.negative[0].status = 'fail' }],
+    ['cases/0/caseId', r => { r.cases[0].caseId = r.negative[0].id }],
+    ['negative/0/case', r => { r.negative[0].case = r.cases[0].id }],
+    ['markers/0/passed', r => { r.markers[0].passed = false }],
+    ['markerChecks/0/ok', r => { r.markerChecks = [{ ...r.markers[0], ok: false }] }],
+    ['markerChecks', r => { r.markerChecks = [...r.markers, ...r.markers] }],
+  ]
+  it.each(conflicts)('rejects a contradictory report alias at %s', (path, change) => {
+    const example = gateExample()
+    change(example.report)
+    example.evidence.report = digestReport(example.report)
+    const issues = reject(runGateCommand(example), 'evidence')
+    expect(issues[0]).toEqual({ pointer: '/evidence/0/' + path, reason: expect.stringContaining(example.evidence.id) })
+  })
+
+  it('accepts matching single and concurrent aliases regardless of marker order', () => {
+    const { catalog, report, input, evidence } = gateExample()
+    report.cases = [{ caseId: evidence.cases[0], status: 'passed' }]
+    report.negative = [{ case: evidence.negative[0], status: 'pass', code: 'capability-missing', observedAbsent: true }]
+    report.markerChecks = [{ name: report.markers[0].name, passed: true }, { name: 'other', result: 'pass' }]
+    Reflect.deleteProperty(report, 'markers')
+    evidence.report = digestReport(report)
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+    report.cases[0].id = evidence.cases[0]
+    report.negative[0].result = 'passed'
+    report.markers = [{ name: 'other', ok: true }, { name: report.markerChecks[0].name, ok: true, passed: true }]
+    evidence.report = digestReport(report)
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+  })
+})
+
+describe('regression decisions by scope and origin', () => {
+  const decision = (key: string, change: string) => ({ key, change, decision: 'fixture-' + change })
+
+  it('keeps dependency decisions on the affected context in either direction', () => {
+    const example = dependencyExample()
+    const { context, second, baseline, approvedChanges, catalog, input } = example
+    approvedChanges.push(decision(second + ':files.local', 'dependency'))
+    expect(reject(runGateCommand(example), 'regression')).toEqual([
+      { pointer: '/baseline/files.local', reason: expect.stringContaining(context) },
+    ])
+    approvedChanges.push(decision(context + ':files.local', 'dependency'))
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+    baseline[second + ':dispatch.bound'] = 'UNVERIFIED'
+    approvedChanges.push(decision(second + ':dispatch.bound', 'widening'))
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+    approvedChanges.splice(1, 1)
+    expect(reject(runGateCommand(example), 'regression')).toEqual([
+      { pointer: '/baseline/files.local', reason: expect.stringContaining(second) },
+    ])
+  })
+
+  it('retains each origin through shared transitive dependency paths', () => {
+    const example = dependencyExample()
+    const { context, catalog, input, baseline, approvedChanges } = example
+    baseline[context + ':identity.origin'] = 'UNVERIFIED'
+    approvedChanges.push(decision(context + ':identity.origin', 'widening'))
+    input.dependencyGraph = { 'files.local': ['dispatch.bound', 'identity.origin'], 'skills.route': ['files.local'] }
+    const issues = reject(runGateCommand(example), 'regression')
+    expect(issues).toHaveLength(4)
+    for (const cap of ['files.local', 'skills.route']) {
+      for (const origin of ['identity.origin', 'dispatch.bound']) {
+        expect(issues).toContainEqual({ pointer: '/baseline/' + cap, reason: expect.stringContaining(origin) })
+      }
+      approvedChanges.push(decision(context + ':' + cap, 'dependency'))
+    }
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+  })
+
+  it('keeps a dependent status change separate from its dependency decision', () => {
+    const example = dependencyExample()
+    const { context, catalog, input, baseline, approvedChanges } = example
+    const key = context + ':files.local'
+    baseline[key] = 'UNVERIFIED'
+    approvedChanges.push(decision(key, 'status'))
+    expect(reject(runGateCommand(example), 'regression')).toEqual([
+      { pointer: '/baseline/files.local', reason: expect.stringContaining('dispatch.bound') },
+    ])
+    approvedChanges.push(decision(key, 'dependency'))
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+  })
+
+  it('checks the same report and revision after relabeling the evidence reference', () => {
+    const example = relabeledExample()
+    const { catalog, input, baseline, proof, approvedChanges } = example
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+    baseline.contexts[0].osBuild = 'fixture-2'
+    const issues = reject(runGateCommand(example), 'regression')
+    expect(issues).toEqual([{ pointer: '/evidence', reason: expect.stringContaining(proof.id) }])
+    approvedChanges.push(decision(proof.id, 'reuse'))
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
+  })
+
+  it('requires both directions when a condition admits and loses fact combinations', () => {
+    const example = gateExample()
+    const { context, catalog, input } = example
+    const key = context + ':skills.route'
+    const baseline = structuredClone(catalog)
+    baseline.rules.find((rule: { cap: string }) => rule.cap === 'skills.route').verdict.when = { fact: 'peer.current', equals: true }
+    const wider = decision(key, 'widening')
+    const narrower = decision(key, 'downgrade')
+    Object.assign(input, { baseline, approvedChanges: [wider] })
+    expect(reject(runGateCommand(example), 'regression')).toEqual([
+      { pointer: '/baseline/' + key, reason: expect.stringContaining('downgrade') },
+    ])
+    input.approvedChanges = [narrower]
+    expect(reject(runGateCommand(example), 'regression')).toEqual([
+      { pointer: '/baseline/' + key, reason: expect.stringContaining('widening') },
+    ])
+    input.approvedChanges = [wider, narrower]
+    expect(runSixGates({ catalog, ...input }).ok).toBe(true)
   })
 })

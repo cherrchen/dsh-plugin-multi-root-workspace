@@ -54,6 +54,58 @@ export function gateExample() {
   return { catalog, input, context, evidence, report, conditional }
 }
 
+// Each context owns its rules and proof. Only the first dispatch promise changes.
+export function dependencyExample() {
+  const example = gateExample()
+  const { context, catalog, report, evidence, input } = example
+  const second = stableId('second-context')
+  const id = stableId('second-evidence')
+  const otherReport = { ...structuredClone(report), contexts: [second] }
+  catalog.contexts.push({ ...catalog.contexts[0], id: second, osBuild: 'fixture-2' })
+  catalog.evidence.push({ ...structuredClone(evidence), id, contexts: [second], report: digestReport(otherReport) })
+  for (const source of [...catalog.rules]) {
+    const rule = structuredClone(source)
+    rule.id = stableId('second-' + source.id)
+    rule.contexts = [second]
+    if (rule.verdict.evidence) rule.verdict.evidence = [id]
+    catalog.rules.push(rule)
+  }
+  input.runtime[second] = { ...input.runtime[context] }
+  input.expectedReports[id] = otherReport
+  const baseline = Object.fromEntries(Object.entries(input.runtime).flatMap(([key, entries]) =>
+    Object.entries(entries).map(([cap, status]) => [key + ':' + cap, status])))
+  baseline[context + ':dispatch.bound'] = 'UNVERIFIED'
+  const approvedChanges = [{ key: context + ':dispatch.bound', change: 'widening', decision: 'fixture-origin' }]
+  Object.assign(input, { baseline, approvedChanges, dependencyGraph: { 'files.local': ['dispatch.bound'] } })
+  return { ...example, second, baseline, approvedChanges }
+}
+
+// Keep the other assertions separate, so only files.local changes its evidence reference.
+export function relabeledExample() {
+  const example = gateExample()
+  const { catalog, report, evidence, input, context } = example
+  const localReport = { ...structuredClone(report), caps: ['files.local'] }
+  report.caps = report.caps.filter(cap => cap !== 'files.local')
+  evidence.caps = [...report.caps]
+  evidence.report = digestReport(report)
+  const proof = {
+    ...structuredClone(evidence), id: stableId('old-local'), caps: localReport.caps, report: digestReport(localReport),
+  }
+  catalog.evidence.push(proof)
+  const rule = catalog.rules.find(item => item.cap === 'files.local')
+  rule.verdict.evidence = [proof.id]
+  const baseline = structuredClone(catalog)
+  proof.id = stableId('new-local')
+  rule.verdict.evidence = [proof.id]
+  input.expectedReports[proof.id] = localReport
+  const approvedChanges = [
+    { key: context + ':files.local', change: 'evidence', decision: 'fixture-reference' },
+    { key: evidence.id, change: 'reuse', decision: 'fixture-other' },
+  ]
+  Object.assign(input, { baseline, approvedChanges })
+  return { ...example, proof, baseline, approvedChanges }
+}
+
 export function runGateCommand(example, { command = 'check', raw = JSON.stringify(example.catalog), missing = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'capability-gates-'))
   try {
