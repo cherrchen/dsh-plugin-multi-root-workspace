@@ -316,12 +316,13 @@ describe('trusted installed distribution', () => {
     const name = '@dsh-electron/dsh-plugin-multi-root-workspace'
     const artifact = hash('archive')
     const coreDigest = hash('normalized')
+    const packageDigest = hash('package')
     const manifest = { buildKey: hash('key'), inputDigest: hash('inputs'), libDigest: hash('lib'),
-      provenance: { normalized: { coreDigest } }, artifacts: [{ name, version: '1.2.3', tarballSha256: artifact, coreDigest }] }
+      provenance: { normalized: { coreDigest } }, artifacts: [{ name, version: '1.2.3', tarballSha256: artifact, coreDigest, packageDigest }] }
     const common = { host, dsh: '0.2.2-rc.5', hostVersion: host === 'tui' ? '0.20.2' : '0.2.2-rc.5',
       os: process.platform, osBuild: osType() + ' ' + release(), arch: process.arch, node: process.versions.node,
       abi: process.versions.modules, source: 'verified', packageName: name, version: '1.2.3',
-      adapter: manifest.inputDigest, provider: manifest.inputDigest, runtime: certificationFlagsDigest(manifest),
+      adapter: manifest.inputDigest, provider: packageDigest, runtime: certificationFlagsDigest(manifest),
       core: coreDigest, tarball: artifact }
     const native = { ...common, mode: 'native', id: 'first' }
     const enhanced = { ...common, mode: 'enhanced', id: 'second' }
@@ -330,6 +331,17 @@ describe('trusted installed distribution', () => {
       packageName: name, version: row.version, dsh: row.dsh, adapter: row.adapter, provider: row.provider, runtime: row.runtime })
     const approval = { host, coreDigest, artifact, evidencePin: pin(native), enhancedEvidencePin: pin(enhanced) }
     await verifyApprovedSelection(approval, manifest, bytes)
+    // Rebind both modes to the same wrong provider as the manifest. An absent
+    // package identity must never select the adapter fingerprint as a default.
+    for (const value of [undefined, 'invalid']) {
+      const provider = value ?? manifest.inputDigest
+      const candidate = { ...manifest, artifacts: [{ ...manifest.artifacts[0], packageDigest: value }] }
+      const contexts = [native, enhanced].map(row => ({ ...row, provider }))
+      const catalog = stableJson({ contexts })
+      const rebound = { ...approval, evidencePin: { ...pin(contexts[0]!), catalog: hash(catalog) },
+        enhancedEvidencePin: { ...pin(contexts[1]!), catalog: hash(catalog) } }
+      await expect(verifyApprovedSelection(rebound, candidate, catalog)).rejects.toThrow('installation-continuity-unknown')
+    }
     for (const change of [{ host: 'desktop' }, { artifact: hash('different') }, { coreDigest: manifest.libDigest },
       { evidencePin: pin(enhanced) }, { enhancedEvidencePin: pin(native) }]) {
       await expect(verifyApprovedSelection({ ...approval, ...change }, manifest, bytes)).rejects.toThrow('installation-continuity-unknown')

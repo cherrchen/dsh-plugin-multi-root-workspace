@@ -4,7 +4,7 @@ id: arch-managed-installation
 type: architecture
 status: current
 lang: zh
-date: 2026-12-26
+date: 2026-12-27
 ---
 
 # 受管安装与冷启动
@@ -16,6 +16,10 @@ date: 2026-12-26
 ## 组件与依赖
 
 在干净的 Stage 6 认证检出中，部署方调用 `manageCertifiedProfile`。该入口复用[候选双包校验](../../scripts/check-stage6-product.mjs)和[正式认证检查](../../scripts/check-formal-certification.mjs)，按实际系统、Node、ABI、DSH、Host、构建和包身份逐模式匹配唯一上下文。独立批准中的目录原件和上下文摘要必须一致。确认、安装、恢复及冷启动沿用同一份批准快照，失配不改选另一行。此检查不产生批准、认领或停写证明。
+
+隔离管理进程只从部署对象自身的 `managedSource` 取得[只读证明来源](../../scripts/lib/managed-capability-proof.mjs)。`inspectManagedEvidence()` 按独立管理渠道核对批准主体、授权依据摘要和索引摘要，`readManagedEvidence()` 读取相应的原始索引。管理入口固定来源对象与两个方法，将只读端口交给正式认证检查，并核对返回的 `capability.managedIndexSha256`。缺少来源仍交由正式检查报告缺证，不能从操作参数、配置、环境或安装包补齐。Provider 只匹配所选包的 `packageDigest`，构建输入摘要用于适配器。
+
+交接时复查部署批准、目录读端和检出目录原件。认证后还按批准摘要重验索引字节。安装、恢复和监督器冷启沿用这些检查，观察到来源替换、批准失效或原件不一致后，本次交接持续拒绝。恢复原值也须由管理方重新发起。
 
 两个包的 Host 图均保留[私有入口](../../src/production/launcher.ts) `lib/authority-launcher.js`。Registry 同步引用共享的启动实现，只有管理进程从已核验的安装目录按文件地址加载这个入口。仅在安装器显式发起确认时加载迁移模块。该文件不在公开 exports 或默认加载行中。[生产隔离检查](../../scripts/lib/production-isolation.mjs)核对管理进程使用的路径、Host 构建图摘要、入口源码、包内方法的导入绑定及实际生成的启动器和安装器模块。缺少依据、暴露入口或存在包内反向引用时均拒绝。[双包消费检查](../../scripts/lib/artifact-parity.mjs)从独立安装目录核对私有方法，并验证无监督通道时在加载 Host 前拒绝，公开子路径导入也须拒绝。安装操作由可信管理进程提供，不能从面板、环境开关或行配置构造。
 
@@ -103,4 +107,4 @@ date: 2026-12-26
 
 ## 代码与验证入口
 
-[归档和目录测试](../../tests/engineering/packed-lifecycle.spec.ts)覆盖两种包名的内容和身份变化。[工作区集成](../../tests/integration/authority-workspace.spec.ts)覆盖首次预留中断与争锁。现有受管进程测试仍使用部分夹具，真实部署证明和人工交互待验。
+[管理入口测试](../../tests/engineering/managed-installation.spec.ts)检查缺证与索引不符的真实拒绝，用隔离夹具检查认证后的换源失效。[归档和目录测试](../../tests/engineering/packed-lifecycle.spec.ts)覆盖两种包名的内容和身份变化。[工作区集成](../../tests/integration/authority-workspace.spec.ts)覆盖首次预留中断与争锁。现有受管进程测试仍使用部分夹具，真实部署证明和人工交互待验。

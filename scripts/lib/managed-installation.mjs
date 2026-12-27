@@ -5,10 +5,14 @@
  */
 import { randomUUID } from 'node:crypto'
 import { lstatSync, opendirSync, readFileSync, realpathSync } from 'node:fs'
+import { release, type } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { MAX_EVIDENCE_BYTES, readBounded, sha256 } from './acceptance-evidence.mjs'
+import { CATALOG_FILE, canonicalJson, stableJson } from './capability-catalog.mjs'
+import { certificationFlagsDigest, gitIdentity } from './certification.mjs'
 import { inspectTarball } from './packed-lifecycle.mjs'
 import { fileSha256 } from './pack.mjs'
 
@@ -116,17 +120,24 @@ export async function manageInstalledProfile(deployment, action, budget) {
   const current = () => media.current() && isDeepStrictEqual(deployment.inspect(), approved)
   if (signal.aborted || !current()) refuse()
   const api = await import(media.entry)
+  if (signal.aborted || !current()) refuse()
   const readVerifiedCatalog = () => deployment.readVerifiedCatalog()
   if (api.inspectHostProgram(entry, args, execArgv) !== program || !current()) refuse()
   const catalog = readVerifiedCatalog()
+  if (typeof catalog !== 'string' || !current()) refuse()
   api.verifyInstalledModes(evidencePin, enhancedEvidencePin, catalog, { host, artifact, coreDigest })
+  if (signal.aborted || !current()) refuse()
   const inspect = () => current() && api.inspectHostProgram(entry, args, execArgv) === program && readVerifiedCatalog() === catalog
     ? { program, evidencePin, enhancedEvidencePin, install, artifact, coreDigest, overlayDigest, exclusion } : undefined
   const common = { host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots, inspect, budget }
   if (action.kind === 'open') {
     return api.openInstalledSupervisor({ ...common, dir, entry, args, execArgv, readVerifiedCatalog,
       ...(enhancedEvidencePin && {
-        desiredEnhancedVersion: () => current() ? deployment.desiredEnhancedVersion?.(dir, host) : undefined,
+        desiredEnhancedVersion: () => {
+          if (!current()) return
+          const version = deployment.desiredEnhancedVersion?.(dir, host)
+          return current() ? version : undefined
+        },
         confirmRestart: async ({ profile, version, expires, mode }) => current() && await confirmTerminal('restart',
           { host, install, profile: profile.id, run: profile.run, mode, version, expires, overlayDigest },
           AbortSignal.timeout(120_000)) && current(),
@@ -137,12 +148,12 @@ export async function manageInstalledProfile(deployment, action, budget) {
   const recover = action.kind === 'recover' ? action.operation : undefined
   if (action.kind === 'recover' && !recover) refuse()
   const { ctx, sessionId } = action
-  if (ctx.get('profileContext')?.dir !== dir) refuse()
+  if (ctx.get('profileContext')?.dir !== dir || !current()) refuse()
   return api.installProfile(ctx, { ...common, recover, sessionId,
     async authorize(plan) {
       if (!current() || signal.aborted) return
       const supplied = deployment.authorize(structuredClone(plan))
-      if (!supplied || !['fresh', 'legacy'].includes(supplied.kind)) return
+      if (!supplied || !['fresh', 'legacy'].includes(supplied.kind) || !current()) return
       const approval = supplied.kind === 'fresh' ? { ...supplied } : { ...supplied, claim: structuredClone(supplied.claim) }
       const { operation, profile } = plan
       const details = { host, install, operation, profile: profile.id, store: profile.store,
@@ -164,10 +175,6 @@ export async function manageInstalledProfile(deployment, action, budget) {
  * runtime. Never select an alternative context on behalf of the installer.
  */
 export async function verifyApprovedSelection(approved, manifest, bytes) {
-  const { certificationFlagsDigest } = await import('./certification.mjs')
-  const { canonicalJson, stableJson } = await import('./capability-catalog.mjs')
-  const { sha256, MAX_EVIDENCE_BYTES } = await import('./acceptance-evidence.mjs')
-  const { type, release } = await import('node:os')
   if (typeof bytes !== 'string' || Buffer.byteLength(bytes) > MAX_EVIDENCE_BYTES) refuse()
   const catalog = JSON.parse(bytes)
   if (stableJson(catalog) !== bytes || !Array.isArray(catalog.contexts)) refuse()
@@ -176,7 +183,8 @@ export async function verifyApprovedSelection(approved, manifest, bytes) {
   const entry = matching[0]
   if (!names.includes(entry?.name) || !['cli', 'web', 'desktop', 'tui'].includes(host) || !digest.test(artifact) ||
     matching.length !== 1 || !digest.test(coreDigest) || coreDigest !== manifest.provenance?.normalized?.coreDigest ||
-    entry.coreDigest !== coreDigest || !digest.test(manifest.inputDigest) || !digest.test(manifest.buildKey)) refuse()
+    entry.coreDigest !== coreDigest || typeof entry.packageDigest !== 'string' || !digest.test(entry.packageDigest) ||
+    !digest.test(manifest.inputDigest) || !digest.test(manifest.buildKey)) refuse()
   const runtime = certificationFlagsDigest(manifest)
   const pins = [['native', evidencePin]]
   if (enhancedEvidencePin !== undefined) pins.push(['enhanced', enhancedEvidencePin])
@@ -187,7 +195,7 @@ export async function verifyApprovedSelection(approved, manifest, bytes) {
       row.dsh === '0.2.2-rc.5' && row.hostVersion === (host === 'tui' ? '0.20.2' : row.dsh) &&
       row.packageName === entry.name && row.version === entry.version && row.tarball === artifact &&
       row.core === coreDigest && row.adapter === manifest.inputDigest && row.runtime === runtime &&
-      row.provider === (entry.packageDigest ?? manifest.inputDigest))
+      row.provider === entry.packageDigest)
     if (rows.length !== 1) refuse()
     const row = rows[0]
     if (!isDeepStrictEqual(pin, {
@@ -196,6 +204,36 @@ export async function verifyApprovedSelection(approved, manifest, bytes) {
       adapter: row.adapter, provider: row.provider, runtime: row.runtime,
     })) refuse()
   }
+}
+
+// Only the deployment service can attach these two read ports. Preserve the
+// source identity as well as its approval across awaits. Certification remains
+// responsible for verifying the independent observations and their provenance.
+function bindManagementSource(deployment) {
+  try {
+    const source = Object.hasOwn(deployment, 'managedSource') ? deployment.managedSource : undefined
+    if (source === undefined) return undefined
+    const { inspectManagedEvidence: inspect, readManagedEvidence: read } = source
+    if (typeof inspect !== 'function' || typeof read !== 'function') refuse()
+    const pin = structuredClone(inspect.call(source))
+    const attached = () => Object.hasOwn(deployment, 'managedSource') && deployment.managedSource === source &&
+      source.inspectManagedEvidence === inspect && source.readManagedEvidence === read
+    function inspectManagedEvidence() {
+      if (!attached()) refuse()
+      const current = structuredClone(inspect.call(source))
+      if (!attached() || !isDeepStrictEqual(current, pin)) refuse()
+      return current
+    }
+    function readManagedEvidence() {
+      inspectManagedEvidence()
+      const bytes = read.call(source)
+      if (!Buffer.isBuffer(bytes) || bytes.length > MAX_EVIDENCE_BYTES) refuse()
+      const copy = Buffer.from(bytes)
+      inspectManagedEvidence()
+      return copy
+    }
+    return { index: pin?.indexSha256, port: Object.freeze({ inspectManagedEvidence, readManagedEvidence }) }
+  } catch { return refuse() }
 }
 
 /**
@@ -207,34 +245,56 @@ export async function verifyApprovedSelection(approved, manifest, bytes) {
 export async function manageCertifiedProfile(root, deployment, action, budget) {
   action = Object.freeze({ ...action })
   budget = Object.freeze({ ...budget })
-  const { authorityGraph, candidatePair } = await import('../check-stage6-product.mjs')
-  const { gitIdentity } = await import('./certification.mjs')
-  const { readBounded } = await import('./acceptance-evidence.mjs')
-  const { CATALOG_FILE } = await import('./capability-catalog.mjs')
-  const { checkFormalCertification } = await import('../check-formal-certification.mjs')
   const live = () => !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
   if (!live()) refuse()
   const initial = gitIdentity(root)
-  if (initial.dirty) refuse()
-  const approved = structuredClone(deployment.inspect())
+  if (initial.dirty || !live()) refuse()
+  const { inspect, readVerifiedCatalog } = deployment
+  const approved = structuredClone(inspect.call(deployment))
   if (!approved?.evidencePin) refuse()
+  const evidence = bindManagementSource(deployment)
+  const file = join(root, CATALOG_FILE)
+  const stamp = identity(file, false)
+  const bytes = readBounded(file)
+
+  // Loss of continuity permanently closes this handoff. A subsequent deployment
+  // must start again with its own approval, even if the old bytes reappear.
+  let valid = true
+  function current(certified) {
+    if (!valid) return false
+    try {
+      // Re-read the index first, then the deployment approval. Either service
+      // can observe revocation during a read, so finish on the original pin.
+      if (certified && sha256(evidence.port.readManagedEvidence()) !== evidence.index) refuse()
+      if (readVerifiedCatalog.call(deployment) !== bytes || !isDeepStrictEqual(inspect.call(deployment), approved)) refuse()
+      if (evidence) evidence.port.inspectManagedEvidence()
+      else if (Object.hasOwn(deployment, 'managedSource') && deployment.managedSource !== undefined) refuse()
+      valid = deployment.inspect === inspect && deployment.readVerifiedCatalog === readVerifiedCatalog &&
+        readBounded(file) === bytes && identity(file, false) === stamp
+    } catch { valid = false }
+    return valid
+  }
+
+  const { authorityGraph, candidatePair } = await import('../check-stage6-product.mjs')
+  const { checkFormalCertification } = await import('../check-formal-certification.mjs')
+  if (!live()) refuse()
   const graph = authorityGraph(JSON.parse(readBounded(join(root, '.engineering/metafile/host.json'))))
   const { manifest } = await candidatePair(root, {
     commit: initial.testedCommit, tree: initial.testedTree, dirty: initial.dirty,
   }, graph)
-  if (!manifest || !live()) refuse()
-  const file = join(root, CATALOG_FILE)
-  const bytes = readBounded(file)
-  if (bytes !== deployment.readVerifiedCatalog()) refuse()
+  if (!manifest || !live() || !current(false)) refuse()
   await verifyApprovedSelection(approved, manifest, bytes)
-  const result = checkFormalCertification(root, { profile: 'dsh-0.2.2-rc.5', manifestValue: manifest })
-  if (!result.ok || result.testedCommit !== initial.testedCommit || result.testedTree !== initial.testedTree ||
-    !live() || !isDeepStrictEqual(initial, gitIdentity(root)) || bytes !== readBounded(file)) refuse()
-  // Pin the approved snapshot, including program, argv and Profile coordinates,
-  // across the asynchronous import, confirmation and every cold launch.
+  if (!live() || !current(false)) refuse()
+  // An absent source still reaches the real gate for its missing-proof verdict.
+  const result = checkFormalCertification(root, {
+    profile: 'dsh-0.2.2-rc.5', manifestValue: manifest, managedSource: evidence?.port,
+  })
+  if (result.ok !== true || result.testedCommit !== initial.testedCommit || result.testedTree !== initial.testedTree ||
+    !evidence || result.capability?.managedIndexSha256 !== evidence.index ||
+    !live() || !isDeepStrictEqual(initial, gitIdentity(root)) || !current(true) || !live()) refuse()
   return manageInstalledProfile({
-    inspect: () => isDeepStrictEqual(deployment.inspect(), approved) ? structuredClone(approved) : undefined,
-    readVerifiedCatalog: () => deployment.readVerifiedCatalog() === bytes ? bytes : undefined,
+    inspect: () => current(true) ? structuredClone(approved) : undefined,
+    readVerifiedCatalog: () => current(true) ? bytes : undefined,
     authorize: plan => deployment.authorize(plan),
     desiredEnhancedVersion: (dir, host) => deployment.desiredEnhancedVersion?.(dir, host),
   }, action, budget)
