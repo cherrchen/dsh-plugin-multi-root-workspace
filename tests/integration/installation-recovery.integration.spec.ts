@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { authorityStorePaths, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { readInstallationPlan } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -37,9 +37,11 @@ afterEach(() => {
   rmSync(base, { recursive: true, force: true })
 })
 
-async function attempt(verify: (plan: ProfileReservation) => boolean, previous?: ProfileReservation) {
+async function attempt(verify: (plan: ProfileReservation, context: { dir: string }) => boolean,
+  previous?: ProfileReservation, onApproval?: () => void) {
   const ctx = new Context()
-  ctx.provide('profileContext', { dir } as never)
+  const context = { dir }
+  ctx.provide('profileContext', context as never)
   try {
     return await installProfile(ctx, {
       root, legacyRoot, endpointDirectory, host: 'cli',
@@ -51,7 +53,8 @@ async function attempt(verify: (plan: ProfileReservation) => boolean, previous?:
         coreDigest: sha256Hex('test-core'), overlayDigest: sha256Hex('test-patch'),
       }),
       authorize(plan) {
-        return { kind: 'fresh', operation: plan.operation, verifyNoLegacy: () => verify(plan) }
+        onApproval?.()
+        return { kind: 'fresh', operation: plan.operation, verifyNoLegacy: () => verify(plan, context) }
       },
     })
   } finally { await ctx.fiber.dispose() }
@@ -178,3 +181,89 @@ it.each(['before schema creation', 'before publication', 'after publication'] as
     }
   },
 )
+
+it('does not request recovery approval for a replacement Profile at the same spelling', async () => {
+  await expect(attempt(() => !targetOwnsCreation())).rejects.toThrow('legacy-writer-not-isolated')
+  const saved = readInstallationPlan(journal)
+  const { database, identityDatabase } = authorityStorePaths(root, saved.reservation.profile.store)
+  renameSync(dir, dir + '-original')
+  mkdirSync(dir, { mode: 0o700 })
+  const authorize = vi.fn()
+  const verify = vi.fn(() => true)
+  await expect(attempt(verify, saved.reservation, authorize)).rejects.toThrow('profile-mismatch')
+  expect(authorize).not.toHaveBeenCalled()
+  expect(verify).not.toHaveBeenCalled()
+  expect(readInstallationPlan(journal)).toEqual(saved)
+  expect(targetOwnsCreation()).toBe(true)
+  for (const path of [database, identityDatabase]) expect(statSync(path).size).toBe(0)
+})
+
+it('rejects a Profile replaced during approval before acquiring the legacy writer lock', async () => {
+  const acquire = vi.spyOn(RegistryAuthorityLease, 'acquire')
+  const verify = vi.fn(() => true)
+  await expect(attempt(verify, undefined, () => {
+    renameSync(dir, dir + '-original')
+    mkdirSync(dir, { mode: 0o700 })
+  })).rejects.toThrow('profile-mismatch')
+  expect(acquire).not.toHaveBeenCalled()
+  expect(verify).not.toHaveBeenCalled()
+  expect(existsSync(journal)).toBe(false)
+  expect(existsSync(root)).toBe(false)
+})
+
+it.each(['live Profile', 'installation journal', 'legacy medium'])(
+  'does not publish a binding if the %s changes during the final exclusion check', async target => {
+    let shifted: ProfileReservation | undefined
+    await expect(attempt((plan, context) => {
+      if (!shifted && existsSync(root) && !existsSync(join(root, '.installation-v1'))) {
+        const { identityDatabase } = authorityStorePaths(root, plan.profile.store)
+        if (readRows(identityDatabase, 'SELECT phase FROM binding JOIN high_water USING(store)')[0]?.phase === 'reserved') {
+          if (target === 'live Profile') context.dir = endpointDirectory
+          else if (target === 'legacy medium') writeFileSync(join(legacyRoot, 'multi_root_workspace_remote.json'), '{}')
+          else {
+            renameSync(journal, journal + '-original')
+            mkdirSync(journal, { mode: 0o700 })
+          }
+          shifted = plan
+        }
+      }
+      return true
+    })).rejects.toThrow('legacy-writer-not-isolated')
+    expect(shifted).toBeDefined()
+    const reservation = shifted!
+    const { database, identityDatabase } = authorityStorePaths(root, reservation.profile.store)
+    const phase = () => readRows(identityDatabase, 'SELECT phase FROM binding')
+    expect(phase()).toEqual([{ phase: 'reserved' }])
+    expect(readRows(database, 'SELECT gen, rev, phase FROM meta')).toEqual([{ gen: 0, rev: 0, phase: 'pending' }])
+    if (target === 'live Profile') {
+      expect(readInstallationPlan(journal).reservation).toEqual(reservation)
+      const resumed = await attempt(() => true, reservation)
+      expect(resumed.reservation).toEqual(reservation)
+      expect(phase()).toEqual([{ phase: 'active' }])
+    } else {
+      await expect(attempt(() => true, reservation)).rejects.toThrow('installation-continuity-unknown')
+      expect(phase()).toEqual([{ phase: 'reserved' }])
+    }
+    expect(readRows(database, 'SELECT count(*) AS n FROM access_grant')).toEqual([{ n: 0 }])
+  },
+)
+
+it.each(['replaced journal', 'new legacy document'])('refuses a recovery medium changed during approval (%s)', async change => {
+  await expect(attempt(() => !targetOwnsCreation())).rejects.toThrow('legacy-writer-not-isolated')
+  const saved = readInstallationPlan(journal)
+  const { database, identityDatabase } = authorityStorePaths(root, saved.reservation.profile.store)
+  const acquire = vi.spyOn(RegistryAuthorityLease, 'acquire')
+  const verify = vi.fn(() => true)
+  const authorize = vi.fn(() => {
+    if (change === 'replaced journal') {
+      renameSync(journal, journal + '-original')
+      mkdirSync(journal, { mode: 0o700 })
+    } else writeFileSync(join(legacyRoot, 'multi_root_workspace_remote.json'), '{}')
+  })
+  await expect(attempt(verify, saved.reservation, authorize)).rejects.toThrow('installation-continuity-unknown')
+  expect(authorize).toHaveBeenCalledTimes(1)
+  expect(acquire).not.toHaveBeenCalled()
+  expect(verify).not.toHaveBeenCalled()
+  expect(targetOwnsCreation()).toBe(true)
+  for (const path of [database, identityDatabase]) expect(statSync(path).size).toBe(0)
+})

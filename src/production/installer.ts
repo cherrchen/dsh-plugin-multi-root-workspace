@@ -4,7 +4,8 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { canonicalJson, parseRootLimit, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import type { Budget, Hash, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { LocalReferenceTable, type Budget, type Hash, type Id } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { createPhysicalIdentity } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { inspectProfileDirectory, planProfileInstallation, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { pendingCreation, inspectHostProgram, openLaunchSupervisor, persistInstallationPlan, pinInstallationPlan, readInstallationPlan, sealRequest, type SealRequest, verifyInstalledModes,
   type SupervisorOptions } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
@@ -60,24 +61,40 @@ function inspect(input: Management, plan: ProfileReservation) {
   return { value: structuredClone(value), digest: sha256Hex(canonicalJson({ install, coreDigest, overlayDigest, artifact, exclusion })) }
 }
 
-/** Run in a dedicated idle installation context, never the serving Host. */
-export async function installProfile(ctx: Context, options: Management & {
+type InstallOptions = Management & {
   budget: Budget
   recover?: Id
   authorize(plan: ProfileReservation): Installation | undefined | Promise<Installation | undefined>
   sessionId?: string
-}) {
+}
+
+/** Run in a dedicated idle installation context, never the serving Host. */
+export async function installProfile(ctx: Context, options: InstallOptions) {
   const input = Object.freeze({ ...options })
-  const { legacyRoot, root, endpointDirectory, budget, config, health, recover } = input
-  requireLive(budget)
+  requireLive(input.budget)
   const dir = profileDirectory(ctx)
   if (!dir || installedAuthority(ctx) || ctx.get('multiRootRegistry')) reject()
   const session = input.sessionId && ctx.get('sessions')?.get(input.sessionId as never)
+  // The Host may enter the same Session object again. Its old approval ended
+  // at disposal, including when no Authority was running to observe that event.
+  let ended = false
+  const stop = session ? ctx.on('session/disposed', old => {
+    if (old === session) ended = true
+  }, { global: true }) : undefined
+  const live = () => !!session && !ended && ctx.get('sessions')?.get(input.sessionId as never) === session
+  try { return await installInContext(ctx, input, dir, live) }
+  finally { stop?.() }
+}
+
+async function installInContext(ctx: Context, input: InstallOptions, dir: string, live: () => boolean) {
+  const { legacyRoot, root, endpointDirectory, budget, config, health, recover } = input
   const address = coordinates(input)
   const journal = installerDirectory(legacyRoot)
   const previous = recover === undefined ? undefined : readInstallationPlan(journal)
+  const original = previous && observeInstallationMedium(legacyRoot)
   if (previous && (previous.reservation.operation !== recover || previous.coordinates !== address ||
-    observeInstallationMedium(legacyRoot).digest !== previous.medium)) reject()
+    original?.digest !== previous.medium)) reject()
+  let stored = previous && pinInstallationPlan(journal, previous)
   if (!previous && (lstatSync(journal, { throwIfNoEntry: false }) || lstatSync(root, { throwIfNoEntry: false }))) reject()
   const planned = previous ? { ok: true as const, value: previous.reservation } : await planProfileInstallation(dir, budget)
   if (!planned.ok) throw new Error(planned.error.code)
@@ -85,77 +102,108 @@ export async function installProfile(ctx: Context, options: Management & {
   const { profile, locator, operation } = plan
   const { digest, value } = inspect(input, plan)
   if (previous && previous.inspection !== digest) reject()
-  const approval = await input.authorize(structuredClone(plan))
-  requireLive(budget)
-  if (profileDirectory(ctx) !== dir || installedAuthority(ctx) || ctx.get('multiRootRegistry') ||
-    coordinates(input) !== address || inspect(input, plan).digest !== digest ||
-    (input.sessionId && ctx.get('sessions')?.get(input.sessionId as never) !== session)) reject()
-  if (!approval || (approval.kind === 'fresh' ? approval.operation : approval.claim.op) !== operation) reject()
-  const authorization = sha256Hex(canonicalJson(approval.kind === 'fresh'
-    ? { kind: approval.kind, operation } : { kind: approval.kind, claim: approval.claim }))
-  if (previous && authorization !== previous.authorization) reject()
-  const branded = () => !!ctx.get('multiRootCompat') && !!ctx.get('multiRootProviders') &&
-    isMultiRootProvider(ctx.get('fs'), 'fs') && isMultiRootProvider(ctx.get('sandbox'), 'sandbox')
-  if (approval.kind === 'legacy' && (!session || !approval.confirm || !branded())) reject()
-  let lookup: SealRequest | undefined
-  let remember: ((request: SealRequest) => void) | undefined
-  let stored: (() => boolean) | undefined
-  const current = () => {
-    if (stored && !stored()) return false
+  const preflight = () => {
     requireLive(budget)
-    if (approval.kind === 'legacy' && (!branded() || ctx.get('sessions')?.get(input.sessionId as never) !== session)) return false
-    return profileDirectory(ctx) === dir && coordinates(input) === address && inspect(input, plan).digest === digest
+    if (profileDirectory(ctx) !== dir || installedAuthority(ctx) || ctx.get('multiRootRegistry') ||
+      coordinates(input) !== address || (previous && (!stored?.() || !original?.current())) ||
+      (input.sessionId && !live())) reject()
   }
-  const installation: Installation = approval.kind === 'fresh'
-    ? { ...approval, verifyNoLegacy: () => current() && approval.verifyNoLegacy() === true }
-    : { ...approval, verify: claim => current() && approval.verify(claim) === true }
-  stageAuthorityLaunch(ctx, {
-    ...limitOption(input), root, endpointDirectory, profile: { ...profile, run: randomUUID() as Id }, locator, config, health, budget,
-    activation: profile.bindingEpoch, hostKind: input.host, artifact: value.artifact, install: value.install,
-    connection: sha256Hex(randomUUID()), installation,
-    reservation: {
-      recover: !!previous,
-      lookup: () => lookup,
-      remember(request) {
-        if (!remember || lookup) reject()
-        remember(request)
-      },
-      async locked(medium, held) {
-        const record = { reservation: plan, coordinates: address, medium, inspection: digest, authorization }
-        if (!previous) {
-          if (lstatSync(root, { throwIfNoEntry: false })) reject()
-          await persistInstallationPlan(journal, record, held)
-        }
-        stored = pinInstallationPlan(journal, record)
-        lookup = sealRequest(journal, record)
-        if (!held()) reject()
-        remember = request => {
-          if (!held()) reject()
-          lookup = sealRequest(journal, record, request, held)
-          stored = pinInstallationPlan(journal, record)
-          if (!lookup || !held()) reject()
-        }
-        return journal
-      },
-    },
-  })
+  // Recovery carries a reservation, never the authority to rebind its spelling.
+  const actual = await inspectProfileDirectory(dir, budget)
+  if (!actual.ok || actual.value.locator !== locator || actual.value.anchor !== profile.anchor) throw new Error('profile-mismatch')
+  preflight()
+  const approval = await input.authorize(structuredClone(plan))
+  preflight()
+  if (!approval) reject()
+  // Keep one physical pin through the last effect. A deployment callback can
+  // outlive or change the live Profile, even if its own verdict is positive.
+  const candidates = new LocalReferenceTable<string>()
+  const physical = createPhysicalIdentity({ resolveCandidate: candidates })
+  const pinned = await physical.pin(candidates.bind(dir), budget)
+  if (!pinned.ok) throw new Error('profile-mismatch')
+  const sameProfile = () => {
+    try {
+      if (profileDirectory(ctx) !== dir || realpathSync.native(dir) !== pinned.value.canonical) return false
+      const match = physical.compare(pinned.value, profile.anchor)
+      return match.ok && match.value === 'same'
+    } catch { return false }
+  }
   try {
-    const error = await activateInstalledAuthority(ctx, installedAuthority(ctx)!, legacyRoot)
-    if (error) throw new Error(error)
-    if (!current()) reject()
-    if (installation.kind === 'legacy') {
-      const { getProductionRuntime, disposeProductionRuntime } = await import('./runtime.ts')
-      try {
-        const runtime = await getProductionRuntime(ctx)
-        if (!runtime.ok) throw new Error(runtime.error.code)
-        const { confirmInstalledMigration } = await import('./migration.ts')
-        if (!current()) reject()
-        const receipt = await confirmInstalledMigration(ctx, input.sessionId!, budget)
-        return { reservation: plan, receipt }
-      } finally { await disposeProductionRuntime(ctx) }
+    if (inspect(input, plan).digest !== digest) reject()
+    preflight()
+    if (!sameProfile()) throw new Error('profile-mismatch')
+    if ((approval.kind === 'fresh' ? approval.operation : approval.claim.op) !== operation) reject()
+    const authorization = sha256Hex(canonicalJson(approval.kind === 'fresh'
+      ? { kind: approval.kind, operation } : { kind: approval.kind, claim: approval.claim }))
+    if (previous && authorization !== previous.authorization) reject()
+    const branded = () => !!ctx.get('multiRootCompat') && !!ctx.get('multiRootProviders') &&
+      isMultiRootProvider(ctx.get('fs'), 'fs') && isMultiRootProvider(ctx.get('sandbox'), 'sandbox')
+    if (approval.kind === 'legacy' && (!live() || !approval.confirm || !branded())) reject()
+    let lookup: SealRequest | undefined
+    let remember: ((request: SealRequest) => void) | undefined
+    const bound = () => {
+      requireLive(budget)
+      return (!input.sessionId || live()) && (approval.kind !== 'legacy' || branded()) &&
+        profileDirectory(ctx) === dir && (!stored || stored()) && coordinates(input) === address
     }
-    return { reservation: plan }
-  } finally { await disposeInstalledAuthority(ctx) }
+    // Verify the live inputs on return from either management callback.
+    // The final physical comparison uses the original pin, never a replacement.
+    const current = (verify?: () => boolean) => {
+      if (!bound() || inspect(input, plan).digest !== digest) return false
+      if (verify && (!bound() || verify() !== true || inspect(input, plan).digest !== digest)) return false
+      return bound() && sameProfile()
+    }
+    const installation: Installation = approval.kind === 'fresh'
+      ? { ...approval, verifyNoLegacy: () => current(() => approval.verifyNoLegacy()) }
+      : { ...approval, verify: claim => current(() => approval.verify(claim)) }
+    stageAuthorityLaunch(ctx, {
+      ...limitOption(input), root, endpointDirectory, profile: { ...profile, run: randomUUID() as Id }, locator, config, health, budget,
+      activation: profile.bindingEpoch, hostKind: input.host, artifact: value.artifact, install: value.install,
+      connection: sha256Hex(randomUUID()), installation,
+      reservation: {
+        recover: !!previous,
+        lookup: () => lookup,
+        remember(request) {
+          if (!remember || lookup) reject()
+          remember(request)
+        },
+        async locked(medium, held) {
+          const record = { reservation: plan, coordinates: address, medium, inspection: digest, authorization }
+          if (!previous) {
+            if (lstatSync(root, { throwIfNoEntry: false })) reject()
+            await persistInstallationPlan(journal, record, held)
+          }
+          stored = pinInstallationPlan(journal, record)
+          lookup = sealRequest(journal, record)
+          if (!held()) reject()
+          remember = request => {
+            if (!held()) reject()
+            lookup = sealRequest(journal, record, request, held)
+            stored = pinInstallationPlan(journal, record)
+            if (!lookup || !held()) reject()
+          }
+          return journal
+        },
+      },
+    })
+    try {
+      const error = await activateInstalledAuthority(ctx, installedAuthority(ctx)!, legacyRoot)
+      if (error) throw new Error(error)
+      if (!current()) reject()
+      if (installation.kind === 'legacy') {
+        const { getProductionRuntime, disposeProductionRuntime } = await import('./runtime.ts')
+        try {
+          const runtime = await getProductionRuntime(ctx)
+          if (!runtime.ok) throw new Error(runtime.error.code)
+          const { confirmInstalledMigration } = await import('./migration.ts')
+          if (!current()) reject()
+          const receipt = await confirmInstalledMigration(ctx, input.sessionId!, budget)
+          return { reservation: plan, receipt }
+        } finally { await disposeProductionRuntime(ctx) }
+      }
+      return { reservation: plan }
+    } finally { await disposeInstalledAuthority(ctx) }
+  } finally { await pinned.value.dispose() }
 }
 
 /** Cold boot cannot reserve, provision, claim a legacy domain or repair missing media. */

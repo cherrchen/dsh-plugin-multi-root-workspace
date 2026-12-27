@@ -37,7 +37,7 @@ Linux 的 Authority 作业还逐文件检查五组专项，每个文件均须达
 
 这些检查只覆盖各自的交错顺序。受管 Host、平台执行、真实安装和独立信任证明另行取证。
 
-Linux 迁移作业、macOS 和 Windows 原生作业逐项核对[安装与中断恢复](../../tests/integration/installation-recovery.integration.spec.ts)的八个场景，每项均须恰好通过一次。夹具使用真实旧锁、登记服务和 SQLite，并模拟批准端口。结果只说明这些边界下的拒绝与续办行为，不能证明生产部署已经获批或旧写入方永久停写。
+Linux 迁移作业、macOS 和 Windows 原生作业逐项核对[安装与中断恢复](../../tests/integration/installation-recovery.integration.spec.ts)的八个初始场景和七个安装连续性场景，每项须恰好通过一次，文件至少 15 项且须全部通过。Linux 迁移作业还逐项核对[迁移](../../tests/integration/migration.spec.ts)的六条路径，覆盖批准或查询期间原会话退出重入、查询时旧域来源失效，以及最后一次核验期间的同内容换源、文档变化和租约结束。该文件至少 50 项且须全部通过。夹具使用真实旧锁、登记服务和 SQLite，并模拟批准端口。结果只说明这些边界下的拒绝与续办行为，不能证明生产部署已经获批或旧写入方永久停写。
 
 Linux 迁移作业另做[安装前的证明检查](../../tests/engineering/managed-installation.spec.ts)。该文件须至少执行 31 项且全部通过。检查覆盖缺少批准、从操作参数传入来源、能力目录内容变化、部署端索引不符，以及安装、恢复和冷启交接时的失效。真实认证入口的缺证拒绝与模拟批准后的失效测试分别核算，仍须独立部署方提供[受管证明](../architecture/managed-installation.md)。
 

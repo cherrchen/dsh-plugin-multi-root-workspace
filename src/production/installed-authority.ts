@@ -226,9 +226,13 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
       : legacy ? { operation: legacy.op, legacy, verify: () => !!legacy?.read(legacy.op) } : undefined
     if (installation && !proof) return 'legacy-writer-not-isolated'
     const observed = observeInstallationMedium(legacyRoot)
+    const intact = () => !startup.retired && boundaries.current() && observed.current()
     const current = () => {
       try {
-        return !startup.retired && boundaries.current() && observed.current() && (legacy?.current() ?? freshLease?.isCurrent() ?? false)
+        if (!intact()) return false
+        // The legacy check calls the installer. Revalidate the original
+        // medium after that callback, before the final binding update.
+        return legacy ? legacy.current() && intact() : freshLease?.isCurrent() ?? false
       } catch { return false }
     }
     const result = await attachInstalledAuthority(dir, startup.launch,

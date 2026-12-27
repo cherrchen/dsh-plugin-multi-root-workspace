@@ -25,7 +25,7 @@ import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { mountRegistryStack } from '../support/registry-stack.ts'
 import { installedAuthority, stageAuthorityLaunch } from '../../src/production/installed-authority.ts'
 import { startAuthorityHost, provisionAuthorityStore, authorityStorePaths, planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, renameSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { NODE_CHILD_WARNING_ARGS, SOURCE_LOADER_PATH } from '../support/node-ts.ts'
@@ -356,7 +356,133 @@ describe('legacy JSON migration on real SQLite', () => {
     expect(await rowOf(reopened, op)).toMatchObject({ stage: 'sealed' })
   })
 
-  it.each(['acknowledged', 'lost receipt', 'before send'])('recovers the installer reservation after cancellation without reclaiming the old domain (%s)', async variant => {
+  it('keeps a claimed installation reserved when its source is replaced during the final publication check', async () => {
+    // Locate the last callback on a real, unchanged installation. The number
+    // of implementation checks is not part of the installation contract.
+    async function sample(tag: string, changeAt?: number) {
+      const dir = join(base, 'profile' + tag)
+      const root = join(base, 'store' + tag)
+      const legacyRoot = join(base, 'legacy' + tag)
+      const endpointDirectory = join(base, 'ipc' + tag)
+      for (const path of [dir, endpointDirectory, legacyRoot]) mkdirSync(path, { mode: 0o700 })
+      const local = localDocument({ [dir]: { roots: [] } })
+      const file = join(legacyRoot, 'multi_root_workspace.json')
+      writeFileSync(file, local)
+      const isolation = isolationFor(sha256(local), false, process.platform as Platform)
+      const ctx = new Context()
+      await ctx.plugin(MultiRootScopeService)
+      await mountCompat(ctx)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: dir })
+      await ctx.plugin(MultiRootFileSystem, { cwd: dir })
+      await ctx.plugin(MultiRootSandboxProvider, {})
+      await ctx.plugin(MultiRootProviders)
+      ctx.provide('profileContext', { dir } as never)
+      const session = prepareTestSession(ctx.sessions, SessionId('installer'), { meta: { cwd: dir } })
+      const leave = ctx.sessions.enter(session)
+      ctx.sessions.announce(session)
+      let checks = 0
+      let replaced = false
+      let prompts = 0
+      let store: StoreId | undefined
+      function row(file: string, sql: string) {
+        const db = new DatabaseSync(file, { readOnly: true })
+        try { return db.prepare(sql).get() } finally { db.close() }
+      }
+      try {
+        const code = await installProfile(ctx, {
+          root, legacyRoot, endpointDirectory, config: sha256('config'), health: sha256('health'),
+          host: 'cli', sessionId: session.id, budget: budget(),
+          inspect: () => ({ install: isolation.controlledInstall.manifest, coreDigest: sha256('core'),
+            overlayDigest: sha256('patch'), artifact: sha256('artifact'), exclusion: isolation.writerStopped.proof }),
+          authorize({ profile, operation }) {
+            store = profile.store
+            const { database, identityDatabase } = authorityStorePaths(root, store)
+            return {
+              kind: 'legacy',
+              claim: {
+                profile: profile.id, store, epoch: profile.bindingEpoch, op: operation,
+                claims: [{ primarySpelling: dir }],
+                isolation: {
+                  ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash },
+                  lock: { ...isolation.lock, path: join(legacyRoot, 'multi_root_workspace.lock') },
+                },
+              },
+              verify() {
+                if (existsSync(database) && !existsSync(join(root, '.installation-v1')) &&
+                  row(database, 'SELECT stage FROM migration')?.stage === 'imported' &&
+                  row(identityDatabase, 'SELECT phase FROM binding')?.phase === 'reserved' && ++checks === changeAt) {
+                  renameSync(file, file + '.original')
+                  writeFileSync(file, local)
+                  replaced = true
+                }
+                return true
+              },
+              async confirm() { prompts++; return null },
+            }
+          },
+        }).then(({ receipt }) => receipt && !receipt.ok ? receipt.error.code : 'unexpected success',
+          (error: Error) => error.message)
+        const { database, identityDatabase } = authorityStorePaths(root, store!)
+        expect(readFileSync(file, 'utf8')).toBe(local)
+        if (replaced) expect(readFileSync(file + '.original', 'utf8')).toBe(local)
+        return { code, replaced, checks, prompts,
+          phase: row(identityDatabase, 'SELECT phase FROM binding')?.phase,
+          stage: row(database, 'SELECT stage FROM migration')?.stage,
+          receipts: row(database, 'SELECT count(*) AS n FROM receipt')?.n }
+      } finally { leave(); await ctx.fiber.dispose() }
+    }
+    const control = await sample('a')
+    expect(control).toMatchObject({ code: 'confirmation-required', replaced: false,
+      prompts: 1, phase: 'active', stage: 'imported', receipts: 0 })
+    expect(control.checks).toBeGreaterThan(0)
+    expect(await sample('b', control.checks)).toMatchObject({ code: 'legacy-writer-not-isolated', replaced: true,
+      prompts: 0, phase: 'reserved', stage: 'imported', receipts: 0 })
+  }, 60_000)
+
+  it.each(['changed document', 'released lock'])(
+    'revalidates the claimed source after the last verifier callback (%s)', async fault => {
+      const dir = join(base, 'profile')
+      const local = localDocument({ [dir]: { roots: [] } })
+      const isolation = isolationFor(sha256(local), false, process.platform as Platform)
+      const legacyRoot = isolation.medium.legacyRoot
+      for (const path of [dir, legacyRoot]) mkdirSync(path, { mode: 0o700 })
+      const file = join(legacyRoot, 'multi_root_workspace.json')
+      writeFileSync(file, local)
+      const plan = await planProfileInstallation(dir, budget())
+      if (!plan.ok) throw new Error(plan.error.code)
+      const { profile, operation: op } = plan.value
+      let checks = 0
+      let last: number | undefined
+      let interrupt: (() => void) | undefined
+      let closing: Promise<void> | undefined
+      const held = await lockLegacySource(legacyRoot, profile, {
+        profile: profile.id, store: profile.store, epoch: profile.bindingEpoch, op,
+        claims: [{ primarySpelling: dir }],
+        isolation: { ...isolation, medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash } },
+      }, () => {
+        if (++checks === last) interrupt?.()
+        return true
+      })
+      try {
+        checks = 0
+        expect(held.read(op)).toBeDefined()
+        last = checks
+        checks = 0
+        const change = vi.fn(() => {
+          if (fault === 'changed document') writeFileSync(file, local + ' ')
+          else closing = held.dispose()
+        })
+        interrupt = change
+        const actual = held.read(op)
+        expect(change).toHaveBeenCalledTimes(1)
+        expect(actual).toBeUndefined()
+      } finally { await (closing ?? held.dispose()) }
+    },
+  )
+
+  it.each(['acknowledged', 'lost receipt', 'before send', 'session re-entry during approval', 'session re-entry during lookup'])('recovers the installer reservation after cancellation without reclaiming the old domain (%s)', async variant => {
     const dir = join(base, 'profile')
     const root = join(base, 'store')
     const endpointDirectory = join(base, 'ipc')
@@ -369,6 +495,7 @@ describe('legacy JSON migration on real SQLite', () => {
     const proposals: Id[] = []
     const requests: Id[] = []
     let submissions = 0
+    let reentered = false
     async function attempt(recover?: Id, source = isolation) {
       const ctx = new Context()
       await ctx.plugin(MultiRootScopeService)
@@ -381,7 +508,7 @@ describe('legacy JSON migration on real SQLite', () => {
       await ctx.plugin(MultiRootProviders)
       ctx.provide('profileContext', { dir } as never)
       const session = prepareTestSession(ctx.sessions, SessionId('installer'), { meta: { cwd: dir } })
-      const exit = ctx.sessions.enter(session)
+      let exit = ctx.sessions.enter(session)
       ctx.sessions.announce(session)
       try {
         return await installProfile(ctx, {
@@ -390,6 +517,16 @@ describe('legacy JSON migration on real SQLite', () => {
           inspect: () => ({ install: isolation.controlledInstall.manifest, coreDigest: sha256('core'),
             overlayDigest: sha256('patch'), artifact: sha256('artifact'), exclusion: isolation.writerStopped.proof }),
           authorize({ profile, operation }) {
+            if (recover && variant === 'session re-entry during approval') {
+              let ended = false
+              const stop = ctx.on('session/disposed', old => { if (old === session) ended = true }, { global: true })
+              try {
+                exit()
+                exit = ctx.sessions.enter(session)
+                ctx.sessions.announce(session)
+                reentered = ended && ctx.sessions.get(session.id) === session
+              } finally { stop() }
+            }
             return {
               kind: 'legacy', verify: () => true,
               claim: {
@@ -399,7 +536,7 @@ describe('legacy JSON migration on real SQLite', () => {
               },
               async confirm({ plan, digest, request }) {
                 proposals.push(plan)
-                if (!recover) return null
+                if (!recover || variant === 'session re-entry during approval') return null
                 requests.push(request)
                 const api = installedAuthority(ctx)!.host!.facade
                 const submit = api.submit.bind(api)
@@ -411,6 +548,19 @@ describe('legacy JSON migration on real SQLite', () => {
                   return result
                 })
                 if (variant === 'lost receipt') vi.spyOn(api, 'receipt').mockRejectedValueOnce(new Error('lookup lost'))
+                if (variant === 'session re-entry during lookup') {
+                  const lookup = api.receipt.bind(api)
+                  vi.spyOn(api, 'receipt').mockImplementationOnce(async (...args) => {
+                    const receipt = await lookup(...args)
+                    const original = rootOriginOf(ctx, session.id)
+                    exit()
+                    exit = ctx.sessions.enter(session)
+                    ctx.sessions.announce(session)
+                    const next = rootOriginOf(ctx, session.id)
+                    reentered = !!(receipt.ok && receipt.value && original.ok && next.ok && original.value.epoch !== next.value.epoch)
+                    return receipt
+                  })
+                }
                 return { plan, digest, request }
               },
             }
@@ -428,10 +578,23 @@ describe('legacy JSON migration on real SQLite', () => {
     const first = await attempt()
     expect(first.receipt).toMatchObject({ error: { code: 'confirmation-required' } })
     await expect(attempt()).rejects.toThrow('installation-continuity-unknown')
+    if (variant === 'session re-entry during approval') {
+      const acquire = vi.spyOn(RegistryAuthorityLease, 'acquire')
+      try {
+        await expect(attempt(first.reservation.operation)).rejects.toThrow('installation-continuity-unknown')
+        expect(reentered).toBe(true)
+        expect(acquire).not.toHaveBeenCalled()
+        expect(proposals).toHaveLength(1)
+        expect(submissions).toBe(0)
+        expect(readFileSync(file, 'utf8')).toBe(local)
+      } finally { acquire.mockRestore() }
+      return
+    }
     const second = await attempt(first.reservation.operation)
     expect(second.reservation).toEqual(first.reservation)
     const unknown = { error: { code: 'outcome-unknown', correlation: requests[0] } }
     const committed = { ok: true, value: { request: requests[0], rev: '1' } }
+    if (variant === 'session re-entry during lookup') expect(reentered).toBe(true)
     expect(second.receipt).toMatchObject(variant === 'acknowledged' ? committed : unknown)
     if (variant === 'lost receipt') {
       const child = spawnSync(process.execPath, [
@@ -465,7 +628,7 @@ describe('legacy JSON migration on real SQLite', () => {
   }, 60_000)
 
   it.each([
-    'normal', 'lost reply', 'lost receipt', 'timeout after commit', 'wrong request', 'wrong digest', 'wrong revision', 'wrong reply', 'index unavailable',
+    'normal', 'lost reply', 'lost receipt', 'timeout after commit', 'wrong request', 'wrong digest', 'wrong revision', 'wrong reply', 'index unavailable', 'source lost during lookup',
   ])('holds the original writer lock across Registry activation, migration approval and shutdown (%s)', async variant => {
     const dir = join(base, 'profile')
     const root = join(base, 'store')
@@ -554,7 +717,7 @@ describe('legacy JSON migration on real SQLite', () => {
         const result = await submit(...args)
         if (result.ok && variant === 'timeout after commit') return fail('timeout', 'reply timed out')
         if (result.ok && variant === 'wrong reply') return ok({ ...result.value, id: 'mismatched' as Id })
-        if (variant !== 'normal' && variant !== 'index unavailable' && result.ok) throw new Error('reply lost after commit')
+        if (variant !== 'normal' && variant !== 'source lost during lookup' && variant !== 'index unavailable' && result.ok) throw new Error('reply lost after commit')
         return result
       })
       const bound = managedSessionOrigin(active.ctx, take(resolveRootLiveSession(active.ctx, origin)))
@@ -563,6 +726,7 @@ describe('legacy JSON migration on real SQLite', () => {
         if (variant === 'lost receipt') throw new Error('receipt interrupted')
         const found = await lookup(...args)
         if (!found.ok || !found.value) return found
+        if (variant === 'source lost during lookup') retired = false
         if (variant === 'wrong request') return ok({ ...found.value, request: 'unrelated' as Id })
         if (variant === 'wrong digest') return ok({ ...found.value, digest: sha256('unrelated') })
         if (variant === 'wrong revision') return ok({ ...found.value, rev: '2' as typeof found.value.rev })
@@ -583,7 +747,11 @@ describe('legacy JSON migration on real SQLite', () => {
           }
         }
       })()
-      const uncertain = blockedIndex || variant === 'lost receipt' || variant.startsWith('wrong')
+      if (variant === 'source lost during lookup') {
+        expect(retired).toBe(false)
+        retired = true
+      }
+      const uncertain = blockedIndex || variant === 'lost receipt' || variant === 'source lost during lookup' || variant.startsWith('wrong')
       const lookups = observed.mock.calls.length
       observed.mockRestore()
       expect(attempts, result.ok ? undefined : result.error.code).toHaveBeenCalledTimes(1)

@@ -239,6 +239,23 @@ jobs:
             'refuses to stop the CLI before durable removal (stale-consumption)',
             'keeps the CLI inert across a lost reinstall proof (late-uncertain)',
           ])
+          const installerContinuity = observe('tests/integration/installation-recovery.integration.spec.ts', [
+            'does not request recovery approval for a replacement Profile at the same spelling',
+            'rejects a Profile replaced during approval before acquiring the legacy writer lock',
+            'does not publish a binding if the live Profile changes during the final exclusion check',
+            'refuses a recovery medium changed during approval (replaced journal)',
+            'refuses a recovery medium changed during approval (new legacy document)',
+            'does not publish a binding if the installation journal changes during the final exclusion check',
+            'does not publish a binding if the legacy medium changes during the final exclusion check',
+          ])
+          const migrationContinuity = observe('tests/integration/migration.spec.ts', [
+            'recovers the installer reservation after cancellation without reclaiming the old domain (session re-entry during approval)',
+            'recovers the installer reservation after cancellation without reclaiming the old domain (session re-entry during lookup)',
+            'holds the original writer lock across Registry activation, migration approval and shutdown (source lost during lookup)',
+            'keeps a claimed installation reserved when its source is replaced during the final publication check',
+            'revalidates the claimed source after the last verifier callback (changed document)',
+            'revalidates the claimed source after the last verifier callback (released lock)',
+          ])
           const managedGuard = observe('tests/contracts/managed-composition-stage6.spec.ts', [
             'keeps the real DSH guard and dispatch closed on missing evidence, loss of authority and provider replacement',
           ])
@@ -272,6 +289,8 @@ jobs:
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, managedGuard, certification: false,
             retirementContinuity,
+            installerContinuity,
+            migrationContinuity,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -301,6 +320,18 @@ jobs:
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')
             assert.ok(row && row.passed === row.total && row.passed >= 68, 'retirementContinuity')
+          }
+          if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
+            assert.equal(installerContinuity?.length, 7)
+            for (const test of installerContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
+            const row = rows.find(test => test.file === 'tests/integration/installation-recovery.integration.spec.ts')
+            assert.ok(row && row.passed === row.total && row.passed >= 15, 'installerContinuity')
+          }
+          if (LANE === 'migration') {
+            assert.equal(migrationContinuity?.length, 6)
+            for (const test of migrationContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
+            const row = rows.find(test => test.file === 'tests/integration/migration.spec.ts')
+            assert.ok(row && row.passed === row.total && row.passed >= 50, 'migrationContinuity')
           }
           if (LANE === 'authority') {
             assert.equal(managedGuard?.length, 1)

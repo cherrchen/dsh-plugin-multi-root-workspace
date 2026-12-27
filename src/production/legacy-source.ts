@@ -57,14 +57,19 @@ export async function lockLegacySource(root: string, profile: Profile, claim: Cl
   }
   if (!trusted()) throw new Error('legacy-writer-not-isolated')
   const lease = await RegistryAuthorityLease.acquire(lockPath, createLock)
+  // An independent check may overlap a document replacement or lease
+  // disposal. Bind both checks to the names observed before reading bytes.
+  const isolated = () => lease.isCurrent() && trusted() && lease.isCurrent()
   const read = (requested: Id): Source | undefined => {
     try {
-      if (requested !== op || !lease.isCurrent() || !trusted()) return undefined
+      if (requested !== op || !lease.isCurrent()) return undefined
+      const entries = pinLegacyEntries(root)
+      if (!isolated() || !entries.current()) return undefined
       const local = documentAt(join(root, 'multi_root_workspace.json'))
       const remote = documentAt(join(root, 'multi_root_workspace_remote.json'))
       if (!local) return undefined
       const source = remote ? sha256Hex(canonicalJson({ v: 1, local: digest(local), remote: digest(remote) })) : digest(local)
-      if (source !== isolation.sourceDigest || !lease.isCurrent() || !trusted()) return undefined
+      if (source !== isolation.sourceDigest || !isolated() || !entries.current()) return undefined
       if (process.platform !== 'darwin' && process.platform !== 'linux' && process.platform !== 'win32') return undefined
       return { local, ...(remote && { remote }), claims: structuredClone(claims), isolation: structuredClone(isolation), platform: process.platform }
     } catch { return undefined }
@@ -75,14 +80,11 @@ export async function lockLegacySource(root: string, profile: Profile, claim: Cl
   }
   return Object.freeze({
     profile: saved.profile, store: saved.store, epoch: saved.epoch, op, read,
-    current: () => lease.isCurrent() && trusted(), dispose: () => lease.release(),
+    current: isolated, dispose: () => lease.release(),
   })
 }
 
-/** Cold attachment never creates the old medium. Bind both documents and
- * the stable lock name to the physical directory chosen during installation.
- * After checking bytes once, recheck the held names on each live operation. */
-export function observeInstallationMedium(root: string) {
+function pinLegacyEntries(root: string) {
   const medium = existingStoreIdentity(root)
   const lock = join(medium.root, 'multi_root_workspace.lock')
   const documents = ['multi_root_workspace.json', 'multi_root_workspace_remote.json'].map(name => join(medium.root, name))
@@ -99,6 +101,14 @@ export function observeInstallationMedium(root: string) {
   const current = () => {
     try { return observe().every((value, index) => before[index] === value) } catch { return false }
   }
+  return { medium, lock, documents, before, current }
+}
+
+/** Cold attachment never creates the old medium. Bind both documents and
+ * the stable lock name to the physical directory chosen during installation.
+ * After checking bytes once, recheck the held names on each live operation. */
+export function observeInstallationMedium(root: string) {
+  const { medium, lock, documents, before, current } = pinLegacyEntries(root)
   const contents = documents.map(path => {
     const bytes = documentAt(path)
     return bytes ? digest(bytes) : null
