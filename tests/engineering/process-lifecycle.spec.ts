@@ -359,14 +359,37 @@ describe('owned process lifecycle', () => {
     delete env.DSH_RESOURCE_MEASUREMENT_ACTIVE
     delete env.DSH_PROCESS_TRACKING_FILE
     try {
-      const source = fixture.source.replace(/;setInterval.*$/u, ';setTimeout(()=>process.exit(0),1000)')
-      const result = await runMeasured(process.execPath, ['-e', source], { env, cleanup: true })
+      // A Windows sample may contain only the Job supervisor. Keep the
+      // command alive until one actual sample contains both fixture PIDs.
+      const parentRecord = join(fixture.directory, 'parent')
+      const receipt = join(fixture.directory, 'observed')
+      const source = fixture.source.replace(/;setInterval.*$/u, `;
+        fs.writeFileSync(${JSON.stringify(parentRecord)}, String(process.pid))
+        setInterval(() => { if (fs.existsSync(${JSON.stringify(receipt)})) process.exit(0) }, 25)
+      `)
+      const timeoutMs = 8_000
+      const deadline = performance.now() + timeoutMs
+      let witnessed: readonly number[] | undefined
+      const result = await runMeasured(process.execPath, ['-e', source], {
+        env, cleanup: true, timeoutMs,
+        onSample(pids: readonly number[]) {
+          if (witnessed || performance.now() >= deadline || !existsSync(parentRecord)) return
+          const parent = Number(readFileSync(parentRecord, 'utf8'))
+          const child = Number(readFileSync(fixture.record, 'utf8'))
+          if (parent > 0 && child > 0 && parent !== child && pids.includes(parent) && pids.includes(child)) {
+            witnessed = pids
+            writeFileSync(receipt, '', { flag: 'wx' })
+          }
+        },
+      })
       expect(result).toMatchObject({ exitCode: 0, residualProcesses: 0 })
       expect(result.samples).toBeGreaterThan(0)
       expect(result.observedProcesses).toBeGreaterThan(1)
       const pid = Number(readFileSync(fixture.record, 'utf8'))
       expect(pid).toBeGreaterThan(0)
+      expect(witnessed).toEqual(expect.arrayContaining([Number(readFileSync(parentRecord, 'utf8')), pid]))
       expect(alive(pid)).toBe(false)
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
     } finally { rmSync(fixture.directory, { recursive: true, force: true }) }
   })
 

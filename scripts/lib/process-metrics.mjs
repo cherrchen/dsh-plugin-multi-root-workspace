@@ -141,6 +141,8 @@ export function readProcessTable() {
  * @param command - executable.
  * @param args - argv.
  * @param options - `{ cwd, env, stdio, intervalMs, cleanup, shell }`.
+ *   The optional internal onSample observer receives a frozen copy of this
+ *   sample's tree PIDs only. It never contributes cleanup or measurement data.
  * @returns measurement `{ exitCode, signal, wallMs, peakTreeRssBytes, peakProcessRssBytes, samples, cleanedProcesses, command }`.
  */
 export async function runMeasured(command, args, options = {}) {
@@ -163,6 +165,7 @@ export async function runMeasured(command, args, options = {}) {
   const hook = fileURLToPath(new URL('./resource-metrics-hook.cjs', import.meta.url))
   const observed = new Set()
   const cleanedProcesses = []
+  const failures = []
   let peakTreeRssBytes = 0
   let peakProcessRssBytes = 0
   let peakAtMs = 0
@@ -184,6 +187,13 @@ export async function runMeasured(command, args, options = {}) {
         peakTreeRssBytes = Math.max(peakTreeRssBytes, summary.treeRssBytes)
         peakProcessRssBytes = Math.max(peakProcessRssBytes, summary.processRssBytes)
         for (const pid of summary.pids) observed.add(pid)
+        if (options.onSample && failures.length === 0) {
+          // Keep observer failures distinct from a missed table read. Finish
+          // supervising the command and drain the sample before surfacing them.
+          return Promise.resolve()
+            .then(() => options.onSample(Object.freeze([...summary.pids])))
+            .catch(error => { failures.push(error) })
+        }
       }).catch(() => {
         // A missing sample cannot count as a measured peak.
       }).finally(() => { sampling = undefined })
@@ -203,11 +213,15 @@ export async function runMeasured(command, args, options = {}) {
     })
     if (IS_WINDOWS && result.cleanupVerified) residualProcesses = 0
     internal = readdirSync(metricsRoot).filter(name => name.endsWith('.json')).map(name => JSON.parse(readFileSync(join(metricsRoot, name), 'utf8')))
+  } catch (error) {
+    failures.push(error)
   } finally {
     clearInterval(timer)
     await sampling
     rmSync(metricsRoot, { recursive: true, force: true })
   }
+  if (failures.length > 1) throw new AggregateError(failures, 'Measurement and sample observer failed')
+  if (failures.length === 1) throw failures[0]
   const peak = field => internal.length === 0 ? null : Math.max(...internal.map(item => item[field]))
   return {
     command: [command, ...args].join(' '),

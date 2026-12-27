@@ -4,7 +4,7 @@ id: ref-engineering-resource-governance
 type: reference
 status: current
 lang: zh
-date: 2026-12-12
+date: 2026-12-27
 ---
 
 # 工程资源治理参考
@@ -74,6 +74,8 @@ Artifact Store 流式 SHA-256 并复用当前验证流程的 input snapshot；�
 Tar Reader 以轻量 member index + 按需 `read` / `extractTo` 替代全量 gzip Buffer Map。保留 ustar/GNU longname/pax 兼容，拒绝路径逃逸、符号链接、重复成员、截断、单成员与总解压超限。Packed Types 验证后清理临时 consumer；只有显式 `DSH_ENGINEERING_KEEP=1` 保留。
 
 Supervisor 与 Measurement Wrapper 共享唯一 `process-tracking-hook.cjs`。每个受管命令使用独立的私有记录及进程树观察补充进程组。异步派生记录包含启动时间与父进程，Linux 另核 PID 命名空间与内核启动时刻。进程表的秒级时间不得覆盖已有的精确记录。受管命令的根进程以原 ChildProcess 和父进程固定，Linux 同时锁定启动时刻。根退出后仅复核原进程组和已证明归属的后代，发现根被替换则拒绝接管。同步派生返回时原进程已经结束。跟踪文件按读取预算处理，采样时保留未写完行，最终截断或损坏则失败。所有权采样默认 500 ms，发信号前复核当前存在、所属组或匹配的进程树身份及非僵尸状态。回收使用当前快照，禁止按历史 PID 终止进程。嵌套测量不重复安装采样器。
+
+进程树回归使用 `runMeasured` 的内部 `onSample` 回调。采样器确认当次进程表含根 PID 并完成统计后，向回调提供本次进程树 PID 列表的冻结副本。夹具在同一份样本中观察到命令及其子进程后才允许正常退出。回执不参与清理授权或指标计算。回调失败时仍由 Supervisor 完成清理，随后报告错误。
 
 Linux 上，进程可能在打开 `/proc/<pid>/stat` 后、读取前退出。只有读取阶段返回 `ESRCH` 且随后的 `process.kill(pid, 0)` 对同一 PID 也明确返回 `ESRCH`，才能把这次读取错误判为进程已消失。仍有同号进程、权限不足或结果不明时保留原错误，不重读并接管另一进程。这个判断只适用于当前 PID，仍须检查其余进程组和已跟踪后代。
 
