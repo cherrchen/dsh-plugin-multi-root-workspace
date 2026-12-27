@@ -21,7 +21,12 @@ const groupedRows = [
   's3|virtualMachinePlatform|enabled|ok',
   's3|subsystem|enabled|ok',
 ]
-const lines = rows => rows.join('\r\n') + (rows.length ? '\r\n' : '')
+const stageStart = 's4|cim|import-start'
+const stageReady = 's4|cim|import-ready'
+const stageFailed = 's4|cim|import-failed'
+const rawLines = rows => rows.join('\r\n') + (rows.length ? '\r\n' : '')
+const readyMarkers = [stageStart, stageReady]
+const lines = rows => rawLines(rows.length > 1 ? [rows[0], ...readyMarkers, ...rows.slice(1)] : rows)
 const system = lines(groupedRows)
 const empty = 'Windows Subsystem for Linux has no installed distributions.'
 const result = (text, status = 0, error = '', encoding = 'utf8') => ({
@@ -295,8 +300,9 @@ test('uses local client-only Name keys for the two known features within the ori
   assert.match(code, /New-CimInstance -ClientOnly -ClassName Win32_OptionalFeature -Key Name -Property @\{ Name = \$name \}/u)
   assert.match(code, /Get-CimInstance -InputObject \$instance -OperationTimeoutSec 3/u)
   assert.doesNotMatch(code, /-ComputerName|-CimSession|Get-CimInstance -ClassName Win32_OptionalFeature|-Filter|-Query|Set-Cim|Remove-Cim/iu)
-  assert.equal(code.match(/New-CimInstance/gu)?.length, 1)
-  assert.equal(code.match(/Get-CimInstance/gu)?.length, 3)
+  const callsOnly = code.replace("$required = @('Get-CimInstance', 'New-CimInstance')", '')
+  assert.equal(callsOnly.match(/New-CimInstance/gu)?.length, 1)
+  assert.equal(callsOnly.match(/Get-CimInstance/gu)?.length, 3)
   assert.equal(code.match(/-OperationTimeoutSec 3/gu)?.length, 3)
   assert.match(code, /Write-S3Feature 'virtualMachinePlatform' 'VirtualMachinePlatform'/u)
   assert.match(code, /Write-S3Feature 'subsystem' 'Microsoft-Windows-Subsystem-Linux'/u)
@@ -346,7 +352,7 @@ test('keeps a failed source unknown and preserves later independent observations
 })
 
 test('never uses a partial, duplicated, reordered, mixed or invalid output line', () => {
-  const prefix = lines(groupedRows.slice(0, 1))
+  const prefix = rawLines([groupedRows[0], ...readyMarkers])
   for (const raw of [groupedRows[0], 'marker\n', prefix + 'marker\n', prefix + prefix,
     prefix + lines([groupedRows[2]]), prefix.replace('|ok', '|read-error'),
     lines(groupedRows) + 'marker\n', prefix.replace('|0|', '|marker|')]) {
@@ -382,11 +388,15 @@ test('keeps contradictions from a timed-out prefix and emits the upload receipt 
 
 test('retains complete records when timeout cuts CRLF or a UTF-16 code unit in half', () => {
   for (const encoding of ['utf8', 'utf16le']) {
-    const bytes = Buffer.from(lines(groupedRows), encoding)
-    const ends = groupedRows.map((_, i) => Buffer.byteLength(lines(groupedRows.slice(0, i + 1)), encoding))
+    // Keep every original source byte cut, inserting the two completed markers between sources.
+    const bytes = Buffer.from(rawLines(groupedRows), encoding)
+    const markers = Buffer.from(rawLines(readyMarkers), encoding)
+    const ends = groupedRows.map((_, i) => Buffer.byteLength(rawLines(groupedRows.slice(0, i + 1)), encoding))
     for (let cut = 0; cut <= bytes.length; cut++) {
       const complete = ends.filter(end => end <= cut).length
-      const response = { ...timeout(''), stdout: bytes.subarray(0, cut) }
+      const stdout = cut <= ends[0] ? bytes.subarray(0, cut)
+        : Buffer.concat([bytes.subarray(0, ends[0]), markers, bytes.subarray(ends[0], cut)])
+      const response = { ...timeout(''), stdout }
       const report = fixture({ 1: response }).get()
       const observed = Object.values(report.probes.system.sources ?? {}).filter(value => value === 'OBSERVED')
       assert.equal(observed.length, complete, encoding + ' offset ' + cut)
@@ -395,7 +405,7 @@ test('retains complete records when timeout cuts CRLF or a UTF-16 code unit in h
   }
 })
 
-const conflictPrefix = lines(['s3|registry|1|absent|ok'])
+const conflictPrefix = rawLines(['s3|registry|1|absent|ok', ...readyMarkers])
 for (const [label, suffix] of [
   ['an impossible read-error', 's3|machine|yes|read-error'],
   ['an impossible read-error prefix', 's3|machine|yes|read-e'],
@@ -432,5 +442,93 @@ test('retains the earlier conflict across every valid cut of an all-unknown read
       assert.equal(facts.sources.machine, cut === bytes.length ? 'ERROR' : 'UNRECORDED')
       assert.equal(facts.hypervisorPresent, cut === bytes.length ? 'unknown' : undefined)
     }
+  }
+})
+
+test('limits explicit CIM loading to the fixed Windows PowerShell directory and process', () => {
+  const { get, calls } = fixture({}, { PSModulePath: 'excluded', HOMEPATH: 'excluded', LOCALAPPDATA: 'excluded' })
+  get()
+  const original = { SystemRoot: env.SystemRoot, Path: env.PATH, TEMP: undefined, TMP: undefined, WSL_UTF8: '1' }
+  for (const index of [0, 2, 3]) assert.deepEqual(calls[index].options.env, original)
+  const bin = 'C:\\Windows\\System32'
+  const ps = bin + '\\WindowsPowerShell\\v1.0'
+  assert.deepEqual(calls[1].options.env, {
+    ...original, windir: env.SystemRoot, PSModulePath: ps + '\\Modules', Path: [bin, bin + '\\wbem', ps].join(';'),
+  })
+  const code = calls[1].args[4]
+  assert.equal(code.match(/Import-Module/gu)?.length, 1)
+  assert.match(code, /\$PSModuleAutoLoadingPreference = 'None'/u)
+  assert.match(code, /CimCmdlets\\CimCmdlets\.psd1/u)
+  assert.match(code, /\[IO\.File\]::Exists\(\$manifest\)/u)
+  assert.match(code, /Import-Module -Name \$manifest -Cmdlet \$required -Scope Local -ErrorAction Stop/u)
+  assert.match(code, /Get-Command -ListImported -Name \$cmd -CommandType Cmdlet -Module CimCmdlets/u)
+  assert.doesNotMatch(code, /-ListAvailable|-Force|-Global|-UseWindowsPowerShell|Get-ChildItem|Get-Module|Install-Module/iu)
+  const positions = ["Write-S3Source 'registry'", stageStart, 'Import-Module', 'Get-Command', stageReady, 'Win32_ComputerSystem']
+    .map(text => code.indexOf(text))
+  assert.ok(positions.every((value, i) => value >= 0 && (!i || value > positions[i - 1])))
+})
+
+test('refuses a marker-free completion and requires all five sources after the two import markers', () => {
+  const ready = [groupedRows[0], stageStart, stageReady]
+  for (const input of [groupedRows, ready, ready.slice(0, 2), [...ready, ...groupedRows.slice(1, 4)]]) {
+    const report = fixture({ 1: result(rawLines(input)) }).get()
+    assert.deepEqual(report.probes.system, { state: 'ERROR', reason: 'unknown-output', exit: 0 })
+    assert.equal(report.complete, false)
+  }
+  const report = fixture({ 1: result(rawLines([...ready, ...groupedRows.slice(1)])) }).get()
+  assert.equal(report.probes.system.state, 'OBSERVED')
+  assert.equal(report.registration, 'empty')
+  assert.equal(Object.hasOwn(report.probes.system, 'cimStage'), false)
+})
+
+test('distinguishes module failure from read failure without inventing any downstream query', () => {
+  for (const [first, expected, state] of [
+    [groupedRows[0], 'unknown', 'OBSERVED'], ['s3|registry|1|absent|ok', 'conflict', 'OBSERVED'],
+    [failedRows(0)[0], 'unknown', 'ERROR'],
+  ]) {
+    const input = rawLines([first, stageStart, stageFailed])
+    const report = fixture({ 1: result(input) }).get()
+    const facts = report.probes.system
+    assert.deepEqual([report.registration, report.complete], [expected, false])
+    assert.deepEqual([facts.state, facts.reason, facts.exit, facts.cimStage], ['ERROR', 'module-load', 0, 'import-failed'])
+    assert.deepEqual(Object.values(facts.sources), [state, 'UNRECORDED', 'UNRECORDED', 'UNRECORDED', 'UNRECORDED'])
+    for (const field of sourceFields.slice(1).flat()) assert.equal(Object.hasOwn(facts, field), false)
+    const timed = fixture({ 1: timeout(input) }).get().probes.system
+    assert.deepEqual(timed, { ...facts, reason: 'timeout', exit: null })
+  }
+})
+
+test('tracks only newline-terminated import markers through every valid byte cut', () => {
+  for (const encoding of ['utf8', 'utf16le']) for (const outcome of [stageReady, stageFailed]) {
+    const start = [groupedRows[0], stageStart]
+    const bytes = Buffer.from(rawLines([...start, outcome]), encoding)
+    const importAt = Buffer.byteLength(rawLines(start), encoding)
+    for (let cut = Buffer.byteLength(rawLines([groupedRows[0]]), encoding); cut <= bytes.length; cut++) {
+      const report = fixture({ 1: { ...timeout(''), stdout: bytes.subarray(0, cut) } }).get()
+      const facts = report.probes.system
+      const stage = cut === bytes.length ? outcome.split('|')[2] : cut >= importAt ? 'import-start' : undefined
+      assert.deepEqual([facts.cimStage, facts.registryCount, facts.reason], [stage, 0, 'timeout'], encoding + ' cut ' + cut)
+      assert.equal(facts.sources.machine, 'UNRECORDED')
+      assert.deepEqual([report.registration, report.complete], ['unknown', false])
+    }
+  }
+})
+
+test('discards facts on contradictory module phases, out-of-order records or impossible truncated markers', () => {
+  const first = 's3|registry|1|absent|ok'
+  for (const rows of [
+    [stageStart, first], [first, stageReady], [first, stageFailed], [first, stageStart, stageStart],
+    [first, stageStart, groupedRows[1]], [first, stageStart, stageReady, stageReady],
+    [first, stageStart, stageFailed, groupedRows[1]], [first, stageStart, stageReady, stageFailed],
+    [first, stageStart, stageReady, groupedRows[1], stageStart],
+  ]) {
+    const report = fixture({ 1: timeout(rawLines(rows)) }).get()
+    assert.deepEqual([report.probes.system, report.registration, report.complete], [timeFailure, 'unknown', false])
+  }
+  for (const suffix of ['s4|cim|import-rea\r', 's4|cim|import-private', stageFailed + '\r\ns', stageReady + '\r\ns4']) {
+    const response = timeout(rawLines([first, stageStart]) + suffix)
+    const report = fixture({ 1: response }).get()
+    assert.deepEqual([report.probes.system, report.registration], [timeFailure, 'unknown'])
+    assert.doesNotMatch(JSON.stringify(report), /private/u)
   }
 })

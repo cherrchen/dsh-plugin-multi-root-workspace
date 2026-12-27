@@ -64,6 +64,29 @@ try {
 } finally { if ($null -ne $key) { $key.Dispose() } }
 Write-S3Source 'registry' @($count, $default) $failed
 
+function Write-S4Stage([string] $line) {
+  [Console]::Out.WriteLine($line)
+  [Console]::Out.Flush()
+}
+
+Write-S4Stage 's4|cim|import-start'
+try {
+  $PSModuleAutoLoadingPreference = 'None'
+  $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+  $manifest = [IO.Path]::Combine($env:PSModulePath, 'CimCmdlets\CimCmdlets.psd1')
+  if (-not [IO.File]::Exists($manifest)) { throw 'manifest' }
+  $required = @('Get-CimInstance', 'New-CimInstance')
+  Import-Module -Name $manifest -Cmdlet $required -Scope Local -ErrorAction Stop
+  foreach ($cmd in $required) {
+    $loaded = @(Get-Command -ListImported -Name $cmd -CommandType Cmdlet -Module CimCmdlets -ErrorAction Stop)
+    if ($loaded.Count -ne 1 -or $loaded[0].Name -cne $cmd) { throw 'command' }
+  }
+} catch {
+  Write-S4Stage 's4|cim|import-failed'
+  return
+}
+Write-S4Stage 's4|cim|import-ready'
+
 try {
   $machine = @(Get-CimInstance -ClassName Win32_ComputerSystem -Property HypervisorPresent -OperationTimeoutSec 3)
   $hypervisor = Get-S2Flag $machine 'HypervisorPresent'
@@ -95,7 +118,7 @@ const sourceFields = {
 
 // On timeout only a strictly ordered, newline-terminated prefix can supply facts.
 // A valid truncated next line can be ignored but must never be used as evidence.
-function systemFacts(text, partial = false) {
+function sourceFacts(text, partial) {
   const rows = text.split('\n')
   const tail = rows.pop()
   const keys = Object.keys(sourceFields)
@@ -135,6 +158,37 @@ function systemFacts(text, partial = false) {
   }
   if (partial) return { ...facts, sources }
   if (Object.values(sources).includes('ERROR')) return { ...facts, sources, state: 'ERROR', reason: 'read-failed' }
+  return facts
+}
+
+const importStart = 's4|cim|import-start'
+const importReady = 's4|cim|import-ready'
+const importFailed = 's4|cim|import-failed'
+
+// These markers only locate the module load between registry and machine.
+// They are never observations of a CIM source.
+function systemFacts(text, partial = false) {
+  const [registry, ...rows] = text.split('\n')
+  if (!rows.length) return null
+  const tail = rows.pop()
+  const matchesCut = marker => marker.startsWith(tail) || tail === marker + '\r'
+  function registryOnly(cimStage) {
+    const facts = sourceFacts(registry + '\n', true)
+    if (!facts) return null
+    if (cimStage) facts.cimStage = cimStage
+    if (!partial) return { ...facts, state: 'ERROR', reason: 'module-load' }
+    return facts
+  }
+
+  if (!rows.length) return partial && matchesCut(importStart) ? registryOnly() : null
+  if (rows[0] !== importStart) return null
+  if (rows.length === 1) {
+    return partial && (matchesCut(importReady) || matchesCut(importFailed)) ? registryOnly('import-start') : null
+  }
+  if (rows[1] === importFailed) return rows.length === 2 && !tail ? registryOnly('import-failed') : null
+  if (rows[1] !== importReady) return null
+  const facts = sourceFacts([registry, ...rows.slice(2), tail].join('\n'), partial)
+  if (facts && partial && rows.length === 2) facts.cimStage = 'import-ready'
   return facts
 }
 
@@ -262,7 +316,13 @@ export function inspectWslPrerequisites(env, host, execute = spawnSync) {
   const wsl = win32.join(bin, 'wsl.exe')
   const probes = {
     system: observe(win32.join(ps, 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', readSystem],
-      systemFacts, { ...options, env: { ...options.env, windir: env.SystemRoot, PSModulePath: win32.join(ps, 'Modules') } }),
+      systemFacts, {
+        ...options,
+        env: {
+          ...options.env, Path: [bin, win32.join(bin, 'wbem'), ps].join(';'),
+          windir: env.SystemRoot, PSModulePath: win32.join(ps, 'Modules'),
+        },
+      }),
     status: observe(wsl, ['--status'], defaultVersion),
     list: observe(wsl, ['--list', '--all', '--verbose'], listCount),
   }
