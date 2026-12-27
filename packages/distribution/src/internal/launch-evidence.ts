@@ -3,9 +3,10 @@
 import { release, type } from 'node:os'
 import { createHash } from 'node:crypto'
 import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { validateCondition, type CapabilityId, type CapabilityNeed, type Hash, type Id, type Profile } from '@dsh-plugin-multi-root-workspace/domain'
+import type { CapabilityId, CapabilityNeed, Hash, Id, Profile } from '@dsh-plugin-multi-root-workspace/domain'
 import { evaluateSixGates, type CapabilityCatalog } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import type { HostKind } from '../launcher.ts'
+import { checkedOperationNeeds } from './operation-needs.ts'
 
 export type EvidencePin = Readonly<{ catalog: Hash; certification: Hash
   packageName: string; version: string; dsh: string; adapter: Hash; provider: Hash; runtime: Hash }>
@@ -18,16 +19,6 @@ export type LaunchEvidence = Readonly<{
   requirements: readonly CapabilityNeed[]
   catalog: CapabilityCatalog
 }>
-// Canonical records in capability-catalog.defaultRequirements. Optional
-// effects must use their exact approved requirement if present.
-const writeEffects = new Map([
-  ['edit', 'e5edcdc71d58ce7bd273c5713c272a654820023388e16c065b633d25e36715d6'],
-  ['apply_patch', 'c1c61f8708d5e881e77f41a37cedd14c03aedc38103f434ddff65325fdaa4de4'],
-  ['delete', '4a91d235a29fec8428fd1fefc975f98dd670d2060b9854be7fd3a658eef3e079'],
-  ['write.staging', '564233996af6c0fe393974a0abcf134b6ff752908712522a8e282212380a030b'],
-  ['write.residue', 'f2582d59fef3f1bc00ce9b83abdd59e21e5c058443283af73a3529d6f66895d2'],
-  ['write.exclusive', 'e680387ecffba60d4b8e20188e51cae3b2207f14466e0bda1f459ce2c949e2b9'],
-])
 const hash = (bytes: string) => createHash('sha256').update(bytes).digest('hex')
 const digest = /^[0-9a-f]{64}$/u
 const keys = (row: object, fields: string) => Object.keys(row).sort().join(' ') === fields
@@ -53,19 +44,7 @@ export function verifyLaunchEvidence(pin: EvidencePin, bytes: string | undefined
     if (JSON.stringify(JSON.parse(canonicalJson(raw)), null, 2) + '\n' !== bytes || !keys(raw, 'contexts definitions evidence requirements rules schema') ||
       raw.schema !== 1 || !Array.isArray(raw.requirements) || !Array.isArray(raw.contexts) || !Array.isArray(raw.evidence)) reject()
     const defined = new Set(raw.definitions.map(def => def.id))
-    if (raw.requirements.length === 0 || new Set(raw.requirements.map(row => row.operation)).size !== raw.requirements.length) reject()
-    for (const need of raw.requirements) {
-      const pinned = writeEffects.get(need.operation)
-      if (pinned && hash(canonicalJson(need)) !== pinned) reject()
-      if (!keys(need, 'all contract denialScope extra operation') || !need.operation || !need.contract ||
-        !['root', 'tool', 'session', 'operation', 'host'].includes(need.denialScope) ||
-        !Array.isArray(need.all) || !Array.isArray(need.extra) || need.all.some(id => !defined.has(id)) ||
-        need.extra.some(extra => !keys(extra, 'require when') || !validateCondition(extra.when).ok ||
-          !Array.isArray(extra.require) || extra.require.some((id: CapabilityId) => !defined.has(id)))) reject()
-    }
-    // Pin the exact write obligations from capability-catalog.defaultRequirements.
-    const write = raw.requirements.find(row => row.operation === 'write')
-    if (!write || hash(canonicalJson(write)) !== '8045943f333df3c3e6150df3a2845e375d2efb5ad0ce59d444892e855f70dc7e') reject()
+    const requirements = checkedOperationNeeds(raw.requirements, defined)
     const ids = raw.contexts.map(c => c.id)
     if (raw.definitions.some(def => !keys(def, 'guarantee id kind nativeProof owner platforms')) ||
       raw.evidence.some(row => !keys(row, 'caps cases contexts id negative report result revision scope')) ||
@@ -99,7 +78,7 @@ export function verifyLaunchEvidence(pin: EvidencePin, bytes: string | undefined
       operation: 'startup', contract: 'TGT-CAPABILITY', all, extra: [], denialScope: 'host',
     } })
     if (!gates.ok || all.some(id => !gates.available.has(id))) reject()
-    return Object.freeze({ catalog, requirements: raw.requirements, context: c.id, digest: pin.certification, release: c.dsh! })
+    return Object.freeze({ catalog, requirements, context: c.id, digest: pin.certification, release: c.dsh! })
   } catch { return reject() }
 }
 

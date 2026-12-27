@@ -25,6 +25,7 @@ jobs:
               tests/contracts/file-effects-stage6.spec.ts
               tests/contracts/process-fence-stage6.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
+              tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/files-context-stage6.spec.ts
               tests/contracts/local-features-stage6.spec.ts
               tests/e2e/authority-process.e2e.ts
@@ -262,11 +263,12 @@ jobs:
           const managedGuard = observe('tests/contracts/managed-composition-stage6.spec.ts', [
             'keeps the real DSH guard and dispatch closed on missing evidence, loss of authority and provider replacement',
           ])
-          const managedProjection = result.testResults.find(r =>
-            fileName(r) === 'tests/contracts/managed-composition-stage6.spec.ts'
-          )?.assertionResults.map(({ ancestorTitles, title, fullName, status }) => ({
-            ancestorTitles, title, fullName, status,
-          }))
+          const casePaths = file => result.testResults.find(r => fileName(r) === file)
+            ?.assertionResults.map(({ ancestorTitles, title, fullName, status }) => ({
+              ancestorTitles, title, fullName, status,
+            }))
+          const managedProjection = casePaths('tests/contracts/managed-composition-stage6.spec.ts')
+          const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const panel = observe('tests/client-panel.spec.tsx', [
             'keeps a new committed receipt when a pre-commit list arrives after reopening',
             'keeps a replacement committed receipt when a pre-commit list arrives after reopening',
@@ -295,7 +297,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, managedGuard, managedProjection, certification: false,
+            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, managedGuard, managedProjection, managedNeeds, certification: false,
             retirementContinuity,
             installerContinuity,
             migrationContinuity,
@@ -341,11 +343,8 @@ jobs:
             const row = rows.find(test => test.file === 'tests/integration/migration.spec.ts')
             assert.ok(row && row.passed === row.total && row.passed >= 50, 'migrationContinuity')
           }
-          if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
-            assert.equal(managedGuard?.length, 1)
-            assert.deepEqual(managedGuard[0].statuses, ['passed'])
-            assert.equal(managedProjection?.length, 86)
-            const paths = managedProjection.map(({ ancestorTitles, title, fullName, status }) => {
+          const caseDigest = cases => {
+            const paths = cases.map(({ ancestorTitles, title, fullName, status }) => {
               assert.ok(Array.isArray(ancestorTitles))
               const path = [...ancestorTitles, title]
               assert.equal(fullName, path.join(' '))
@@ -353,14 +352,24 @@ jobs:
               return JSON.stringify(path)
             }).sort()
             assert.equal(new Set(paths).size, paths.length)
-            assert.equal(createHash('sha256').update(JSON.stringify(paths)).digest('hex'),
+            return createHash('sha256').update(JSON.stringify(paths)).digest('hex')
+          }
+          if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
+            assert.equal(managedGuard?.length, 1)
+            assert.deepEqual(managedGuard[0].statuses, ['passed'])
+            assert.equal(managedProjection?.length, 86)
+            assert.equal(caseDigest(managedProjection),
               '8684e2e714dfb6206e91a1b0b114f0367750aa8e0d3770f3c1e65e71d437435c', 'managed projection cases changed')
           }
           if (LANE === 'authority') {
+            assert.equal(managedNeeds?.length, 60)
+            assert.equal(caseDigest(managedNeeds),
+              '57874781bbc85fcb404ecfd1ce1990b6a3169a4e638762c33d5386702fe94be2', 'installed operation requirements changed')
             const suites = [
               ['tests/contracts/file-effects-stage6.spec.ts', 4],
               ['tests/contracts/process-fence-stage6.spec.ts', 4],
               ['tests/contracts/managed-composition-stage6.spec.ts', 86],
+              ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
               ['tests/contracts/local-features-stage6.spec.ts', 5],
             ]
