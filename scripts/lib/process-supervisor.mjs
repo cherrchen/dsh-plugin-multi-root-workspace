@@ -37,16 +37,25 @@ export function* trackedSpawns(text, rootPid, final = false) {
 }
 
 function kernelBirth(pid, ppid) {
+  let stat
   try {
-    const stat = readFileSync('/proc/' + pid + '/stat', 'utf8')
-    const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')
-    if (ppid !== undefined && Number(fields[1]) !== ppid) return undefined
-    if (!/^\d{1,20}$/u.test(fields[19])) throw new Error('[process] missing kernel birth')
-    return pidNamespace() + ':' + fields[19]
+    stat = readFileSync('/proc/' + pid + '/stat', 'utf8')
   } catch (error) {
     if (error?.code === 'ENOENT') return undefined
+    // A reaped process can disappear after procfs open but before read.
+    // A live (possibly reused) PID or an inconclusive probe must retain the
+    // original error. Never retry against a replacement process.
+    if (error?.code === 'ESRCH' && error.syscall === 'read') {
+      try { process.kill(pid, 0) } catch (probe) {
+        if (probe?.code === 'ESRCH' && probe.syscall === 'kill') return undefined
+      }
+    }
     throw error
   }
+  const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')
+  if (ppid !== undefined && Number(fields[1]) !== ppid) return undefined
+  if (!/^\d{1,20}$/u.test(fields[19])) throw new Error('[process] missing kernel birth')
+  return pidNamespace() + ':' + fields[19]
 }
 
 function matchesBirth(metadata) {

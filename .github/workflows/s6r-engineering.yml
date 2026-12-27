@@ -82,6 +82,8 @@ jobs:
               const lifecycle = testResults.filter(row => row.name.endsWith('/tests/engineering/process-lifecycle.spec.ts'))
               assert.equal(lifecycle.length, 1)
               const observations = [
+                'confirms a Linux stat read race only after the owned process exits',
+                'preserves Linux stat errors for live, reused or unconfirmed PIDs',
                 'never interprets a partial tracking append as a live PID',
                 'refuses to adopt or signal a replacement tree after a parent mismatch',
                 'refuses to adopt or signal a replacement tree after a birth mismatch',

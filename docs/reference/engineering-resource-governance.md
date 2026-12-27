@@ -75,6 +75,8 @@ Tar Reader 以轻量 member index + 按需 `read` / `extractTo` 替代全量 gzi
 
 Supervisor 与 Measurement Wrapper 共享唯一 `process-tracking-hook.cjs`。每个受管命令使用独立的私有记录及进程树观察补充进程组。异步派生记录包含启动时间与父进程，Linux 另核 PID 命名空间与内核启动时刻。进程表的秒级时间不得覆盖已有的精确记录。受管命令的根进程以原 ChildProcess 和父进程固定，Linux 同时锁定启动时刻。根退出后仅复核原进程组和已证明归属的后代，发现根被替换则拒绝接管。同步派生返回时原进程已经结束。跟踪文件按读取预算处理，采样时保留未写完行，最终截断或损坏则失败。所有权采样默认 500 ms，发信号前复核当前存在、所属组或匹配的进程树身份及非僵尸状态。回收使用当前快照，禁止按历史 PID 终止进程。嵌套测量不重复安装采样器。
 
+Linux 上，进程可能在打开 `/proc/<pid>/stat` 后、读取前退出。只有读取阶段返回 `ESRCH` 且随后的 `process.kill(pid, 0)` 对同一 PID 也明确返回 `ESRCH`，才能把这次读取错误判为进程已消失。仍有同号进程、权限不足或结果不明时保留原错误，不重读并接管另一进程。这个判断只适用于当前 PID，仍须检查其余进程组和已跟踪后代。
+
 ### CI 与 Package Manager
 
 CI workflow 显式设置 `DSH_CI_VERSION_LANE_CONCURRENCY=1` 与 `DSH_PACKAGE_MANAGER_CONCURRENCY=1`；`run-group` 从策略计算 lane 数与 worker 乘数，所有版本、平台和测试保持原矩阵。证据位于 `ci-results/<os>/group-<group>/<version>/`，gate 只读取计划目录并拒绝缺失、重复、旧 SHA 与身份不匹配。

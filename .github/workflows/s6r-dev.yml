@@ -163,6 +163,10 @@ jobs:
             'keeps removal registration-only when no personal SSH client exists',
           ])
           const lifecycle = result.testResults.find(r => fileName(r) === 'tests/engineering/process-lifecycle.spec.ts')
+          const statRace = LANE === 'drivers' && lifecycle ? [
+            'confirms a Linux stat read race only after the owned process exits',
+            'preserves Linux stat errors for live, reused or unconfirmed PIDs',
+          ].map(title => ({ title, statuses: lifecycle.assertionResults.filter(test => test.title === title).map(test => test.status) })) : undefined
           const cleanup = lifecycle && [
             'independently observes descendant cleanup after 7',
             'verifies cleanup of a separately tracked child after immediate parent exit',
@@ -177,7 +181,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, cleanup, peer, retirement, panel, ssh, certification: false,
+            rows, registration, recovery, cleanup, statRace, peer, retirement, panel, ssh, certification: false,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -202,6 +206,10 @@ jobs:
           if (LANE === 'authority-windows' || LANE === 'drivers') {
             assert.equal(cleanup?.length, 3)
             for (const test of cleanup) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
+          if (LANE === 'drivers') {
+            assert.equal(statRace?.length, 2)
+            for (const test of statRace) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           assert.ok(result.success === true && rows.every(r => r.passed > 0 && r.failed === 0))
           NODE

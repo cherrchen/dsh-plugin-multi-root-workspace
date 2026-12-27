@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -9,6 +10,23 @@ import { runMeasured } from '../../scripts/lib/process-metrics.mjs'
 
 function alive(pid: number) {
   try { process.kill(pid, 0); return true } catch { return false }
+}
+
+// Redirect only the fixture's stat read. Process liveness, identity binding
+// and error propagation still use the real supervisor.
+async function withStatReader(pid: number, read: () => string, check: (bind: typeof rememberRoot) => void) {
+  vi.resetModules()
+  vi.doMock('node:fs', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs')>()
+    return {
+      ...fs,
+      readFileSync(file: Parameters<typeof fs.readFileSync>[0], options?: Parameters<typeof fs.readFileSync>[1]) {
+        return file === '/proc/' + pid + '/stat' ? read() : fs.readFileSync(file, options)
+      },
+    }
+  })
+  try { check((await import('../../scripts/lib/process-supervisor.mjs')).rememberRoot) }
+  finally { vi.doUnmock('node:fs'); vi.resetModules() }
 }
 
 function descendantFixture() {
@@ -222,6 +240,75 @@ describe('owned process lifecycle', () => {
     } finally {
       probe.mockRestore()
       sibling.kill()
+      await exited
+    }
+  })
+
+  it.skipIf(process.platform !== 'linux')('confirms a Linux stat read race only after the owned process exits', async () => {
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] })
+    const exited = once(child, 'exit')
+    const pid = child.pid!
+    let fd: number | undefined
+    try {
+      // Hold the same real procfs descriptor across exit. Opening the path
+      // afterwards would only exercise ENOENT.
+      fd = openSync('/proc/' + pid + '/stat', 'r')
+      child.stdin.end()
+      expect(await exited).toEqual([0, null])
+      let failure: unknown
+      await withStatReader(pid, () => {
+        try { return readFileSync(fd!, 'utf8') }
+        catch (error) { failure = error; throw error }
+      }, bind => {
+        const probe = vi.spyOn(process, 'kill')
+        try {
+          const observed = new Map()
+          bind(observed, child, Date.now())
+          expect(failure).toMatchObject({ code: 'ESRCH', syscall: 'read' })
+          expect(probe.mock.calls).toEqual([[pid, 0]])
+          expect(observed.get(pid)).toMatchObject({ pid, ppid: process.pid, birth: undefined })
+        } finally { probe.mockRestore() }
+      })
+    } finally {
+      if (fd !== undefined) closeSync(fd)
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+      await exited
+    }
+  })
+
+  it.skipIf(process.platform !== 'linux')('preserves Linux stat errors for live, reused or unconfirmed PIDs', async () => {
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] })
+    const exited = once(child, 'exit')
+    const pid = child.pid!
+    try {
+      let failure: Error
+      await withStatReader(pid, () => { throw failure }, bind => {
+        const originalKill = process.kill
+        const probe = vi.spyOn(process, 'kill')
+        try {
+          for (const [code, syscall, status] of [
+            ['ESRCH', 'read', 'live'], ['ESRCH', 'read', 'EPERM'], ['ESRCH', 'read', 'EINVAL'],
+            ['ESRCH', 'open'], ['ESRCH'], ['EIO', 'read'], ['EACCES', 'open'],
+          ] as const) {
+            probe.mockClear()
+            probe.mockImplementation((target, signal) => {
+              if (target !== pid || signal !== 0) throw new Error('unexpected signal')
+              if (status === 'live') return originalKill(target, signal)
+              throw Object.assign(new Error('probe failed'), { code: status, syscall: 'kill' })
+            })
+            failure = Object.assign(new Error('stat failed'), { code, syscall })
+            const observed = new Map()
+            let received: unknown
+            try { bind(observed, child, Date.now()) } catch (error) { received = error }
+            expect(received).toBe(failure)
+            expect(observed.size).toBe(0)
+            expect(probe.mock.calls).toEqual(status ? [[pid, 0]] : [])
+          }
+        } finally { probe.mockRestore() }
+      })
+      expect(alive(pid)).toBe(true)
+    } finally {
+      child.stdin.end()
       await exited
     }
   })
