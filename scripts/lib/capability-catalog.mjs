@@ -2123,12 +2123,22 @@ export function gateCondition(catalog, options = {}) {
       else if (typeof value !== 'boolean') issues.push(makeIssue(`/facts/${escapePointer(fact)}`, `fact "${fact}" must be boolean`))
     }
   }
+  const expiredFacts = []
   for (const listName of ['expiredFacts', 'staleFacts']) {
-    for (const fact of options[listName] ?? []) {
-      if (!FACTS.includes(fact)) issues.push(makeIssue(`/${listName}`, `unknown capability fact "${fact}"`))
+    const list = options[listName]
+    if (list === undefined) continue
+    if (!Array.isArray(list)) {
+      issues.push(makeIssue('/' + listName, listName + ' must be an array'))
+      continue
+    }
+    for (const fact of list) {
+      if (!FACTS.includes(fact)) issues.push(makeIssue('/' + listName, 'unknown capability fact ' + JSON.stringify(fact)))
+      else expiredFacts.push(fact)
     }
   }
-  const expiredFacts = [...(options.expiredFacts ?? []), ...(options.staleFacts ?? [])]
+  if (options.factsStale !== undefined && typeof options.factsStale !== 'boolean') {
+    issues.push(makeIssue('/factsStale', 'factsStale must be boolean'))
+  }
 
   rules.forEach((rule, index) => {
     if (!isPlainObject(rule) || !isPlainObject(rule.verdict)) return
@@ -2171,7 +2181,7 @@ export function gateCondition(catalog, options = {}) {
 
   // Runtime availability checks for supplied fact snapshots and expired facts.
   const facts = isPlainObject(options.facts) ? options.facts : undefined
-  if (facts !== undefined) {
+  if (facts !== undefined || options.factsStale === true || expiredFacts.length > 0) {
     const contexts = Array.isArray(catalog?.contexts) ? catalog.contexts : []
     for (const context of contexts) {
       if (!isPlainObject(context) || !isId(context.id)) continue
@@ -2180,13 +2190,15 @@ export function gateCondition(catalog, options = {}) {
         const verdict = entry.verdict
         if (verdict.status === 'CONDITIONAL') {
           const used = [...usedFacts(verdict.when)]
-          if (expiredFacts.some(fact => used.includes(fact))) {
-            if (evaluateCondition(verdict.when, facts, { expiredFacts }) === true) {
-              issues.push(makeIssue('/rules', `expired fact enables CONDITIONAL capability "${cap}"`))
+          for (const fact of used) {
+            const pointer = `/facts/${escapePointer(fact)}`
+            if (options.factsStale === true || expiredFacts.includes(fact)) {
+              issues.push(makeIssue(pointer, `expired fact "${fact}" for CONDITIONAL capability "${cap}" in context ${context.id}`))
+            } else if (facts !== undefined && !Object.hasOwn(facts, fact)) {
+              issues.push(makeIssue(pointer, `missing fact "${fact}" for CONDITIONAL capability "${cap}" in context ${context.id}`))
             }
-          } else if (evaluateCondition(verdict.when, facts) === true) {
-            positive += 1
           }
+          if (!options.factsStale && evaluateCondition(verdict.when, facts, { expiredFacts }) === true) positive += 1
         }
         if (verdict.status === 'UNVERIFIED' || verdict.status === 'UNSUPPORTED') {
           // These states never enter the runtime set.
@@ -2931,12 +2943,41 @@ export function summarizeGateResults(result) {
   }
 }
 
+function rejectedGateResults(catalog, gates, distribution) {
+  // A rejected registry can describe its input, never a usable capability set.
+  // Count raw rows even when malformed input cannot be expanded into contexts.
+  const rows = Array.isArray(catalog?.rules) ? catalog.rules : []
+  const definitions = Array.isArray(catalog?.definitions) ? catalog.definitions.length : 0
+  const unverified = total => ({ SUPPORTED: 0, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: total })
+  const raw = unverified(0)
+  let invalid = 0
+  for (const row of rows) {
+    const status = row?.verdict?.status
+    if (typeof status === 'string' && Object.hasOwn(raw, status)) raw[status] += 1
+    else invalid += 1
+  }
+  const denySupport = counts => ({
+    ...unverified(counts.UNVERIFIED + counts.SUPPORTED + counts.CONDITIONAL),
+    UNSUPPORTED: counts.UNSUPPORTED,
+  })
+  const capabilities = distribution ? denySupport(distribution.capabilityCounts) : unverified(definitions)
+  const rules = distribution ? denySupport(distribution.ruleCounts) : unverified(rows.length)
+  return {
+    ok: false, gates, compiled: {}, counts: capabilities, verdicts: capabilities,
+    verdictDistribution: { rules, capabilities },
+    rejectedInput: {
+      definitions, rules: raw, invalidRules: invalid,
+      ...(distribution ? { projected: { rules: distribution.ruleCounts, capabilities: distribution.capabilityCounts } } : {}),
+    },
+  }
+}
+
 export function runSixGates(input = {}) {
   const schema = gateSchema(input.catalog)
   const catalog = schema.catalog
   const { catalog: _omit, ...schemaGate } = schema
   const gate = (name, fn) => {
-    if (catalog === undefined) {
+    if (!schema.ok) {
       return {
         gate: name, ok: false, code: 'catalog-unavailable',
         issues: [makeIssue('/', 'catalog unavailable because schema validation failed')],
@@ -2958,23 +2999,18 @@ export function runSixGates(input = {}) {
     consistency,
     regression,
   }
-  const distribution = catalog !== undefined
-    ? countVerdicts(catalog)
-    : {
-      verdicts: { SUPPORTED: 0, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 0 },
-      ruleCounts: { SUPPORTED: 0, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 0 },
-      capabilityCounts: { SUPPORTED: 0, CONDITIONAL: 0, UNSUPPORTED: 0, UNVERIFIED: 0 },
-      compiled: { ok: false, byContext: {}, issues: [] },
-    }
+  if (!schema.ok) return rejectedGateResults(catalog, gates)
+  const distribution = countVerdicts(catalog)
+  if (input.inputErrors?.length || Object.values(gates).some(value => !value.ok)) {
+    return rejectedGateResults(catalog, gates, distribution)
+  }
   return {
-    ok: Object.values(gates).every(value => value.ok),
+    ok: true,
     gates,
-    compiled: catalog !== undefined
-      ? Object.fromEntries(Object.entries(distribution.compiled.byContext).map(([contextId, map]) => [
-        contextId,
-        Object.fromEntries([...map].map(([cap, entry]) => [cap, entry.verdict])),
-      ]))
-      : {},
+    compiled: Object.fromEntries(Object.entries(distribution.compiled.byContext).map(([contextId, map]) => [
+      contextId,
+      Object.fromEntries([...map].map(([cap, entry]) => [cap, entry.verdict])),
+    ])),
     verdicts: distribution.verdicts,
     verdictDistribution: {
       rules: distribution.ruleCounts,
@@ -3050,6 +3086,11 @@ export function enhancedRemedy(proof, required) {
   return (required ?? []).every(cap => has(cap)) ? 'enhanced' : undefined
 }
 
+function invalidExpiry({ expiredFacts = [], staleFacts = [], factsStale }) {
+  return !Array.isArray(expiredFacts) || !Array.isArray(staleFacts) ||
+    (factsStale !== undefined && typeof factsStale !== 'boolean')
+}
+
 function sameBindingField(left, right) {
   if (left === undefined || right === undefined) return true
   return left === right
@@ -3104,20 +3145,21 @@ export function narrowCapabilities(input = {}) {
   if (authorityGeneration !== undefined && factsAuthorityGeneration !== undefined && factsAuthorityGeneration !== authorityGeneration) {
     return fail('authority-generation-changed', { missing: [] })
   }
+  if (invalidExpiry(input)) return fail('unknown-fact', { missing: [] })
   if (factsStale === true) return fail('stale-fact', { missing: [] })
   if (!isPlainObject(facts)) return fail('unknown-fact', { missing: [] })
   for (const [key, value] of Object.entries(facts)) {
     if (!FACTS.includes(key)) return fail('unknown-fact', { missing: [] })
     if (typeof value !== 'boolean') return fail('unknown-fact', { missing: [] })
   }
-  const expired = [...new Set([...(Array.isArray(expiredFacts) ? expiredFacts : []), ...(Array.isArray(staleFacts) ? staleFacts : [])])]
+  const expired = [...new Set([...expiredFacts, ...staleFacts])]
   for (const fact of expired) {
     if (!FACTS.includes(fact)) return fail('unknown-fact', { missing: [] })
   }
   if (expired.length > 0) return fail('stale-fact', { missing: [] })
 
   if (!isPlainObject(catalog)) return fail('invalid-capability-registry', { missing: [] })
-  const compiled = compileContext(catalog, context)
+  const compiled = validatedContext(catalog, context)
   if (!compiled.ok) return fail('invalid-capability-registry', { missing: [] })
 
   let candidates = null
@@ -3236,11 +3278,31 @@ export function requireCapabilities(input = {}) {
     correlation: denialCorrelation,
     ...narrowOptions,
   })
-  if (!narrowed.ok) return narrowed
-  const available = narrowed.value
-  const compiled = compileContext(catalog, context)
-  const expiredFacts = narrowOptions.expiredFacts ?? narrowOptions.staleFacts ?? []
   const required = [...MANDATORY_CAPABILITIES, ...(Array.isArray(need.all) ? need.all : [])]
+  if (!narrowed.ok) {
+    if (narrowed.error.code !== 'capability-condition-unavailable') return narrowed
+    // Invalid probe snapshots fail before narrowing. Identify only conditions
+    // that can affect this operation, including its additional requirements.
+    const compiled = validatedContext(catalog, context)
+    if (!compiled.ok) return narrowed
+    const expired = [narrowOptions.expiredFacts, narrowOptions.staleFacts].filter(Array.isArray).flat()
+    const unavailable = invalidExpiry(narrowOptions) || narrowOptions.factsStale === true
+    const evaluate = when => unavailable ? undefined : evaluateCondition(when, facts, { expiredFacts: expired })
+    const missing = []
+    for (const entry of Array.isArray(need.extra) ? need.extra : []) {
+      if (!Array.isArray(entry?.require)) continue
+      const value = evaluate(entry.when)
+      if (value === undefined) missing.push(...entry.require)
+      else if (value) required.push(...entry.require)
+    }
+    for (const cap of required) {
+      const verdict = compiled.verdicts.get(cap)?.verdict
+      if (verdict?.status === 'CONDITIONAL' && evaluate(verdict.when) === undefined) missing.push(cap)
+    }
+    return { ...narrowed, error: { ...narrowed.error, missing: uniqueCaps(missing) } }
+  }
+  const available = narrowed.value
+  const expiredFacts = narrowOptions.expiredFacts ?? narrowOptions.staleFacts ?? []
   for (const entry of Array.isArray(need.extra) ? need.extra : []) {
     const value = evaluateCondition(entry.when, facts, { expiredFacts })
     if (value === undefined) {
@@ -3265,7 +3327,7 @@ export function requireCapabilities(input = {}) {
   const missing = requiredUnique.filter(cap => !available.has(cap))
   if (missing.length > 0) {
     const conditionalMissing = missing.filter(cap => {
-      const entry = compiled.verdicts.get(cap)
+      const entry = narrowed.verdicts.get(cap)
       return entry?.verdict?.status === 'CONDITIONAL' && narrowed.conditionalUnavailable.get(cap) !== 'condition-false'
     })
     if (conditionalMissing.length > 0) {
@@ -3295,12 +3357,26 @@ export function requireCapabilities(input = {}) {
   return { ok: true, value: true, available, required: requiredUnique }
 }
 
+// Resolve only after checking the whole input. A conflicting rule invalidates
+// the registry even when the caller requested a different context.
+function validatedContext(catalog, context) {
+  const schema = validateCatalogSchema(catalog)
+  if (!schema.ok) return { ok: false, issues: schema.issues }
+  if (!isPlainObject(catalog) || !isId(context) || !catalog.contexts.some(row => row.id === context)) {
+    return { ok: false, issues: [makeIssue('/contexts', 'missing certification context')] }
+  }
+  const compiled = compileCatalog(catalog)
+  if (!compiled.ok) return { ok: false, issues: compiled.issues }
+  return { ok: true, verdicts: compiled.byContext[context] }
+}
+
 /** Pure compile helper matching CapabilityResolver.compile shape. */
 export function compileCapabilities(catalog, context) {
-  const result = compileContext(catalog, context)
+  const result = validatedContext(catalog, context)
   if (!result.ok) {
     return {
       ok: false,
+      issues: result.issues,
       error: fixedDenialDescriptor('invalid-capability-registry', { scope: 'host', missing: [] }),
     }
   }

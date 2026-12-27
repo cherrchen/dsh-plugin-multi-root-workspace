@@ -299,9 +299,8 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT, managedSour
   let catalog
   let catalogMissing = false
   if (existsSync(catalogPath)) {
-    const text = readFileSync(catalogPath, 'utf8')
-    const schema = validateCatalogSchema(text)
-    catalog = schema.catalog
+    // Preserve raw JSON so gateSchema can detect duplicate keys and report their pointers.
+    catalog = readFileSync(catalogPath, 'utf8')
   } else {
     catalogMissing = true
     catalog = buildCatalog({ contexts: [] })
@@ -310,6 +309,7 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT, managedSour
   const certificationRecords = input.certificationRecords ?? input.records
   const result = runSixGates({
     ...publicInput(input),
+    inputErrors,
     catalog,
     targets,
     root,
@@ -331,7 +331,6 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT, managedSour
     }
   }
   if (inputErrors.length > 0) result.inputsErrors = inputErrors
-  if (inputErrors.length > 0) result.ok = false
   if (catalogMissing) {
     result.gates.completeness.issues.unshift({ pointer: '/catalog', reason: `catalog file missing at ${catalogPath}; checked an honest empty catalog` })
     result.gates.completeness.ok = false

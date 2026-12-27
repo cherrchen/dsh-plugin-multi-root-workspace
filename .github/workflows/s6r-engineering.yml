@@ -37,12 +37,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Check the resource registry and owned process lifecycle
+      - name: Check the resource registry, owned process lifecycle and capability gates
         shell: bash
         run: |
           set -euo pipefail
           pnpm resources:check
-          pnpm exec vitest run tests/engineering/{process-lifecycle,resource-governance}.spec.ts --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/engineering.json"
+          pnpm exec vitest run tests/engineering/{process-lifecycle,resource-governance,capability-gates}.spec.ts --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/engineering.json"
       - name: Measure local Skills and compare isolated G0 profiles
         id: measure
         shell: bash
@@ -73,8 +73,9 @@ jobs:
           }
           const tests = (dir, name) => {
             const { numPassedTests, numFailedTests, numPendingTests, numTodoTests, success, testResults } = read(dir, name)
-            assert.ok(success && numPassedTests > 0 && numFailedTests === 0)
+            const counts = { numPassedTests, numFailedTests, numPendingTests, numTodoTests }
             if (name === 'engineering.json') {
+              summary.engineering = counts
               const lifecycle = testResults.filter(row => row.name.endsWith('/tests/engineering/process-lifecycle.spec.ts'))
               assert.equal(lifecycle.length, 1)
               const observations = [
@@ -93,16 +94,27 @@ jobs:
               summary.lifecycle = observations.map(title => ({
                 title, statuses: lifecycle[0].assertionResults.filter(test => test.title === title).map(test => test.status),
               }))
+              const gates = testResults.filter(row => row.name.endsWith('/tests/engineering/capability-gates.spec.ts'))
+              assert.equal(gates.length, 1)
+              const items = gates[0].assertionResults
+              const titles = items.map(test => test.title).sort()
+              summary.capabilityGates = {
+                count: items.length, passed: items.filter(test => test.status === 'passed').length,
+                titleDigest: sha256(JSON.stringify(titles)),
+              }
+              assert.ok(titles.length >= 26 && new Set(titles).size === titles.length)
+              assert.equal(summary.capabilityGates.passed, titles.length)
               for (const observation of summary.lifecycle) assert.deepEqual(observation.statuses, ['passed'], observation.title)
               for (const suite of ['process-lifecycle', 'resource-governance']) {
                 assert.ok(testResults.some(row => row.name.endsWith('/tests/engineering/' + suite + '.spec.ts') &&
                   row.assertionResults.some(test => test.status === 'passed')))
               }
             }
-            return { numPassedTests, numFailedTests, numPendingTests, numTodoTests }
+            assert.ok(success && numPassedTests > 0 && numFailedTests === 0)
+            return counts
           }
           try {
-            summary.engineering = tests(tmp, 'engineering.json')
+            tests(tmp, 'engineering.json')
             const skills = read(tmp, 'skills.json')
             const { platform, node, roots, firstListMs, repeatedListMs, guardedPreviewMs } = skills
             assert.equal(platform, 'linux')

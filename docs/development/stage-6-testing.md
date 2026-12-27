@@ -82,6 +82,8 @@ node scripts/harness/platform-safety.mjs
 
 ## 检查与预期结果
 
+[能力六关专项](../../tests/engineering/capability-gates.spec.ts)通过显式输入检查原始 JSON、全目录冲突、证据、条件、支持面和回归依赖。静态检查可以省略事实快照。给出快照时须核对条件实际使用的事实，显式过期不能视为省略快照。输入或任一门禁失败时不得返回可用能力。原始分布保留在 `rejectedInput` 供定位，不能计为受管实证。
+
 - CI 与门禁：`.github/workflows/ci.yml`、`scripts/ci/gate.mjs`、`scripts/ci/platform-lanes.mjs`、`scripts/ci/check-foundation.mjs`、`scripts/ci/check-platform-evidence.mjs`。
 - 真实平台 fixture：`scripts/harness/platform-safety.mjs`。
 - 设施测试：`tests/engineering/process-harness.spec.ts`、`tests/engineering/port-contract-harness.spec.ts`、`tests/engineering/gate-foundation.spec.ts`。
