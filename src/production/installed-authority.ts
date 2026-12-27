@@ -20,6 +20,7 @@ import { type Hash, type Id } from '@dsh-plugin-multi-root-workspace/domain'
 import { installProductionIdentity, profileDirectory, retireProductionIdentity, type ProductionIdentity } from './identity.ts'
 import { productionRootContext } from './root-context.ts'
 import type { FeatureGate } from './root-gate.ts'
+import { installSessionProposals } from './managed-session-ids.ts'
 
 type LockedLegacy = Awaited<ReturnType<typeof lockLegacySource>>
 type MigrationDecision = Readonly<{
@@ -272,6 +273,7 @@ async function publish(ctx: Context, startup: Startup, dir: string, host: Author
   const identity = { profile, hostRun: profile.run, store: profile.store, artifact, install, config,
     connection, generation: host.generation }
   try {
+    installSessionProposals(host)
     installProductionIdentity(ctx, identity)
   } catch {
     await host.dispose()

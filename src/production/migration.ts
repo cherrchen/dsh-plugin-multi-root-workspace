@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { fail, type Budget, type Id, type Receipt, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { installedAuthority } from './installed-authority.ts'
+import { sessionProposalRef } from './managed-session-ids.ts'
 import { managedSessionOrigin, recheckLiveSession, resolveRootLiveSession, rootOriginOf } from './root-gate.ts'
 import { productionRootContext } from './root-context.ts'
 
@@ -72,7 +73,9 @@ export async function confirmInstalledMigration(ctx: Context, sessionId: string,
     if (!selection.ok) return selection
     if (!valid()) return fail('legacy-conflict', 'installation changed before proposal')
     if (!host.proposeMigration) return fail('authority-unavailable', 'the original Owner is required')
-    const proposed = await host.proposeMigration(selection.value, ref.value, budget)
+    const sourceRef = sessionProposalRef(host, ref.value)
+    if (!sourceRef.ok) return sourceRef
+    const proposed = await host.proposeMigration(selection.value, sourceRef.value, budget)
     if (!proposed.ok) return proposed
     const { id: plan, digest } = proposed.value
     pendingPlan = plan

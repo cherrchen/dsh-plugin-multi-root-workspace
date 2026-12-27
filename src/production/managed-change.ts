@@ -5,6 +5,7 @@ import { fail, ok, type Access, type Budget, type Id, type ManagementView, type 
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
+import { sessionProposalRef } from './managed-session-ids.ts'
 import { productionRootContext } from './root-context.ts'
 import { managedSessionOrigin, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootHostSessions } from './root-gate.ts'
 
@@ -87,7 +88,10 @@ export async function changeInstalledRoot(
       const selection = await api.bindSelection({ kind: 'restore',
         members: [{ member: row.member.id, access: row.member.access }] }, budget)
       if (!selection.ok) return selection
-      submitPlan = () => propose(selection.value, ref, budget)
+      submitPlan = async () => {
+        const source = sessionProposalRef(host, ref)
+        return source.ok ? propose(selection.value, source.value, budget) : source
+      }
     } else submitPlan = () => api.propose({ ...intent, origin: ref }, budget)
     if (!valid()) return fail('cancelled', 'the request expired')
     const proposal = await submitPlan()

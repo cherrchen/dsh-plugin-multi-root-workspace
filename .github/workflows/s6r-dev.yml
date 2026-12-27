@@ -25,6 +25,7 @@ jobs:
               tests/contracts/file-effects-stage6.spec.ts
               tests/contracts/process-fence-stage6.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
+              tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/managed-dispatch-stage6.spec.ts
               tests/integration/lifecycle-hosts.integration.spec.ts
@@ -57,6 +58,8 @@ jobs:
               tests/integration/production-identity.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
+              tests/contracts/managed-session-ids-stage6.spec.ts
+              tests/integration/installed-session-ids-stage6.integration.spec.ts
           - lane: activation-macos
             os: macos-latest
             files: >-
@@ -73,6 +76,7 @@ jobs:
               tests/integration/authority-workspace.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
+              tests/contracts/managed-session-ids-stage6.spec.ts
           - lane: management
             os: ubuntu-latest
             files: >-
@@ -271,6 +275,8 @@ jobs:
             }))
           const authorityContracts = casePaths('tests/contracts/authority.spec.ts')
           const managedProjection = casePaths('tests/contracts/managed-composition-stage6.spec.ts')
+          const managedSessions = casePaths('tests/contracts/managed-session-ids-stage6.spec.ts')
+          const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
           const hostDispatch = casePaths('tests/integration/lifecycle-hosts.integration.spec.ts')
@@ -303,7 +309,8 @@ jobs:
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
-            managedGuard, managedProjection, managedNeeds, managedDispatch, hostDispatch, certification: false,
+            managedGuard, managedProjection, managedSessions, installedSessions,
+            managedNeeds, managedDispatch, hostDispatch, certification: false,
             retirementContinuity,
             installerContinuity,
             migrationContinuity,
@@ -366,6 +373,14 @@ jobs:
             assert.equal(managedProjection?.length, 86)
             assert.equal(caseDigest(managedProjection),
               '8684e2e714dfb6206e91a1b0b114f0367750aa8e0d3770f3c1e65e71d437435c', 'managed projection cases changed')
+            assert.equal(managedSessions?.length, 36)
+            assert.equal(caseDigest(managedSessions),
+              'b8b223b7ffe7f37bb60cdb9e5fd49a91b5f035adc6a7d36638852a2e57171904', 'installed session cases changed')
+          }
+          if (LANE === 'native-macos') {
+            assert.equal(installedSessions?.length, 2)
+            assert.equal(caseDigest(installedSessions),
+              '259451af9169f980e54a162c7919cb61fbc5fb4ff3d5b297f7d28a49a6e778ba', 'installed session lifecycle cases changed')
           }
           if (LANE === 'authority') {
             assert.equal(authorityContracts?.length, 81)
@@ -384,6 +399,7 @@ jobs:
               ['tests/contracts/file-effects-stage6.spec.ts', 4],
               ['tests/contracts/process-fence-stage6.spec.ts', 4],
               ['tests/contracts/managed-composition-stage6.spec.ts', 86],
+              ['tests/contracts/managed-session-ids-stage6.spec.ts', 36],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 103],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],

@@ -13,6 +13,7 @@
  */
 
 import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
+import { installedSessionRef, removeInstalledSession, sessionProposalSource } from './managed-session-ids.ts'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -164,6 +165,7 @@ interface RootPolicyService {
 
 const sessionEpochs = new WeakMap<Session, Id>()
 const observedRoots = new WeakSet<Context>()
+const authorityRefs = new WeakMap<RootLiveSession, OriginRef>()
 
 function sessionsOf(ctx: Context): RootSessionStore | undefined {
   const sessions = ctx.get('sessions' as never) as RootSessionStore | undefined
@@ -175,12 +177,16 @@ function sessionsOf(ctx: Context): RootSessionStore | undefined {
       sessionEpochs.delete(session)
       const host = installedAuthority(ctx)?.host
       if (host && epoch) {
-        const ref = { session: session.id as unknown as Id, epoch, hostRun: host.profile.run }
-        void host.facade.unbindOrigin(ref, {
+        const binding = removeInstalledSession(host, session, epoch)
+        if (!binding) return
+        const disconnect = async () => {
+          if (binding.current()) await host.facade.disconnect()
+        }
+        void host.facade.unbindOrigin(binding.wire, {
           signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
-        }).then(async result => {
-          if (!result.ok) await host.facade.disconnect()
-        }, () => host.facade.disconnect()).catch(() => disposeInstalledAuthority(ctx))
+        }).then(result => result.ok ? undefined : disconnect(), disconnect).catch(() => {
+          if (binding.current()) return disposeInstalledAuthority(ctx)
+        })
       }
     }, { global: true })
     observedRoots.add(ctx)
@@ -267,7 +273,9 @@ export function rootOriginOf(ctx: Context, sessionId: string): Result<OriginRef>
   const epoch = rootSessionEpoch(session)
   if (epoch.length === 0) return fail('session-stale', 'the live Session has no identity')
   if (session.id !== sessionId) return fail('session-stale', 'the live Session id does not match the request')
-  return ok({ session: session.id as unknown as Id, epoch, hostRun: productionIdentity(root).hostRun })
+  const ref = { session: session.id as unknown as Id, epoch, hostRun: productionIdentity(root).hostRun }
+  const host = installedAuthority(root)?.host
+  return ok(host ? sessionProposalSource(host, session, ref) : ref)
 }
 
 /** Resolve and validate one live root Session against a caller origin. */
@@ -318,7 +326,7 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
     return fail('session-stale', 'the live Session policy is incomplete')
   }
   const normalized: OriginRef = Object.freeze({ session: origin.session, epoch, hostRun: identity.hostRun })
-  return ok({
+  const live: RootLiveSession = {
     session,
     hostSession: { id: origin.session, epoch, header: { cwd: sessionCwd }, live: true },
     origin: normalized,
@@ -326,7 +334,19 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
     effectiveCwd: rootSessionEffectiveCwd(root, session, sessionCwd),
     policy: structuredClone(policy),
     primaryRoot,
-  })
+  }
+  const host = installedAuthority(root)?.host
+  if (host) {
+    const ref = installedSessionRef(host, session, normalized, () => {
+      try {
+        return installedAuthority(root)?.host === host && sessionEpochs.get(session) === epoch &&
+          String(session.id) === normalized.session && sessionsOf(root)?.get?.(session.id) === session
+      } catch { return false }
+    })
+    if (!ref.ok) return ref
+    authorityRefs.set(live, ref.value)
+  }
+  return ok(live)
 }
 
 /** Reject stale queued work before admission or publication, never during an admitted body. */
@@ -334,6 +354,9 @@ export function recheckLiveSession(root: Context, previous: RootLiveSession): Re
   const current = resolveRootLiveSession(root, previous.origin)
   if (!current.ok) return current
   const live = current.value
+  if (authorityRefs.get(live) !== authorityRefs.get(previous)) {
+    return fail('authority-changed', 'the Session belongs to another Authority connection')
+  }
   if (live.session !== previous.session || live.sessionCwd !== previous.sessionCwd
     || live.effectiveCwd !== previous.effectiveCwd || live.primaryRoot !== previous.primaryRoot
     || live.policy.mode !== previous.policy.mode || live.policy.workspaceRoot !== previous.policy.workspaceRoot
@@ -349,10 +372,12 @@ function rootWorkspaceKey(ctx: Context, sessionCwd: string): WorkspaceKey {
 }
 
 export function managedSessionOrigin(ctx: Context, live: RootLiveSession): Origin {
+  const ref = authorityRefs.get(live)
+  if (!ref && installedAuthority(ctx)?.host) throw new Error('missing installed Session binding')
   return {
-    ...live.origin,
+    ...(ref ?? live.origin),
     key: rootWorkspaceKey(ctx, live.sessionCwd),
-    agent: live.origin.session,
+    agent: (ref ?? live.origin).session,
     cwd: live.effectiveCwd,
     policy: sha256Hex(canonicalJson({
       mode: live.policy.mode, workspaceRoot: live.policy.workspaceRoot,
@@ -1031,7 +1056,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
     const host = managed.host
     const { facade, capture } = installedChannel(root, managed, host, managed.identity)
     const pending = new WeakMap<Admission, {
-      projection: ExecutionProjection; live: RootLiveSession; currentHost: () => Result<true>
+      invocation: Invocation; projection: ExecutionProjection; live: RootLiveSession; currentHost: () => Result<true>
     }>()
     return {
       ...facade,
@@ -1059,7 +1084,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         }
         const ready = guard.check()
         if (!ready.ok) return ready
-        const held = await guard.hold(invocation.origin, budget)
+        const held = await guard.hold(live.value.origin, budget)
         if (!held.ok) return held
         const refreshed = check()
         if (!refreshed.ok) return refreshed
@@ -1068,27 +1093,30 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         if (!bound.ok) return bound
         const checked = check()
         if (!checked.ok) return checked
+        // Keep the untouched DSH call for the consumer. Both transports see
+        // the same connection-bound origin as bindOrigin, before admission.
+        const wire = { ...invocation, origin: { ...invocation.origin, session: origin.session } }
         const matches = (admission: Admission) => admission.call === invocation.call &&
           admission.stamps.some(stamp => stamp.hostRun === origin.hostRun && stamp.gen === host.generation && stamp.registration === held.value)
         if (invocation.env.kind === 'ssh') {
-          const remote = await facade.admit(invocation, budget)
+          const remote = await facade.admit(structuredClone(wire), budget)
           if (!remote.ok) return remote
           const active = check()
           if (!active.ok) return active
           return matches(remote.value) ? remote : fail('authority-changed', 'the remote admission no longer matches the Host')
         }
         if (!facade.admitExecution) return fail('authority-unavailable', 'private execution projection unavailable')
-        const result = await facade.admitExecution(invocation, budget)
+        const result = await facade.admitExecution(structuredClone(wire), budget)
         if (!result.ok) return result
         const projection = result.value
         const verified = check(projection)
         if (!verified.ok) return verified
-        if (!isDeepStrictEqual(origin, projection.origin) || !isDeepStrictEqual(invocation, projection.invocation) ||
+        if (!isDeepStrictEqual(origin, projection.origin) || !isDeepStrictEqual(wire, projection.invocation) ||
           projection.mode !== (managed.launch.enhanced ? 'enhanced' : 'native') || !matches(projection.admission)) {
           return fail('authority-changed', 'the execution projection no longer matches the Host')
         }
         const admission = structuredClone(projection.admission)
-        pending.set(admission, { projection, live: live.value, currentHost })
+        pending.set(admission, { invocation, projection: structuredClone(projection), live: live.value, currentHost })
         // Only the immediate await continuation may consume this admission.
         queueMicrotask(() => queueMicrotask(() => pending.delete(admission)))
         return ok(admission)
@@ -1096,7 +1124,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
       resolveScope({ invocation, admission }) {
         const captured = pending.get(admission)
         pending.delete(admission)
-        if (!captured || !isDeepStrictEqual(captured.projection.invocation, invocation) ||
+        if (!captured || !isDeepStrictEqual(captured.invocation, invocation) ||
           !isDeepStrictEqual(captured.projection.admission, admission)) {
           return fail('stale-authorization', 'the execution projection is absent, modified or consumed')
         }
