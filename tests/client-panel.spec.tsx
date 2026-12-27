@@ -68,8 +68,8 @@ interface Harness {
   setRemoteEnabled: (enabled: boolean) => void
   /** Make the NEXT channel call hang until `release` is called. */
   holdNextCall: () => void
-  /** Make the next call to ONE endpoint hang until `release` is called. */
-  holdEndpoint: (endpoint: string) => void
+  /** Hold the next call to one endpoint and return its own release handle. */
+  holdEndpoint: (endpoint: string) => () => void
   /** Release a call held by `holdNextCall`. */
   release: () => void
 }
@@ -326,7 +326,13 @@ function mount(options: MountOptions = {}): Harness {
       for (const listener of remoteListeners) listener()
     },
     holdNextCall: () => { holdFor = undefined; gate = new Promise<void>(resolve => { releaseGate = resolve }) },
-    holdEndpoint: endpoint => { holdFor = endpoint; gate = new Promise<void>(resolve => { releaseGate = resolve }) },
+    holdEndpoint: endpoint => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      holdFor = endpoint
+      gate = promise
+      releaseGate = resolve
+      return resolve
+    },
     release: () => { releaseGate?.(); releaseGate = undefined },
   }
 }
@@ -1001,6 +1007,97 @@ describe('the panel dialog', () => {
       expect(screen.getByRole('alert').textContent).toContain(correlation)
     } else expect(screen.queryByRole('alert')).toBeNull()
     expect(harness.calls.filter(call => call.endpoint === 'add')).toHaveLength(1)
+  })
+
+  it.each(['new', 'replacement'])('keeps a %s committed receipt when a pre-commit list arrives after reopening', async variant => {
+    const harness = mount()
+    renderPanel(harness)
+    const open = () => fireEvent.click(screen.getByRole('button', { name: /action.label/ }))
+    const removeAndClose = async (index: number) => {
+      open()
+      await screen.findByText('/repos/payments')
+      const finish = harness.holdEndpoint('remove')
+      fireEvent.click(screen.getAllByRole('button', { name: `${NS}.panel.more` })[index]!)
+      fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.remove` }))
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+      return finish
+    }
+    const commit = async (finish: () => void, correlation: string) => {
+      harness.setFailure({ code: 'storage-unavailable', message: 'late', details: { committed: true, correlation } })
+      await act(async () => { finish() })
+      harness.setFailure(undefined)
+    }
+    const first = variant === 'replacement' ? await removeAndClose(1) : undefined
+    const latest = await removeAndClose(0)
+    if (first) {
+      harness.setView({ primaryRoot: '/repos/primary', roots: [ROOT_A], limit: 16, count: 1 })
+      await commit(first, '1ca05eed-d386-41d9-843e-5f8b3b0dcab7')
+    }
+    const finishList = harness.holdEndpoint('list')
+    open()
+    expect(rootsListing(harness)).toHaveLength(first ? 3 : 2)
+    if (first) expect(screen.getByRole('alert').textContent).toContain('1ca05eed-d386-41d9-843e-5f8b3b0dcab7')
+    const correlation = 'eeaf3575-2cb4-4f1e-8716-e5231a744a0c'
+    const roots = first ? [] : [{ ...ROOT_B, ordinal: 1 }]
+    harness.setView({ primaryRoot: '/repos/primary', roots, limit: 16, count: roots.length })
+    await commit(latest, correlation)
+    expect(screen.getByRole('alert').textContent).toContain(correlation)
+    await act(async () => { finishList() })
+    expect(screen.queryByRole('alert')?.textContent ?? '').toContain(correlation)
+    expect(screen.queryByText('/repos/payments')).toBeNull()
+    expect(screen.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.refreshRoots` }))
+    await screen.findByText('/repos/primary')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText('/repos/payments')).toBeNull()
+    expect(screen.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(false)
+    expect(rootsListing(harness)).toHaveLength(first ? 4 : 3)
+    expect(harness.calls.filter(call => call.endpoint === 'remove')).toHaveLength(first ? 2 : 1)
+  })
+
+  it.each(['session-1', 'session-2'])('isolates a pending hero list for %s when the footer consumes a receipt', async sessionId => {
+    const harness = mount({ heroOptions: true })
+    renderPanel(harness)
+    const footer = screen.getByRole('button', { name: /action.label/ })
+    fireEvent.click(footer)
+    await screen.findByText('/repos/payments')
+    const finishRemove = harness.holdEndpoint('remove')
+    fireEvent.click(screen.getAllByRole('button', { name: `${NS}.panel.more` })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: `${NS}.panel.remove` }))
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+
+    const same = sessionId === 'session-1'
+    if (!same) harness.setView({ primaryRoot: '/repos/other', roots: [ROOT_C], limit: 16, count: 1 })
+    const finishList = harness.holdEndpoint('list')
+    const hero = renderHero(harness, { sessionId })
+    fireEvent.click(within(hero.container).getByRole('button', { name: /action.label/ }))
+    const pending = within(screen.getByRole('dialog'))
+    const correlation = 'eeaf3575-2cb4-4f1e-8716-e5231a744a0c'
+    harness.setFailure({ code: 'storage-unavailable', message: 'late', details: { committed: true, correlation } })
+    await act(async () => { finishRemove() })
+    expect(pending.queryByText(correlation) !== null).toBe(same)
+    harness.setFailure(undefined)
+    harness.setView({ primaryRoot: '/repos/primary', roots: [{ ...ROOT_B, ordinal: 1 }], limit: 16, count: 1 })
+    fireEvent.click(footer)
+    await screen.findByText('/repos/website')
+    await act(async () => { finishList() })
+    expect(pending.queryByText('/repos/payments')).toBeNull()
+    expect(pending.queryByText('/repos/website')).toBeNull()
+    expect(rootsListing(harness).map(call => call.payload.sessionId)).toEqual(['session-1', sessionId, 'session-1'])
+    if (same) {
+      expect(pending.getByRole('alert').textContent).toContain(correlation)
+      expect(pending.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(true)
+      harness.setView({ primaryRoot: '/repos/primary', roots: [], limit: 16, count: 0 })
+      fireEvent.click(pending.getByRole('button', { name: `${NS}.panel.refreshRoots` }))
+      await pending.findByText('/repos/primary')
+      expect(pending.getByRole('button', { name: `${NS}.panel.add` }).hasAttribute('disabled')).toBe(false)
+      expect(rootsListing(harness)).toHaveLength(4)
+    } else {
+      expect(pending.getByText('/repos/swapped')).toBeTruthy()
+    }
+    expect(screen.getByText('/repos/website')).toBeTruthy()
+    expect(screen.queryByText(correlation)).toBeNull()
+    expect(harness.calls.filter(call => call.endpoint === 'remove')).toHaveLength(1)
   })
 
   it('retains a late uncertain receipt on the original Session through temporary unavailability', async () => {

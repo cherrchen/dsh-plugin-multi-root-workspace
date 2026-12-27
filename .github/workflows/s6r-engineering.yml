@@ -6,6 +6,9 @@ on:
       - .github/workflows/s6r-engineering.yml
       - scripts/**/*
       - tests/engineering/**/*
+      - src/client/**/*
+      - tests/client-panel.spec.tsx
+      - tests/client-ssh-panel.spec.tsx
       - package.json
 
 permissions:

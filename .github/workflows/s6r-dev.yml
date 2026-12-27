@@ -62,6 +62,7 @@ jobs:
               tests/managed-command.spec.ts
               tests/command.spec.ts
               tests/client-panel.spec.tsx
+              tests/client-ssh-panel.spec.tsx
               tests/client-error-toast.spec.tsx
               tests/locale-parity.spec.ts
           - lane: drivers
@@ -152,6 +153,15 @@ jobs:
           const retirement = observe('tests/integration/lifecycle-activation.integration.spec.ts',
             ['-crash', '-first', '-handoff', '-withdrawn', '-timeout', '-foreign', '-replaced', '-expired', '']
               .map(suffix => 'binds the inspected catalog to the inherited Host (shared-owner' + suffix + ')'))
+          const panel = observe('tests/client-panel.spec.tsx', [
+            'keeps a new committed receipt when a pre-commit list arrives after reopening',
+            'keeps a replacement committed receipt when a pre-commit list arrives after reopening',
+            'isolates a pending hero list for session-1 when the footer consumes a receipt',
+            'isolates a pending hero list for session-2 when the footer consumes a receipt',
+          ])
+          const ssh = observe('tests/client-ssh-panel.spec.tsx', [
+            'keeps removal registration-only when no personal SSH client exists',
+          ])
           const lifecycle = result.testResults.find(r => fileName(r) === 'tests/engineering/process-lifecycle.spec.ts')
           const cleanup = lifecycle && [
             'independently observes descendant cleanup after 7',
@@ -167,7 +177,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, cleanup, peer, retirement, certification: false,
+            rows, registration, recovery, cleanup, peer, retirement, panel, ssh, certification: false,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -183,6 +193,11 @@ jobs:
           if (['native-linux', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(retirement?.length, 9)
             for (const test of retirement) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
+          if (LANE === 'management') {
+            assert.equal(panel?.length, 4)
+            assert.equal(ssh?.length, 1)
+            for (const test of [...panel, ...ssh]) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'authority-windows' || LANE === 'drivers') {
             assert.equal(cleanup?.length, 3)

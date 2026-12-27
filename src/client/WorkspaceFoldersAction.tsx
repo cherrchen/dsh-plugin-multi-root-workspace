@@ -356,13 +356,27 @@ function remoteCapabilityList(capabilities: RemoteCapabilitiesView, t: Translate
  */
 export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { onClose: () => void }): ReactNode {
   const { panel, t } = props
+  // A successful list in one dialog cannot refresh another dialog's view.
+  // Retain one notice per mounted dialog until its own successful read.
+  const localReceipt = useRef<{ panel: PanelClient; session: string; notice: NonNullable<PanelError['change']> } | undefined>(undefined)
+  const currentReceipt = useCallback((session: string | undefined) => {
+    const local = localReceipt.current
+    return pendingReceipt(panel, session) ?? (local && local.panel === panel && local.session === session ? local.notice : undefined)
+  }, [panel])
   const needsRefresh = useSyncExternalStore(useCallback(listener => {
     if (!panel) return () => {}
     const listeners = receiptListeners.get(panel) ?? new Set<() => void>()
     receiptListeners.set(panel, listeners)
-    listeners.add(listener)
-    return () => { listeners.delete(listener) }
-  }, [panel]), () => pendingReceipt(panel, props.sessionId?.()))
+    const observe = () => {
+      const session = props.sessionId?.()
+      const notice = pendingReceipt(panel, session)
+      if (session && notice?.state === 'committed') localReceipt.current = { panel, session, notice }
+      listener()
+    }
+    listeners.add(observe)
+    observe()
+    return () => { listeners.delete(observe) }
+  }, [panel, props.sessionId]), () => currentReceipt(props.sessionId?.()))
   const [state, setState] = useState<DialogState>({
     view: undefined,
     error: undefined,
@@ -518,11 +532,21 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     const epoch = ++requestEpoch.current
     setState(previous => ({ ...previous, busy: true, noSession: false }))
     try {
+      const atDispatch = currentReceipt(base.sessionId)
       const view = await panel.call('list', base, lifetime.current.signal)
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
+      const pending = currentReceipt(base.sessionId)
+      // A mutation from a closed dialog may have completed during this read.
+      // Its receipt needs a fresh list, even if it replaced another notice.
+      if (pending && pending !== atDispatch) {
+        setState({ view: undefined, error: undefined, busy: false, noSession: false })
+        return
+      }
       // A list can refresh the display, but cannot prove a missing receipt.
-      const pending = pendingReceipt(panel, base.sessionId)
-      if (pending?.state === 'committed') updateReceipt(panel, base.sessionId)
+      if (pending?.state === 'committed') {
+        localReceipt.current = undefined
+        if (pendingReceipt(panel, base.sessionId) === pending) updateReceipt(panel, base.sessionId)
+      }
       setState({ view, error: undefined, busy: false, noSession: false })
       // NOTE: an explicit list is also the host's explicit re-activation
       // request, but it must NOT pop a notice or re-open the Dialog (ADR-0039
@@ -531,12 +555,12 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       const failure = asPanelError(error)
       const noLiveSession = failure.code === 'session-not-found' || failure.code === 'session-not-live'
-      const pending = pendingReceipt(panel, base.sessionId)
+      const pending = currentReceipt(base.sessionId)
       setState(previous => pending && !noLiveSession
         ? { ...previous, busy: false }
         : { view: undefined, error: failure, busy: false, noSession: noLiveSession })
     }
-  }, [panel, requestBase])
+  }, [panel, requestBase, currentReceipt])
 
   /**
    * Read the remote section. This never opens a remote connection: the host
@@ -651,6 +675,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       const current = props.sessionId?.()
       if (current === previous) return
       previous = current
+      localReceipt.current = undefined
       lifetime.current.abort()
       lifetime.current = new AbortController()
       remoteMutation.current = undefined

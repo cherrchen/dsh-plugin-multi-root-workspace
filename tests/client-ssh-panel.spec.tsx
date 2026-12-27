@@ -12,9 +12,10 @@
 import { createElement } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { RootView, RootsView } from '../src/contract.ts'
+import { PANEL_CHANNEL, type RootView, type RootsView } from '../src/contract.ts'
 import type { RemotesView } from '../src/remote/panel-contract.ts'
 import { PanelError } from '../src/client/panel-client.ts'
+import { createRemotesClient } from '../src/client/remotes-client.ts'
 import { SshManagementDialog, SshWorkspaceBindingsDialog, type SshManagementDialogProps } from '../src/client/ssh-panel.tsx'
 import { WorkspaceFoldersDialog, type Translate } from '../src/client/WorkspaceFoldersAction.tsx'
 import type { SshBindingDraft, SshClient, SshEnvironmentView, SshStateView, SshInitiatorView, SshSettingsClient } from '../src/client/ssh-client.ts'
@@ -1697,9 +1698,19 @@ describe('the SSH management dialog', () => {
       state: 'registered' as const, actions: ['read'], transfers: [],
       capabilities: { read: true, write: false, exec: false, receive: false, send: false },
     }
-    const remoteCalls: { method: string; args: unknown[] }[] = []
-    let listCalls = 0
-    renderDialog({ endpoints: [endpoint], remoteCalls, onList: () => { listCalls++ } })
+    const call = vi.fn(async (_channel: string, method: string, _body: unknown, _signal?: AbortSignal) => {
+      const removed = { ...endpoint, state: 'unregistered', capabilities: { ...endpoint.capabilities, read: false } }
+      return { ok: true, value: {
+        primaryRoot: '/repos/primary', mode: 'workspace-write', status: { state: 'ready' }, custodyMode: 'personal',
+        endpoints: [method === 'removeRemote' ? removed : endpoint],
+      } }
+    })
+    const remotes = createRemotesClient({ rpc: { call } })
+    const remove = vi.spyOn(remotes, 'remove')
+    const dialog = render(createElement(WorkspaceFoldersDialog, {
+      panel: { call: async () => ROOTS } as never,
+      remotes, pickDirectory: undefined, sessionId: () => 'session-1', t, onClose: () => {},
+    }))
     const row = (await screen.findByText('ssh://deploy@prod.internal:22/srv/app')).closest('.mrfw-row') as HTMLElement
     fireEvent.click(within(row).getByRole('button', { name: 'panel.more' }))
     const menu = await screen.findByRole('menu')
@@ -1708,9 +1719,22 @@ describe('the SSH management dialog', () => {
     fireEvent.click(within(menu).getByRole('button', { name: 'panel.remoteRemove' }))
     const confirm = await screen.findByRole('dialog', { name: 'panel.remoteRemove' })
     expect(within(confirm).getByText('panel.remoteConfirmRemove')).toBeTruthy()
+    expect(call).toHaveBeenCalledTimes(1)
     fireEvent.click(within(confirm).getByRole('button', { name: 'ssh.confirmDelete' }))
-    await waitFor(() => expect(remoteCalls).toEqual([{ method: 'remove', args: ['session-1', 'env-prod', 'web'] }]))
-    expect(listCalls).toBe(1)
+    await screen.findByTitle('remote.state.unregistered')
+    const signal = remove.mock.calls[0]?.[3]
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal?.aborted).toBe(false)
+    expect(remove.mock.calls).toStrictEqual([['session-1', 'env-prod', 'web', signal]])
+    // The signal is a transport argument, never a field in the strict RPC body.
+    expect(call.mock.calls).toStrictEqual([
+      [PANEL_CHANNEL, 'remotes', { sessionId: 'session-1' }, signal],
+      [PANEL_CHANNEL, 'removeRemote', { sessionId: 'session-1', environmentId: 'env-prod', rootId: 'web' }, signal],
+    ])
+    for (const request of call.mock.calls) expect(request[3]).toBe(signal)
+    dialog.unmount()
+    expect(signal?.aborted).toBe(true)
+    expect(call).toHaveBeenCalledTimes(2)
   })
 })
 
