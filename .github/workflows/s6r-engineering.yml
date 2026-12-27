@@ -283,7 +283,7 @@ jobs:
           const expected = {
             gates: [71, 'ea16ac4c687c00c7a2cecbee9e6f108ffd195267444825dc212650b6490fa2f6'],
             catalog: [15, 'b500c6889f4a5a13bca0287a20051eaa7a516637a7aac38c2e249f9f814ed278'],
-            inputs: [17, 'b71ea493a98623826047c2d84363207e2cd5f8e34c2cbb3a339580c3de04c6db'],
+            inputs: [22, '57e761b26d81631e82b16874ea7348d1db4236acd1b2a6291f5b3b8644c6ba1e'],
           }
           try {
             const pin = JSON.parse(readBounded('package.json', limit)).devDependencies['@deepseek-ai/dsh']

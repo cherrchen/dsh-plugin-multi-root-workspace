@@ -53,6 +53,7 @@ const CASES = [
   { id: 'ACC-CORE-002', capabilities: ['identity.origin', 'composition.guard'] },
   { id: 'ACC-CORE-003', capabilities: ['grant.deny.full'] },
   { id: 'ACC-HOST-001', capabilities: [] },
+  { id: 'ACC-HOST-010', capabilities: ['host.confirm', 'identity.origin'] },
 ]
 
 function baseInput(overrides: Record<string, unknown> = {}) {
@@ -197,20 +198,141 @@ function tuiRecord(backend = [backendCheck]) {
 
 // In-memory verifier fixtures only. No deployment writer, authority or installed
 // approval is created by these tests.
-function pairedChecks(cap: string) {
+function pairedChecks(cap: string, code = 'sandbox-denied') {
   const id = cap.replaceAll('.', '-')
   return [
     { id: id + '-allow', kind: 'allow', assertion: 'positive ' + cap, expected: 'allowed', actual: 'allowed',
       result: 'pass', capabilities: [cap] },
-    { id: id + '-deny', kind: 'deny', assertion: 'negative ' + cap, expected: 'sandbox-denied', actual: 'sandbox-denied',
-      result: 'pass', capabilities: [cap], denialCode: 'sandbox-denied', zeroSideEffect: true },
+    { id: id + '-deny', kind: 'deny', assertion: 'negative ' + cap, expected: code, actual: code,
+      result: 'pass', capabilities: [cap], denialCode: code, zeroSideEffect: true },
+  ]
+}
+
+const operationCodes: Record<string, string> = {
+  'identity.root': 'identity-unverified',
+  'host.confirm': 'confirmation-required',
+}
+
+// Input to a read-only verifier. The approval is a test double, never an
+// installed issuer. Values mirror the three current PhysicalIdentity adapters.
+function rootSamples(platform: string, id: (name: string) => string, issue: string): [object, object] {
+  const sha = (value: string) => createHash('sha256').update(value).digest('hex')
+  const uuid = '01234567-89ab-4cde-a000-000000000001'
+  const handle = '08000000010000007856341201000000'
+  const guid = 'Volume{' + uuid + '}'
+  const fileId = '010203040506070811121314151617180000000000000000'
+  const journal = '0102030405060708'
+  const raw = platform === 'darwin'
+    ? { uuid, fileId: '42', formatValid: 0x24000, formatCapabilities: 0x24000 }
+    : platform === 'linux'
+      ? { uuid, namespace: id('mnt'), currentNamespace: id('mnt'), mappings: 1, handle, reopened: handle }
+      : { guid, fileId, journal, journalAfter: journal, version: 2, fileRef: fileId.slice(16, 32),
+        usn: '14', lowest: '0', next: '16', reparse: false }
+  const proof = platform === 'darwin'
+    ? { proofKind: 'darwin.volume-uuid.fileid.path-from-id', format: 'darwin-attrlist-v1',
+      method: 'fgetattrlist-dir-fd+getattrlist-path+fstatfs', volume: sha('mrw-physical-v1|volume|darwin|' + uuid),
+      object: sha('mrw-physical-v1|object|darwin|42'),
+      reuse: sha('mrw-physical-v1|reuse|darwin.volume-uuid.fileid.path-from-id|darwin-attrlist-v1|' +
+        'fgetattrlist-dir-fd+getattrlist-path+fstatfs|1|' + uuid + '|42|path-from-id=true|object-id-64=true') }
+    : platform === 'linux'
+      ? { proofKind: 'ext4-export', format: 'file_handle', method: 'name_to_handle_at',
+        volume: sha('ext4:' + uuid), object: sha(handle), reuse: sha(uuid + ':' + handle) }
+      : { proofKind: 'ntfs-usn', format: 'FileIdInfo+USN_RECORD_V2', method: 'DeviceIoControl',
+        volume: sha(guid + fileId.slice(0, 16)), object: sha(fileId), reuse: sha(journal + ':14') }
+  const weak = platform === 'darwin' ? { formatCapabilities: 0 } :
+    platform === 'linux' ? { mappings: 2 } : { journalAfter: '1111111111111111' }
+  const changed = platform === 'darwin' ? { fileId: '43' } :
+    platform === 'linux' ? { currentNamespace: id('other-mnt') } : { reparse: true }
+  // Observer supplies de-identified exact components. Their ordered array
+  // binds both mount attribution and the pinned directory without raw paths.
+  const parts = platform === 'win32' ? ['drive', 'parent', 'leaf'].map(id) : ['volume', 'leaf'].map(id)
+  const canonical = issue === 'legacy' ? id('canonical') : sha(JSON.stringify(parts))
+  const original = platform === 'win32' && issue !== 'noncanonical' ? canonical : id('spelling')
+  function live(deny: boolean) {
+    if (issue === 'legacy' || (issue === 'partial' && deny)) return {}
+    if (platform === 'win32') {
+      const walk = parts.map((name, index) => {
+        const middle = index === 1
+        const item = index === parts.length - 1 ? fileId : fileId.slice(0, 16) + String(index + 1).padStart(32, '0')
+        return [index + 10, name, issue === 'case' && middle ? id('Parent') : name, issue === 'follow' && middle ? 0 : 0x2200000,
+          issue === 'reparse-bit' && middle ? 0x410 : 0x10, issue === 'tag' && middle ? 4 : 0,
+          issue === 'delete-pending' && middle ? 1 : 0, issue === 'not-directory' && middle ? 0 : 1,
+          issue === 'volume-split' && middle ? 'a'.repeat(48) : item]
+      })
+      if (issue === 'omitted-parent') walk.splice(1, 1)
+      return { live: { driveType: 3, fs: issue === 'not-ntfs' ? 'exFAT' : 'NTFS', walk,
+        final: { path: canonical, idFd: 12, pathFd: issue === 'wrong-handle' ? 11 : 12, guidFd: 12, usnFd: 12,
+          guid: issue === 'wrong-guid' ? 'other' : guid, journalDrive: parts[0] } } }
+    }
+    const fd = deny ? 8 : 7
+    const dev = platform === 'linux' ? '2049' : issue === 'remount' && !deny ? '21' : '19'
+    const stat = { dev, ino: '42', mode: 0o40700 }
+    const shared = {
+      from: issue === 'spelling-mismatch' ? id('other') : original, resolved: canonical,
+      named: { ...stat, ino: issue === 'wrong-inode' ? '43' : '42' },
+      held: { ...stat, fd, mode: issue === 'not-directory' ? 0o100600 : stat.mode },
+      fdPath: { fd, path: issue === 'changed-path' ? id('other') : canonical },
+    }
+    if (platform === 'darwin') {
+      const point = issue.startsWith('firmlink') ? [id('data')] : [id('volume')]
+      const mapped = issue.startsWith('firmlink') ?
+        { ...stat, dev: issue === 'firmlink-mismatch' ? '18' : dev, path: sha(JSON.stringify([...point, ...parts])) } : undefined
+      return { live: { ...shared, parts, fileIdFd: fd, volumeFd: fd, pathFileId: issue === 'fileid' ? '44' : '42',
+        mount: { fd: issue === 'mount-fd' ? fd + 1 : fd, type: 'apfs', source: id('device'),
+          point: issue === 'wrong-mount' ? [id('elsewhere')] : point, mapped } } }
+    }
+    const entry = { uuid, device: '8:1', uid: 0, mode: 0o100644 }
+    const dir = [0, 0o40755]
+    return { live: { ...shared, processNamespace: issue === 'namespace' ? id('other') : id('mnt'),
+      mounts: [17, issue === 'mount-drift' ? 18 : 17], fdMount: { fd, id: issue === 'mount-fd' ? 18 : 17 },
+      mount: { id: 17, type: issue === 'overlay' ? 'overlay' : 'ext4', device: '8:1' },
+      udev: { dirs: [dir, dir, dir],
+        matches: [{ ...entry, uid: issue === 'untrusted' ? 99 : 0 },
+          ...(deny && issue !== 'missing-duplicate' ? [{ ...entry, device: '8:2' }] : [])] },
+      block: { uuid, mode: 0o60660, rdev: issue === 'block' ? '2050' : dev } } }
+  }
+  const recorded = { platform, ...proof, version: '1', canonical }
+  const sample = { original, from: original, canonical, directory: canonical, recorded }
+  return [
+    { ...sample, ...live(false), from: issue === 'alias' ? id('alias') : original,
+      canonical: issue === 'renamed' ? id('other') : canonical,
+      recorded: { ...recorded, ...(issue === 'old-proof' && { method: 'dev-ino' }),
+        ...(issue === 'weak-reuse' && { reuse: proof.object }), ...(issue === 'wrong-volume' && { volume: id('other') }) },
+      sample: { ...raw, ...(issue === 'weak' && weak), ...(issue === 'changed' && changed) } },
+    { ...sample, ...live(true), sample: { ...raw, ...(issue !== 'provable' && weak) },
+      published: issue === 'published' ? [id('grant')] : [] },
+  ]
+}
+
+function confirmationSamples(id: (name: string) => string, issue: string): [object, object] {
+  const entry = { entry: issue === 'wrong-entry' ? 'ConfirmRestart' : 'ConfirmRoots',
+    program: id(issue === 'wrong-program' ? 'other-program' : 'program'), installed: id('confirm-roots') }
+  const binding = { profile: id('profile'), store: id('store'), generation: '7',
+    operation: issue === 'other-operation' ? 'migrate' : 'add',
+    target: id('target'), planId: id('plan'), planDigest: id('digest'), nonce: id('nonce'),
+    expiresAt: '2026-12-21T00:00:10.000Z' }
+  return [
+    { ...entry, invoked: id(issue === 'unbound' ? 'other' : 'confirm-roots'),
+      binding, store: id('store'), planId: id('plan'), target: id(issue === 'retargeted' ? 'other' : 'target'),
+      actor: id('actor'), confirmedBy: id(issue === 'actor' ? 'other' : 'actor'),
+      input: issue === 'automatic' ? 'settings' : 'user',
+      presented: id(issue === 'undisplayed' ? 'other' : 'digest'), refetched: id(issue === 'drifted' ? 'other' : 'digest'),
+      interaction: id('interaction'), issuedFor: id(issue === 'interaction' ? 'other' : 'interaction'),
+      confirmedAt: '2026-12-20T23:59:54.000Z', issuedAt: '2026-12-20T23:59:55.000Z',
+      consumedAt: issue === 'expired' ? binding.expiresAt : '2026-12-20T23:59:56.000Z',
+      consumed: [{ ...binding, ...(issue === 'scope' && { target: id('other') }) },
+        ...(issue === 'replay' ? [binding] : [])] },
+    { ...entry, invoked: issue === 'bypassed' ? entry.installed : null,
+      planDigest: binding.planDigest, interaction: null, input: 'tool-approval',
+      issued: issue === 'credential' ? [id('nonce')] : [], commits: [] },
   ]
 }
 
 function managedFixture(mode: string, caps: string[], issue = '', platform = 'darwin') {
   const sha = (input: string | Buffer) => createHash('sha256').update(input).digest('hex')
   const id = (value: string) => sha('fixture-' + value)
-  const { environment, artifact, build, caseId } = baseInput()
+  const { environment, artifact, build } = baseInput()
+  const caseId = caps.some(cap => operationCodes[cap]) ? 'ACC-HOST-010' : 'ACC-CORE-001'
   const target = TARGETS.find(row => row.id === 'CT-web-' + platform + '-rc5')
   const targetId = target.id
   environment.platform = platform
@@ -259,24 +381,42 @@ function managedFixture(mode: string, caps: string[], issue = '', platform = 'da
       { entry: id('entry'), child: id('child'), childParent: id('foreign') },
     ],
   }
-  const checks = caps.flatMap(pairedChecks)
+  measurements['identity.root'] = rootSamples(platform, id, issue)
+  measurements['host.confirm'] = confirmationSamples(id, issue)
+  measurements['fs.path'] = measurements['identity.root']
+  const denial = (cap: string) => issue === 'wrong-code' ? 'sandbox-denied' : operationCodes[cap] ?? 'sandbox-denied'
+  const checks = caps.flatMap(cap => pairedChecks(cap, denial(cap)))
   const observer = 'unit-observer'
   const events = checks.map(check => {
     const cap = check.capabilities[0]!
-    const [positive, negative] = measurements[cap]!
+    const observed = issue === 'mandatory' ? 'identity.origin' : issue === 'exchanged' ?
+      (cap === 'identity.root' ? 'host.confirm' : 'identity.root') : cap
+    const [positive, negative] = measurements[observed]!
     const facts = check.kind === 'allow' ? (issue === cap ? {} : positive) :
       { ...negative, before: id('marker'), after: id(issue === 'effect' ? 'changed' : 'marker') }
+    const measured = operationCodes[cap] ? {
+      hostRun: id(issue === 'host-run' ? 'other-run' : 'host-run'), mode: issue === 'mode-switch' ? 'enhanced' : mode,
+      ...(issue === 'facts-fixture' && { fixture: true }), ...(issue === 'generic' ? {} : facts),
+    } : facts
     return {
-      observer, checkId: check.id, kind: 'managed-observation', time: '2026-12-21T00:00:00.000Z',
+      ...(issue === 'event-fixture' && { fixture: true }),
+      observer, checkId: check.id, kind: 'managed-observation',
+      time: issue === 'future' ? '2026-12-21T00:00:01.000Z' : '2026-12-21T00:00:00.000Z',
       expect: check.expected, actual: check.actual, result: 'pass',
-      output: JSON.stringify({ context: issue === 'epoch' && check.kind === 'deny' ? { ...context, compositionEpoch: '2' } : context, facts }),
+      output: JSON.stringify({ ...(issue === 'output-fixture' && { fixture: true }),
+        context: issue === 'epoch' && check.kind === 'deny' ? { ...context, compositionEpoch: '2' } : context,
+        facts: measured }),
     }
   })
+  if (caps.includes('identity.root')) {
+    for (const event of events) assert.ok(Buffer.byteLength(event.output) <= 4096,
+      platform + ' ' + issue + ' ' + event.checkId + ' ' + Buffer.byteLength(event.output))
+  }
   if (issue === 'missing-event') events.pop()
   if (issue === 'duplicate-event') events.push(events[0]!)
   const body = events.map(event => JSON.stringify(event)).join('\n') + '\n'
   const record = makeRecord({
-    targetId, build, environment: { ...environment, mode }, checks,
+    targetId, caseId, build, environment: { ...environment, mode }, checks,
     archive: { ...baseInput().archive, bytes: Buffer.byteLength(body), sha256: sha(body) },
   })
   const authority = issue === 'self' ? observer : 'unit-administration'
@@ -285,10 +425,19 @@ function managedFixture(mode: string, caps: string[], issue = '', platform = 'da
     runId: record.runId, recordDigest: issue === 'record' ? id('wrong') : record.digest,
     archiveSha256: record.archive.sha256, observer, executor: issue === 'executor' ? observer : 'unit-executor',
     context: issue === 'package' ? { ...context, provider: HASH('7') } : context,
-    denials: Object.fromEntries(caps.map(cap => [cap, issue === 'code' ? 'wrong' : 'sandbox-denied'])),
+    denials: Object.fromEntries(caps.map(cap => [cap, issue === 'code' ? 'wrong' : denial(cap)])),
   }
-  const index = Buffer.from(JSON.stringify({ ...IDENTITY, schema: 1, authority, authorizationSha256,
-    runs: issue === 'duplicate-run' ? [row, row] : [row] }))
+  const records = [record]
+  const runs = issue === 'duplicate-run' ? [row, row] : [row]
+  const replayBody = issue === 'nonce-again' ? body.replaceAll('2026-12-21T00:00:00.000Z', '2026-12-20T23:59:59.000Z') : body
+  if (issue === 'archive-again' || issue === 'nonce-again') {
+    const runId = '00000000-0000-4000-8000-000000000002'
+    const second = makeRecord({ runId, targetId, caseId, build, environment: { ...environment, mode }, checks,
+      archive: { ...baseInput({ runId }).archive, bytes: Buffer.byteLength(replayBody), sha256: sha(replayBody) } })
+    records.push(second)
+    runs.push({ ...row, runId, recordDigest: second.digest, archiveSha256: second.archive.sha256 })
+  }
+  const index = Buffer.from(JSON.stringify({ ...IDENTITY, schema: 1, authority, authorizationSha256, runs }))
   let reads = 0
   const source = {
     inspectManagedEvidence() {
@@ -302,11 +451,13 @@ function managedFixture(mode: string, caps: string[], issue = '', platform = 'da
   try {
     const archive = join(directory, 'test.jsonl')
     writeFileSync(archive, issue === 'archive' ? body + '\n' : body)
+    const replay = join(directory, 'replay.jsonl')
+    if (records.length === 2) writeFileSync(replay, replayBody)
     return loadCapabilityInputs(REPO_ROOT, {
-      records: [record], identity: IDENTITY, manifest: MANIFEST, targets: TARGETS, cases: CASES,
+      records, identity: IDENTITY, manifest: MANIFEST, targets: TARGETS, cases: CASES,
       profile: 'dsh-0.2.2-rc.5', supportVersions: SUPPORT_VERSIONS,
       managedSource: issue === 'unattached' ? undefined : issue === 'serialized' ? JSON.parse(index.toString()) : source,
-      archiveFile: () => archive,
+      archiveFile: (sealed: { runId: string }) => sealed.runId === record.runId ? archive : replay,
     })
   } finally {
     rmSync(directory, { recursive: true, force: true })
@@ -468,6 +619,109 @@ describe('capability inputs: sealed-record derivation', () => {
       assert.equal(matrix.filter(row => row.status === 'OBSERVED').length, 1)
       assert.equal(matrix.some(row => row.mode !== mode && row.status !== 'NOT_RUN'), false)
     }
+  })
+
+  it('checks independently measured root and confirmation operations without changing mandatory coverage', () => {
+    const operations = Object.keys(operationCodes)
+    for (const mode of ['native', 'enhanced']) {
+      for (const platform of ['darwin', 'linux', 'win32']) {
+        const inputs = managedFixture(mode, operations, '', platform)
+        assert.deepEqual(inputs.errors, [], mode + ' ' + platform + ' ' + JSON.stringify(inputs.errors))
+        assert.ok(inputs.managedProof)
+        assert.deepEqual(inputs.evidence.map(entry => entry.scope), ['native', 'portable'])
+        assert.deepEqual(inputs.evidence[0].caps, ['identity.root'])
+        assert.deepEqual(inputs.evidence[1].caps, ['host.confirm'])
+        const matrix = managedObservations(inputs, TARGETS)
+        assert.deepEqual(matrix.find(row => row.records === 1)?.missing, [...MANDATORY_CAPABILITIES])
+        assert.ok(matrix.every(row => row.status !== 'OBSERVED'))
+        const catalog = buildCatalog(inputs)
+        const options = { expectedReports: inputs.expectedReports, certificationRecords: inputs.records,
+          requireCertificationLinks: true, targets: TARGETS, managedProof: inputs.managedProof }
+        assert.equal(gateEvidence(catalog, options).ok, true)
+        assert.equal(gateEvidence(catalog, { ...options, managedProof: { ...inputs.managedProof } }).ok, false)
+        const mixed = managedFixture(mode, [...MANDATORY_CAPABILITIES, ...operations], '', platform)
+        assert.deepEqual(mixed.errors, [])
+        assert.deepEqual(mixed.evidence[0].caps, [...MANDATORY_CAPABILITIES, 'identity.root'].sort())
+        assert.deepEqual(mixed.evidence[1].caps, ['host.confirm'])
+        assert.equal(managedObservations(mixed, TARGETS).filter(row => row.status === 'OBSERVED').length, 1)
+        const confirmation = catalog.rules.find(rule => rule.cap === 'host.confirm')
+        assert.equal(confirmation.verdict.status, 'UNVERIFIED')
+        // A single add path cannot back a context-wide verdict, even if
+        // an edited report claims to have managed scope.
+        confirmation.verdict = { status: 'SUPPORTED', evidence: [inputs.evidence[1].id] }
+        assert.match(JSON.stringify(gateEvidence(catalog, options).issues), /portable observations/u)
+        catalog.evidence.find(item => item.id === inputs.evidence[1].id).scope = 'native'
+        assert.match(JSON.stringify(gateEvidence(catalog, options).issues), /no independent managed proof for host.confirm/u)
+      }
+    }
+  })
+
+  it('binds root observations to the current path, directory handle and mount before promotion', () => {
+    const posix = ['spelling-mismatch', 'wrong-inode', 'changed-path', 'not-directory', 'mount-fd']
+    const failures = {
+      darwin: [...posix, 'fileid', 'wrong-mount', 'firmlink-mismatch'],
+      linux: [...posix, 'namespace', 'mount-drift', 'overlay', 'untrusted', 'block', 'missing-duplicate'],
+      win32: ['case', 'follow', 'reparse-bit', 'tag', 'delete-pending', 'not-directory', 'volume-split',
+        'omitted-parent', 'not-ntfs', 'wrong-handle', 'wrong-guid'],
+    }
+    for (const [platform, issues] of Object.entries(failures)) {
+      const legacy = managedFixture('native', [...MANDATORY_CAPABILITIES, 'identity.root'], 'legacy', platform)
+      assert.deepEqual(legacy.errors, [])
+      assert.deepEqual(legacy.evidence[0].caps, [...MANDATORY_CAPABILITIES].sort())
+      assert.equal(legacy.evidence[1].scope, 'portable')
+      assert.equal(managedObservations(legacy, TARGETS).filter(row => row.status === 'OBSERVED').length, 1)
+      assert.deepEqual(legacy.evidence[1].caps, ['identity.root'])
+      assert.equal(buildCatalog(legacy).rules.find(rule => rule.cap === 'identity.root').verdict.status, 'UNVERIFIED')
+      for (const issue of ['partial', ...issues]) {
+        const inputs = managedFixture('native', ['identity.root'], issue, platform)
+        assert.equal(inputs.managedProof, undefined, platform + ' ' + issue)
+        assert.equal(inputs.evidence[0].scope, 'portable')
+        assert.match(inputs.errors.join(' '), /inconsistent directory observation/u)
+      }
+    }
+    for (const issue of ['firmlink', 'remount']) {
+      const inputs = managedFixture('native', ['identity.root'], issue)
+      assert.deepEqual(inputs.errors, [])
+      assert.equal(inputs.evidence[0].scope, 'native')
+    }
+  })
+
+  it('rejects weak, stale or redirected directory observations on each platform', () => {
+    const noncanonical = managedFixture('native', ['identity.root'], 'noncanonical', 'win32')
+    assert.equal(noncanonical.managedProof, undefined)
+    assert.equal(noncanonical.evidence[0].scope, 'portable')
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      for (const issue of ['alias', 'renamed', 'old-proof', 'weak-reuse', 'wrong-volume', 'weak', 'changed',
+        'provable', 'published']) {
+        const inputs = managedFixture('native', ['identity.root'], issue, platform)
+        assert.equal(inputs.managedProof, undefined, platform + ' ' + issue)
+        assert.equal(inputs.evidence[0].scope, 'portable')
+      }
+    }
+  })
+
+  it('rejects untrusted, unbound or replayed confirmation observations', () => {
+    for (const issue of ['actor', 'retargeted', 'automatic', 'undisplayed', 'drifted', 'interaction', 'expired', 'scope', 'replay',
+      'credential', 'wrong-entry', 'wrong-program', 'other-operation', 'unbound', 'bypassed', 'nonce-again']) {
+      const inputs = managedFixture('enhanced', ['host.confirm'], issue)
+      assert.equal(inputs.managedProof, undefined, issue)
+      assert.equal(inputs.evidence[0].scope, 'portable')
+    }
+  })
+
+  it('rejects fixture, mismatched, generic or substituted operation evidence', () => {
+    for (const cap of Object.keys(operationCodes)) {
+      for (const issue of ['unattached', 'event-fixture', 'output-fixture', 'facts-fixture', 'wrong-code', 'code',
+        'epoch', 'future', 'host-run', 'mode-switch', 'effect', 'archive', 'archive-again', 'generic', 'mandatory', 'exchanged', cap]) {
+        const inputs = managedFixture('native', [cap], issue)
+        assert.equal(inputs.managedProof, undefined, cap + ' ' + issue)
+        assert.equal(inputs.evidence[0].scope, 'portable')
+        assert.ok(buildCatalog(inputs).rules.every(rule => rule.verdict.status !== 'SUPPORTED'), issue)
+      }
+    }
+    const unknown = managedFixture('native', ['fs.path'])
+    assert.equal(unknown.managedProof, undefined)
+    assert.equal(unknown.evidence[0].scope, 'portable')
   })
 
   it('checks the effective private media owners and sidecars in the applicable platform dialect', () => {
