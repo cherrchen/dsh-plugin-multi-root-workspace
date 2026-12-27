@@ -269,6 +269,7 @@ jobs:
             ?.assertionResults.map(({ ancestorTitles, title, fullName, status }) => ({
               ancestorTitles, title, fullName, status,
             }))
+          const authorityContracts = casePaths('tests/contracts/authority.spec.ts')
           const managedProjection = casePaths('tests/contracts/managed-composition-stage6.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
@@ -301,7 +302,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh,
+            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
             managedGuard, managedProjection, managedNeeds, managedDispatch, hostDispatch, certification: false,
             retirementContinuity,
             installerContinuity,
@@ -367,6 +368,9 @@ jobs:
               '8684e2e714dfb6206e91a1b0b114f0367750aa8e0d3770f3c1e65e71d437435c', 'managed projection cases changed')
           }
           if (LANE === 'authority') {
+            assert.equal(authorityContracts?.length, 81)
+            assert.equal(caseDigest(authorityContracts),
+              '8e8e9b857d1845eef75079bdb560b4d4da4c1be93f6a64335a6725b99018b25a', 'Authority contracts changed')
             assert.equal(managedNeeds?.length, 60)
             assert.equal(caseDigest(managedNeeds),
               '57874781bbc85fcb404ecfd1ce1990b6a3169a4e638762c33d5386702fe94be2', 'installed operation requirements changed')

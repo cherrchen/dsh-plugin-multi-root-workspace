@@ -10,6 +10,8 @@
  */
 
 import {
+  isLosslessText,
+  validateCanonicalPath,
   reservedRootBoundary,
   workspaceKeyEquals,
   validateRelativeComponents,
@@ -864,6 +866,45 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
   return result.ok ? ok(result.value.admission) : result
 }
 
+/** Only the registered read action can satisfy a Files intent. Endpoint checks stay with the Host. */
+function remoteFilesIntent(tool: string) {
+  switch (tool) {
+    case 'remote_list': return { kind: 'list', assertion: 'directoryListing' } as const
+    case 'remote_search': return { kind: 'search', assertion: 'fileSearch' } as const
+    case 'remote_preview': return { kind: 'preview', assertion: 'filePreview' } as const
+    case 'remote_download': return { kind: 'read', assertion: 'fileDownload' } as const
+  }
+}
+
+function remoteFilesGranted(
+  input: AdmitEvaluation,
+  env: Extract<Invocation['env'], { kind: 'ssh' }>,
+  assertion: string,
+): boolean {
+  const rows = input.remoteGrants?.filter(row => workspaceKeyEquals(row.key, input.key) && row.environmentId === env.environment)
+  if (!rows) return false
+  const matches = rows.filter(row => row.digest === env.binding)
+  const row = matches[0]
+  if (!row || matches.length !== 1 || rows.some(other => other !== row && other.rootId === row.rootId)
+    || row.state !== 'registered' || !Array.isArray(row.actions) || !row.actions.includes('read')
+    || new Set(row.actions).size !== row.actions.length
+    || row.actions.some(action => action !== 'read' && action !== 'write' && action !== 'exec')) return false
+  const verified = verifyRemoteGrantRecord(row)
+  if (!verified.ok) return false
+  const { deployment, bindingId, path, verifiedTarget, optIns } = verified.value
+  if (deployment !== env.deployment || !verifiedTarget || optIns.directoryListing !== 'stable-path'
+    || optIns[assertion] !== 'stable-path') return false
+  for (const value of [deployment, bindingId, row.environmentId, row.rootId, row.incarnation, verifiedTarget.value, path]) {
+    if (!isLosslessText(value) || !value.trim()) return false
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i)
+      if (code < 32 || code === 127) return false
+    }
+  }
+  if (!validateCanonicalPath(path, 'linux').ok || path.includes('\\') || new TextEncoder().encode(path).length > 4096) return false
+  return verifiedTarget.kind === 'object' || (verifiedTarget.kind === 'path' && verifiedTarget.value === path)
+}
+
 /** The private projection is produced from the same observations and ordered decision. */
 export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProjection> {
   const { invocation, origin, key } = input
@@ -873,7 +914,15 @@ export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProje
   }
   if (invocation.kind === '') return fail('invalid-ref', 'the invocation kind must be non-empty')
   if (invocation.tool === '') return fail('invalid-ref', 'the invocation tool must be non-empty')
-  if (invocation.env.kind === 'ssh') {
+  const files = remoteFilesIntent(invocation.tool)
+  if (files) {
+    if (invocation.env.kind !== 'ssh' || invocation.kind !== files.kind || invocation.targets.length !== 0) {
+      return fail('capability-unsupported', 'unsupported SSH Files invocation')
+    }
+    if (!remoteFilesGranted(input, invocation.env, files.assertion)) {
+      return fail('admission-denied', 'the remote Files grant is unavailable')
+    }
+  } else if (invocation.env.kind === 'ssh') {
     const sshTarget = invocation.env
     const action = invocation.tool === 'remote_bash' && invocation.kind === 'execute' ? 'exec'
       : invocation.tool === 'remote_copy' && invocation.kind === 'transfer' ? 'write'

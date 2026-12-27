@@ -20,6 +20,7 @@ import type {
   PlanExecution,
   Profile,
   Receipt,
+  RemoteGrantRecord,
   Reply,
   Result,
   RootEdit,
@@ -2624,6 +2625,170 @@ describe('Follower over the Owner request dispatcher', () => {
       await follower.dispose()
       await h.owner.dispose()
     }
+  })
+
+  describe('ordered SSH Files admission', () => {
+    const operations = [
+      ['remote_list', 'list', 'directoryListing'],
+      ['remote_search', 'search', 'fileSearch'],
+      ['remote_preview', 'preview', 'filePreview'],
+      ['remote_download', 'read', 'fileDownload'],
+    ] as const
+
+    function take<T>(result: Result<T>): T {
+      if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
+      return result.value
+    }
+
+    function grant(key: Key, flags: readonly string[], changes: Partial<RemoteGrantRecord> = {}, target: Record<string, unknown> = {}): RemoteGrantRecord {
+      const base = {
+        key, environmentId: asId('env'), rootId: asId('root'), incarnation: asId(randomUUID()),
+        actions: ['read'] as const, state: 'registered' as const,
+        target: 'binding-v1:' + JSON.stringify({
+          deployment: 'dep-1', bindingId: 'binding-1', bindingDigest: fakeHash('binding'),
+          path: '/srv', verifiedTarget: { kind: 'path', value: '/srv' },
+          optIns: Object.fromEntries(flags.map(flag => [flag, 'stable-path'])),
+          connection: fakeHash('connection'), ...target,
+        }),
+        ...changes,
+      }
+      return { ...base, digest: remoteGrantDigest(base) }
+    }
+
+    function request(origin: Origin, row: RemoteGrantRecord, tool: string, kind: string): Invocation {
+      return {
+        call: asId(randomUUID()), origin: originRef(origin), tool, kind, targets: [],
+        env: { kind: 'ssh', environment: row.environmentId, binding: row.digest, deployment: asId('dep-1') },
+        args: fakeHash('files:' + tool), policy: origin.policy, limits: fakeHash('limits'),
+      }
+    }
+
+    async function connected(run: (p: Awaited<ReturnType<typeof pair>>) => Promise<void>) {
+      const p = await pair()
+      const { h, api, b, follower, origin, profile } = p
+      const domain: AdmissionDomain = { key: h.key, scope: fakeHash('scope'), version: ZERO_U64,
+        use: 'grant', routes: [{ id: asId('ordered'), class: 'ordered' }] }
+      try {
+        take(await h.owner.facade.bindOrigin(h.origin, b))
+        take(await registerHost(h, [domain]))
+        take(await follower.connect(b))
+        take(await api.register(registrationOf(profile, [domain]), b))
+        take(await api.bindOrigin(origin, b))
+        await run(p)
+      } finally {
+        await follower.dispose()
+        await h.owner.dispose()
+      }
+    }
+
+    it.each(operations)('requires the exact %s intent on the Owner and Follower', async (tool, kind, flag) => {
+      await connected(async ({ h, api, b, origin }) => {
+        take(await protoAdd(h, '/local', 'read-write'))
+        h.physical.remove('/local')
+        const flags = ['directoryListing', flag]
+        const row = grant(h.key, flags)
+        h.store.remoteGrants.set('row', row)
+        h.store.remoteGrants.set('other', grant(h.key, flags, { rootId: asId('other') }))
+        for (const [host, live] of [[h.owner.facade, h.origin], [api, origin]] as const) {
+          const inv = request(live, row, tool, kind)
+          const result = take(await host.admit(inv, b))
+          expect(result.call).toBe(inv.call)
+          expect(result.rights).toEqual([])
+          expect(result.deny).toHaveLength(1)
+          expect(result.stamps.map(s => s.hostRun).sort()).toEqual([h.profile.run, origin.hostRun].sort())
+          expect((await host.admitExecution!(request(live, row, tool, kind), b)).ok).toBe(false)
+          for (const wrong of ['list', 'search', 'preview', 'read', 'transfer', 'execute'].filter(value => value !== kind)) {
+            expect(await host.admit(request(live, row, tool, wrong), b)).toMatchObject({ error: { code: 'capability-unsupported' } })
+          }
+          const local = request(live, row, tool, kind)
+          local.env = { kind: 'local', namespace: fakeHash('local') }
+          expect((await host.admit(local, b)).ok).toBe(false)
+          expect((await host.admitExecution!(local, b)).ok).toBe(false)
+          const mixed = request(live, row, tool, kind)
+          mixed.targets = [{ member: asId('local'), components: ['leaf'] }]
+          expect(await host.admit(mixed, b)).toMatchObject({ error: { code: 'capability-unsupported' } })
+        }
+      })
+    })
+
+    it.each(operations)('does not derive %s from other file assertions or other actions', async (tool, kind, flag) => {
+      await connected(async ({ h, api, b, origin }) => {
+        for (let mask = 0; mask < 16; mask++) {
+          const flags = operations.filter((_, i) => mask & (1 << i)).map(item => item[2])
+          const row = grant(h.key, flags)
+          h.store.remoteGrants.set('row', row)
+          const result = await api.admit(request(origin, row, tool, kind), b)
+          expect(result.ok, JSON.stringify(flags)).toBe(flags.includes('directoryListing') && flags.includes(flag))
+        }
+        for (const actions of [['write'], ['exec'], ['write', 'exec']] as const) {
+          const row = grant(h.key, ['directoryListing', flag], { actions })
+          h.store.remoteGrants.set('row', row)
+          expect(await api.admit(request(origin, row, tool, kind), b)).toMatchObject({ error: { code: 'admission-denied' } })
+        }
+      })
+    })
+
+    it('rejects incomplete target evidence and ambiguous or stale binding identity', async () => {
+      await connected(async ({ h, api, b, origin }) => {
+        const flags = ['directoryListing', 'filePreview']
+        const check = async (row: RemoteGrantRecord) => {
+          h.store.remoteGrants.set('row', row)
+          return await api.admit(request(origin, row, 'remote_preview', 'preview'), b)
+        }
+        const valid = grant(h.key, flags, {}, { verifiedTarget: { kind: 'object', value: '1:2' } })
+        take(await check(valid))
+        for (const target of [
+          { verifiedTarget: null }, { verifiedTarget: { kind: 'path', value: '/other' } },
+          { verifiedTarget: { kind: 'object', value: ' ' } }, { verifiedTarget: { kind: 'unknown', value: '1:2' } },
+          { path: '/srv/..', verifiedTarget: { kind: 'path', value: '/srv/..' } },
+          { bindingId: ' ' }, { deployment: 'dep-2' }, { connection: '' },
+          { path: '/bad\\name' }, { path: '/a\nb' }, { path: 'relative' },
+        ]) {
+          expect(await check(grant(h.key, flags, {}, target))).toMatchObject({ error: { code: 'admission-denied' } })
+        }
+        for (const row of [
+          grant(keyOf('/foreign'), flags), grant(h.key, flags, { state: 'withheld' }),
+          grant(h.key, flags, { state: 'revoked' }), { ...valid, digest: fakeHash('stale') },
+          grant(h.key, flags, { actions: ['read', 'read'] }), grant(h.key, flags, { rootId: asId(' ') }),
+        ]) expect(await check(row)).toMatchObject({ error: { code: 'admission-denied' } })
+        h.store.remoteGrants.set('duplicate', valid)
+        expect(await check(valid)).toMatchObject({ error: { code: 'admission-denied' } })
+        h.store.remoteGrants.set('duplicate', grant(h.key, flags))
+        expect(await check(valid)).toMatchObject({ error: { code: 'admission-denied' } })
+      })
+    })
+
+    it('rechecks the ordered grant between read and delivery after replacement and revocation', async () => {
+      await connected(async ({ h, api, b, origin }) => {
+        const flags = ['directoryListing', 'fileSearch']
+        const commit = async (record: RemoteGrantRecord, previous?: RemoteGrantRecord) => {
+          const selection = take(await api.bindSelection({
+            kind: 'remote-bind', origin: originRef(origin), record, expected: previous?.digest ?? null,
+          }, b))
+          const plan = take(await api.propose({ kind: 'remote-bind', selection }, b))
+          const interaction = take(await api.bindInteraction(plan.id, b))
+          const token = take(await api.approve(plan.id, interaction, b))
+          return take(await api.submit(plan.id, token, asId(randomUUID()), b))
+        }
+        const first = grant(h.key, flags)
+        const second = grant(h.key, flags)
+        const search = (row: RemoteGrantRecord) => request(origin, row, 'remote_search', 'search')
+        const before = await commit(first)
+        const original = take(await api.admit(search(first), b))
+        const after = await commit(second, first)
+        expect(original.stamps.every(s => s.rev === before.rev)).toBe(true)
+        expect(await api.admit(search(first), b)).toMatchObject({ error: { code: 'admission-denied' } })
+        const fresh = take(await api.admit(search(second), b))
+        expect(fresh.stamps.every(s => s.rev === after.rev)).toBe(true)
+        expect(fresh.snapshot).not.toBe(original.snapshot)
+        const revoked = grant(h.key, flags, { state: 'revoked' })
+        await commit(revoked, second)
+        for (const row of [second, revoked]) {
+          expect(await api.admit(search(row), b)).toMatchObject({ error: { code: 'admission-denied' } })
+        }
+        expect(take(await api.readRemoteGrants!(originRef(origin), b))).toEqual([revoked])
+      })
+    })
   })
 
   it('rejects lifecycle messages from an unregistered follower and remains usable', async () => {

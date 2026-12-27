@@ -4,7 +4,7 @@ id: arch-remote-environments
 type: architecture
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-27
 ---
 
 # 架构：SSH 远端环境
@@ -42,7 +42,16 @@ SSH 远端环境把已登记的远端目录接入同一 Session，提供两类�
 
 **工具调用。** 每次 `remote_copy` / `remote_bash` 在 Registry 排序准入；复制校验源/目的根、相对路径、大小、暂存与无覆盖发布；命令在已打开且通过最终准入的连接上 spawn，输出与超时有界。取消在最终发布/spawn 前复查；结果不明不重放。
 
-**Files。** 浏览、预览、搜索、下载分别由独立绑定断言控制；Host 在 SSH I/O 前后做有序准入，租约只观察授权元数据。详细时序与预算见[Files 浏览架构](./file-browsing-providers.md)与[远端预览架构](./remote-file-preview.md)。
+**Files。** [Authority 的有序准入](../../packages/authority/src/admission.ts)在同一工作区和 SSH 环境内核对当前登记摘要、目标证明与部署。摘要须唯一匹配，请求不得携带本地目标。四种操作均需读取权限和 `directoryListing=stable-path`。内部标识只供受信调用方匹配意图，不能当作新增的公开工具或授权证明。
+
+| 操作 | 内部标识 | 意图 | 另需独立确认 |
+| --- | --- | --- | --- |
+| 列举 | `remote_list` | `list` | 无 |
+| 搜索 | `remote_search` | `search` | `fileSearch=stable-path` |
+| 预览 | `remote_preview` | `preview` | `filePreview=stable-path` |
+| 下载 | `remote_download` | `read` | `fileDownload=stable-path` |
+
+[准入专项](../../tests/contracts/authority.spec.ts)覆盖换绑和撤销。SSH 准入不授予本地根权限，[私有执行投影](./authority-storage.md)仍限本地。Host 在 SSH I/O 前和交付前分别准入，核验实际连接、目标与端点能力。租约只观察授权元数据。详细时序与预算见[Files 浏览架构](./file-browsing-providers.md)和[远端预览架构](./remote-file-preview.md)。
 
 **Windows 发起端。** 选择 unset / Windows OpenSSH / 一个受信 WSL2 发行版；每个后端独立完成证据链后打开远端授权域。切换分两阶段：部署/证明失败且尚未切换时不写新记录，旧代次继续；用户确认切换后旧代次立即退役，新代次证明失败保持不可用，不回退到旧代次。切换只经受保护的 Host/Settings 确认通道，部署证明写入受保护 CAS 日志；活动后端与代次绑定已登记连接，代次变化或不可用使旧连接与授权失效。
 
