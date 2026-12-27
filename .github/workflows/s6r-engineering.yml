@@ -111,9 +111,9 @@ jobs:
                 count: items.length, passed: items.filter(test => test.status === 'passed').length,
                 titleDigest: sha256(JSON.stringify(titles)),
               }
-              assert.equal(titles.length, 71)
+              assert.equal(titles.length, 75)
               assert.equal(new Set(titles).size, titles.length)
-              assert.equal(summary.capabilityGates.titleDigest, 'ea16ac4c687c00c7a2cecbee9e6f108ffd195267444825dc212650b6490fa2f6')
+              assert.equal(summary.capabilityGates.titleDigest, '9b8dd7e5e64c29249280c39835742b09c8c2e1b3f2dedd5ef0b18fb1b20f6371')
               assert.equal(summary.capabilityGates.passed, titles.length)
               for (const observation of summary.lifecycle) assert.deepEqual(observation.statuses, ['passed'], observation.title)
               for (const suite of ['process-lifecycle', 'resource-governance']) {
@@ -281,7 +281,7 @@ jobs:
             image: e.ImageOS, imageVersion: e.ImageVersion, node: process.versions.node, suites: [],
           }
           const expected = {
-            gates: [71, 'ea16ac4c687c00c7a2cecbee9e6f108ffd195267444825dc212650b6490fa2f6'],
+            gates: [75, '9b8dd7e5e64c29249280c39835742b09c8c2e1b3f2dedd5ef0b18fb1b20f6371'],
             catalog: [15, 'b500c6889f4a5a13bca0287a20051eaa7a516637a7aac38c2e249f9f814ed278'],
             inputs: [22, '57e761b26d81631e82b16874ea7348d1db4236acd1b2a6291f5b3b8644c6ba1e'],
           }

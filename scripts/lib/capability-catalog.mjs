@@ -872,7 +872,7 @@ export function defaultRequirements() {
     process('pwsh', PROCESS_SHARED_EXTRAS),
     process('run_code', PROCESS_SHARED_EXTRAS),
     need('run_code.windows', ['process.confine', 'process.admit', 'process.confine.extra'], [], 'tool'),
-    need('terminal_open', ['process.confine', 'process.admit'], [
+    need('terminal_open', ['process.confine', 'process.admit', 'pty.snapshot'], [
       { when: { fact: 'run.covered', equals: true }, require: ['pty.snapshot'] },
       { when: { fact: 'session.workspaceWrite', equals: true }, require: ['grant.scoped'] },
       { when: { fact: 'dispatch.known', equals: false }, require: ['grant.cap', 'grant.cap.unbound'] },
@@ -883,6 +883,8 @@ export function defaultRequirements() {
     need('ptc.resubmit', ['ptc.snapshot', 'ptc.admit'], [
       { when: { fact: 'session.workspaceWrite', equals: true }, require: ['grant.scoped'] },
       { when: { fact: 'dispatch.known', equals: false }, require: ['grant.cap', 'grant.cap.unbound'] },
+      // Require a current probe. A false probe separately denies reuse in requireCapabilities.
+      { when: { fact: 'run.covered', equals: true }, require: ['ptc.snapshot'] },
     ], 'tool'),
     need('remote_bash', ['ssh.control', 'ssh.exec'], [], 'host', 'TGT-REMOTE'),
     need('remote_bash.windows', ['ssh.control', 'ssh.exec', 'ssh.windows'], [], 'host', 'TGT-REMOTE'),
@@ -1407,7 +1409,16 @@ export function gateCompleteness(catalog, options = {}) {
   const root = options.root ?? REPO_ROOT
   const targets = options.targets ?? loadReleaseTargets(root)
   const expectedDefinitions = options.expectedDefinitions ?? ACTIVE_CAPABILITIES
-  const expectedRequirements = options.expectedRequirements ?? FROZEN_REQUIREMENTS
+  // Explicit checks can impose additional requirements, never replace the frozen minimum.
+  const expectedRequirements = [...FROZEN_REQUIREMENTS]
+  if (options.expectedRequirements !== undefined) {
+    const extra = options.expectedRequirements
+    if (Array.isArray(extra) && extra.every(row => isPlainObject(row) && isText(row.operation) &&
+      Array.isArray(row.all) && Array.isArray(row.extra) && row.extra.every(entry =>
+        isPlainObject(entry) && isPlainObject(entry.when) && Array.isArray(entry.require)))) {
+      for (const row of extra) expectedRequirements.push(row)
+    } else issues.push(makeIssue('/expectedRequirements', 'expected requirements must be operation needs'))
+  }
   const contexts = Array.isArray(catalog?.contexts) ? catalog.contexts : []
   const definitions = Array.isArray(catalog?.definitions) ? catalog.definitions : []
   const rules = Array.isArray(catalog?.rules) ? catalog.rules : []
@@ -3376,6 +3387,20 @@ export function requireCapabilities(input = {}) {
     }
     return { ...narrowed, error: { ...narrowed.error, missing: uniqueCaps(missing) } }
   }
+  const expected = FROZEN_REQUIREMENTS.find(item => item.operation === need.operation)
+  const installed = catalog.requirements.filter(item => item.operation === need.operation)
+  if ((operation !== undefined && operation !== need.operation) || installed.length > 1 ||
+    (expected && installed.length !== 1) ||
+    (expected && explicitNeed !== undefined && !validateCatalogSchema({ ...catalog, requirements: [need] }).ok)) {
+    return {
+      ok: false,
+      error: fixedDenialDescriptor('invalid-capability-registry', {
+        contract: denialContract, scope: denialScope, missing: [], correlation: denialCorrelation,
+      }),
+    }
+  }
+  // A supported snapshot capability does not establish that this run is covered.
+  const uncovered = need.operation === 'ptc.resubmit' && (!Object.hasOwn(facts, 'run.covered') || facts['run.covered'] !== true)
   const available = narrowed.value
   const expiredFacts = narrowOptions.expiredFacts ?? narrowOptions.staleFacts ?? []
   for (const entry of Array.isArray(need.extra) ? need.extra : []) {
@@ -3384,7 +3409,7 @@ export function requireCapabilities(input = {}) {
       const used = [...usedFacts(entry.when)]
       const stale = used.some(fact => expiredFacts.includes(fact))
       const missingCaps = uniqueCaps(entry.require ?? [])
-      const enhanced = enhancedRemedy(modeRemedy, [...required, ...missingCaps]) === 'enhanced'
+      const enhanced = !uncovered && enhancedRemedy(modeRemedy, [...required, ...missingCaps]) === 'enhanced'
       return {
         ok: false,
         error: fixedDenialDescriptor(stale ? 'stale-fact' : 'missing-fact', {
@@ -3399,8 +3424,8 @@ export function requireCapabilities(input = {}) {
     if (value === true) required.push(...(entry.require ?? []))
   }
   const requiredUnique = uniqueCaps(required)
-  const expected = FROZEN_REQUIREMENTS.find(item => item.operation === (operation ?? need.operation))
-  const weakened = expected ? missingNeedCapabilities(expected, need) : []
+  const weakened = expected ? missingNeedCapabilities(expected, installed[0]) : []
+  if (explicitNeed !== undefined && installed.length === 1) weakened.push(...missingNeedCapabilities(installed[0], need))
   for (const definition of catalog.definitions) {
     if (definition.kind === 'optional' && capabilityKind(definition.id) === 'operation' && requiredUnique.includes(definition.id)) {
       weakened.push(definition.id)
@@ -3415,7 +3440,7 @@ export function requireCapabilities(input = {}) {
     }
   }
   const missing = requiredUnique.filter(cap => !available.has(cap))
-  if (missing.length > 0) {
+  if (missing.length > 0 || uncovered) {
     const conditionalMissing = missing.filter(cap => {
       const entry = narrowed.verdicts.get(cap)
       return entry?.verdict?.status === 'CONDITIONAL' && narrowed.conditionalUnavailable.get(cap) !== 'condition-false'
@@ -3431,7 +3456,8 @@ export function requireCapabilities(input = {}) {
         }),
       }
     }
-    const enhanced = enhancedRemedy(modeRemedy, requiredUnique) === 'enhanced'
+    if (uncovered) missing.push('ptc.snapshot')
+    const enhanced = !uncovered && enhancedRemedy(modeRemedy, requiredUnique) === 'enhanced'
     const reason = enhanced ? 'native-contract-unsupported' : 'capability-missing'
     return {
       ok: false,

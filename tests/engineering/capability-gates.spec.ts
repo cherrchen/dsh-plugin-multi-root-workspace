@@ -360,6 +360,139 @@ describe('exact context and operation checks', () => {
   })
 })
 
+describe('agent terminal and persistent worker requirements', () => {
+  const facts = { 'session.workspaceWrite': true, 'dispatch.known': true }
+  const pty = ['process.confine', 'process.admit', 'grant.scoped']
+  const ptc = ['ptc.snapshot', 'ptc.admit', 'grant.scoped']
+  const call = stableId('agent-terminal-call')
+
+  function example(caps: string[]) {
+    const { catalog, context, evidence } = gateExample()
+    const generated = buildCatalog({ contexts: catalog.contexts, evidence: [{ ...evidence, caps: [...evidence.caps, ...caps] }] })
+    return { catalog: generated, context, call }
+  }
+
+  function select(catalog: ReturnType<typeof buildCatalog>, operation: string) {
+    return catalog.requirements.find((row: { operation: string }) => row.operation === operation)
+  }
+
+  it('requires the PTY startup snapshot without regranting an existing terminal', () => {
+    const open = { operation: 'terminal_open', facts: { ...facts, 'run.covered': false } }
+    expect(requireCapabilities({ ...example(pty), ...open })).toMatchObject({
+      ok: false, error: { code: 'capability-missing', scope: 'tool', missing: ['pty.snapshot'] },
+    })
+    const ready = example([...pty, 'pty.snapshot'])
+    expect(requireCapabilities({ ...ready, ...open }).ok).toBe(true)
+    expect(requireCapabilities({ ...ready, ...open, facts })).toMatchObject({
+      ok: false, error: { reason: 'missing-fact', missing: ['pty.snapshot'] },
+    })
+    const send = { operation: 'terminal_send', facts: { 'dispatch.known': true } }
+    const terminal = example(['pty.snapshot', 'pty.owner'])
+    expect(requireCapabilities({ ...terminal, ...send }).ok).toBe(true)
+    expect(requireCapabilities({ ...terminal, ...send, facts: open.facts }).ok).toBe(true)
+    expect(requireCapabilities({ ...example(['pty.snapshot']), ...send })).toMatchObject({
+      ok: false, error: { code: 'capability-missing', missing: ['pty.owner'] },
+    })
+  })
+
+  it('requires live PTC coverage for implicit and explicit resubmission needs', () => {
+    const operation = 'ptc.resubmit'
+    const base = example(ptc)
+    const covered = { ...facts, 'run.covered': true }
+    const uncovered = { ...facts, 'run.covered': false }
+    const current = base.catalog.contexts[0]
+    const modeRemedy = {
+      current, alternative: { ...current, mode: 'enhanced' }, certified: true, authorized: true,
+      available: new Set([...MANDATORY_CAPABILITIES, ...ptc]),
+    }
+    for (const selection of [{ operation }, { need: select(base.catalog, operation) }]) {
+      const input = { ...base, ...selection }
+      expect(requireCapabilities({ ...input, facts: covered }).ok).toBe(true)
+      for (const [options, reason] of [
+        [{ facts }, 'missing-fact'], [{ facts: { ...facts, 'run.covered': 'true' } }, 'unknown-fact'],
+        [{ facts: covered, expiredFacts: ['run.covered'] }, 'stale-fact'],
+      ] as const) {
+        expect(requireCapabilities({ ...input, ...options })).toMatchObject({
+          ok: false, error: { code: 'capability-condition-unavailable', reason, scope: 'tool', missing: ['ptc.snapshot'] },
+        })
+      }
+      const refused = requireCapabilities({ ...input, facts: uncovered, modeRemedy })
+      expect(refused).toMatchObject({
+        ok: false, error: { code: 'capability-missing', missing: ['ptc.snapshot'], scope: 'tool', correlation: call },
+      })
+      expect(refused.error).not.toHaveProperty('requiredMode')
+      expect(requireCapabilities({ ...input, facts: uncovered, epoch: 2, factsEpoch: 1 })).toMatchObject({
+        ok: false, error: { code: 'session-stale', reason: 'foreign-epoch' },
+      })
+      expect(requireCapabilities({ ...input, facts: covered, authorityGeneration: 2, factsAuthorityGeneration: 1 })).toMatchObject({
+        ok: false, error: { code: 'authority-changed' },
+      })
+    }
+    for (const cap of ptc) {
+      expect(requireCapabilities({ ...example(ptc.filter(id => id !== cap)), operation, facts: covered })).toMatchObject({
+        ok: false, error: { code: 'capability-missing', missing: [cap] },
+      })
+    }
+  })
+
+  it('rejects mismatched operations and weaker explicit or installed execution needs', () => {
+    const operation = 'ptc.resubmit'
+    const request = { ...example(ptc), operation, facts: { ...facts, 'run.covered': true } }
+    const installed = select(request.catalog, operation)
+    const need = structuredClone(installed)
+    for (const wrong of [{ operation: 'remove', need }, { operation, need: { ...need, operation: 'remove' } }]) {
+      expect(requireCapabilities({ ...request, ...wrong })).toMatchObject({
+        ok: false, error: { code: 'invalid-capability-registry' },
+      })
+    }
+    const weak = { ...need, extra: need.extra.filter((entry: { when: { fact: string } }) => entry.when.fact !== 'run.covered') }
+    expect(requireCapabilities({ ...request, need: weak })).toMatchObject({
+      ok: false, error: { code: 'capability-missing', missing: ['ptc.snapshot'] },
+    })
+    installed.all.push('process.admit')
+    expect(requireCapabilities({ ...request, need })).toMatchObject({
+      ok: false, error: { code: 'capability-missing', missing: ['process.admit'] },
+    })
+    Object.assign(installed, weak)
+    expect(requireCapabilities({ ...request, need })).toMatchObject({
+      ok: false, error: { code: 'capability-missing', missing: ['ptc.snapshot'] },
+    })
+    request.catalog.requirements.push(need)
+    expect(requireCapabilities({ ...request, need })).toMatchObject({
+      ok: false, error: { code: 'invalid-capability-registry' },
+    })
+    request.catalog.requirements = request.catalog.requirements.filter((entry: { operation: string }) => entry.operation !== operation)
+    expect(requireCapabilities({ ...request, need })).toMatchObject({
+      ok: false, error: { code: 'invalid-capability-registry' },
+    })
+  })
+
+  it('rejects legacy PTY and PTC requirements at the completeness gate', () => {
+    const { catalog, input } = gateExample()
+    expect(runSixGates({ ...input, catalog }).ok).toBe(true)
+    const open = select(catalog, 'terminal_open')
+    const stricter = { ...open, all: [...open.all, 'pty.owner'] }
+    expect(runSixGates({ ...input, catalog, expectedRequirements: [stricter] }).gates.completeness.ok).toBe(false)
+    const resubmit = select(catalog, 'ptc.resubmit')
+    open.all = open.all.filter((id: string) => id !== 'pty.snapshot')
+    resubmit.extra = resubmit.extra.filter((entry: { when: { fact: string } }) => entry.when.fact !== 'run.covered')
+    const result = runSixGates({ ...input, catalog })
+    const blocked = { ok: false, compiled: {}, gates: { completeness: { ok: false, code: 'capability-incomplete' } } }
+    expect.soft(result).toMatchObject(blocked)
+    expect.soft(runSixGates({ ...input, catalog, expectedRequirements: catalog.requirements })).toMatchObject(blocked)
+    Object.assign(input, { expectedRequirements: [] })
+    const command = runGateCommand({ catalog, input }, { command: 'verify' })
+    expect.soft(command.exit).toBe(1)
+    expect.soft(command.result).toMatchObject(blocked)
+    expect(result.gates.completeness.issues).toContainEqual({
+      pointer: '/requirements/' + catalog.requirements.indexOf(open) + '/all', reason: expect.stringContaining('pty.snapshot'),
+    })
+    expect(result.gates.completeness.issues).toContainEqual({
+      pointer: '/requirements/' + catalog.requirements.indexOf(resubmit) + '/extra', reason: expect.stringContaining('run.covered'),
+    })
+  })
+})
+
 describe('evidence after report digest recomputation', () => {
   type Report = ReturnType<typeof gateExample>['report']
   const omissions: [string, (report: Report) => void][] = [
