@@ -25,13 +25,15 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 三个系统另核对受管启动文件中的 14 个卸载和重装场景，每项须恰好通过一次，整份文件至少 68 项且须全部通过。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
 
-Linux 的 Authority 作业还逐文件检查五组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。受管装配另核对真实 DSH guard 拒绝场景，要求该项恰好通过一次。
+Linux 的 Authority 作业还逐文件检查五组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。
+
+受管装配同时在 Linux、macOS 和 Windows 运行，分别由 `authority`、`native-macos` 和 `authority-windows` 作业核对模式、套件与测试标题组成的完整清单。Native 和 Enhanced 各 42 项，另有真实 DSH guard 的拒绝检查，以及通过临时 SQLite Owner 读取视图但缺少受信票据的拒绝检查。每项须恰好通过一次。清单不依赖执行顺序，首个失败及重试按提交和尝试号分别保留。
 
 | 专项 | 最少用例数 | 观察范围 |
 |---|---:|---|
 | [分步文件效果](../../tests/contracts/file-effects-stage6.spec.ts) | 4 | 私有临时文件与模拟准入 |
 | [进程准入与复用](../../tests/contracts/process-fence-stage6.spec.ts) | 4 | 模拟准入和进程句柄 |
-| [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 39 | 两种模式的模拟投影与真实 DSH guard 拒绝 |
+| [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 86 | 两模式投影、登记域、连接和执行核对，以及两项缺证拒绝 |
 | [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |
 | [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |
 

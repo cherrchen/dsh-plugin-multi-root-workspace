@@ -1,7 +1,7 @@
 /** Register only observed Host sessions. No grant or capability is issued here. */
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { AdmissionDomain, Budget, Id, OriginRef, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { AdmissionDomain, Budget, Id, OriginRef, Result, Stamp, U64, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { supervisedFollowerExit, type AuthorityHost, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -26,19 +26,35 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
   let unresolved = false
   const next = (value: U64) => String(BigInt(value) + 1n)
   let queue = Promise.resolve()
+  function currentBinding(): Result<true> {
+    const startup = installedAuthority(ctx)
+    if (closed || !startup || startup.retired || startup.host !== host || !connected() || !host.connected ||
+      binding.hostRun !== host.profile.run || binding.authorityGeneration !== host.generation ||
+      binding !== managed.binding || sha256Hex(canonicalJson(binding)) !== digest || capabilities() !== initial) {
+      return fail('authority-changed', 'the registered Host binding changed')
+    }
+    if (!startup.policyCurrent?.()) return fail('authority-unavailable', 'the local protection policy changed')
+    return ok(true)
+  }
+
+  // A management stamp without a matching domain can carry the run-wide
+  // version. Inspect only this Key's acknowledged registration, never enqueue one.
+  function current(expected: ManagedHost, key: WorkspaceKey, stamp: Stamp): boolean {
+    const domain = domains.get(key.primarySpelling)
+    return expected === managed && !unresolved && !!domain && domain.key.store === key.store &&
+      domain.version === stamp.registration && stamp.hostRun === binding.hostRun &&
+      stamp.gen === binding.authorityGeneration && stamp.composition === binding.compositionHash &&
+      stamp.compositionEpoch === binding.compositionEpoch && stamp.capabilityEpoch === binding.capabilityEpoch &&
+      currentBinding().ok && host.businessReady
+  }
+
   async function hold(ref: OriginRef, budget: Budget): Promise<Result<U64>> {
     const validate = () => {
-      const startup = installedAuthority(ctx)
       if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
         return fail<never>('authority-unavailable', 'session registration cancelled')
       }
-      if (closed || !startup || startup.retired || startup.host !== host || !connected() || !host.connected ||
-        binding.hostRun !== host.profile.run || binding.authorityGeneration !== host.generation ||
-        binding !== managed.binding || sha256Hex(canonicalJson(binding)) !== digest || capabilities() !== initial) {
-        return fail<never>('authority-changed', 'the registered Host binding changed')
-      }
-      if (!startup.policyCurrent?.()) return fail('authority-unavailable', 'the local protection policy changed')
-      return resolveRootLiveSession(ctx, ref)
+      const ready = currentBinding()
+      return ready.ok ? resolveRootLiveSession(ctx, ref) : ready
     }
     const live = validate()
     if (!live.ok) return live
@@ -120,7 +136,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       throw new Error('retirement-unconfirmed')
     }
   }
-  return { register, retire, snapshot(signal: AbortSignal) {
+  return { register, current, retire, snapshot(signal: AbortSignal) {
     if (drained !== signal || !closed || !signal.aborted || unresolved || !connected() || !host.connected) return
     return { version, processInstance, domains: structuredClone([...domains.values()]) }
   } }

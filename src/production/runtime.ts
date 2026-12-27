@@ -3,12 +3,12 @@
  *
  * One runtime is created per application Context (normalized through
  * rootContext) and owns exactly one ManagedHost, one S6-5 FeatureComposition
- * and the shared OpsFeature state machine. Every admission/scope fact is
- * derived from the live root MultiRootRegistry and MultiRootScope through the
- * explicit port adapters in root-gate.ts; this module owns lifecycle and
- * wiring only, never a second authority or grant.
+ * and the shared OpsFeature state machine. Installed contexts use the same
+ * private Authority for management and execution. Ordinary contexts retain
+ * the root Registry and Scope adapters.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import { createSessionRegistration } from './registration.ts'
 import { disposeInstalledAuthority, installedAuthority, observeColdOwner } from './installed-authority.ts'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
@@ -149,6 +149,9 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const sessions = () => active() ? rootHostSessions(root) : []
   const rootsView: ProductionRuntime['rootsView'] = async context => active() ? rootRootsView(root, context) : retired()
   const installed = installedAuthority(root)
+  const attached = installed?.host
+  const transport = attached?.facade
+  const connectedAtStartup = attached?.captureConnection()
   let registration: ReturnType<typeof createSessionRegistration> | undefined
   const authority: RootAuthorityFacade = createRootAuthorityFacade(root, installed ? {
     hold: async (origin, input) => registration ? registration.register(origin, input) : fail('registration-required', 'Host not assembled'),
@@ -173,8 +176,9 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     if (registrationFailed) return false
     if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
     const host = installed.host
-    return !installed.retired && installed.identity === identity && host !== undefined &&
-      host.profile.run === identity.hostRun && host.generation === identity.generation && host.businessReady
+    return !installed.retired && installed.identity === identity && host !== undefined && host === attached &&
+      host.connected && host.businessReady && connectedAtStartup?.() === true && host.facade === transport &&
+      isDeepStrictEqual(host.profile, identity.profile) && host.generation === identity.generation && installed.policyCurrent?.() === true
   }
   const overlay = installed?.launch.enhanced
   const mode = overlay ? 'enhanced' : 'native'
@@ -293,6 +297,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const unsubscribers: Array<() => void> = []
   if (installed?.host) {
     registration = createSessionRegistration(root, installed.host, managedHost)
+    installed.currentRegistration = registration.current
     observeColdOwner(root, managedHost, controller.signal, () => {
       const entry = runtimes.get(root)
       if (!entry?.closing || entry.identity !== identity || entry.runtime?.managedHost !== managedHost) return
@@ -326,7 +331,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   }
   let contextFiber: Fiber | undefined
   try {
-    contextFiber = root.inject(['multiRootRegistry'], scoped => {
+    if (!installed) contextFiber = root.inject(['multiRootRegistry'], scoped => {
       connected()
       scoped.effect(() => () => { connected() }, 'multi-root runtime authority sync')
     })
@@ -403,6 +408,17 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   } catch {
     // The Context is already tearing down; the returned runtime remains
     // explicitly disposable by its owner.
+  }
+  if (installed) {
+    // Prebuilt Context and Ops features may have retained the root gate before
+    // assembly. Resolve the same live composition as all other features.
+    installed.currentFeatures = () => {
+      if (!active() || installed.retired || !registration) return fail('authority-unavailable', 'Host is inactive')
+      const ready = managedHost.precheck()
+      if (!ready.ok) return ready
+      if (!ticket || !installed.launch.supervisedEntry) return fail('authority-unavailable', 'supervised dispatch is unavailable')
+      return ok(composition.gate)
+    }
   }
   return { ok: true, value: runtime }
 }

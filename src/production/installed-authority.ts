@@ -4,10 +4,11 @@ import {
   attachInstalledAuthority,
   type AuthorityHost,
   type InstalledAuthority,
+  type ManagedHost,
 } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedRunCurrent, readInstallationPlan, pinInstallationPlan } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 import { canonicalJson, sha256Hex, parseRootLimit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Result, type Stamp, type WorkspaceKey } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ProtectedBoundary } from '@dsh-plugin-multi-root-workspace/domain'
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
@@ -18,6 +19,7 @@ import { installerDirectory, lockLegacySource, observeInstallationMedium } from 
 import { type Hash, type Id } from '@dsh-plugin-multi-root-workspace/domain'
 import { installProductionIdentity, profileDirectory, retireProductionIdentity, type ProductionIdentity } from './identity.ts'
 import { productionRootContext } from './root-context.ts'
+import type { FeatureGate } from './root-gate.ts'
 
 type LockedLegacy = Awaited<ReturnType<typeof lockLegacySource>>
 type MigrationDecision = Readonly<{
@@ -56,8 +58,11 @@ type Launch = InstalledAuthority & {
 }
 
 type Startup = {
+  /** Set by the assembled runtime only. A selected launch never falls back to the compatibility Registry. */
+  currentFeatures?: () => Result<FeatureGate>
+  currentRegistration?: (host: ManagedHost, key: WorkspaceKey, stamp: Stamp) => boolean
   management?: {
-    host: import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').ManagedHost
+    host: ManagedHost
     confirm?: import('./managed-change.ts').ConfirmRoots
     lookupApproved?: import('./managed-change.ts').LookupApproved
     canOfferWrite(sessionId: string): boolean
@@ -283,6 +288,8 @@ export async function disposeInstalledAuthority(ctx: Context): Promise<void> {
   const startup = installedAuthority(ctx)
   if (!startup) return
   startup.retired = true
+  delete startup.currentFeatures
+  delete startup.currentRegistration
   if (!startup.host) return
   const host = startup.host
   delete startup.host

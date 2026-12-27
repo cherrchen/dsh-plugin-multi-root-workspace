@@ -53,6 +53,7 @@ jobs:
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/production-identity.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
+              tests/contracts/managed-composition-stage6.spec.ts
           - lane: activation-macos
             os: macos-latest
             files: >-
@@ -68,6 +69,7 @@ jobs:
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/authority-workspace.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
+              tests/contracts/managed-composition-stage6.spec.ts
           - lane: management
             os: ubuntu-latest
             files: >-
@@ -179,6 +181,7 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict'
+          import { createHash } from 'node:crypto'
           import { readFileSync, appendFileSync, writeFileSync } from 'node:fs'
           import { execFileSync } from 'node:child_process'
           import { join, relative } from 'node:path'
@@ -259,6 +262,11 @@ jobs:
           const managedGuard = observe('tests/contracts/managed-composition-stage6.spec.ts', [
             'keeps the real DSH guard and dispatch closed on missing evidence, loss of authority and provider replacement',
           ])
+          const managedProjection = result.testResults.find(r =>
+            fileName(r) === 'tests/contracts/managed-composition-stage6.spec.ts'
+          )?.assertionResults.map(({ ancestorTitles, title, fullName, status }) => ({
+            ancestorTitles, title, fullName, status,
+          }))
           const panel = observe('tests/client-panel.spec.tsx', [
             'keeps a new committed receipt when a pre-commit list arrives after reopening',
             'keeps a replacement committed receipt when a pre-commit list arrives after reopening',
@@ -287,7 +295,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, managedGuard, certification: false,
+            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, managedGuard, managedProjection, certification: false,
             retirementContinuity,
             installerContinuity,
             migrationContinuity,
@@ -333,13 +341,26 @@ jobs:
             const row = rows.find(test => test.file === 'tests/integration/migration.spec.ts')
             assert.ok(row && row.passed === row.total && row.passed >= 50, 'migrationContinuity')
           }
-          if (LANE === 'authority') {
+          if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(managedGuard?.length, 1)
             assert.deepEqual(managedGuard[0].statuses, ['passed'])
+            assert.equal(managedProjection?.length, 86)
+            const paths = managedProjection.map(({ ancestorTitles, title, fullName, status }) => {
+              assert.ok(Array.isArray(ancestorTitles))
+              const path = [...ancestorTitles, title]
+              assert.equal(fullName, path.join(' '))
+              assert.equal(status, 'passed', fullName)
+              return JSON.stringify(path)
+            }).sort()
+            assert.equal(new Set(paths).size, paths.length)
+            assert.equal(createHash('sha256').update(JSON.stringify(paths)).digest('hex'),
+              '8684e2e714dfb6206e91a1b0b114f0367750aa8e0d3770f3c1e65e71d437435c', 'managed projection cases changed')
+          }
+          if (LANE === 'authority') {
             const suites = [
               ['tests/contracts/file-effects-stage6.spec.ts', 4],
               ['tests/contracts/process-fence-stage6.spec.ts', 4],
-              ['tests/contracts/managed-composition-stage6.spec.ts', 39],
+              ['tests/contracts/managed-composition-stage6.spec.ts', 86],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
               ['tests/contracts/local-features-stage6.spec.ts', 5],
             ]

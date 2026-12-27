@@ -311,17 +311,39 @@ function copyAdmission(admission: Admission): Admission {
   }
 }
 
+// Only a restriction: no code path removes it or obtains requirements from it.
+const admissionOnly = new WeakSet<FeatureGateHost>()
+export function requireFeatureAdmission(host: FeatureGateHost): void {
+  admissionOnly.add(host)
+}
+
 /** Build the production feature gate over one managed HostRun. */
 export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGate {
+  const { host } = options
   const platform = platformOf(options.platform)
   const opsGeneration = options.opsGeneration ?? (() => undefined)
 
-  const loadView = async (origin: OriginRef): Promise<Result<{ session: HostSession; view: RootsView; context: HostRequestContext }>> => {
-    if (origin.hostRun !== options.host.binding.hostRun) {
+  const loadView = async (
+    origin: OriginRef, entry: 'probe' | 'run',
+  ): Promise<Result<{ session: HostSession; view: RootsView; context: HostRequestContext }>> => {
+    const restricted = admissionOnly.has(host)
+    if (entry === 'probe' || restricted) {
+      const precheck = host.precheck()
+      if (!precheck.ok) return precheck
+    }
+    if (origin.hostRun !== host.binding.hostRun) {
       return fail('session-stale', 'the feature origin belongs to another HostRun')
     }
     const session = currentSession(options.sessions(), origin)
     if (!session.ok) return session
+    if (restricted) {
+      // This gate has neither an admission to probe nor a trusted per-operation
+      // requirement. A management row cannot supply either, even on a ready Host.
+      if (entry === 'probe') return fail('admission-required', 'a management view cannot authorize a feature scope', {
+        contract: 'TGT-LOCAL-AUTH', scope: 'operation', remedy: 'obtain a live Authority admission for this exact invocation',
+      })
+      return fail('capability-condition-unavailable', 'tool does not match the installed requirement')
+    }
     const context = requestContext(origin.hostRun, session.value)
     const view = await options.rootsView(context)
     if (!view.ok) return view
@@ -329,9 +351,7 @@ export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGa
   }
 
   const probe = async (origin: OriginRef): Promise<Result<FeatureScope>> => {
-    const precheck = options.host.precheck()
-    if (!precheck.ok) return precheck
-    const loaded = await loadView(origin)
+    const loaded = await loadView(origin, 'probe')
     if (!loaded.ok) return loaded
     const generation = opsGeneration()
     return ok(probeScope({
@@ -349,7 +369,7 @@ export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGa
     body: (context: FeatureGateContext) => Promise<Result<T>>,
   ): Promise<Result<T>> => {
     if (budget.signal.aborted) return fail('cancelled', 'the feature invocation was cancelled')
-    const loaded = await loadView(request.origin)
+    const loaded = await loadView(request.origin, 'run')
     if (!loaded.ok) return loaded
     if (loaded.value.context.session.epoch !== request.origin.epoch) {
       return fail('session-stale', 'the feature origin epoch changed before admission')
@@ -375,8 +395,8 @@ export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGa
       limits: request.limitsHash ?? sha256Hex('feature-limits'),
       targets,
     }
-    return await options.host.runManaged(invocation, budget, async handle => {
-      const frame = options.host.enforcement.assertActive(handle)
+    return await host.runManaged(invocation, budget, async handle => {
+      const frame = host.enforcement.assertActive(handle)
       const current = currentSession(options.sessions(), request.origin)
       if (!current.ok) return current
       const view = await options.rootsView(requestContext(request.origin.hostRun, current.value))

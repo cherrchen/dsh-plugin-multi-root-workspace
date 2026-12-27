@@ -18,6 +18,7 @@ import { inspectProfileDirectory } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
 import { childExitPort } from './internal/managed-exit.ts'
+import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, type issueEvidence } from './internal/launch-evidence.ts'
 import type {
   AuthorityControlFacade,
@@ -1515,6 +1516,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   }
   if (attested && ticket) {
     certifiedNeeds.set(hostObject, attested.requirements)
+    requireFeatureAdmission(hostObject)
     attested.attach(hostObject)
     const digest = sha256Hex(canonicalJson(originalBinding))
     const phase = () => {

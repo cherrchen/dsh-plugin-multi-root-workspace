@@ -4,7 +4,7 @@ id: arch-distribution-production-wiring
 type: architecture
 status: current
 lang: zh
-date: 2026-12-22
+date: 2026-12-27
 ---
 
 # 架构：根包生产入口与发行组合根接线（S6-6A）
@@ -22,7 +22,9 @@ date: 2026-12-22
 
 受控分支的命令与面板列表共用 [Host 视图](../../src/command.ts)，经[会话核验](../../src/production/root-gate.ts)读取[私有管理投影](authority-storage.md)。受控列表沿用调用方取消信号，绑定前、读取前与发布前检查预算、HostRun、连接与代次。读取绑定到实际 Owner 自连接或 Follower 通道。中途取消、断连或同任期重建连接均不得返回已取得的投影。公开字段不增加版本或授权凭据。内部 withheld 在旧面板映射为 invalid 并保留原因。显示路径不参与执行准入，不从管理投影发布可写权限。执行投影未就绪时仍展示原登记级别，面板有效权限为 unavailable，命令列出零个可写附加根。会话解绑没有成功回执时清除连接级引用。
 
-受控本地执行由同一门面领取[私有执行投影](authority-storage.md)。仅紧接准入的同步作用域解析可领取一次，复核原连接、会话策略、预算、完整调用和准入内容，再与工具上限及实时策略取交集。未获准目标不提供可写根。门面接线不证明必需能力已验证。
+[内部根视图](../../src/production/root-gate.ts)保留成员的登记级别。展示写入能力时，使用同次读取的原视图，重查会话、连接、安装策略、Host 组合和[本工作区已确认的登记版本](../../src/production/registration.ts)。同一 Host 上其他工作区的登记版本不能替代当前工作区的回执。只有 Host 明确支持写入、成员可用且登记为读写、授权代次一致并且无需恢复，才可显示为可写。展示不触发登记，返回的执行可写根集合为空。
+
+受控本地执行由同一门面领取[私有执行投影](authority-storage.md)。仅紧接准入的同步作用域解析可领取一次，复核原连接、会话策略、预算、完整调用和准入内容，再与工具上限及实时策略取交集。未获准目标不提供可写根。SSH 走独立的准入应答，核对调用、原连接、HostRun、任期和登记版本，不交给本地执行投影接口消费。门面接线不证明必需能力已验证。
 
 受控 Registry 附着成功且双 Provider 存在后，在初始化内取得唯一运行时。运行时枚举存量会话，并监听 `session/created`。[注册器](../../src/production/registration.ts)重查 Host 会话和原始主根，按 HostRun 串行扩充有序准入域。注册版本由 Owner 返回，不随单次会话离开而缩小。登记只建立风险域，不授予根权限。运行时仍须通过生命周期预检，并在领取时核对组合、能力摘要和代次。缺少生命周期检查、登记版本不符或缺少证书时保留拒绝。卸载时先停入口、清理组合、排空登记队列。Cordis 并发释放时共享退役结果，期间拒绝重入。监听器、端点、通道或数据库清理失败仍排空通道、释放租约并报告失败。仅原连接仍在且风险域全部为有序路由时，按原绑定和版本请求退役。受管子进程须核对登记及退役回执的下一版本。登记结果未知、断连、清理失败或未收到退役确认时，监督器将退出记为 uncertain，不出具卸载回执。
 
@@ -50,7 +52,7 @@ date: 2026-12-22
 | --- | --- | --- |
 | 根包生产运行时 | [`src/production/runtime.ts`](../../src/production/runtime.ts) | 每个应用根 `Context` 建立一次 `ProductionRuntime`：构造同步/异步 `createManagedHost` 与 `createFeatureComposition`，共享 context/review/ops/worktrees 状态，绑定 root `ctx.effect` 生命周期并 fail-closed 处理无效 Provider 组合 |
 | Shared ContextFeature | [`src/production/context-feature.ts`](../../src/production/context-feature.ts) | 每个根 `Context` 共享一个 package `ContextFeature`；`compat/instruction-activity.ts`、`instructions.ts` 与 composition 使用同一活动/OPS evidence 状态，root 释放时一次性 dispose |
-| 根授权翻译与 feature gate | [`src/production/root-gate.ts`](../../src/production/root-gate.ts) | `createRootAuthorityFacade`、`createRootFeatureGate`、`rootRootsView`、`deriveRootFeatureScope`、`rootExecutionScopeOf`；在真实 `registry.withOperation` 内捕获 scope/admission，处理 origin、tool caps、protected home、authority 可用性与代次 |
+| 根授权翻译与 feature gate | [根入口](../../src/production/root-gate.ts)与[功能准入](../../packages/distribution/src/internal/feature-gate.ts) | 普通安装在 Registry 操作帧内取得范围。受管安装分别核验管理视图、功能调用和单次执行投影。见[受管接线专项](../../tests/contracts/managed-composition-stage6.spec.ts) |
 | Ops 共享状态 | [`src/production/ops-feature.ts`](../../src/production/ops-feature.ts) | 通过根 `Context` 共享 `createOpsCompatibilityFeature` 实例，使运行时、Auto Review 与根 Ops 服务看到同一 release/token/state；纯 protection ledger 由 [`packages/features/src/ops.ts`](../../packages/features/src/ops.ts) 提供 |
 | Skills 生产桥接 | [`src/production/skills-feature.ts`](../../src/production/skills-feature.ts) | 把根 Registry/Scope 冻结快照翻译成 package `FeatureGate`；`MultiRootSkills.listSession`/`previewSession` 调用 `createSkillsFeature.listCatalog`/`getInvocation`，cold/live origin 和 stale/generation 失败闭合保持 |
 | Command 生产适配 | [`src/production/command-adapter.ts`](../../src/production/command-adapter.ts) | 将根斜杠语法解析后的结构化操作传给 package `parseWorkspaceCommand` 与 `commandRequestToRootCommand`；保持原命令 grammar、输出和错误文案 |
@@ -72,7 +74,9 @@ date: 2026-12-22
 
 **运行时建立。** 根 `Context` 首次进入 `src/auto-review/entry.ts`、`src/ops-compatibility.ts`、`src/worktrees.ts` 或上下文消费者时调用 `getProductionRuntime(ctx)`。运行时以根 `Context` 为键保存，校验当前 `ctx.fs`/`ctx.sandbox` 品牌与 Provider 配对；建立 `createManagedHost` 与 `createFeatureComposition`，注入共享 ContextFeature、Ops feature 与 `productionWorktreeSettings`，发布 composition 的 `worktrees.isEnabled` gate，并注册 `ctx.effect` 在根释放时 dispose composition；每个调用者 row 释放不会拆除共享运行时。
 
-**准入与 scope。** `createRootFeatureGate` 从活的 `MultiRootRegistry`/`MultiRootScopeService` 和 session origin 解析 `FeatureScope`；每次受管调用通过 `registry.withOperation` 读取当前根的权威 scope 与 revision，并派生 `Admission`、`RootsView`、可写/拒绝根及工具权限上限。`session.header.cwd` 始终是 Registry key；effective cwd 只作路径基。authority 不可用、origin 缺失或 scope 过期时返回拒绝，不回退到缓存的 Ready 状态。
+**准入与 scope。** 普通安装的 `createRootFeatureGate` 在 `registry.withOperation` 内读取当前授权和修订号，核对 `MultiRootScopeService` 与工具权限上限。两类安装都以 `session.header.cwd` 标识工作区，有效目录只用于解析路径。
+
+选定受管安装后，[运行时](../../src/production/runtime.ts)把此前已取得的根功能入口也接到当前 Host 的组合。缺少监督启动、受信证明、有效连接或安装策略时，探测与执行均拒绝，不能回退到兼容 Registry。[功能准入](../../packages/distribution/src/internal/feature-gate.ts)不从管理展示推导授权范围。受管探测缺少当次准入时拒绝，调用缺少已批准的操作要求和相应事实时不进入业务处理。
 
 **各入口委托。**
 
