@@ -18,7 +18,8 @@ import { inspectProfileDirectory } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
 import { childExitPort } from './internal/managed-exit.ts'
-import { fileBoundary } from './internal/managed-call-ids.ts'
+import { sshHostPlatform, supervisedSshSource } from './internal/managed-ssh.ts'
+import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, type issueEvidence } from './internal/launch-evidence.ts'
@@ -291,6 +292,7 @@ type OrderedDispatch = Readonly<{
   digest: Hash
   phase(): 'serving' | 'disposed' | undefined
   matches(request: HostRegistration): boolean
+  precheck: ManagedHost['precheck']
 }>
 
 // Only claimEvidence can associate the original inherited ticket with the
@@ -680,6 +682,17 @@ async function openAuthorityHost(
     health,
     now,
     newId,
+    ...(supervised && control && options.mediumGuard ? {
+      sshRegistrationCurrent(registration: HostRegistration): boolean {
+        const active = state.follower
+        const dispatch = supervised()
+        return !!active && !state.owner && !!dispatch && active.connected && active.businessReady &&
+          active.generation === state.generation && dispatch.binding.authorityGeneration === state.generation &&
+          dispatch.binding.role === 'follower' && registration.runtime.processInstance === control.instance &&
+          valid() && options.mediumGuard?.current() === true && options.policyCurrent?.() === true &&
+          dispatch.matches(registration) && state.follower === active && supervised() === dispatch
+      },
+    } : {}),
     resolveCandidate: (reference: Opaque) => references.candidates.resolve(reference),
     resolveEdit: (reference: Opaque) => references.edits.resolve(reference),
     resolveSelection: (reference: Opaque) => references.selections.resolve(reference),
@@ -1545,7 +1558,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       }
     }
     supervisedDispatch.set(ticket, {
-      binding: originalBinding, digest, phase,
+      binding: originalBinding, digest, phase, precheck,
       matches(request) {
         const runtime = request.runtime
         const state = currentState()
@@ -1588,6 +1601,44 @@ export async function authorizeEnhancedDispatch(ticket: ReturnType<typeof issueE
 }
 
 const certifiedDispatch = new WeakMap<ManagedHost, InstalledDispatch>()
+
+// Reserve only for an original, still-serving Host. The remote adapter
+// receives no allocator, installation ticket or authority result.
+export function reserveSupervisedSshCall(ticket: ReturnType<typeof issueEvidence>, host: ManagedHost, name: Id): Result<Id> {
+  const source = supervisedSshSource(ticket, host, supervisedDispatch.get(ticket), certifiedDispatch.get(host))
+  return source.ok ? dispatchCallId(host, name) : source
+}
+
+/** Internal read-only prerequisite for the original supervisor. No authority
+ * result or invocation is issued here. A display offer is insufficient. */
+export function requireSupervisedSsh(
+  ticket: ReturnType<typeof issueEvidence>, host: ManagedHost, invocation: 'attach' | Invocation,
+): Result<true> {
+  const source = supervisedSshSource(ticket, host, supervisedDispatch.get(ticket), certifiedDispatch.get(host))
+  if (!source.ok) return source
+  const { requirements, precheck } = source.value
+  if (invocation === 'attach') {
+    const checked = precheck()
+    return checked.ok ? ok(true) : checked
+  }
+  const { tool, kind } = invocation
+  if (host.binding.hostRun !== invocation.origin.hostRun || invocation.env.kind !== 'ssh' || invocation.targets.length || !(
+    (tool === 'remote_list' && kind === 'list') || (tool === 'remote_search' && kind === 'search') ||
+    (tool === 'remote_preview' && kind === 'preview') || (tool === 'remote_download' && kind === 'read') ||
+    (tool === 'remote_bash' && kind === 'execute') ||
+    (tool === 'remote_copy' && (kind === 'transfer' || kind === 'read')))) {
+    return fail('capability-unsupported', 'unsupported SSH operation')
+  }
+  // All seven intents need the actual selected B or C backend on Windows.
+  // No trusted selector is attached yet. Never infer it from an OS or tool.
+  if (sshHostPlatform() === 'win32') {
+    return fail('capability-condition-unavailable', 'the verified Windows SSH initiator is unavailable')
+  }
+  const need = requirements.find(row => row.operation === tool)
+  if (!need) return fail('capability-condition-unavailable', 'the installed SSH requirement is unavailable')
+  const checked = precheck({ need, correlation: invocation.call })
+  return checked.ok ? ok(true) : checked
+}
 const mountedDispatch = new WeakSet<ManagedHost>()
 export type DispatchExecution = Readonly<{ name: string; callId: string; environment?: unknown; agent?: unknown; arguments?: unknown }>
 export type DispatchPort = {

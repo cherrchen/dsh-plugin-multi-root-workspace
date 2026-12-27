@@ -99,6 +99,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { createView } from '@dsh-plugin-multi-root-workspace/application/views'
 import {
+  buildSshEvidence,
   checkBudget,
   encodeWireReply,
   isAuthorityOp,
@@ -106,7 +107,10 @@ import {
   narrowBudget,
   parseManagementView,
   parseExecutionProjection,
+  parseSshInvocation,
   parseWireRequest,
+  sshResult,
+  verifySshEvidence,
   WIRE_VERSION,
   type AuthorityOp,
   type WireEnvelope,
@@ -115,6 +119,7 @@ import {
   type WireRequest,
   type WireValue,
 } from './protocol.ts'
+import type { SshContext, SshEvidence } from './snapshot.ts'
 import { verifyRemoteGrantRecord } from './remote-grant.ts'
 import {
   asId,
@@ -169,7 +174,8 @@ import {
   confirmsUnstartedClose,
   computeRoster,
   createBarrierRegistry,
-  evaluateExecution,
+  evaluateAdmissionFacts,
+  type AdmissionFacts,
   incrementVersion,
   markBarrierCommitted,
   matchesClosure,
@@ -2868,9 +2874,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
   }
 
-  async function doAdmit(connection: ConnectionState, request: Invocation, b: Budget, execution = false): Promise<Result<ExecutionProjection>> {
+  async function doAdmit<T>(
+    connection: ConnectionState, request: Invocation, b: Budget,
+    project: (facts: AdmissionFacts) => Result<T>, currentHost?: (record: HostRunRecord) => boolean,
+  ): Task<T> {
     const invocation = structuredClone(request)
-    if (execution && invocation.env.kind !== 'local') return fail('invalid-ref', 'execution projection requires a local invocation')
     const started = ready()
     if (!started.ok) return started
     const within = checkBudget(b)
@@ -2907,7 +2915,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       if (pendingFor([key]).length || unresolvedLocal(hostRuns, key)) return renewalRequired()
       const barriers = activeBarriersFor(o.barriers, [key])
-      const admission = evaluateExecution({
+      if (currentHost && !currentHost(hostRun)) return registrationLost()
+      const admission = evaluateAdmissionFacts({
         remoteGrants: snapshot.value.remoteGrants,
         invocation,
         origin,
@@ -2924,7 +2933,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         gen: o.generation,
       })
       if (!admission.ok) return admission
-      const projected = execution ? parseExecutionProjection(admission.value) : admission
+      const projected = project(admission.value)
       if (!projected.ok) return projected
       if (hostRun.phase === 'held') {
         const store = o.store
@@ -2942,14 +2951,99 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
             (current.phase !== 'held' && current.phase !== 'admitted')) {
             return fail('registration-changed', 'the host run registration changed during admission; retry the invocation')
           }
+          if (currentHost && !currentHost(current)) return registrationLost()
           if (current.phase === 'held') tx.putHostRun(admittedHostRun(current))
           return ok(true)
         }, b)
         if (!flipped.ok) return flipped
       }
+      if (currentHost && !currentHost(hostRun)) return registrationLost()
       const current = recheckBinding(connection, origin, b)
       return current.ok ? projected : current
     })
+  }
+
+  function doExecution(connection: ConnectionState, request: Invocation, b: Budget): Task<ExecutionProjection> {
+    if (request.env.kind !== 'local') return Promise.resolve(fail('invalid-ref', 'execution projection requires a local invocation'))
+    return doAdmit(connection, request, b, facts => {
+      const { origin, invocation, admission } = facts
+      const binding = sha256Hex(canonicalJson({ domain: 'execution-v1', snapshot: admission.snapshot, origin, invocation }))
+      return parseExecutionProjection({ ...facts, kind: 'execution', binding })
+    })
+  }
+
+  // A channel transcript and a Host registration describe different identities.
+  // Resolve both from the original objects. A caller-supplied process or binding
+  // digest cannot substitute for the supervised attachment.
+  function servingSshHost(connection: ConnectionState, context: SshContext, run: HostRunRecord): boolean {
+    try {
+      const witness = orderedInstallation?.()
+      const { runtime, origin, domain } = context
+      if (!witness || witness.inactive || witness.phase !== 'serving' || witness.gen !== context.gen ||
+        witness.install !== runtime.install || canonicalJson(witness.profile) !== canonicalJson(o.profile) ||
+        context.gen !== o.generation || run.lastGen !== context.gen || run.run !== runtime.run ||
+        run.bindingDigest !== context.binding || run.install !== runtime.install || run.bindingEpoch !== runtime.bindingEpoch ||
+        run.processInstance !== runtime.processInstance || !managedDomains(run) ||
+        !run.domains.some(d => canonicalJson(d) === canonicalJson(domain))) return false
+      if (connection.role === 'owner') {
+        if (connection !== o.selfConnection || witness.binding !== context.binding) return false
+      } else {
+        const channel = [...o.channelList].find(c => o.channels.get(c) === connection)
+        const peer = channel?.peer
+        const original = authenticatedPeers.get(connection)
+        if (!channel || !peer || !original || channel.generation !== context.gen ||
+          canonicalJson(peer.profile) !== canonicalJson(context.profile) || original.binding !== peer.binding ||
+          original.processInstance !== peer.processInstance) return false
+        const actual = options.managedPeer?.(peer)
+        if (!actual || !Number.isSafeInteger(actual.pid) || actual.pid < 1 || actual.binding !== original.binding ||
+          actual.processInstance !== original.processInstance || channel.peer !== peer || o.channels.get(channel) !== connection) return false
+      }
+      const bound = connection.origins.get(origin.session)
+      const live = registrations.get(origin.hostRun)
+      return !!live && registered(connection) && live.record.bindingDigest === context.binding &&
+        live.record.domains.some(d => canonicalJson(d) === canonicalJson(domain)) &&
+        bound?.origin === origin && bound.version === context.originVersion &&
+        canonicalJson(o.runtimes.get(runtime.run)) === canonicalJson(runtime) && o.lease?.assertHeld().ok === true
+    } catch { return false }
+  }
+
+  // The operation id is independent of the transport's request id. Reservation
+  // precedes the first await and is never cleared to retry an unknown result.
+  const sshCalls = new Set<string>()
+  async function doSsh<T>(
+    connection: ConnectionState, requestId: Id, request: Invocation, b: Budget,
+    consume: (evidence: SshEvidence, context: SshContext) => Result<T>,
+  ): Task<T> {
+    const parsed = parseSshInvocation(request)
+    if (!parsed.ok) return parsed
+    const invocation = parsed.value
+    const origin = resolveLiveOrigin(connection, invocation.origin)
+    if (!origin.ok) return origin
+    const run = registrations.get(connection.hostRun)?.record
+    const runtime = o.runtimes.get(connection.hostRun)
+    const domain = run?.domains.find(d => workspaceKeyEquals(d.key, origin.value.key))
+    if (!run?.bindingDigest || !domain || !runtime || !registered(connection)) return registrationLost()
+    const context: SshContext = {
+      invocation, origin: origin.value, originVersion: connection.origins.get(origin.value.session)!.version,
+      channel: connection.id, requestId, profile: connection.profile, gen: o.generation,
+      runtime, binding: run.bindingDigest, domain,
+    }
+    const current = (record = run) => {
+      try {
+        return servingSshHost(connection, context, record) && canonicalJson(request) === canonicalJson(invocation)
+      } catch { return false }
+    }
+    if (!current()) return registrationLost()
+    // Only the reservation key folds hex case. Keep the exact UUID on the wire and in the snapshot.
+    const reservation = invocation.call.toLowerCase()
+    if (sshCalls.has(reservation)) return fail('replay-rejected', 'the SSH call was already submitted')
+    sshCalls.add(reservation)
+    const result = await doAdmit(connection, invocation, b, facts =>
+      buildSshEvidence(context, facts.admission, facts.rows), current)
+    if (!result.ok) return result
+    if (!current()) return registrationLost()
+    const valid = recheckBinding(connection, context.origin, b)
+    return valid.ok ? consume(result.value, context) : valid
   }
 
   type Dispatched = { ok: true; value: WireValue } | { ok: false; error: Denial; outcome: WireOutcome }
@@ -2991,9 +3085,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return dispatched(await doReceipt(connection, origin.value, request.request, b), value => value)
       }
       case 'admit':
-        return dispatched(await doAdmit(connection, request.invocation, b), value => value.admission)
+        return dispatched(await doAdmit(connection, request.invocation, b, facts => ok(facts.admission)), value => value)
       case 'execution':
-        return dispatched(await doAdmit(connection, request.invocation, b, true), value => value)
+        return dispatched(await doExecution(connection, request.invocation, b), value => value)
+      case 'ssh':
+        return dispatched(await sshResult(() => doSsh(connection, request.requestId, request.invocation, b, proof => ok(proof))),
+          value => value)
       case 'register':
         return dispatched(await doRegister(connection, request.registration, b), value => value)
       case 'retire':
@@ -3067,7 +3164,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       ok: true,
       revision: request.op === 'management' && typeof value === 'object' && value && 'kind' in value && value.kind === 'management'
         ? value.version.rev
-        : request.op === 'execution' && typeof value === 'object' && value && 'kind' in value && value.kind === 'execution'
+        : (request.op === 'execution' || request.op === 'ssh') && typeof value === 'object' && value &&
+          'kind' in value && value.kind === request.op
           ? value.admission.stamps[0]!.rev : currentRevision(),
       value,
     })
@@ -3307,11 +3405,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     refresh: (origin: Origin, b: Budget) => doReadView(o.selfConnection, origin, b),
     receipt: (origin: Origin, request: Id, b: Budget) => doReceipt(o.selfConnection, origin, request, b),
     matchesPlan: (plan: Plan) => matchesCachedPlan(o.selfConnection, plan),
-    async admit(invocation, b) {
-      const result = await doAdmit(o.selfConnection, invocation, b)
-      return result.ok ? ok(result.value.admission) : result
+    admit: (invocation, b) => doAdmit(o.selfConnection, invocation, b, facts => ok(facts.admission)),
+    admitExecution: (invocation, b) => doExecution(o.selfConnection, invocation, b),
+    async admitSsh(invocation, b) {
+      if (this !== facade) return registrationLost()
+      return sshResult(() => doSsh(o.selfConnection, o.newId(), invocation,
+        narrowBudget(b, MAX_CONTROL_REMAINING_MS), verifySshEvidence))
     },
-    admitExecution: (invocation, b) => doAdmit(o.selfConnection, invocation, b, true),
     register: (registration: HostRegistration, b: Budget) => doRegister(o.selfConnection, registration, b),
     retire: (retirement: HostRetirement, b: Budget) => doRetire(o.selfConnection, retirement, b),
     barrier: (request: BarrierRequest, b: Budget) => doBarrier(o.selfConnection, request, b),
@@ -3333,6 +3433,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       resetSelfConnection()
     },
   }
+
+  Object.defineProperty(facade, 'admitSsh', { enumerable: false, configurable: false, writable: false })
 
   async function doStart(b: Budget): Promise<Result<{ gen: U64 }>> {
     const config = configCheck()

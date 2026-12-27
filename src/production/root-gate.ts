@@ -13,12 +13,15 @@
  */
 
 import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
-import { installedSessionRef, removeInstalledSession, sessionProposalSource } from './managed-session-ids.ts'
+import { installedSessionRef, removeInstalledSession, sessionProposalSource, sessionProposalRef } from './managed-session-ids.ts'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { performance } from 'node:perf_hooks'
-import type { Context } from '@deepseek-ai/cordis'
+import { symbols, type Context } from '@deepseek-ai/cordis'
+import { requireSupervisedSsh, reserveSupervisedSshCall, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { isMultiRootProvider } from '../providers.ts'
+import { sshDispatcher, type SshAdapter, type SshOrder } from './managed-ssh.ts'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
@@ -40,6 +43,7 @@ import {
   ok,
   type Admission,
   type ExecutionProjection,
+  type SshAdmission,
   type AuthorityControlFacade,
   type Budget,
   type Hash,
@@ -1042,28 +1046,150 @@ function authorityRegistry(ctx: Context): MultiRootRegistry | undefined {
   return registryOf(ctx)
 }
 
+type AuthorityGuard = {
+  hold(origin: OriginRef, budget: Budget): Promise<Result<U64>>
+  check(projection?: SshAdmission): Result<true>
+}
+const sshUnavailable = () => fail<never>('authority-unavailable', 'the supervised SSH entry is unavailable')
+const sshChanged = () => fail<never>('authority-changed', 'the SSH dispatch no longer matches its Host')
+const sshPorts = new WeakMap<AuthorityControlFacade, {
+  ticket: Parameters<typeof requireSupervisedSsh>[0]; attach(host: ManagedHost): SshOrder | undefined
+}>()
+
+/** Internal S adapter hook. Only the original installed ticket and authority
+ * can attach one source. No callback, admission or ticket is a dispatch input. */
+export function bindInstalledSsh<I extends object, T>(ticket: object, host: ManagedHost, source: SshAdapter<I, T>) {
+  const key = host.authority
+  const entry = key && sshPorts.get(key)
+  if (!key || !entry || entry.ticket !== ticket) return sshUnavailable()
+  const order = entry.attach(host)
+  if (!order) return sshUnavailable()
+  sshPorts.delete(key)
+  return ok(sshDispatcher(source, order, name => reserveSupervisedSshCall(entry.ticket, host, name)))
+}
+
+function prepareInstalledSsh(
+  root: Context, control: RootAuthorityFacade, managed: Installed, peer: NonNullable<Installed['host']>,
+  guard: AuthorityGuard, channel: ReturnType<typeof installedChannel>,
+) {
+  const { facade, capture } = channel
+  const { ticket, supervisedEntry, enhanced } = managed.launch
+  const admit = facade.admitSsh
+  if (!ticket || !supervisedEntry || !admit) return
+  const connected = peer.captureConnection()
+  const used = new WeakSet<object>()
+  sshPorts.set(control, {
+    ticket,
+    attach(host) {
+      const registration = managed.currentRegistration
+      if (!registration || (managed.management && managed.management.host !== host) || !connected() ||
+        installedAuthority(root) !== managed || managed.retired || managed.host !== peer || managed.launch.ticket !== ticket ||
+        !peer.businessReady || !managed.policyCurrent?.() || !requireSupervisedSsh(ticket, host, 'attach').ok) return
+      const { binding } = host
+      return async (invocation, budget, current, enter) => {
+        const original = structuredClone(invocation)
+        const within = capture(budget)
+        const available = (evidence?: SshAdmission) => {
+          const active = within()
+          if (!active.ok) return active
+          if (!connected() || !peer.businessReady || peer.role !== binding.role ||
+            facade.admitSsh !== admit || managed.launch.ticket !== ticket || !managed.launch.supervisedEntry ||
+            managed.currentRegistration !== registration || host.binding !== binding || host.authority !== control ||
+            !current() || !isDeepStrictEqual(invocation, original)) return sshChanged()
+          const ready = guard.check(evidence)
+          if (!ready.ok) return ready
+          const required = requireSupervisedSsh(ticket, host, invocation)
+          if (!required.ok) return required
+          const { fs, sandbox } = host.providers
+          const service = (key: 'fs' | 'sandbox') => {
+            const live = root.get(key)
+            return live && (Reflect.get(live, symbols.original) ?? live)
+          }
+          if (!root.get('multiRootProviders') || service('fs') !== fs || service('sandbox') !== sandbox ||
+            !isMultiRootProvider(fs, 'fs') || !isMultiRootProvider(sandbox, 'sandbox')) {
+            return fail<never>('provider-brand-mismatch', 'SSH requires the original branded provider pair')
+          }
+          return ok(true as const)
+        }
+        const before = available()
+        if (!before.ok) return before
+        const live = resolveRootLiveSession(root, invocation.origin)
+        if (!live.ok) return live
+        const origin = managedSessionOrigin(root, live.value)
+        const check = (evidence?: SshAdmission) => {
+          const ready = available(evidence)
+          if (!ready.ok) return ready
+          const fresh = recheckLiveSession(root, live.value)
+          if (!fresh.ok) return fresh
+          const source = sessionProposalRef(peer, invocation.origin)
+          if (!source.ok || source.value.session !== origin.session ||
+            !isDeepStrictEqual(managedSessionOrigin(root, fresh.value), origin)) return sshChanged()
+          const scope = scopeServiceOf(root)
+          if (!scope || scope.toolAccessInvalid || scope.dshHomeConfig.kind === 'invalid') return sshUnavailable()
+          if ((invocation.kind === 'execute' || invocation.kind === 'transfer') &&
+            (fresh.value.policy.mode === 'read-only' || scope.capsTool(invocation.tool))) {
+            return fail<never>('admission-denied', 'the current Session does not permit this SSH operation')
+          }
+          return ok(true as const)
+        }
+        const resolved = check()
+        if (!resolved.ok) return resolved
+        const held = await guard.hold(live.value.origin, budget)
+        if (!held.ok) return held
+        const registered = check()
+        if (!registered.ok) return registered
+        if (held.value === '0') return sshChanged()
+        const bound = await facade.bindOrigin(structuredClone(origin), budget)
+        if (!bound.ok) return bound
+        const checked = check()
+        if (!checked.ok) return checked
+        const wire = { ...original, origin: { ...original.origin, session: origin.session } }
+        const sent = structuredClone(wire)
+        const result = await facade.admitSsh!(sent, budget)
+        if (!result.ok) return result
+        const evidence = result.value
+        const { admission } = evidence
+        if (used.has(evidence) || used.has(admission)) return sshChanged()
+        used.add(evidence)
+        used.add(admission)
+        const snapshot = structuredClone(evidence)
+        const stamps = admission.stamps.filter(s => s.hostRun === origin.hostRun)
+        const stamp = stamps[0]
+        if (Object.keys(evidence).sort().join(' ') !== 'admission capabilities mode' ||
+          !isDeepStrictEqual(sent, wire) || evidence.mode !== (enhanced ? 'enhanced' : 'native') ||
+          admission.call !== wire.call || admission.rights.length || stamps.length !== 1 || !stamp ||
+          stamp.gen !== peer.generation || stamp.registration !== held.value) return sshChanged()
+        const final = check(evidence)
+        if (!final.ok) return final
+        if (!registration(host, origin.key, stamp) || result.value !== evidence || evidence.admission !== admission ||
+          !isDeepStrictEqual(evidence, snapshot) || !within().ok) return sshChanged()
+        return await enter()
+      }
+    },
+  })
+}
+
 /**
  * Project the root scope snapshot into the package Runtime Authority facade
  * used by the ManagedHost composition. It has no independent state: every
  * read/admission delegates to the root Registry and Scope services.
  */
-export function createRootAuthorityFacade(ctx: Context, guard?: {
-  hold(origin: OriginRef, budget: Budget): Promise<Result<U64>>
-  check(projection?: ExecutionProjection): Result<true>
-}): RootAuthorityFacade {
+export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard): RootAuthorityFacade {
   const root = productionRootContext(ctx)
   const managed = installedAuthority(root)
   if (managed?.host && managed.identity === productionIdentity(root)) {
     const host = managed.host
-    const { facade, capture } = installedChannel(root, managed, host, managed.identity)
+    const channel = installedChannel(root, managed, host, managed.identity)
+    const { facade, capture } = channel
     const pending = new WeakMap<Admission, {
       request: Invocation; invocation: Invocation; projection: ExecutionProjection
       live: RootLiveSession; currentHost: () => Result<true>
     }>()
-    return {
+    const control: RootAuthorityFacade = {
       ...facade,
       // Only the transport facade exposes raw private projection requests.
       admitExecution: async () => fail('authority-unavailable', 'use the ordered Host admission'),
+      admitSsh: async () => fail('authority-unavailable', 'private SSH requires the original supervised dispatch'),
       get generation() { return facade.generation },
       list: (origin, budget) => readInstalledRoots(root, origin, budget, 'list'),
       management: (origin, budget) => readInstalledRoots(root, origin, budget, 'management'),
@@ -1146,6 +1272,8 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         return installedExecutionScope(root, live.value, captured.projection)
       },
     }
+    if (guard) prepareInstalledSsh(root, control, managed, host, guard, channel)
+    return control
   }
   if (managed) throw new Error('supervised authority unavailable')
   const admissionScopes = new WeakMap<Admission, { readonly invocation: Invocation; readonly live: RootLiveSession; readonly feature: FeatureScope; readonly scope: FilesystemScope; readonly statuses: readonly RootStatus[]; readonly revision: number }>()
@@ -1190,6 +1318,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
   }
   const facade: RootAuthorityFacade = {
     management: async () => fail('authority-unavailable', 'private management requires an installed Authority'),
+    admitSsh: async () => fail('authority-unavailable', 'private SSH requires an installed Authority'),
     get role(): 'owner' | 'follower' {
       return authorityRegistry(root)?.authority.kind === 'follower' ? 'follower' : 'owner'
     },

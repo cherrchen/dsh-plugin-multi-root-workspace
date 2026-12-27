@@ -33,7 +33,7 @@ import { createWorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
   acceptBarrier, markBarrierCommitted, recordBlocked, resumeBarrier,
-  admittedHostRun, evaluateAdmission,
+  admittedHostRun, evaluateAdmission, admissionSnapshotDigest,
   computeRoster,
   createBarrierRegistry,
   planRegistration,
@@ -57,6 +57,8 @@ import {
   ZERO_U64,
 } from '../../packages/authority/src/plans.ts'
 import {
+  buildSshEvidence,
+  verifySshEvidence,
   encodeWireReply,
   encodeWireRequest,
   parseWireReply,
@@ -88,6 +90,7 @@ import {
 } from '../support/authority-owner-fakes.ts'
 
 import { AdapterClosures } from '../support/authority-closures.ts'
+import type { SshEvidence } from '../../packages/authority/src/snapshot.ts'
 import type { RecoveryInventory } from '../../packages/authority/src/admission.ts'
 
 const STORE = 'store-contract' as Key['store']
@@ -144,7 +147,10 @@ type Harness = {
   budget: () => Budget
 }
 
+type SshTrust = { serving: boolean; active: boolean; peer: boolean; install: ReturnType<typeof fakeHash> }
+
 function createHarness(options: {
+  ssh?: SshTrust
   closureSource?: 'missing' | 'unavailable'
   seed?: FakeStoreSeed
   profile?: Partial<Profile>
@@ -174,6 +180,14 @@ function createHarness(options: {
   const transport = new FakeTransport(() => holder.owner?.generation ?? ZERO_U64)
   const closures = new AdapterClosures()
   const owner = createAuthorityOwner({
+    ...(options.ssh ? {
+      orderedInstallation: () => options.ssh?.serving ? {
+        profile, gen: holder.owner!.generation, install: options.ssh.install,
+        binding: fakeHash('binding:' + profile.run), phase: 'serving' as const,
+      } : undefined,
+      managedPeer: (peer: NonNullable<Channel['peer']>) => options.ssh?.peer && transport.accepted.some(c => c.peer === peer)
+        ? { pid: 101, binding: peer.binding, processInstance: peer.processInstance } : undefined,
+    } : {}),
     ...(options.closureSource === 'missing' ? {} : {
       bindClosureLookup: options.closureSource === 'unavailable' ? () => { throw new Error('unavailable') } : closures.bind,
     }),
@@ -2502,11 +2516,14 @@ describe('Follower over the Owner request dispatcher', () => {
     } finally { await follower.dispose(); await h.owner.dispose() }
   })
 
-  async function pair() {
-    const h = await startHarness({ prepare: false })
+  async function pair(ssh?: SshTrust) {
+    const h = await startHarness({ prepare: false, ...(ssh ? { ssh } : {}) })
     const profile = { ...h.profile, run: asId(randomUUID()) }
     const origin = originOf(profile, h.key)
-    const follower = createAuthorityFollower({ profile, transport: h.transport, health: fakeHash('health') })
+    const follower = createAuthorityFollower({ profile, transport: h.transport, health: fakeHash('health'),
+      ...(ssh && { sshRegistrationCurrent: (r: ReturnType<typeof registrationOf>) => ssh.active &&
+        r.binding === fakeHash('binding:' + profile.run) && r.runtime.run === profile.run }),
+    })
     const b = h.budget()
     const api = follower.facade
     return { h, profile, origin, follower, b, api }
@@ -2663,11 +2680,11 @@ describe('Follower over the Owner request dispatcher', () => {
       }
     }
 
-    async function connected(run: (p: Awaited<ReturnType<typeof pair>>) => Promise<void>) {
-      const p = await pair()
+    async function connected(run: (p: Awaited<ReturnType<typeof pair>>) => Promise<void>, ssh?: SshTrust) {
+      const p = await pair(ssh)
       const { h, api, b, follower, origin, profile } = p
-      const domain: AdmissionDomain = { key: h.key, scope: fakeHash('scope'), version: ZERO_U64,
-        use: 'grant', routes: [{ id: asId('ordered'), class: 'ordered' }] }
+      const domain: AdmissionDomain = { key: h.key, scope: ssh ? sha256Hex(canonicalJson(h.key)) : fakeHash('scope'), version: ZERO_U64,
+        use: 'grant', routes: [{ id: asId(ssh ? 'authority.execution' : 'ordered'), class: 'ordered' }] }
       try {
         take(await h.owner.facade.bindOrigin(h.origin, b))
         take(await registerHost(h, [domain]))
@@ -2680,6 +2697,422 @@ describe('Follower over the Owner request dispatcher', () => {
         await h.owner.dispose()
       }
     }
+
+    describe('private ordered SSH verification', () => {
+      function trust() {
+        return { serving: true, peer: true, active: true, install: fakeHash('install') }
+      }
+
+      const allowed = [
+        ...operations.map(([tool, kind]) => [tool, kind] as const),
+        ['remote_copy', 'read'], ['remote_copy', 'transfer'], ['remote_bash', 'execute'],
+      ] as const
+      const complete = (key: Key) => grant(key, operations.map(op => op[2]), { actions: ['read', 'write', 'exec'] })
+
+      it.each(allowed)('verifies %s/%s once on the original Owner and Follower without exposing local facts', async (tool, kind) => {
+        await connected(async ({ h, origin, api, b }) => {
+          take(await protoAdd(h, '/local-one', 'read-write'))
+          take(await protoAdd(h, '/local-two', 'read-only'))
+          h.physical.remove('/local-one')
+          h.physical.remove('/local-two')
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          for (const [host, live] of [[h.owner.facade, h.origin], [api, origin]] as const) {
+            const inv = { ...request(live, row, tool, kind), parent: asId(randomUUID()), approval: asId(randomUUID()) }
+            expect(host.admitSsh).toBeTypeOf('function')
+            expect({ ...host }).not.toHaveProperty('admitSsh')
+            expect((await host.admitSsh!.call({ ...host }, inv, b)).ok).toBe(false)
+            const result = take(await host.admitSsh!(inv, b))
+            expect(Object.keys(result).sort()).toEqual(['admission', 'capabilities', 'mode'])
+            expect(result.mode).toBe('native')
+            expect(result.capabilities).toBe(fakeHash('capabilities'))
+            expect(result.admission.call).toBe(inv.call)
+            expect(result.admission.rights).toEqual([])
+            expect(result.admission.deny).toHaveLength(2)
+            expect(new Set(result.admission.deny).size).toBe(2)
+            expect(result.admission.stamps.map(s => s.hostRun)).toEqual([h.profile.run, origin.hostRun].sort())
+            expect(JSON.stringify(result)).not.toContain('/local-')
+            expect((await host.admitSsh!(structuredClone(inv), b)).ok).toBe(false)
+            expect((await host.admitExecution!(inv, b)).ok).toBe(false)
+          }
+          expect(h.transport.accepted[0]!.sent.filter(message => message.kind === 'ssh')).toHaveLength(1)
+        }, trust())
+      })
+
+      it('rejects missing installation, missing peer and expired original dispatch without a fallback', async () => {
+        const state = trust()
+        await connected(async ({ h, origin, api, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const next = (live: Origin) => request(live, row, 'remote_preview', 'preview')
+          state.serving = false
+          expect((await h.owner.facade.admitSsh!(next(h.origin), b)).ok).toBe(false)
+          expect((await api.admitSsh!(next(origin), b)).ok).toBe(false)
+          state.serving = true
+          state.install = fakeHash('replacement')
+          expect((await h.owner.facade.admitSsh!(next(h.origin), b)).ok).toBe(false)
+          state.install = fakeHash('install')
+          state.peer = false
+          expect((await api.admitSsh!(next(origin), b)).ok).toBe(false)
+          state.peer = true
+          state.active = false
+          const before = h.transport.accepted[0]!.sent.length
+          expect((await api.admitSsh!(next(origin), b)).ok).toBe(false)
+          expect(h.transport.accepted[0]!.sent).toHaveLength(before)
+          expect([...h.store.hostRuns.values()].every(r => r.phase === 'held')).toBe(true)
+          expect(h.transport.accepted[0]!.sent.some(message => message.kind === 'admit')).toBe(false)
+        }, state)
+      })
+
+      it('does not allow an ordinary registered peer or an unobserved Owner to use the private operation', async () => {
+        await connected(async ({ h, origin, api, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          for (const [host, live] of [[h.owner.facade, h.origin], [api, origin]] as const) {
+            expect((await host.admitSsh!(request(live, row, 'remote_list', 'list'), b)).ok).toBe(false)
+            expect(take(await host.admit(request(live, row, 'remote_list', 'list'), b)).rights).toEqual([])
+          }
+          expect(h.transport.accepted[0]!.sent.some(message => message.kind === 'ssh')).toBe(false)
+        })
+      })
+
+      it('preserves grant, intent, environment and zero-target constraints on both transports', async () => {
+        await connected(async ({ h, origin, api, b }) => {
+          const row = grant(h.key, ['directoryListing'])
+          h.store.remoteGrants.set('row', row)
+          for (const [host, live] of [[h.owner.facade, h.origin], [api, origin]] as const) {
+            const next = () => request(live, row, 'remote_list', 'list')
+            for (const [tool, kind] of allowed.slice(1).filter(([tool]) => tool !== 'remote_copy')) {
+              expect((await host.admitSsh!(request(live, row, tool, kind), b)).ok).toBe(false)
+            }
+            for (const change of [
+              { env: { kind: 'local' as const, namespace: fakeHash('local') } },
+              { targets: [{ member: asId('local'), components: [] }] }, { kind: 'read' },
+              { tool: 'files.local' }, { tool: 'remote_copy', kind: 'transfer' }, { extra: true },
+            ]) expect((await host.admitSsh!({ ...next(), ...change }, b)).ok).toBe(false)
+            take(await host.admitSsh!(next(), b))
+          }
+          h.store.remoteGrants.set('row', grant(h.key, ['directoryListing'], { state: 'revoked' }))
+          expect((await api.admitSsh!(request(origin, row, 'remote_list', 'list'), b)).ok).toBe(false)
+          const revoked = grant(h.key, ['directoryListing'], { ...row, state: 'revoked' })
+          h.store.remoteGrants.set('row', revoked)
+          expect(revoked).toEqual({ ...row, state: 'revoked', digest: remoteGrantDigest(revoked) })
+          expect(await api.admitSsh!(request(origin, revoked, 'remote_list', 'list'), b))
+            .toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+        }, trust())
+      })
+
+      it('requires the exact recorded boundary for every denial and never invents a structural one', () => {
+        const profile = baseProfile()
+        const key = keyOf()
+        const origin = originOf(profile, key)
+        const runtime = runtimeOf(profile)
+        const invocation = request(origin, complete(key), 'remote_list', 'list')
+        const domain: AdmissionDomain = { key, scope: sha256Hex(canonicalJson(key)), use: 'grant',
+          routes: [{ id: asId('authority.execution'), class: 'ordered' }], version: asU64('1') }
+        const context = { profile, runtime, domain, invocation, origin, gen: asU64('1'), originVersion: asU64('1'),
+          requestId: asId(randomUUID()), channel: asId(randomUUID()), binding: fakeHash('registration') }
+        const rows = [
+          ['invalid', 'protected-path', true],
+          ['invalid', 'primary-overlap', true],
+          ['invalid', 'invalid-binding', false],
+          ['redirected', 'redirected', true],
+          ['withheld', 'identity-unverified', true],
+          ['missing', 'missing', true],
+        ] as const
+        for (const [state, reason, reserved] of rows) {
+          const row = { state, reason, canonical: '/recorded', incarnation: asId('incarnation'), grantEpoch: asU64('1'),
+            member: asId('member'), availabilityEpoch: asU64('2'), access: 'read-only' as const }
+          const { composition, compositionEpoch, capabilityEpoch, mode, capabilities } = runtime
+          const stamps = [{ hostRun: origin.hostRun, registration: domain.version, gen: context.gen,
+            rev: asU64('3'), incarnations: [row.incarnation], composition, compositionEpoch, capabilityEpoch }]
+          const deny = reserved ? [sha256Hex(canonicalJson({
+            key, member: row.member, boundary: '/recorded', state, reason,
+          }))] : []
+          const snapshot = admissionSnapshotDigest({ invocation, origin, key, mode, capabilities, stamps,
+            rows: [row], rights: [], deny, gen: context.gen, rev: asU64('3') })
+          const admission = { call: invocation.call, stamps, snapshot, rights: [], deny }
+          const proof = take(buildSshEvidence(context, admission, [{ ...row, ...(reserved && { boundary: '/recorded' }) }]))
+          expect(proof.rows).toEqual([row])
+          expect(verifySshEvidence(proof, context)).toEqual(ok({ admission, mode, capabilities }))
+          const wrong = reserved ? row : { ...row, boundary: row.canonical }
+          expect(buildSshEvidence(context, admission, [wrong]).ok).toBe(false)
+          expect(buildSshEvidence(context, admission, [{ ...row, boundary: '/redirected' }]).ok).toBe(false)
+          expect(verifySshEvidence(proof, { ...context, origin: { ...origin, cwd: '/moved' } }).ok).toBe(false)
+          expect(verifySshEvidence(proof, { ...context, originVersion: asU64('2') }).ok).toBe(false)
+          expect(verifySshEvidence(proof, { ...context, requestId: asId('late') }).ok).toBe(false)
+        }
+      })
+
+      it('rejects a changed snapshot, deny set, or omitted ordered stamp even with a matching envelope', async () => {
+        await connected(async ({ h, origin, api, b }) => {
+          take(await protoAdd(h, '/local-one', 'read-write'))
+          take(await protoAdd(h, '/local-two', 'read-only'))
+          h.physical.remove('/local-one')
+          h.physical.remove('/local-two')
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const transport = h.transport.channels[0]!
+          const send = transport.request.bind(transport)
+          for (const what of ['snapshot', 'deny', 'stamp', 'rows', 'binding', 'envelope']) {
+            let shape: string[] = []
+            let original: unknown
+            transport.request = async (msg, budget) => {
+              const response = take(await send(msg, budget))
+              original = response.body
+              const body = structuredClone(response.body) as { channel: Id; value: SshEvidence }
+              const { value } = body
+              shape = [value.kind, ...Object.keys(value).sort()]
+              if (what === 'snapshot') value.admission.snapshot = fakeHash('wrong')
+              if (what === 'deny') value.admission.deny = [...value.admission.deny].reverse()
+              if (what === 'stamp') value.admission.stamps = value.admission.stamps.filter(s => s.hostRun === origin.hostRun)
+              if (what === 'rows') value.rows[0]!.availabilityEpoch = asU64('99')
+              if (what === 'binding') value.binding = fakeHash('changed')
+              if (what === 'envelope') body.channel = asId('another')
+              return ok({ ...response, body })
+            }
+            expect((await api.admitSsh!(request(origin, row, 'remote_preview', 'preview'), b)).ok).toBe(false)
+            expect(original).toMatchObject({ op: 'ssh', ok: true })
+            expect(shape).toEqual(['ssh', 'admission', 'binding', 'kind', 'rows'])
+          }
+          transport.request = send
+          take(await api.admitSsh!(request(origin, row, 'remote_preview', 'preview'), b))
+        }, trust())
+      })
+
+      it('refuses an old endpoint that does not implement SSH verification without retrying public admission', async () => {
+        await connected(async ({ h, origin, api, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const op: string[] = []
+          h.transport.channels[0]!.request = async msg => {
+            op.push(msg.kind)
+            return fail('peer-rejected', 'unrecognized operation')
+          }
+          const inv = request(origin, row, 'remote_copy', 'read')
+          expect(await api.admitSsh!(inv, b)).toMatchObject({ error: { code: 'peer-rejected' } })
+          expect((await api.admitSsh!(inv, b)).ok).toBe(false)
+          expect(op).toEqual(['ssh'])
+          expect(h.store.hostRuns.get(origin.hostRun)?.phase).toBe('held')
+        }, trust())
+      })
+
+      it('keeps a redirected directory at its recorded boundary and rechecks the original installation after observation', async () => {
+        const state = trust()
+        await connected(async ({ h, origin, api, b }) => {
+          take(await protoAdd(h, '/source', 'read-write'))
+          h.physical.add('/source', { canonical: '/redirected' })
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const next = () => request(origin, row, 'remote_download', 'read')
+          const oldPin = h.physical.pin.bind(h.physical)
+          h.physical.pin = async (...args) => {
+            const result = await oldPin(...args)
+            state.serving = false
+            return result
+          }
+          const original = next()
+          expect((await api.admitSsh!(original, b)).ok).toBe(false)
+          expect(h.store.hostRuns.get(origin.hostRun)?.phase).toBe('held')
+          h.physical.pin = oldPin
+          state.serving = true
+          expect((await api.admitSsh!(original, b)).ok).toBe(false)
+          const { admission } = take(await api.admitSsh!(next(), b))
+          const member = [...h.store.grants.values()][0]!.memberId
+          expect(admission.deny).toEqual([sha256Hex(canonicalJson({
+            member, key: h.key, boundary: '/source', state: 'redirected', reason: 'redirected',
+          }))])
+          expect(h.store.hostRuns.get(origin.hostRun)?.phase).toBe('admitted')
+        }, state)
+      })
+
+      it.each(['Owner', 'Follower'] as const)('reserves either UUID case only once on the %s and preserves the exact spelling', async side => {
+        await connected(async ({ h, origin, api, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const [host, live] = side === 'Owner' ? [h.owner.facade, h.origin] : [api, origin]
+          const call = asId('ABCDEF10-1234-4135-8432-FEDCBA987654')
+          const original = { ...request(live, row, 'remote_list', 'list'), call }
+          expect(take(await host.admitSsh!(original, b)).admission.call).toBe(call)
+          const duplicate = { ...original, call: asId(call.toLowerCase()) }
+          expect(await host.admitSsh!(duplicate, b)).toMatchObject({ error: { code: 'replay-rejected' } })
+          expect(h.transport.accepted[0]!.sent.filter(m => m.kind === 'ssh')).toHaveLength(side === 'Owner' ? 0 : 1)
+          if (side === 'Follower') {
+            expect(await h.owner.facade.admitSsh!({ ...duplicate, origin: originRef(h.origin) }, b))
+              .toMatchObject({ error: { code: 'replay-rejected' } })
+          }
+        }, trust())
+      })
+
+      it('withholds the original SSH registration during and after an unacknowledged update', async () => {
+        await connected(async ({ h, origin, api, profile, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const transport = h.transport.channels[0]!
+          const send = transport.request.bind(transport)
+          const next = () => api.admitSsh!(request(origin, row, 'remote_list', 'list'), b)
+          const domains = h.store.hostRuns.get(profile.run)!.domains
+          let during: unknown
+          transport.request = async () => {
+            transport.request = send
+            during = await next()
+            return fail('timeout', 'no registration response')
+          }
+          expect((await api.register(registrationOf(profile, domains, asU64('1')), b)).ok).toBe(false)
+          expect(during).toMatchObject({ ok: false })
+          expect((await next()).ok).toBe(false)
+          expect(h.transport.accepted[0]!.sent.some(m => m.kind === 'ssh')).toBe(false)
+        }, trust())
+      })
+
+      it('keeps local observation details out of SSH refusals on both transports', async () => {
+        await connected(async ({ h, origin, b, api }) => {
+          take(await protoAdd(h, '/example', 'read-only'))
+          h.physical.pin = async () => fail('store-unavailable', 'local observation at /example')
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          for (const [host, live] of [[h.owner.facade, h.origin], [api, origin]] as const) {
+            const refused = await host.admitSsh!(request(live, row, 'remote_list', 'list'), b)
+            expect(refused).toMatchObject({ error: { code: 'store-unavailable' } })
+            expect(JSON.stringify(refused)).not.toContain('/example')
+          }
+        }, trust())
+      })
+
+      it('requires an acknowledged SSH domain and preserves its version on unrelated additions', async () => {
+        await connected(async ({ h, profile, b, api, origin }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const next = () => request(origin, row, 'remote_list', 'list')
+          const extend = (version: U64, suffix: string) => {
+            const key = keyOf('/next-' + suffix)
+            const domains: AdmissionDomain[] = [...h.store.hostRuns.get(profile.run)!.domains,
+              { key, scope: sha256Hex(canonicalJson(key)), version: ZERO_U64, use: 'grant',
+                routes: [{ id: asId('authority.execution'), class: 'ordered' }] }]
+            return api.register(registrationOf(profile, domains, version), b)
+          }
+          expect(take(await extend(asU64('1'), 'one'))).toBe('2')
+          const result = take(await api.admitSsh!(next(), b))
+          expect(result.admission.stamps.find(s => s.hostRun === profile.run)?.registration).toBe('1')
+          const transport = h.transport.channels[0]!
+          const send = transport.request.bind(transport)
+          transport.request = async (msg, budget) => {
+            transport.request = send
+            const response = take(await send(msg, budget))
+            return ok({ ...response, body: { ...response.body as object, value: asU64('99') } })
+          }
+          expect(take(await extend(asU64('2'), 'two'))).toBe('99')
+          const before = h.transport.accepted[0]!.sent.length
+          expect((await api.admitSsh!(next(), b)).ok).toBe(false)
+          expect(h.transport.accepted[0]!.sent).toHaveLength(before)
+        }, trust())
+      })
+
+      it.each(['cancel', 'disconnect', 'rebind', 'change-request'] as const)('drops a late SSH response after %s', async event => {
+        await connected(async ({ h, origin, api, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const controller = new AbortController()
+          const transport = h.transport.channels[0]!
+          const send = transport.request.bind(transport)
+          const invocation = request(origin, row, 'remote_search', 'search')
+          let observed: unknown
+          let completed = false
+          transport.request = async (msg, budget) => {
+            transport.request = send
+            const reply = await send(msg, budget)
+            observed = take(reply).body
+            if (event === 'cancel') controller.abort()
+            if (event === 'disconnect') await api.disconnect()
+            if (event === 'rebind') take(await api.bindOrigin({ ...origin, cwd: '/changed' }, b))
+            if (event === 'change-request') invocation.args = fakeHash('different args')
+            completed = true
+            return reply
+          }
+          expect((await api.admitSsh!(invocation, { ...b, signal: controller.signal })).ok).toBe(false)
+          expect(observed).toMatchObject({ ok: true, op: 'ssh' })
+          expect(completed).toBe(true)
+          expect(h.transport.accepted[0]!.sent.filter(s => s.kind === 'ssh')).toHaveLength(1)
+        }, trust())
+      })
+
+      it.each(['register', 'bind-origin'] as const)('requires an original-channel %s acknowledgement for private SSH', async op => {
+        await connected(async ({ h, origin, api, profile, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const next = () => api.admitSsh!(request(origin, row, 'remote_list', 'list'), b)
+          take(await next())
+          const transport = h.transport.channels[0]!
+          const send = transport.request.bind(transport)
+          const wrong = asId(randomUUID())
+          const observed: { request: unknown; reply: unknown }[] = []
+          transport.request = async (msg, budget) => {
+            transport.request = send
+            const reply = await send(msg, budget)
+            observed.push({ request: msg, reply })
+            if (!reply.ok) return reply
+            return ok({ ...reply.value, body: { ...reply.value.body as object, channel: wrong } })
+          }
+          const key = keyOf('/unrelated')
+          const domains: AdmissionDomain[] = [...h.store.hostRuns.get(profile.run)!.domains,
+            { key, scope: sha256Hex(canonicalJson(key)), version: ZERO_U64, use: 'grant',
+              routes: [{ id: asId('authority.execution'), class: 'ordered' }] }]
+          const ack = op === 'register'
+            ? await api.register(registrationOf(profile, domains, asU64('1')), b)
+            : await api.bindOrigin({ ...origin, cwd: '/changed' }, b)
+          expect(observed).toHaveLength(1)
+          const { id, body } = observed[0]!.request as { id: Id; body: { channel: Id } }
+          expect(body.channel).not.toBe(wrong)
+          expect(observed[0]!.reply).toMatchObject({ ok: true, value: { request: id,
+            body: { ok: true, op, requestId: id, channel: body.channel, value: '2' } } })
+          expect(ack).toEqual(ok(asU64('2')))
+          const result = await next()
+          const sent = h.transport.accepted[0]!.sent.filter(m => m.kind === 'ssh').length
+          expect({ result: result.ok, sent }).toEqual({ result: false, sent: 1 })
+        }, trust())
+      })
+
+      it('rechecks the pending invocation and the exact source at reply delivery', async () => {
+        const state = trust()
+        await connected(async ({ h, origin, api, b }) => {
+          const row = complete(h.key)
+          h.store.remoteGrants.set('row', row)
+          const transport = h.transport.channels[0]!
+          const send = transport.request.bind(transport)
+          const next = () => ({ ...request(origin, row, 'remote_list', 'list'),
+            parent: asId(randomUUID()), approval: asId(randomUUID()) })
+          for (const delta of [{ args: fakeHash('changed') }, { parent: asId(randomUUID()) },
+            { limits: fakeHash('changed') }, { policy: fakeHash('changed') }, { approval: asId(randomUUID()) },
+            { kind: 'preview', tool: 'remote_preview' }, null]) {
+            const original = next()
+            const exchanges: { id: Id; channel: Id; invocation: Invocation; reply: Result<Reply> }[] = []
+            transport.request = async (msg, budget) => {
+              const body = structuredClone(msg.body) as { channel: Id; invocation: Invocation }
+              const invocation = { ...body.invocation, ...delta }
+              const reply = await send({ ...msg, body: { ...body, invocation } }, budget)
+              exchanges.push({ id: msg.id, channel: body.channel, invocation, reply })
+              if (!delta) state.active = false
+              return reply
+            }
+            const result = await api.admitSsh!(original, b)
+            // The verifier catches indeterminate transport errors. Check the
+            // actual successful Owner frame here, outside that catch boundary.
+            expect(exchanges).toHaveLength(1)
+            const { id, channel, invocation, reply } = exchanges[0]!
+            expect(invocation).toEqual({ ...original, ...delta })
+            if (delta) expect(invocation).not.toEqual(original)
+            expect(reply).toMatchObject({ ok: true, value: { request: id, body: {
+              requestId: id, channel, ok: true, op: 'ssh', value: { kind: 'ssh', admission: { call: original.call } },
+            } } })
+            expect(state.active).toBe(delta !== null)
+            expect(result).toMatchObject({ ok: false, error: { code: delta ? 'peer-rejected' : 'authority-changed' } })
+          }
+          transport.request = send
+          state.active = true
+          take(await api.admitSsh!(next(), b))
+        }, state)
+      })
+    })
 
     it.each(operations)('requires the exact %s intent on the Owner and Follower', async (tool, kind, flag) => {
       await connected(async ({ h, api, b, origin }) => {

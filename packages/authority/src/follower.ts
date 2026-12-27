@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { isLosslessText } from '@dsh-plugin-multi-root-workspace/domain'
+import { isLosslessText, workspaceKeyEquals } from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Admission,
   ExecutionProjection,
@@ -39,6 +39,7 @@ import type {
   ResumeRequest,
   Result,
   RootEdit,
+  SshAdmission,
   Task,
   U64,
   ManagementView,
@@ -49,14 +50,20 @@ import { canonicalJson, sameStamp, validateRootEdit } from '@dsh-plugin-multi-ro
 import {
   checkBudget,
   encodeWireRequest,
+  MAX_CONTROL_REMAINING_MS,
+  narrowBudget,
+  parseSshInvocation,
   parseWireReply,
   parseWireRequest,
   remainingMsForBudget,
+  sshResult,
   validateReplyBinding,
+  verifySshEvidence,
   type AuthorityOp,
   type WireEnvelope,
   type WireValue,
 } from './protocol.ts'
+import type { SshContext, SshEvidence } from './snapshot.ts'
 import { sameOrigin } from './references.ts'
 import { asId, asOpaque, nextU64, normalizeSelection, ZERO_U64 } from './plans.ts'
 
@@ -65,6 +72,7 @@ const MUTATION_OPS: readonly AuthorityOp[] = [
   'commit',
   'admit',
   'execution',
+  'ssh',
   'register',
   'retire',
   'barrier',
@@ -75,6 +83,8 @@ const MUTATION_OPS: readonly AuthorityOp[] = [
 
 /** Options for {@link createAuthorityFollower}. */
 export type AuthorityFollowerOptions = {
+  /** Original supervised dispatch only. Absence never enables the private SSH operation. */
+  readonly sshRegistrationCurrent?: (registration: HostRegistration) => boolean
   profile: Profile
   transport: AuthorityTransport
   health: Hash
@@ -213,6 +223,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
   }
 
   function clearOwnerSide(): void {
+    sshAttempt = undefined
+    sshRegistration = undefined
     f.ownerOriginVersions.clear()
     f.ownerCandidateRefs.clear()
     f.ownerEditRefs.clear()
@@ -266,6 +278,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     fields: Record<string, unknown>,
     b: Budget,
     mutation: boolean,
+    ssh?: { requestId?: Id; acknowledged?: () => void },
   ): Promise<Result<T>> {
     const channel = f.channel
     if (channel === null || f.fenced) {
@@ -276,7 +289,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     if (!within.ok) return within
     const remaining = remainingMsForBudget(b)
     if (!remaining.ok) return remaining
-    const requestId = f.newId()
+    const requestId = ssh?.requestId ?? f.newId()
     const seq = f.nextSeq
     const advanced = nextU64(seq)
     if (!advanced.ok) return advanced
@@ -322,7 +335,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       onChannelFenced(channel)
       return fail('peer-rejected', 'the Authority reply was malformed: ' + decoded.error.message)
     }
-    if (reply.request !== requestId || decoded.value.requestId !== requestId) {
+    if (reply.request !== requestId || decoded.value.requestId !== requestId ||
+      (op === 'ssh' && decoded.value.channel !== envelope.channel)) {
       return fail('peer-rejected', 'a late or mismatched reply was dropped')
     }
     const binding = validateReplyBinding(decoded.value, {
@@ -350,6 +364,9 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       }
       return { ok: false, error }
     }
+    // A public control reply and an original-channel SSH prerequisite are
+    // distinct. Record the latter only after checking the actual reply.
+    if (decoded.value.channel === envelope.channel) ssh?.acknowledged?.()
     return ok(decoded.value.value as T)
   }
 
@@ -543,13 +560,80 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     return send<Admission>('admit', { invocation }, b, true)
   }
 
+  const sshRegistrationCurrent = options.sshRegistrationCurrent
+  const sshCalls = new Set<string>()
+  const sshOrigins = new WeakMap<Origin, Channel>()
+  let sshRegistration: HostRegistration | undefined
+  let sshAttempt: object | undefined
+
+  async function doSsh(request: Invocation, b: Budget): Task<SshAdmission> {
+    const invalid = () => fail<never>('authority-changed', 'the original SSH admission context is unavailable')
+    const parsed = parseSshInvocation(request)
+    if (!parsed.ok) return parsed
+    const invocation = parsed.value
+    const origin = knownOriginFor(invocation.origin)
+    const key = originKeyOf(invocation.origin)
+    const version = f.ownerOriginVersions.get(key)
+    const channel = f.channel
+    const registration = sshRegistration
+    if (!origin || !version || !channel || !registration || !sshRegistrationCurrent) return invalid()
+    const matching = (r: HostRegistration) => r.domains.find(d => workspaceKeyEquals(d.key, origin.key))
+    const domain = matching(registration)
+    if (!domain || domain.version === '0') return invalid()
+    const context: SshContext = {
+      invocation, origin, originVersion: version, profile: f.profile, gen: f.generation,
+      channel: f.connectionId, requestId: f.newId(), domain, binding: registration.binding, runtime: registration.runtime,
+    }
+    const current = () => {
+      try {
+        const live = sshRegistration
+        return !!live && live.binding === registration.binding && canonicalJson(live.runtime) === canonicalJson(registration.runtime) &&
+          canonicalJson(matching(live)) === canonicalJson(domain) && sshRegistrationCurrent(structuredClone(live)) === true &&
+          live === sshRegistration && f.channel === channel && !f.fenced && f.connected && !f.disposePromise &&
+          f.connectionId === context.channel && f.generation === context.gen && uncertainGeneration !== context.gen &&
+          sshOrigins.get(origin) === channel && !pendingBindings.has(origin.session) &&
+          knownOriginFor(invocation.origin) === origin &&
+          f.ownerOriginVersions.get(key) === version && canonicalJson(request) === canonicalJson(invocation)
+      } catch { return false }
+    }
+    if (!current()) return invalid()
+    // Only the reservation key folds hex case. Keep the exact UUID on the wire and in the snapshot.
+    const reservation = invocation.call.toLowerCase()
+    if (sshCalls.has(reservation)) return fail('replay-rejected', 'the SSH call was already submitted')
+    sshCalls.add(reservation)
+    const result = await send<SshEvidence>('ssh', { invocation }, b, true, { requestId: context.requestId })
+    if (!result.ok) return result
+    if (!current()) return invalid()
+    const verified = verifySshEvidence(result.value, context)
+    const within = checkBudget(b)
+    return within.ok ? verified : within
+  }
+
   async function doRegister(registration: HostRegistration, b: Budget): Promise<Result<U64>> {
     if (f.channel === null || f.fenced) return disconnected()
-    return send<U64>('register', { registration }, b, true)
+    if (!sshRegistrationCurrent) return send<U64>('register', { registration }, b, true)
+    // No private request can use a previous ACK while registration is unknown.
+    const attempt = {}
+    sshAttempt = attempt
+    sshRegistration = undefined
+    const channel = f.channel
+    const copy = structuredClone(registration)
+    let original = false
+    const result = await send<U64>('register', { registration: copy }, b, true, { acknowledged() { original = true } })
+    if (original && f.channel === channel && sshAttempt === attempt &&
+      result.ok && result.value === String(BigInt(copy.version) + 1n)) {
+      // Only a newly held Key takes the returned row CAS. Other live domains
+      // retain their own versions, as in the supervised registration adapter.
+      sshRegistration = { ...copy, version: result.value, domains: copy.domains.map(d =>
+        d.version === ZERO_U64 ? { ...d, version: result.value } : d) }
+    }
+    return result
   }
 
   async function doRetire(retirement: HostRetirement, b: Budget): Promise<Result<U64>> {
     if (f.channel === null || f.fenced) return disconnected()
+    sshAttempt = undefined
+    sshRegistration = undefined
     return send<U64>('retire', { retirement }, b, true)
   }
 
@@ -590,9 +674,11 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     const pending = pendingBindings.get(origin.session) ?? new Set<object>()
     pendingBindings.set(origin.session, pending)
     pending.add(origin)
+    if (existing) sshOrigins.delete(existing)
     let bound: Result<U64>
+    let original = false
     try {
-      bound = await send<U64>('bind-origin', { origin }, b, false)
+      bound = await send<U64>('bind-origin', { origin }, b, false, { acknowledged() { original = true } })
       if (pendingBindings.get(origin.session) !== pending) return fail('session-stale', 'origin invalidated during binding')
     } finally {
       pending.delete(origin)
@@ -603,6 +689,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     const current = f.origins.get(origin.session)
     if (current && sameOrigin(current, origin) && f.ownerOriginVersions.get(key) === bound.value) return bound
     if (current !== existing) return fail('session-stale', 'origin changed while awaiting bind')
+    if (sshRegistrationCurrent && original) sshOrigins.set(origin, channel)
     f.origins.set(origin.session, origin)
     f.ownerOriginVersions.set(key, bound.value)
     return ok(bound.value)
@@ -612,6 +699,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     if (f.channel === null || f.fenced) return disconnected()
     ref = originRefOf(ref)
     pendingBindings.delete(ref.session)
+    const prior = knownOriginFor(ref)
+    if (prior) sshOrigins.delete(prior)
     const result = await send<'unbound'>('unbind-origin', { origin: ref }, b, false)
     if (!result.ok) {
       await disconnect()
@@ -738,6 +827,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
         return fail('profile-mismatch', 'the attached Authority serves a different Profile')
       }
     }
+    sshRegistration = undefined
     f.channel = channel
     f.generation = attested
     f.connected = true
@@ -815,6 +905,10 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     receipt: doReceipt,
     matchesPlan,
     admit: doAdmit,
+    async admitSsh(request, b) {
+      if (this !== facade) return fail('authority-changed', 'private SSH admission requires the original Host')
+      return sshResult(() => doSsh(request, narrowBudget(b, MAX_CONTROL_REMAINING_MS)))
+    },
     async admitExecution(request, b) {
       if (f.channel === null || f.fenced) return disconnected()
       const invocation = structuredClone(request)
@@ -846,6 +940,8 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
     unbindOrigin: doUnbindOrigin,
     disconnect,
   }
+
+  Object.defineProperty(facade, 'admitSsh', { enumerable: false, configurable: false, writable: false })
 
   return {
     facade,

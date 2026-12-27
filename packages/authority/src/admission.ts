@@ -53,7 +53,7 @@ import { requiresWriteRestore, type AuthorityState } from './restore.ts'
 import { ZERO_HASH, ZERO_U64 } from './plans.ts'
 import { verifyRemoteGrantRecord } from './remote-grant.ts'
 
-import { admissionSnapshotDigest, READ_ONLY_CALL_KINDS, type AdmissionRow, type AdmissionSnapshotInput } from './snapshot.ts'
+import { admissionSnapshotDigest, READ_ONLY_CALL_KINDS, remoteFilesIntent, sshCommandAction, type AdmissionRow, type AdmissionSnapshotInput } from './snapshot.ts'
 export { admissionSnapshotDigest, READ_ONLY_CALL_KINDS, type AdmissionRow, type AdmissionSnapshotInput } from './snapshot.ts'
 
 /** Registered risk domain snapshot used to recompute barrier rosters. */
@@ -862,18 +862,8 @@ export type AdmitEvaluation = {
  * @returns the Admission with rights, deny references and snapshot digest.
  */
 export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
-  const result = evaluateExecution(input)
+  const result = evaluateAdmissionFacts(input)
   return result.ok ? ok(result.value.admission) : result
-}
-
-/** Only the registered read action can satisfy a Files intent. Endpoint checks stay with the Host. */
-function remoteFilesIntent(tool: string) {
-  switch (tool) {
-    case 'remote_list': return { kind: 'list', assertion: 'directoryListing' } as const
-    case 'remote_search': return { kind: 'search', assertion: 'fileSearch' } as const
-    case 'remote_preview': return { kind: 'preview', assertion: 'filePreview' } as const
-    case 'remote_download': return { kind: 'read', assertion: 'fileDownload' } as const
-  }
 }
 
 function remoteFilesGranted(
@@ -905,8 +895,10 @@ function remoteFilesGranted(
   return verifiedTarget.kind === 'object' || (verifiedTarget.kind === 'path' && verifiedTarget.value === path)
 }
 
-/** The private projection is produced from the same observations and ordered decision. */
-export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProjection> {
+export type AdmissionFacts = Omit<ExecutionProjection, 'kind' | 'binding'>
+
+/** One ordered decision. Local execution and private SSH apply separate projections. */
+export function evaluateAdmissionFacts(input: AdmitEvaluation): Result<AdmissionFacts> {
   const { invocation, origin, key } = input
   if (invocation.origin.session !== origin.session || invocation.origin.epoch !== origin.epoch
     || invocation.origin.hostRun !== origin.hostRun) {
@@ -924,9 +916,7 @@ export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProje
     }
   } else if (invocation.env.kind === 'ssh') {
     const sshTarget = invocation.env
-    const action = invocation.tool === 'remote_bash' && invocation.kind === 'execute' ? 'exec'
-      : invocation.tool === 'remote_copy' && invocation.kind === 'transfer' ? 'write'
-        : invocation.tool === 'remote_copy' && invocation.kind === 'read' ? 'read' : undefined
+    const action = sshCommandAction(invocation.tool, invocation.kind)
     if (action === undefined || invocation.targets.length || !input.remoteGrants) {
       return fail('capability-unsupported', 'unsupported SSH invocation')
     }
@@ -1075,8 +1065,7 @@ export function evaluateExecution(input: AdmitEvaluation): Result<ExecutionProje
   }
   const snapshot = admissionSnapshotDigest(snapshotInput)
   return ok({
-    kind: 'execution', invocation, origin, mode: input.runtime.mode, capabilities: input.runtime.capabilities,
-    binding: sha256Hex(canonicalJson({ domain: 'execution-v1', snapshot, origin, invocation })),
+    invocation, origin, mode: input.runtime.mode, capabilities: input.runtime.capabilities,
     admission: { call: invocation.call, stamps, snapshot, rights, deny },
     rows: rows.map(row => {
       const boundary = boundaries.get(row.member)

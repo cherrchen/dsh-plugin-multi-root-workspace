@@ -27,13 +27,15 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 三个系统另核对受管启动文件中的 14 个卸载和重装场景，每项须恰好通过一次，整份文件至少 68 项且须全部通过。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
 
-Linux 的 Authority 作业逐项核对 [81 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)的完整标题和通过状态。其中 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
+Linux 的 Authority 作业逐项核对 [107 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)和 [28 项协议测试](../../tests/contracts/authority-protocol.spec.ts)的完整标题和通过状态。其中 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。私有 SSH 核验还检查原通道回执、登记、会话和应答复算，以及请求中途失效的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
 
-Linux 的 Authority 作业还逐文件检查十组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。调用与派发、Host 与调度两组还核对完整的套件路径、标题和通过状态。两组的结果仅适用于当前安装的精确版本。
+Linux 的 Authority 作业还逐文件检查十一组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。调用与派发、Host 与调度两组还核对完整的套件路径、标题和通过状态。两组的结果仅适用于当前安装的精确版本。
 
 受管装配同时在 Linux、macOS 和 Windows 运行，分别由 `authority`、`native-macos` 和 `authority-windows` 作业核对模式、套件与测试标题组成的完整清单。Native 和 Enhanced 各 42 项，另有真实 DSH guard 的拒绝检查，以及通过临时 SQLite Owner 读取视图但缺少受信票据的拒绝检查。每项须恰好通过一次。清单不依赖执行顺序，首个失败及重试按提交和尝试号分别保留。
 
-以上三个作业还逐项核对已安装的会话和调用身份。macOS 另核对[两项安装集成测试](../../tests/integration/installed-session-ids-stage6.integration.spec.ts)。两端通过本机 IPC 共用 SQLite，检查独立映射及回执读取。模拟提案端口不可写时，原 Owner 必须退出并释放锁。这些测试不提供受管部署证明。
+私有 SSH 核验使用模拟监督端口。Native 的品牌夹具只验证接口行为。未提供实际后端证明时，Windows 检查应当拒绝。这些结果不能证明 SSH 连接成功或受管部署可用。
+
+以上三个作业还逐项核对已安装的会话、调用身份和私有 SSH 核验入口。macOS 另核对[两项安装集成测试](../../tests/integration/installed-session-ids-stage6.integration.spec.ts)。两端通过本机 IPC 共用 SQLite，检查独立映射及回执读取。模拟提案端口不可写时，原 Owner 必须退出并释放锁。这些测试不提供受管部署证明。
 
 | 专项 | 最少用例数 | 观察范围 |
 |---|---:|---|
@@ -44,6 +46,7 @@ Linux 的 Authority 作业还逐文件检查十组专项，每个文件均须达
 | [Host 与调度](../../tests/integration/lifecycle-hosts.integration.spec.ts) | 9 | Host 夹具、实际 DSH 写工具与 guard 接缝、过期投影、能力条件与混合 Provider 拒绝 |
 | [已安装的会话身份](../../tests/contracts/managed-session-ids-stage6.spec.ts) | 36 | 两种模式下的原始标识、连接内映射、提案来源和过期拒绝，使用模拟端口 |
 | [已安装的调用身份](../../tests/contracts/managed-call-ids-stage6.spec.ts) | 69 | 两种模式下的原始标识、重复调用、父子关系、单次消费和失效拒绝，使用模拟端口 |
+| [私有 SSH 核验](../../tests/contracts/managed-ssh-stage6.spec.ts) | 121 | 按原主机核对跨入口调用标识、父操作预算、Windows 缺证拒绝和本地执行隔离 |
 | [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 86 | 两模式投影、登记域、连接和执行核对，以及两项缺证拒绝 |
 | [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |
 | [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |

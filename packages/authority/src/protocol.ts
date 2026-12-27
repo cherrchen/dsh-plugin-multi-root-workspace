@@ -9,7 +9,9 @@
  * request identifiers are rejected before any state is touched.
  */
 
-import { validateCanonicalPath, validateRelativeComponents } from '@dsh-plugin-multi-root-workspace/domain'
+import {
+  isValidUuid, reservedRootBoundary, validateCanonicalPath, validateRelativeComponents, type RootClassificationReason,
+} from '@dsh-plugin-multi-root-workspace/domain'
 import type {
   Access,
   Admission,
@@ -48,6 +50,7 @@ import type {
   Result,
   RootEdit,
   Seal,
+  SshAdmission,
   Stamp,
   StoreId,
   Task,
@@ -56,7 +59,10 @@ import type {
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { admissionSnapshotDigest, READ_ONLY_CALL_KINDS } from './snapshot.ts'
+import {
+  admissionSnapshotDigest, READ_ONLY_CALL_KINDS, remoteFilesIntent, sshBinding, sshCommandAction,
+  type AdmissionRow, type SshContext, type SshEvidence,
+} from './snapshot.ts'
 import { verifyRemoteGrantRecord } from './remote-grant.ts'
 
 /** Wire protocol version carried by every envelope. */
@@ -74,6 +80,7 @@ export const AUTHORITY_OPS = [
   'receipt',
   'admit',
   'execution',
+  'ssh',
   'register',
   'retire',
   'barrier',
@@ -136,6 +143,7 @@ export type WireRequest = WireEnvelope &
     | { op: 'receipt'; origin: OriginRef; request: Id }
     | { op: 'admit'; invocation: Invocation }
     | { op: 'execution'; invocation: Invocation }
+    | { op: 'ssh'; invocation: Invocation }
     | { op: 'register'; registration: HostRegistration }
     | { op: 'retire'; retirement: HostRetirement }
     | { op: 'barrier'; barrier: BarrierRequest }
@@ -165,6 +173,7 @@ export type WireValue =
   | readonly RemoteGrantRecord[]
   | Admission
   | ExecutionProjection
+  | SshEvidence
   | View
   | ManagementView
   | Plan
@@ -1104,6 +1113,127 @@ export function parseExecutionProjection(value: unknown): Result<ExecutionProjec
   return ok({ kind: 'execution', binding, invocation, origin, admission, mode: mode.value, capabilities: capabilities.value, rows: rows.value })
 }
 
+// A private observation failure must not carry a path, invocation or local
+// diagnostic back to business code. Keep operational outcomes distinguishable.
+export async function sshResult<T>(run: () => Task<T>): Task<T> {
+  const message = 'the original SSH admission could not be verified'
+  try {
+    const result = await run()
+    if (result.ok) return result
+    const code = result.error.code
+    if ([
+      'admission-denied', 'authority-changed', 'authority-unavailable', 'binding-stale', 'cancelled',
+      'capability-unsupported', 'closing-required', 'invalid-ref', 'lease-lost', 'outcome-unknown',
+      'peer-rejected', 'profile-mismatch', 'queue-overflow', 'registration-changed', 'registration-required',
+      'replay-rejected', 'session-stale', 'store-corrupt', 'store-mismatch', 'store-quarantined',
+      'store-unavailable', 'timeout',
+    ].includes(code)) return fail(code, message)
+  } catch { /* do not expose local diagnostics */ }
+  return fail('authority-unavailable', message)
+}
+
+/** Parse a caller snapshot before queuing it, including the self connection. */
+export function parseSshInvocation(value: unknown): Result<Invocation> {
+  const parsed = parseInvocation(value, 'ssh.invocation')
+  if (!parsed.ok) return parsed
+  const { call, parent, env, tool, kind, targets } = parsed.value
+  if (!isValidUuid(call) || (parent !== undefined && !isValidUuid(parent)) || env.kind !== 'ssh' || targets.length ||
+    (remoteFilesIntent(tool)?.kind !== kind && !sshCommandAction(tool, kind))) return reject('invalid SSH intent')
+  return parsed
+}
+
+const reasons: Record<ExecutionRow['state'], readonly RootClassificationReason[]> = {
+  available: [],
+  redirected: ['redirected'],
+  missing: ['missing', 'not-a-directory'],
+  withheld: ['identity-unverified', 'legacy-unconfirmed', 'protected-path', 'primary-overlap', 'membership-conflict'],
+  invalid: ['protected-path', 'primary-overlap', 'missing-grant', 'ambiguous-grant', 'invalid-path', 'duplicate-id',
+    'invalid-binding', 'not-absolute', 'unsupported-path'],
+}
+
+/** A valid aggregate reserves its recorded grant, never a redirect target. */
+function sshBoundary(row: AdmissionRow, key: Key, position: number): string | undefined {
+  if (row.state === 'available') return
+  return reservedRootBoundary({
+    key, id: row.member, position, state: row.state, reason: row.reason as RootClassificationReason,
+    denyBoundary: row.canonical,
+  })
+}
+
+function parseSshEvidence(value: unknown): Result<SshEvidence> {
+  const item = recordOf(value, 'ssh', ['kind', 'binding', 'admission', 'rows'])
+  if (!item.ok) return item
+  const raw = item.value
+  const binding = hash(raw.binding, 'ssh.binding')
+  const adm = parseAdmission(raw.admission, 'ssh.admission')
+  const rows = listOf<AdmissionRow>(raw.rows, 'ssh.rows', (input, label) => {
+    const row = parseExecutionRow(input, label)
+    if (!row.ok) return row
+    const { state, reason } = row.value
+    if (Object.hasOwn(input as object, 'boundary') ||
+      (state !== 'available' && !reasons[state].some(r => r === reason))) return reject('invalid SSH classification')
+    return row
+  })
+  if (raw.kind !== 'ssh' || !binding.ok || !adm.ok || !rows.ok) return reject('invalid SSH verification')
+  const { stamps, rights } = adm.value
+  if (!isValidUuid(adm.value.call) || rights.length || !stamps.length ||
+    new Set(rows.value.map(row => row.member)).size !== rows.value.length ||
+    new Set(rows.value.map(row => row.incarnation)).size !== rows.value.length ||
+    stamps.some((stamp, i) => stamp.registration === '0' || (i > 0 && stamps[i - 1]!.hostRun >= stamp.hostRun) ||
+      stamp.gen !== stamps[0]!.gen || stamp.rev !== stamps[0]!.rev || stamp.incarnations.length !== rows.value.length ||
+      rows.value.some((row, index) => row.incarnation !== stamp.incarnations[index]))) {
+    return reject('invalid SSH registration or rights')
+  }
+  return ok({ kind: 'ssh', binding: binding.value, admission: adm.value, rows: rows.value })
+}
+
+/** No display lookup. Recompute from this exact pending call, live binding and
+ * acknowledged domain. A parsed message alone is never an admission. */
+export function verifySshEvidence(evidence: SshEvidence, context: SshContext): Result<SshAdmission> {
+  const { origin, invocation, gen, runtime, domain, profile } = context
+  const { admission, rows } = evidence
+  const { call, stamps, rights, deny } = admission
+  const stamp = stamps.find(s => s.hostRun === origin.hostRun)
+  if (!stamp || rights.length || !parseSshInvocation(invocation).ok || invocation.call !== call ||
+    invocation.origin.session !== origin.session ||
+    invocation.origin.epoch !== origin.epoch || invocation.origin.hostRun !== origin.hostRun ||
+    origin.hostRun !== profile.run || origin.key.store !== profile.store || runtime.run !== profile.run ||
+    runtime.bindingEpoch !== profile.bindingEpoch || canonicalJson(domain.key) !== canonicalJson(origin.key) ||
+    stamp.gen !== gen || stamp.registration !== domain.version || stamp.composition !== runtime.composition ||
+    stamp.compositionEpoch !== runtime.compositionEpoch || stamp.capabilityEpoch !== runtime.capabilityEpoch) {
+    return reject('SSH context changed')
+  }
+  const boundaries: Hash[] = []
+  for (const [i, row] of rows.entries()) {
+    const boundary = sshBoundary(row, origin.key, i)
+    if (boundary !== undefined) boundaries.push(sha256Hex(canonicalJson({
+      member: row.member, key: origin.key, boundary, state: row.state, reason: row.reason ?? null,
+    })))
+  }
+  if (canonicalJson(boundaries) !== canonicalJson(deny)) return reject('SSH deny mismatch')
+  const { mode, capabilities } = runtime
+  const snapshot = admissionSnapshotDigest({
+    invocation, origin, key: origin.key, mode, capabilities, stamps, rights, deny, gen, rev: stamp.rev, rows,
+  })
+  if (snapshot !== admission.snapshot || evidence.binding !== sshBinding(context, snapshot)) return reject('SSH snapshot mismatch')
+  return ok({ admission, mode, capabilities })
+}
+
+/** Never omit a boundary unless it is exactly reconstructible from the row. */
+export function buildSshEvidence(
+  context: SshContext, admission: Admission, classified: readonly ExecutionRow[],
+): Result<SshEvidence> {
+  const rows: AdmissionRow[] = []
+  for (const [i, { boundary, ...row }] of classified.entries()) {
+    if (boundary !== sshBoundary(row, context.origin.key, i)) return reject('unverifiable SSH boundary')
+    rows.push(row)
+  }
+  const value = parseSshEvidence({ kind: 'ssh', binding: sshBinding(context, admission.snapshot), admission, rows })
+  if (!value.ok) return value
+  const verified = verifySshEvidence(value.value, context)
+  return verified.ok ? value : verified
+}
+
 function parseDenial(value: unknown, label: string): Result<Denial> {
   const record = recordOf(
     value,
@@ -1151,6 +1281,7 @@ const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   receipt: ['origin', 'request'],
   admit: ['invocation'],
   execution: ['invocation'],
+  ssh: ['invocation'],
   register: ['registration'],
   retire: ['retirement'],
   barrier: ['barrier'],
@@ -1165,7 +1296,7 @@ const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   'bind-interaction': ['plan'],
 }
 
-const OP_VALUES: Readonly<Record<AuthorityOp, 'execution' | 'management' | 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
+const OP_VALUES: Readonly<Record<AuthorityOp, 'ssh' | 'execution' | 'management' | 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
   refresh: 'view',
   list: 'view',
   management: 'management',
@@ -1176,6 +1307,7 @@ const OP_VALUES: Readonly<Record<AuthorityOp, 'execution' | 'management' | 'remo
   receipt: 'receipt-or-null',
   admit: 'admission',
   execution: 'execution',
+  ssh: 'ssh',
   register: 'u64',
   retire: 'u64',
   barrier: 'barrier-accepted',
@@ -1280,8 +1412,9 @@ function parseOpFields(raw: Record<string, unknown>, op: AuthorityOp): Result<Om
       return ok({ op, origin: origin.value, request: request.value } as Omit<WireRequest, keyof WireEnvelope>)
     }
     case 'execution':
+    case 'ssh':
     case 'admit': {
-      const invocation = parseInvocation(raw.invocation, 'invocation')
+      const invocation = op === 'ssh' ? parseSshInvocation(raw.invocation) : parseInvocation(raw.invocation, 'invocation')
       if (!invocation.ok) return invocation
       if (op === 'execution' && invocation.value.env.kind !== 'local') return reject('execution requires local invocation')
       return ok({ op, invocation: invocation.value } as Omit<WireRequest, keyof WireEnvelope>)
@@ -1404,6 +1537,16 @@ export function parseWireReply(raw: unknown): Result<WireReply> {
     if (!outcome.ok) return outcome
     return ok({ ...envelope.value, ok: false, revision: revision.value, error: error.value, outcome: outcome.value })
   }
+  if (op === 'ssh') {
+    const proof = parseSshEvidence(raw.value)
+    if (!proof.ok) return proof
+    const { stamps } = proof.value.admission
+    if (!stamps.some(stamp => stamp.hostRun === envelope.value.hostRun) ||
+      stamps.some(stamp => stamp.gen !== envelope.value.gen || stamp.rev !== revision.value)) {
+      return reject('SSH stamp differs from reply')
+    }
+    return ok({ ...envelope.value, ok: true, revision: revision.value, value: proof.value })
+  }
   if (op === 'execution') {
     const projection = parseExecutionProjection(raw.value)
     if (!projection.ok) return projection
@@ -1433,6 +1576,7 @@ function parseReplyValue(value: unknown, op: AuthorityOp): Result<WireValue> {
   switch (OP_VALUES[op]) {
     case 'remote-grants': return listOf(value, 'value', parseRemoteGrant)
     case 'execution': return parseExecutionProjection(value)
+    case 'ssh': return parseSshEvidence(value)
     case 'management': return parseManagementView(value)
     case 'view':
       return parseView(value, 'value')

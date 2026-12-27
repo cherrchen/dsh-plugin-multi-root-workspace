@@ -364,6 +364,13 @@ export type ExecutionProjection = {
   rows: readonly ExecutionRow[]
 }
 
+/** Private Host verification only. No rows, execution frame or local scope. */
+export type SshAdmission = {
+  admission: Admission
+  mode: Mode
+  capabilities: Hash
+}
+
 export type ResultByOp =
   | Admission
   | View
@@ -799,6 +806,8 @@ export interface AuthorityControlFacade extends AuthorityFacade {
   management(origin: Origin, b: Budget): Task<ManagementView>
   /** Same ordered admission with a private snapshot for local dispatch. */
   admitExecution?(invocation: Invocation, b: Budget): Task<ExecutionProjection>
+  /** Only the original supervised Host may request verified SSH admission. */
+  admitSsh?(invocation: Invocation, b: Budget): Task<SshAdmission>
   /** Register or tombstone one live-origin binding on this connection. */
   bindOrigin(origin: Origin, b: Budget): Task<U64>
   unbindOrigin(origin: OriginRef, b: Budget): Task<'unbound'>

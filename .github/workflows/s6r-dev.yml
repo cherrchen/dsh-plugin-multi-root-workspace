@@ -27,6 +27,8 @@ jobs:
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
+              tests/contracts/authority-protocol.spec.ts
+              tests/contracts/managed-ssh-stage6.spec.ts
               tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/managed-dispatch-stage6.spec.ts
               tests/integration/lifecycle-hosts.integration.spec.ts
@@ -61,6 +63,7 @@ jobs:
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
+              tests/contracts/managed-ssh-stage6.spec.ts
               tests/integration/installed-session-ids-stage6.integration.spec.ts
           - lane: activation-macos
             os: macos-latest
@@ -80,6 +83,7 @@ jobs:
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
+              tests/contracts/managed-ssh-stage6.spec.ts
           - lane: management
             os: ubuntu-latest
             files: >-
@@ -280,6 +284,8 @@ jobs:
           const managedProjection = casePaths('tests/contracts/managed-composition-stage6.spec.ts')
           const managedSessions = casePaths('tests/contracts/managed-session-ids-stage6.spec.ts')
           const managedCalls = casePaths('tests/contracts/managed-call-ids-stage6.spec.ts')
+          const authorityProtocol = casePaths('tests/contracts/authority-protocol.spec.ts')
+          const managedSsh = casePaths('tests/contracts/managed-ssh-stage6.spec.ts')
           const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
@@ -314,6 +320,7 @@ jobs:
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
+            authorityProtocol, managedSsh,
             managedNeeds, managedDispatch, hostDispatch, certification: false,
             retirementContinuity,
             installerContinuity,
@@ -383,6 +390,9 @@ jobs:
             assert.equal(managedCalls?.length, 69)
             assert.equal(caseDigest(managedCalls),
               '3540ff346045549b5cc7907b723d8345f57606b956bcb28fef5ef50c738a5f5e', 'installed call cases changed')
+            assert.equal(managedSsh?.length, 121)
+            assert.equal(caseDigest(managedSsh),
+              'af03f0ee294c48fff9de57ff96b1ed512f7c64de966dac2c4aef3cec3cc0e83b', 'installed SSH verification cases changed')
           }
           if (LANE === 'native-macos') {
             assert.equal(installedSessions?.length, 2)
@@ -390,9 +400,12 @@ jobs:
               '259451af9169f980e54a162c7919cb61fbc5fb4ff3d5b297f7d28a49a6e778ba', 'installed session lifecycle cases changed')
           }
           if (LANE === 'authority') {
-            assert.equal(authorityContracts?.length, 81)
+            assert.equal(authorityContracts?.length, 107)
             assert.equal(caseDigest(authorityContracts),
-              '8e8e9b857d1845eef75079bdb560b4d4da4c1be93f6a64335a6725b99018b25a', 'Authority contracts changed')
+              '638a9b942e167c64eddb1db1a75288950e2ec39638145824839304d028a1fa9e', 'Authority contract cases changed')
+            assert.equal(authorityProtocol?.length, 28)
+            assert.equal(caseDigest(authorityProtocol),
+              '9728db489b1338959cf587fe46f46bb8ca67da281233acb60f7c94a62874e9cc', 'Authority protocol cases changed')
             assert.equal(managedNeeds?.length, 60)
             assert.equal(caseDigest(managedNeeds),
               '57874781bbc85fcb404ecfd1ce1990b6a3169a4e638762c33d5386702fe94be2', 'installed operation requirements changed')
@@ -408,6 +421,7 @@ jobs:
               ['tests/contracts/managed-composition-stage6.spec.ts', 86],
               ['tests/contracts/managed-session-ids-stage6.spec.ts', 36],
               ['tests/contracts/managed-call-ids-stage6.spec.ts', 69],
+              ['tests/contracts/managed-ssh-stage6.spec.ts', 121],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 103],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],

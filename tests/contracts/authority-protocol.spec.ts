@@ -68,6 +68,13 @@ const projection = {
   admission: { call: 'call', stamps: [version], snapshot, rights, deny: [] },
 }
 
+const remote = { ...invocation, call: 'ABCDEF10-1234-4135-8432-FEDCBA987654', tool: 'remote_list', kind: 'list', targets: [],
+  env: { kind: 'ssh', environment: 'env', deployment: 'deployment', binding: hash } }
+const verification = {
+  kind: 'ssh', binding: hash, rows,
+  admission: { call: remote.call, stamps: [version], snapshot: hash, rights: [], deny: [] },
+}
+
 // Independent positive fixtures for each legal request body and successful reply.
 const examples: Record<AuthorityOp, [object[], unknown[]]> = {
   refresh: [[{ origin }], [view]],
@@ -83,6 +90,7 @@ const examples: Record<AuthorityOp, [object[], unknown[]]> = {
   commit: [[{ plan: 'plan', token: 'approval', request: 'req' }], [receipt]],
   receipt: [[{ origin, request: 'req' }], [null, receipt]],
   execution: [[{ invocation: localCall }], [projection]],
+  ssh: [[{ invocation: remote }], [verification]],
   admit: [[{ invocation }, { invocation: {
     ...invocation, parent: 'prior', approval: 'approval', targets: [{ member, components: [] }],
     env: { kind: 'ssh', environment: 'environment', binding: hash, deployment: 'deployment' },
@@ -148,6 +156,26 @@ describe('Authority v2 typed request and reply contract', () => {
       const body = { ...envelope, op, ok: true, revision: '8', remainingMs: 0, value }
       const reply = checkCodec(parseWireReply, body)
       expect(encodeWireReply(reply)).toStrictEqual({ request: envelope.requestId, body })
+    }
+  })
+
+  it('keeps private SSH verification separate from local execution and public admission', () => {
+    const request = { ...envelope, op: 'ssh', invocation: remote }
+    const reply = { ...envelope, op: 'ssh', ok: true, revision: '8', value: verification }
+    expect(parseWireRequest(request)).toEqual(ok(request))
+    expect(parseWireReply(reply)).toEqual(ok(reply))
+    for (const invocation of [localCall, { ...remote, call: 'unmapped' }, { ...remote, parent: 'unmapped' },
+      { ...remote, targets: [target] }, { ...remote, tool: 'unknown' }, { ...remote, kind: 'read' }]) {
+      expect(parseWireRequest({ ...request, invocation }).ok).toBe(false)
+    }
+    for (const value of [projection, verification.admission, { ...verification, rows: [] },
+      { ...verification, origin: bound }, { ...verification, rows: [{ ...rows[0], boundary: '/registered' }] },
+      ...[{ rights }, { stamps: [] }, { stamps: [version, version] }, { stamps: [{ ...version, hostRun: 'another' }] }]
+        .map(change => ({ ...verification, admission: { ...verification.admission, ...change } }))]) {
+      expect(parseWireReply({ ...reply, value }).ok).toBe(false)
+    }
+    for (const field of [{ op: 'execution' }, { op: 'admit' }, { gen: '4' }, { revision: '9' }]) {
+      expect(parseWireReply({ ...reply, ...field }).ok).toBe(false)
     }
   })
 

@@ -1,5 +1,8 @@
 import type { RootState } from '@dsh-plugin-multi-root-workspace/domain'
-import type { Access, Hash, Id, Invocation, Key, Mode, Origin, Relative, Stamp, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type {
+  Access, Admission, AdmissionDomain, Hash, HostRuntime, Id, Invocation, Key, Mode, Origin, Profile,
+  Relative, Stamp, U64,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 
 /** Call kinds that request read rights only; every other kind requires write. */
@@ -67,4 +70,47 @@ export function admissionSnapshotDigest(input: AdmissionSnapshotInput): Hash {
     gen: input.gen,
     rev: input.rev,
   }))
+}
+
+/** Witness bound to the original pending operation. Never taken from the reply. */
+export type SshContext = {
+  invocation: Invocation
+  origin: Origin
+  originVersion: U64
+  profile: Profile
+  gen: U64
+  channel: Id
+  requestId: Id
+  domain: AdmissionDomain
+  binding: Hash
+  runtime: HostRuntime
+}
+
+/** Rows stay inside the authenticated control channel. The registration and
+ * the request are already present at both endpoints and are never echoed. */
+export type SshEvidence = {
+  kind: 'ssh'
+  binding: Hash
+  admission: Admission
+  rows: readonly AdmissionRow[]
+}
+
+export function sshBinding(context: SshContext, snapshot: Hash): Hash {
+  return sha256Hex(canonicalJson({ domain: 'ssh-verification-v1', context, snapshot }))
+}
+
+export function sshCommandAction(tool: string, kind: string) {
+  return tool === 'remote_bash' && kind === 'execute' ? 'exec'
+    : tool === 'remote_copy' && kind === 'transfer' ? 'write'
+      : tool === 'remote_copy' && kind === 'read' ? 'read' : undefined
+}
+
+/** Only the registered read action can satisfy a Files intent. Endpoint checks stay with the Host. */
+export function remoteFilesIntent(tool: string) {
+  switch (tool) {
+    case 'remote_list': return { kind: 'list', assertion: 'directoryListing' } as const
+    case 'remote_search': return { kind: 'search', assertion: 'fileSearch' } as const
+    case 'remote_preview': return { kind: 'preview', assertion: 'filePreview' } as const
+    case 'remote_download': return { kind: 'read', assertion: 'fileDownload' } as const
+  }
 }
