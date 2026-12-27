@@ -1006,11 +1006,42 @@ describe('S6-4 real activation and migration', () => {
         expect(existsSync(join(fixture.outside, 'once.txt'))).toBe(false)
       } else if (variant === 'native-fixture' || installed) {
         const ready = await child.ready
+        if (!ready) await child.exited
+        if (variant === 'native-fixture') {
+          // Rebuild a fixed record. Never forward child text, paths, IDs or error details.
+          let row: Record<string, unknown> = {}
+          try {
+            const value = JSON.parse(readFileSync(join(base, 'native-refresh'), 'utf8'))
+            if (value && typeof value === 'object') row = value
+          } catch { /* A failed child may have stopped before the access check. */ }
+          const steps = ['access', 'list', 'write']
+          const codes = ['ok', 'storage-unavailable', 'authority-unavailable', 'outcome-unknown', 'cancelled', 'timeout', 'other']
+          const times = [...steps.flatMap(key => [key + 'StartMs', key + 'EndMs']), 'contentMs']
+          const flags = [...steps.flatMap(key => [key + 'AbortedBefore', key + 'AbortedAfter']),
+            'singleSubmit', 'receipt', 'receiptMatches', 'committed', 'correlated', 'readBack', 'denied', 'unchanged']
+          const report = {
+            step: [...steps, 'content', 'complete'].find(step => step === row.step) ?? null,
+            code: codes.find(code => code === row.code) ?? null,
+            injections: ['none', 'once', 'multiple'].find(n => n === row.injections) ?? null,
+            ...Object.fromEntries(times.map(key => [key, Number.isSafeInteger(row[key]) ? row[key] : null])),
+            ...Object.fromEntries(flags.map(key => [key, typeof row[key] === 'boolean' ? row[key] : null])),
+          }
+          console.info('native-refresh ' + JSON.stringify(report))
+          if (ready) {
+            expect(report.step).toBe('complete')
+            expect(Object.values(report)).not.toContain(null)
+          }
+        }
         if (!ready) {
-          await child.exited
           const checkpoint = join(base, 'native-phase')
           const phase = existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : 'before-services'
-          throw new Error('Native fixture stopped during ' + phase)
+          const known = ['before-services', 'load-services', 'attach-authority', 'check-providers', 'primary-write', 'primary-read',
+            'management-contract', 'independent-denial', 'add-member', 'submission-before-commit', 'submission-after-commit',
+            'extra-write', 'target-drift', 'literal-edit', 'edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit',
+            'replace-all', 'patch-add', 'patch-multi-preflight', 'patch-multi', 'patch-multi-partial', 'patch-move', 'patch-update',
+            'patch-conflict', 'patch-stale-delete', 'patch-delete', 'independent-after-edit', 'committed-refresh-failure',
+            'remove-member', 'verify-revocation']
+          throw new Error('Native fixture stopped during ' + (known.includes(phase) ? phase : 'unknown'))
         }
         expect(readFileSync(join(base, 'primary', 'dispatch.txt'), 'utf8')).toBe('isolated')
         expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')

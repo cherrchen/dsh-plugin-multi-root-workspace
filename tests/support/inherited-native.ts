@@ -180,9 +180,9 @@ export async function inheritedNativeFixture(base: string) {
       if (wrong.ok || wrong.error.code !== 'capability-condition-unavailable') throw new Error('requirement substitution')
       if (host.providers.fs !== world.fs || host.providers.sandbox !== world.sandbox ||
         original === fs.writeText || Object.getPrototypeOf(fs) !== prototype) throw new Error('provider mismatch')
-      const write = async (file_path: string, content: string) => await executeTool(ctx, {
+      const write = async (file_path: string, content: string, signal = AbortSignal.timeout(20_000)) => await executeTool(ctx, {
         callId: randomUUID(), name: 'write', agent: { session: world.session } as never,
-        args: { file_path, content }, signal: AbortSignal.timeout(20_000),
+        args: { file_path, content }, signal,
       }) as { isError?: boolean }
       if (fault?.startsWith('opening-')) {
         const authority = installedAuthority(ctx)!.host!
@@ -368,9 +368,11 @@ export async function inheritedNativeFixture(base: string) {
       const read = await executeTool(ctx, { callId: randomUUID(), name: 'read', agent: { session: world.session } as never,
         args: { file_path: targetPath }, signal: AbortSignal.timeout(20_000) }) as { isError?: boolean }
       if (read.isError || !JSON.stringify(read).includes('isolated')) throw new Error('native read failed')
-      const budget = { signal: AbortSignal.timeout(20_000) }
+      // Each external request owns one signal. Never renew it within a change or its refresh.
+      const started = performance.now()
+      const requestSignal = () => AbortSignal.timeout(20_000)
       const panel = panels.get(PANEL_CHANNEL)!
-      const list = () => panel('list', { sessionId: world.session.id }, budget.signal)
+      const list = (signal = requestSignal()) => panel('list', { sessionId: world.session.id }, signal)
       if (!originOf(world.session.id).ok || !panel) throw new Error('missing management Host')
       phase = 'management-contract'
       const sessionId = world.session.id
@@ -383,7 +385,7 @@ export async function inheritedNativeFixture(base: string) {
         ['unknown', { sessionId }, 'panel/bad-request'],
       ] as const
       for (const [endpoint, payload, expected] of errors) {
-        const rejected = await panel(endpoint, payload, budget.signal)
+        const rejected = await panel(endpoint, payload, requestSignal())
         if (rejected.ok || rejected.error.code !== expected) throw new Error('management error code changed')
       }
       if ((await command('help')).kind !== 'success' || reviewed.length) throw new Error('unexpected help or review')
@@ -394,7 +396,7 @@ export async function inheritedNativeFixture(base: string) {
       const policy = ctx.sandboxPolicy.resolve({ session: world.session as never })
       const target = await fs.resolve(file)
       const independent = async (fn: typeof original) => {
-        try { await fn.call(fs, target, 'direct', undefined, budget.signal, policy) }
+        try { await fn.call(fs, target, 'direct', undefined, requestSignal(), policy) }
         catch (error) { if ((error as { code?: string }).code === 'FS_SANDBOX_DENIED') return }
         throw new Error('direct write was not denied by the native sandbox')
       }
@@ -504,26 +506,79 @@ export async function inheritedNativeFixture(base: string) {
       await independent(original)
       await independent(retained)
       phase = 'committed-refresh-failure'
+      const elapsed = () => Math.round(performance.now() - started)
+      const observation: Record<string, number | boolean | string> = {}
+      type Step = 'access' | 'list' | 'write'
+      const uninterrupted = (step: Step) => observation[step + 'AbortedBefore'] === false && observation[step + 'AbortedAfter'] === false
+      async function measured<T>(step: Step, run: (signal: AbortSignal) => Promise<T>) {
+        const signal = requestSignal()
+        observation.step = step
+        observation[step + 'StartMs'] = elapsed()
+        observation[step + 'AbortedBefore'] = signal.aborted
+        try { return await run(signal) }
+        finally {
+          observation[step + 'EndMs'] = elapsed()
+          observation[step + 'AbortedAfter'] = signal.aborted
+        }
+      }
+      let submissions = 0
+      let submitted: string | undefined
       let committed: string | undefined
+      let injections = 0
+      api.submit = (...args) => {
+        submissions++
+        submitted = args[2]
+        return submit(...args)
+      }
       api.receipt = async (...args) => {
         const result = await receipt(...args)
         if (result.ok && result.value) {
           committed = result.value.request
-          api.management = async () => fail('authority-unavailable', 'fixture refresh failure')
+          observation.receiptMatches = committed === args[1] && committed === submitted
+          api.management = async () => {
+            injections++
+            return fail('authority-unavailable', 'fixture refresh failure')
+          }
         }
         return result
       }
       try {
-        const access = await panel('setAccess', { sessionId, id: member, access: 'read-only' }, budget.signal)
-        if (access.ok || !committed || !access.error.details?.committed || access.error.details.correlation !== committed) {
-          throw new Error('committed request was lost')
+        try {
+          const access = await measured('access', signal => panel('setAccess', { sessionId, id: member, access: 'read-only' }, signal))
+          const code = access.ok ? 'ok' : access.error.code
+          observation.code = ['ok', 'storage-unavailable', 'authority-unavailable', 'outcome-unknown', 'cancelled', 'timeout'].includes(code) ? code : 'other'
+          observation.committed = !access.ok && access.error.details?.committed === true
+          observation.correlated = !access.ok && !!committed && access.error.details?.correlation === committed
+          if (access.ok || access.error.code !== 'storage-unavailable' || !uninterrupted('access') ||
+            !observation.committed || !observation.correlated || !observation.receiptMatches || submissions !== 1 || injections !== 1) {
+            throw new Error('committed request or failed refresh was not observed')
+          }
+        } finally {
+          api.submit = submit
+          api.receipt = receipt
+          api.management = management
+          observation.singleSubmit = submissions === 1
+          observation.receipt = !!committed
+          observation.injections = injections === 0 ? 'none' : injections === 1 ? 'once' : 'multiple'
         }
-      } finally { api.receipt = receipt; api.management = management }
-      const current = await list()
-      if (!current.ok || current.value.roots[0]?.access !== 'read-only' || current.value.roots[0]?.effectiveAccess !== 'unavailable' ||
-        !(await write(file, 'refused')).isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('access change missed')
+        const current = await measured('list', list)
+        observation.readBack = current.ok && current.value.roots[0]?.id === member &&
+          current.value.roots[0].access === 'read-only' && current.value.roots[0].effectiveAccess === 'unavailable'
+        if (!observation.readBack || !uninterrupted('list')) throw new Error('access change missed')
+        observation.denied = (await measured('write', signal => write(file, 'refused', signal))).isError === true
+        if (!observation.denied || !uninterrupted('write')) throw new Error('write was not denied')
+        observation.step = 'content'
+        observation.unchanged = readFileSync(file, 'utf8') === 'one-shot'
+        observation.contentMs = elapsed()
+        if (!observation.unchanged) throw new Error('refused write changed content')
+        observation.step = 'complete'
+      } finally {
+        if (fault === 'native-fixture') {
+          writeFileSync(join(base, 'native-refresh'), JSON.stringify(observation), { flag: 'wx', mode: 0o600 })
+        }
+      }
       phase = 'remove-member'
-      const removed = await panel('remove', { sessionId: world.session.id, id: member }, budget.signal)
+      const removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
       if (!removed.ok || removed.value.count || reviewed.join() !== 'add,add,add,add,access,remove') throw new Error('remove failed')
       await independent(retained)
       await checkRevoked?.()
