@@ -295,3 +295,154 @@ jobs:
           path: ${{ runner.temp }}/ubuntu.json
           if-no-files-found: error
           retention-days: 7
+
+  inventory:
+    name: S6-R engineering / inventory (${{ matrix.platform }})
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-platform]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux, os: ubuntu-latest, lane: authority }
+          - { platform: darwin, os: macos-latest, lane: native-macos }
+          - { platform: windows, os: windows-2025, lane: authority-windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      P0_LABEL: ${{ matrix.os }}
+      LANE: ${{ matrix.lane }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Observe Windows volumes and installed optional components
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          P0_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:P0_ENVIRONMENT -ne 'github-hosted' -or $env:P0_LABEL -ne 'windows-2025' -or $env:LANE -cne 'authority-windows') {
+            throw 'Expected the hosted windows-2025 job'
+          }
+          $sha = git rev-parse HEAD
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($sha -cne $env:GITHUB_SHA -or $sha -cnotmatch '^[0-9a-f]{40}$' -or $tree -cnotmatch '^[0-9a-f]{40}$' -or
+              $env:GITHUB_RUN_ID -notmatch '^[1-9]\d*$' -or $env:GITHUB_RUN_ATTEMPT -notmatch '^[1-9]\d*$' -or
+              $env:GITHUB_JOB -notmatch '^[\w-]+$' -or $env:ImageOS -notmatch '^[\w.-]+$' -or $env:ImageVersion -notmatch '^[\w.-]+$') {
+            throw 'Incomplete Windows checkout or runner metadata'
+          }
+          $nodeFacts = node -p "JSON.stringify([process.platform,process.arch,require('node:os').type()+' '+require('node:os').release()])"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read Node platform' }
+          $platform, $arch, $osBuild = $nodeFacts | ConvertFrom-Json
+          $os = Get-CimInstance -ClassName Win32_OperatingSystem -Property Caption, BuildNumber
+          $system = $os.Caption.Trim()
+          if ($platform -ne 'win32' -or $arch -ne 'x64' -or $system -notmatch '^(Microsoft )?Windows Server 2025( .*)?$' -or
+              $osBuild -cne ('Windows_NT 10.0.' + $os.BuildNumber)) { throw 'Unexpected Windows platform' }
+          function Read-P0Volume([string] $dir) {
+            try {
+              $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($dir))
+              return @{ format = $disk.DriveFormat; type = $disk.DriveType.ToString() }
+            } catch { return $null }
+          }
+          function Read-P0Feature([string] $name) {
+            try {
+              $row = Get-CimInstance -ClassName Win32_OptionalFeature -Property InstallState -Filter "Name='$name'"
+              if ($null -ne $row.InstallState) { return [int] $row.InstallState }
+            } catch { return $null }
+            return $null
+          }
+          $bin = Join-Path $env:SystemRoot 'System32'
+          $ssh = Join-Path $bin 'OpenSSH\ssh.exe'
+          $sshVersion = $null
+          if ([IO.File]::Exists($ssh)) {
+            $versionText = (& $ssh -V 2>&1 | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $versionText -cmatch '^(OpenSSH_for_Windows_\d+\.\d+(?:p\d+)?)\b') { $sshVersion = $Matches[1] }
+          }
+          $inventory = [ordered]@{
+            schema = 1; kind = 'runner-inventory'; certification = $false
+            sha = $sha; tree = $tree; runId = $env:GITHUB_RUN_ID; attempt = [int] $env:GITHUB_RUN_ATTEMPT; job = $env:GITHUB_JOB
+            lane = $env:LANE; runner = $env:P0_LABEL; image = $env:ImageOS; imageVersion = $env:ImageVersion
+            node = (node -p "process.versions.node")
+            platform = $platform; arch = $arch; osBuild = $osBuild; system = $system
+            workspaceVolume = Read-P0Volume $env:GITHUB_WORKSPACE
+            homeVolume = Read-P0Volume ([Environment]::GetFolderPath('UserProfile'))
+            temporaryVolume = Read-P0Volume ([IO.Path]::GetTempPath())
+            systemOpenSSH = $sshVersion
+            wsl = @{
+              executable = [IO.File]::Exists((Join-Path $bin 'wsl.exe'))
+              virtualMachinePlatform = Read-P0Feature 'VirtualMachinePlatform'
+              linuxSubsystem = Read-P0Feature 'Microsoft-Windows-Subsystem-Linux'
+              kernel = $null
+            }
+          }
+          $bytes = [Text.Encoding]::UTF8.GetBytes(($inventory | ConvertTo-Json -Depth 5 -Compress))
+          $outFile = [IO.File]::Open((Join-Path $env:RUNNER_TEMP 'p0-windows.json'), [IO.FileMode]::CreateNew)
+          try { $outFile.Write($bytes, 0, $bytes.Length) } finally { $outFile.Dispose() }
+      - name: Observe POSIX runner and fixture volume
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          P0_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then source scripts/ci/authority-volume.sh; fi
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          import { accessSync, constants, statfsSync, writeFileSync } from 'node:fs'
+          import { arch, platform, release, tmpdir, type } from 'node:os'
+          import { join } from 'node:path'
+
+          const env = process.env
+          const linux = platform() === 'linux'
+          assert.ok(linux || platform() === 'darwin')
+          assert.equal(env.P0_ENVIRONMENT, 'github-hosted')
+          assert.equal(env.P0_LABEL, linux ? 'ubuntu-latest' : 'macos-latest')
+          assert.equal(env.LANE, linux ? 'authority' : 'native-macos')
+          function command(bin, args) {
+            return execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim()
+          }
+          function token(value) {
+            if (typeof value !== 'string' || !/^[A-Za-z0-9._+-]{1,120}$/u.test(value)) throw new Error('missing or unsupported inventory field')
+            return value
+          }
+          function present(file) {
+            try { accessSync(file, constants.X_OK); return true } catch { return false }
+          }
+          function filesystem(dir) {
+            if (!dir) return null
+            try {
+              if (linux) return token(command('/usr/bin/findmnt', ['--noheadings', '--output', 'FSTYPE', '--target', dir]))
+              // No volume UUID, fsid, absolute path, host name or APFS inference.
+              return { typeCode: statfsSync(dir, { bigint: true }).type.toString() }
+            } catch { return null }
+          }
+          const sha = command('git', ['rev-parse', 'HEAD'])
+          const tree = command('git', ['rev-parse', 'HEAD^{tree}'])
+          assert.match(sha, /^[a-f0-9]{40}$/u)
+          assert.match(tree, /^[a-f0-9]{40}$/u)
+          assert.equal(env.GITHUB_SHA, sha)
+          assert.match(env.GITHUB_RUN_ID, /^[1-9][0-9]*$/u)
+          assert.match(env.GITHUB_RUN_ATTEMPT, /^[1-9][0-9]*$/u)
+          const sample = {
+            schema: 1, kind: 'runner-inventory', certification: false,
+            sha, tree, runId: env.GITHUB_RUN_ID, attempt: Number(env.GITHUB_RUN_ATTEMPT), job: token(env.GITHUB_JOB),
+            lane: token(env.LANE), runner: token(env.P0_LABEL), image: token(env.ImageOS), imageVersion: token(env.ImageVersion),
+            platform: platform(), arch: arch(), node: process.versions.node, osBuild: type() + ' ' + token(release()),
+            workspace: filesystem(env.GITHUB_WORKSPACE), temporary: filesystem(tmpdir()),
+            fixture: filesystem(env.DSH_AUTHORITY_FIXTURE_ROOT ?? tmpdir()),
+            ...(linux ? { bwrap: present('/usr/bin/bwrap'), setpriv: present('/usr/bin/setpriv'), unshare: present('/usr/bin/unshare') }
+              : { sandboxExec: present('/usr/bin/sandbox-exec'), systemBuild: token(command('/usr/bin/sw_vers', ['-buildVersion'])) }),
+          }
+          writeFileSync(join(env.RUNNER_TEMP, 'p0-' + platform() + '.json'), JSON.stringify(sample) + '\n', { flag: 'wx', mode: 0o600 })
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s6r-platform-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/p0-${{ matrix.platform }}.json
+          if-no-files-found: error
+          retention-days: 7

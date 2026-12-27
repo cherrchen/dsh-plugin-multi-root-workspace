@@ -2457,7 +2457,7 @@
         "ci:version-lane"
       ],
       "outputs": [
-        "separate local G0 and Ubuntu group 1 development records per run and attempt"
+        "separate G0, Ubuntu group 1 and hosted runner inventory records per run and attempt"
       ],
       "sideEffects": [
         "isolated CI checkouts, disposable G0 profiles and temporary ext4 volumes"
@@ -2465,7 +2465,9 @@
       "measurement": "ci-version-lane",
       "defaultAcceptance": false,
       "platforms": [
-        "linux"
+        "linux",
+        "macos",
+        "windows"
       ]
     },
     {
