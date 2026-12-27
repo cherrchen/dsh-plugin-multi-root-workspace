@@ -18,6 +18,7 @@ import { inspectProfileDirectory } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
 import { childExitPort } from './internal/managed-exit.ts'
+import { fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, type issueEvidence } from './internal/launch-evidence.ts'
@@ -962,11 +963,9 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   })
   // All adapters enter through the same lifecycle check, including direct
   // Native mutations and process fences that do not call runManaged.
-  const enforcement: ExecutionEnforcement = {
+  const operations: ExecutionEnforcement = {
     ...frames,
     async withOperation<T>(invocation: Invocation, budget: Budget, body: (handle: Opaque) => Task<T>): Task<T> {
-      const before = precheck()
-      if (!before.ok) return before
       const admittedBinding = binding
       return await frames.withOperation(invocation, budget, async handle => {
         const after = precheck()
@@ -976,6 +975,9 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       })
     },
   }
+  // The trusted dispatch calls operations privately. Installed providers
+  // must present a separate one-use mutation before reaching those frames.
+  const { enforcement, resolve: fileResolver } = fileBoundary(operations, () => attested ? hostObject : undefined, () => precheck())
   let providers: { fs: unknown; sandbox: unknown }
   let enhancedProviders: EnhancedProviders | undefined
   let meta: { boot?: object; activation?: Id; generation?: U64; artifact: Hash } = { artifact: options.artifact }
@@ -998,7 +1000,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       const built = createEnhancedProviders({
         file: {
           enforcement,
-          resolveInvocation: options.enhanced.resolveInvocation,
+          resolveInvocation: fileResolver(options.enhanced.resolveInvocation),
           ...(options.enhanced.applyHunks === undefined ? {} : { applyHunks: options.enhanced.applyHunks }),
           ...(options.enhanced.hooks === undefined ? {} : { hooks: options.enhanced.hooks }),
           ...(options.enhanced.platform === undefined ? {} : { platform: options.enhanced.platform }),
@@ -1255,7 +1257,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
         } : {}),
       ...(attested && options.native.writeDelegate ? { writeDelegate: options.native.writeDelegate } : {}),
       resolveLive: options.native.resolveLive,
-      resolveInvocation: options.native.resolveInvocation,
+      resolveInvocation: fileResolver(options.native.resolveInvocation),
       verifyDispatch: options.native.verifyDispatch,
       verifyProvider: options.native.verifyProvider ?? (candidate => candidate === nativeFs),
       ...(options.native.platform === undefined ? {} : { platform: options.native.platform }),
@@ -1334,7 +1336,9 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     if (selected && !request.need) {
       return fail('capability-condition-unavailable', 'the bound Host requires operation capabilities')
     }
-    return await enforcement.withOperation(invocation, budget, async handle => {
+    const before = precheck()
+    if (!before.ok) return before
+    return await operations.withOperation(invocation, budget, async handle => {
       const view = enforcement.assertActive(handle)
       if (selected !== capabilityResolver) return fail('stale-composition', 'capability binding changed during admission')
       const post = gateManagedCall(callInput(request, view.admission, invocation.call))

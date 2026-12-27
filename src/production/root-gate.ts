@@ -24,6 +24,7 @@ import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import {
   effectiveAccess,
+  isValidUuid,
   type Access,
   type EffectiveAccess,
   type EffectiveScope,
@@ -1056,7 +1057,8 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
     const host = managed.host
     const { facade, capture } = installedChannel(root, managed, host, managed.identity)
     const pending = new WeakMap<Admission, {
-      invocation: Invocation; projection: ExecutionProjection; live: RootLiveSession; currentHost: () => Result<true>
+      request: Invocation; invocation: Invocation; projection: ExecutionProjection
+      live: RootLiveSession; currentHost: () => Result<true>
     }>()
     return {
       ...facade,
@@ -1084,6 +1086,9 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
         }
         const ready = guard.check()
         if (!ready.ok) return ready
+        if (!isValidUuid(invocation.call) || (invocation.parent !== undefined && !isValidUuid(invocation.parent))) {
+          return fail('invalid-ref', 'the installed operation requires a mapped call and parent')
+        }
         const held = await guard.hold(live.value.origin, budget)
         if (!held.ok) return held
         const refreshed = check()
@@ -1116,7 +1121,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
           return fail('authority-changed', 'the execution projection no longer matches the Host')
         }
         const admission = structuredClone(projection.admission)
-        pending.set(admission, { invocation, projection: structuredClone(projection), live: live.value, currentHost })
+        pending.set(admission, { request, invocation, projection: structuredClone(projection), live: live.value, currentHost })
         // Only the immediate await continuation may consume this admission.
         queueMicrotask(() => queueMicrotask(() => pending.delete(admission)))
         return ok(admission)
@@ -1124,7 +1129,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: {
       resolveScope({ invocation, admission }) {
         const captured = pending.get(admission)
         pending.delete(admission)
-        if (!captured || !isDeepStrictEqual(captured.invocation, invocation) ||
+        if (!captured || captured.request !== invocation || !isDeepStrictEqual(captured.invocation, invocation) ||
           !isDeepStrictEqual(captured.projection.admission, admission)) {
           return fail('stale-authorization', 'the execution projection is absent, modified or consumed')
         }

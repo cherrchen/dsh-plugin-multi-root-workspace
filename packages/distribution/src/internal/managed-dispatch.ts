@@ -1,14 +1,18 @@
 /** Private DSH guard and waterfall shared by the installed Host and development ports. */
 import { isDeepStrictEqual } from 'node:util'
-import { fail, ok, type Budget, type Invocation, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Budget, type Id, type Invocation, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { CapabilityNeed } from '@dsh-plugin-multi-root-workspace/domain'
 import { activeOperationFrame } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { dispatchCallId, inFileDispatch, withFileDispatch } from './managed-call-ids.ts'
 import type { DispatchBinding, DispatchExecution, ManagedHost, ManagedHostCallOptions } from '../bootstrap.ts'
 
 type Facts = NonNullable<ManagedHostCallOptions['facts']>
 type Check = ManagedHostCallOptions & { need: CapabilityNeed; facts: Facts }
-type Prepared = { invocation: Invocation; budget: Budget; check: Check; requirements: readonly CapabilityNeed[] }
+type Prepared = {
+  invocation: Invocation; budget: Budget; check: Check; requirements: readonly CapabilityNeed[]
+  call: Id; binding: ManagedHost['binding']; source: Invocation; origin: Invocation['origin']
+}
 export type InstalledDispatch = Readonly<{
   requirements: readonly CapabilityNeed[]
   release: string
@@ -118,7 +122,7 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
     return ok(true)
   }
 
-  const resolve = (exec: DispatchExecution, original?: Source): Result<Prepared> => {
+  const resolve = (exec: DispatchExecution, original?: Source, guarded?: Prepared): Result<Prepared> => {
     const before = live(exec)
     if (!before.ok) return before
     const call = readCall.call(port, exec)
@@ -153,15 +157,20 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
       requirements[0]!.operation !== exec.name) {
       return fail('invalid-composition', 'the live operation has no matching capability requirement')
     }
+    const binding = host.binding
+    if (installed && guarded && binding !== guarded.binding) return changed()
+    const id = installed && !guarded ? dispatchCallId(host, invocation.call) : ok(guarded?.call ?? invocation.call)
+    if (!id.ok) return id
     const copy = immutable(structuredClone({ invocation, facts, requirements }))
-    const check = { facts: copy.facts, need: copy.requirements[0]!, correlation: copy.invocation.call,
+    const check = { facts: copy.facts, need: copy.requirements[0]!, correlation: id.value,
       ...(installed ? {} : { catalog: port.catalog!, context: port.context! }) }
     // Supplemental obligations narrow the same call without changing its tool.
     for (const need of copy.requirements) {
       const verified = host.precheck({ ...check, need })
       if (!verified.ok) return verified
     }
-    return ok({ invocation: copy.invocation, budget: Object.freeze({ ...budget }), check, requirements: copy.requirements })
+    return ok({ call: id.value, binding, source: invocation, origin: invocation.origin,
+      invocation: copy.invocation, budget: Object.freeze({ ...budget }), check, requirements: copy.requirements })
   }
 
   const guard = (exec: DispatchExecution) => {
@@ -171,6 +180,7 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
         return stale
       }
       seen.add(exec)
+      if (installed && inFileDispatch()) return stale
       if (preserveRead(exec)) {
         guards.set(exec, { source: identify(exec) })
         return
@@ -191,14 +201,19 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
       unwrap(live(exec))
       throw new Error(initial.denied)
     }
+    if (installed && inFileDispatch()) throw new Error(stale)
     if (initial && !initial.call && preserveRead(exec) && sameSource(initial.source, identify(exec))) return await next()
     unwrap(live(exec))
     if (!initial?.call || !sameSource(initial.source, identify(exec))) throw new Error(stale)
     unwrap(timely(initial.call.budget))
+    if (installed && initial.call.binding !== host.binding) throw new Error(stale)
     if (installed) await prepare!.call(port, exec)
-    const prepared = unwrap(resolve(exec, initial.source))
+    const prepared = unwrap(resolve(exec, initial.source, initial.call))
     if (!matches(initial.call, prepared, !!installed)) throw new Error(stale)
-    const { invocation, budget, check } = prepared
+    const { budget, check } = prepared
+    // Retain the complete raw request for every later DSH check. Only the
+    // separate wire invocation enters enforcement, admission and its frame.
+    const invocation = installed ? Object.freeze({ ...prepared.invocation, call: prepared.call }) : prepared.invocation
     unwrap(timely(budget))
     const ops = host.opsDispatchGuard()
     const result = await run(invocation, budget, async handle => {
@@ -213,9 +228,10 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
           canonicalJson(frame.admission) !== admission) return changed()
         const now = timely(budget)
         if (!now.ok) return now
-        const final = resolve(exec, initial.source)
+        const final = resolve(exec, initial.source, prepared)
         if (!final.ok) return final
-        if (!matches(prepared, final.value, false)) return changed()
+        if (!matches(prepared, final.value, false) || (installed &&
+          (prepared.source !== final.value.source || prepared.origin !== final.value.origin))) return changed()
         return timely(budget)
       }
       let entered = false
@@ -230,7 +246,8 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
           if (consumed) throw Object.assign(new Error(stale), { code: stale })
           consumed = true
           unwrap(current())
-          return await next()
+          return await withFileDispatch(host, invocation, prepared.invocation, prepared.source, budget,
+            () => sameSource(initial.source, identify(exec)) && host.opsDispatchGuard() === ops, next)
         }))
       }
       if (!ops) return await enter()

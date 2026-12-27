@@ -26,6 +26,7 @@ jobs:
               tests/contracts/process-fence-stage6.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
+              tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/managed-dispatch-stage6.spec.ts
               tests/integration/lifecycle-hosts.integration.spec.ts
@@ -59,6 +60,7 @@ jobs:
               tests/integration/installation-recovery.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
+              tests/contracts/managed-call-ids-stage6.spec.ts
               tests/integration/installed-session-ids-stage6.integration.spec.ts
           - lane: activation-macos
             os: macos-latest
@@ -77,6 +79,7 @@ jobs:
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
+              tests/contracts/managed-call-ids-stage6.spec.ts
           - lane: management
             os: ubuntu-latest
             files: >-
@@ -276,6 +279,7 @@ jobs:
           const authorityContracts = casePaths('tests/contracts/authority.spec.ts')
           const managedProjection = casePaths('tests/contracts/managed-composition-stage6.spec.ts')
           const managedSessions = casePaths('tests/contracts/managed-session-ids-stage6.spec.ts')
+          const managedCalls = casePaths('tests/contracts/managed-call-ids-stage6.spec.ts')
           const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
@@ -309,7 +313,7 @@ jobs:
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
-            managedGuard, managedProjection, managedSessions, installedSessions,
+            managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
             managedNeeds, managedDispatch, hostDispatch, certification: false,
             retirementContinuity,
             installerContinuity,
@@ -376,6 +380,9 @@ jobs:
             assert.equal(managedSessions?.length, 36)
             assert.equal(caseDigest(managedSessions),
               'b8b223b7ffe7f37bb60cdb9e5fd49a91b5f035adc6a7d36638852a2e57171904', 'installed session cases changed')
+            assert.equal(managedCalls?.length, 69)
+            assert.equal(caseDigest(managedCalls),
+              '3540ff346045549b5cc7907b723d8345f57606b956bcb28fef5ef50c738a5f5e', 'installed call cases changed')
           }
           if (LANE === 'native-macos') {
             assert.equal(installedSessions?.length, 2)
@@ -400,6 +407,7 @@ jobs:
               ['tests/contracts/process-fence-stage6.spec.ts', 4],
               ['tests/contracts/managed-composition-stage6.spec.ts', 86],
               ['tests/contracts/managed-session-ids-stage6.spec.ts', 36],
+              ['tests/contracts/managed-call-ids-stage6.spec.ts', 69],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 103],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
