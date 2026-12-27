@@ -12,6 +12,7 @@ import type { ManagedHost } from '../bootstrap.ts'
 import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import { parseCanonicalU64 } from '@dsh-plugin-multi-root-workspace/domain'
 import { inheritedAuthorityConsumed, liveBoots, receiveAuthority } from './boot.ts'
+import { observeChildExit, receiveExitControl } from './managed-exit.ts'
 
 import { checkedPin, issueEvidence, matchesEvidence, verifyInstalledModes, verifyLaunchEvidence, type EvidencePin } from './launch-evidence.ts'
 
@@ -25,6 +26,7 @@ type Launch = Installation & {
   desiredVersion?: U64
   claim?: StartupClaim
 }
+type Handoff = Launch & { catalogBytes?: string; management?: ReturnType<typeof observeChildExit>['address'] }
 type Receipt = { follower?: boolean; run: Id; pid: number; phase: 'prepared' | 'assembled' | 'opening' | 'started' | 'ready' | 'clean' | 'failed' }
 type Session = {
   run: Id
@@ -92,7 +94,7 @@ export async function serveManagedChild(
 ): Promise<void> {
   if (received || !process.send || !process.connected) throw new Error('private-launch-required')
   received = true
-  const wire = await new Promise<(Launch & { catalogBytes?: string }) | undefined>(resolve => {
+  const wire = await new Promise<Handoff | undefined>(resolve => {
     const clear = () => {
       clearTimeout(timer)
       process.off('disconnect', lost)
@@ -102,7 +104,7 @@ export async function serveManagedChild(
       clear()
       resolve(undefined)
     }
-    const receive = (message: Launch & { catalogBytes?: string }) => {
+    const receive = (message: Handoff) => {
       clear()
       resolve(message)
     }
@@ -117,7 +119,8 @@ export async function serveManagedChild(
     process.exitCode = 1
     return
   }
-  const { catalogBytes, ...launch } = wire
+  const { catalogBytes, management, ...launch } = wire
+  let releaseControl: (() => void) | undefined
   const run = launch.profile.run
   const report = (phase: Receipt['phase'], follower = false) => new Promise<void>((resolve, reject) => {
     process.send!({ phase, run, pid: process.pid, follower }, (error: Error | null) => error ? reject(error) : resolve())
@@ -167,6 +170,10 @@ export async function serveManagedChild(
       mode: launch.mode, profile: launch.profile, hostKind: launch.host, install: launch.install, artifact: launch.artifact,
       config: address.config, connection,
     }, verifyLaunchEvidence(launch.evidencePin, catalogBytes, launch), authorize, supervised) : undefined
+    if (management) {
+      if (!ticket || !address?.journalDigest || !address.program) throw new Error('installation-continuity-unknown')
+      releaseControl = receiveExitControl(ticket, management)
+    }
     if (address) {
       if (claim && (!ticket || !address.journalDigest || !address.program || !launch.desiredVersion ||
         !parseCanonicalU64(launch.desiredVersion).ok)) throw new Error('managed-provider-binding-required')
@@ -218,6 +225,7 @@ export async function serveManagedChild(
     process.exitCode = 1
     if (process.connected) await report('failed')
   } finally {
+    releaseControl?.()
     process.off('message', onStop)
     process.off('disconnect', lost)
     if (launch.claim) liveBoots.delete(launch.claim.boot)
@@ -314,7 +322,17 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   checkProgram()
   const profile = Object.freeze({ ...options.profile })
   const media = { root: join(options.root, 'activation-v1'), store: profile.store }
+  const activation = address?.journalDigest ? protectedStorePaths(media) : undefined
+  const pinned = activation && lstatSync(activation.database, { bigint: true, throwIfNoEntry: false })
+  if (activation && !pinned) throw new Error('installation-continuity-unknown')
   const db = address?.journalDigest ? openExistingActivation(media) : await initializeActivation(media)
+  const mediaCurrent = () => {
+    if (!db.isOpen) return false
+    if (!activation) return true
+    if (!pinned || !verifyProtectedStore(activation).ok) return false
+    const current = lstatSync(activation.database, { bigint: true })
+    return current.dev === pinned.dev && current.ino === pinned.ino
+  }
   // Removal remains in force across binding epoch changes.
   const owner = JSON.stringify([profile.id, profile.store])
   const transaction = <T>(body: () => T): T => {
@@ -394,7 +412,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       ...(intent && { desiredVersion: intent.version }),
       ...(intent && installation.enhancedEvidencePin && { evidencePin: installation.enhancedEvidencePin }),
       ...(address ? { authorityAddress: address } : {}), profile: { ...profile, run }, host, mode: intent ? 'enhanced' : 'native' }
-    transaction(() => {
+    const launchRow = transaction(() => {
       checkActive(snapshot)
       if (address?.journalDigest && db.prepare("SELECT run FROM runs WHERE owner=? AND phase='stopping'").get(owner)) {
         throw new Error('retirement-incomplete')
@@ -426,8 +444,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       if (address?.journalDigest && db.prepare("SELECT run FROM runs WHERE owner=? AND phase IN ('starting','active')").get(owner)) {
         throw new Error('activation-in-progress')
       }
-      db.prepare("INSERT INTO runs(run,owner,host,installation,phase) VALUES(?,?,?,?,'starting')")
-        .run(run, owner, host, snapshot)
+      return db.prepare("INSERT INTO runs(run,owner,host,installation,phase) VALUES(?,?,?,?,'starting')")
+        .run(run, owner, host, snapshot).lastInsertRowid
     })
     let child
     try {
@@ -442,6 +460,8 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     const ready = Promise.withResolvers<boolean>()
     const exited = Promise.withResolvers<boolean>()
     let stopping = false
+    let phase = 'starting'
+    let savedPid: number | null = null
     let pending: 'prepared' | 'assembled' | undefined = 'prepared'
     let active = false
     let approved = false
@@ -474,6 +494,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
                 .run(run, owner).changes === 1
             })
             if (!reserved) return Promise.resolve(false)
+            phase = 'stopping'
           }
           stopping = true
           child.send({ stop: run }, error => { if (error) ready.resolve(false) })
@@ -482,6 +503,22 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       },
     }
     sessions.set(run, session)
+    const witness = activation && pinned && address?.journalDigest && address.program && installation.evidencePin
+      ? observeChildExit({
+        run, child, install: installation.install, stopping: () => stopping,
+        scope: sha256Hex(canonicalJson({ owner, anchor: profile.anchor, epoch: profile.bindingEpoch,
+          journal: address.journalDigest, authority: installation.authorityDigest, install: installation.install,
+          artifact: installation.artifact, catalog: installation.evidencePin.catalog })),
+        current() {
+          // During uninstall the business policy is intentionally closed.
+          // The original supervised media, program and process must remain.
+          if (!approved || !active || !serving || failed || !child.pid || sessions.get(run) !== session ||
+            !mediaCurrent() || JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes ||
+            savedPid !== child.pid || (phase !== 'active' && phase !== 'serving')) return false
+          return !!db.prepare(`SELECT run FROM runs WHERE rowid=? AND run=? AND owner=? AND host=? AND pid=?
+            AND installation=? AND phase=? AND successor IS NULL`).get(launchRow, run, owner, host, savedPid, snapshot, phase)
+        },
+      }) : undefined
     child.on('message', (message: Receipt) => {
       if (message?.run !== run || message.pid !== child.pid) return
       if (pending && message.phase === pending && !active && !failed && !stopping && installation.evidencePin) {
@@ -506,7 +543,10 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
           if (JSON.stringify(inspect()) !== snapshot || options.readVerifiedCatalog?.() !== catalogBytes) throw new Error('installation-changed')
           checkActive(snapshot)
           if (intent) requireDesired(intent.version)
-          if (!address?.journalDigest) db.prepare("UPDATE runs SET phase='active' WHERE run=?").run(run)
+          if (!address?.journalDigest) {
+            db.prepare("UPDATE runs SET phase='active' WHERE run=?").run(run)
+            phase = 'active'
+          }
         } catch {
           failed = true
           ready.resolve(false)
@@ -532,6 +572,7 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
               throw new Error('activation-state-lost')
             }
           })
+          phase = 'active'
           approved = true
           child.send({ approved: run, phase: 'opening' }, error => {
             if (error) { failed = true; ready.resolve(false); void session.stop() }
@@ -555,12 +596,14 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
                 WHERE run=? AND owner=? AND installation=? AND phase='active'`).run(run, owner, snapshot).changes !== 1) {
                 throw new Error('activation-state-lost')
               }
+              phase = 'serving'
             } catch {
               checkActive(snapshot)
               if (!db.prepare(`SELECT run FROM runs WHERE run=? AND owner=? AND installation=? AND phase='active'`)
                 .get(run, owner, snapshot)) throw new Error('activation-state-lost')
             }
           }
+          witness?.serving(message.follower === true)
           ready.resolve(true)
         } catch {
           failed = true
@@ -572,21 +615,44 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
       if (message.phase === 'failed') failed = true
     })
     child.on('error', () => { failed = true; ready.resolve(false) })
-    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
-      if (!sessions.has(run)) return
+    let finishing = false
+    const finish = async (code: number | null, signal: NodeJS.Signals | null) => {
+      if (finishing || sessions.get(run) !== session) return
+      finishing = true
       clearTimeout(abortTimer)
-      let clean = !failed && cleaned && code === 0 && signal === null
+      const exitedCleanly = () => !failed && cleaned && stopping && active && phase !== 'starting' &&
+        !!savedPid && savedPid === child.pid && code === 0 && signal === null &&
+        !child.connected && !child.killed && child.exitCode === 0 && child.signalCode === null
+      let clean = exitedCleanly()
       try {
-        if (clean && address?.journalDigest) {
-          try { clean = JSON.stringify(inspect()) === snapshot } catch { clean = false }
+        if (witness) {
+          try { clean = await witness.closed(clean) } catch { clean = false }
         }
-        const written = db.prepare('UPDATE runs SET phase=? WHERE run=?').run(clean ? 'clean' : 'uncertain', run)
-        if (written.changes !== 1) clean = false
+        // The manager may have waited for a different process. Never reuse
+        // an earlier check or update a replacement activation or successor.
+        clean = transaction(() => {
+          if (sessions.get(run) !== session || !mediaCurrent()) return false
+          if (clean && address?.journalDigest) {
+            try {
+              clean = approved && JSON.stringify(inspect()) === snapshot && options.readVerifiedCatalog?.() === catalogBytes
+            } catch { clean = false }
+          }
+          if (sessions.get(run) !== session || !mediaCurrent()) return false
+          clean = clean && exitedCleanly()
+          const written = db.prepare(`UPDATE runs SET phase=? WHERE rowid=? AND run=? AND owner=? AND host=?
+            AND pid IS ? AND installation=? AND phase=? AND successor IS NULL`)
+            .run(clean ? 'clean' : 'uncertain', launchRow, run, owner, host, savedPid, snapshot, phase)
+          return clean && written.changes === 1 && !!db.prepare(`SELECT run FROM runs WHERE rowid=? AND run=? AND owner=?
+            AND host=? AND pid=? AND installation=? AND phase='clean' AND successor IS NULL`)
+            .get(launchRow, run, owner, host, savedPid, snapshot)
+        })
       } catch {
         clean = false
       }
-      followers.delete(run)
-      sessions.delete(run)
+      if (sessions.get(run) === session) {
+        followers.delete(run)
+        sessions.delete(run)
+      }
       ready.resolve(false)
       exited.resolve(clean)
     }
@@ -599,7 +665,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         const saved = db.prepare(`UPDATE runs SET pid=? WHERE run=? AND owner=? AND host=?
           AND installation=? AND phase='starting' AND pid IS NULL`).run(child.pid, run, owner, host, snapshot)
         if (saved.changes !== 1) throw new Error('activation-state-lost')
-        child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes }, error => {
+        savedPid = child.pid
+        child.send(catalogBytes === undefined ? launch : { ...launch, catalogBytes,
+          ...(witness && { management: witness.address }) }, error => {
           if (error) abortHandoff()
         })
       } catch {

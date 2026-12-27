@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import type { AdmissionDomain, Id, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { AdmissionDomain, Id, Receipt, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { decodeAdmissionDomains } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
@@ -610,11 +610,18 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     const read = () => owner.facade.admit({ ...owner.invocation([{ member, components: [] }]), kind: 'read' }, owner.budget)
     const before = expectOk(await read())
     expect(before.stamps[0]?.registration).toBe(version)
-    const retirement = {
+    const claim = {
       version, keys: [first.key], retirement: sha256Hex('closed'),
       sealed: [{ scope: first.scope, version, routes: [], binding: sha256Hex('binding:' + owner.profile.run),
         entryClosed: sha256Hex('entry'), copiesInvalidated: sha256Hex('copies'), queueDisposition: sha256Hex('queue') }],
     }
+    const unproven = registration()
+    expect(await owner.facade.retire(claim, owner.budget)).toMatchObject({ error: { code: 'retirement-incomplete' } })
+    expect(registration()).toEqual(unproven)
+    const seal = owner.closures.close(owner.profile.run, { ...first, version }, {
+      kind: 'retire', version, retirement: claim.retirement, protection: 'ended', nativeClean: true,
+    })
+    const retirement = { ...claim, sealed: [seal] }
     const [retired, queued] = await Promise.all([owner.facade.retire(retirement, owner.budget), read()])
     const next = expectOk(retired)
     expect(registration()).toMatchObject({ version: next, versions: { [second.scope]: version } })
@@ -667,7 +674,7 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     expect(expectOk(await admit('write')).stamps).toMatchObject([{ registration: renewed, gen: generation, rev: restored.rev }])
   })
 
-  it.each(['reconnect', 'committed', 'takeover'] as const)('requires fresh local inventory after %s before admitting the affected key', async loss => {
+  it.each(['reconnect', 'committed', 'takeover', 'lost-resume', 'unresolved'] as const)('requires fresh local inventory after %s before admitting the affected key', async loss => {
     const primary = directory('primary')
     const owner = await ownerHost(primary)
     const peer = await followerHost(owner, primary)
@@ -700,18 +707,23 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     const request = asId(randomUUID())
     let active = owner
     let revision = barrier.base
-    if (loss === 'committed') {
+    const submitted = loss === 'committed' || loss === 'lost-resume'
+    let receipt: Receipt | undefined
+    if (submitted) {
       const interaction = expectOk(await owner.facade.bindInteraction(plan.id, owner.budget))
       const token = expectOk(await owner.facade.approve(plan.id, interaction, owner.budget))
       const committed = expectOk(await owner.facade.submit(plan.id, token, request, owner.budget))
-      expect(expectOk(await owner.facade.receipt(owner.origin, request, owner.budget))).toEqual(committed)
+      if (loss === 'lost-resume') receipt = committed
+      else expect(expectOk(await owner.facade.receipt(owner.origin, request, owner.budget))).toEqual(committed)
       revision = committed.rev
     }
-    const decision = loss === 'committed' ? 'committed' as const : 'aborted' as const
+    const decision = submitted ? 'committed' as const : 'aborted' as const
     const resume = { ...barrier, revision, decision }
     if (loss !== 'takeover') {
-      expectOk(await peer.facade.resume(resume, peer.budget))
-      if (loss !== 'committed') expectOk(await owner.facade.cancel(plan.id, owner.budget))
+      if (loss !== 'lost-resume' && loss !== 'unresolved') {
+        expectOk(await peer.facade.resume(resume, peer.budget))
+        if (!submitted) expectOk(await owner.facade.cancel(plan.id, owner.budget))
+      }
       await peer.dispose()
       hosts.splice(hosts.indexOf(peer), 1)
       await expect.poll(() => row().phase).toBe('uncertain')
@@ -756,8 +768,31 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
       run, processInstance: runtime.processInstance, install: runtime.install, bindingEpoch, lastGen: active.authorityHost.generation,
       domains: [original], version, bindingDigest: binding, phase: 'uncertain', retirementProof: null,
     }, runtime, currentRev, loss === 'takeover' ? [] : [
-      { scope: original.scope, barrier, decision, revision, ...(loss === 'committed' && { request }) },
+      { scope: original.scope, barrier, decision, revision, ...(submitted && { request }), ...(receipt && { receipt }) },
     ])
+    if (loss === 'unresolved') {
+      // A replacement's claim of abort is not the old channel's decision.
+      expect(await attempt()).toMatchObject({ error: { code: 'closing-required' } })
+      expect((await next.facade.resume(resume, next.budget)).ok).toBe(false)
+      expect(await admit(active, 'read')).toMatchObject({ error: { code: 'closing-required' } })
+      expect(row()).toEqual(lost)
+      expect(readRows(database)).toEqual(before)
+      return
+    }
+    if (receipt) {
+      active.closures.inspect = inventory => ({ ...inventory, settled: [] })
+      expect(await attempt()).toMatchObject({ error: { code: 'closing-required' } })
+      active.closures.inspect = inventory => ({ ...inventory, settled: [
+        { scope: original.scope, barrier, decision, revision, request },
+      ] })
+      expect(await attempt()).toMatchObject({ error: { code: 'closing-required' } })
+      active.closures.inspect = inventory => ({ ...inventory,
+        settled: inventory.settled.map(item => ({ ...item, receipt: { ...item.receipt!, id: asId(randomUUID()) } })),
+      })
+      expect(await attempt()).toMatchObject({ error: { code: 'closing-required' } })
+      expect(await admit(active, 'read')).toMatchObject({ error: { code: 'closing-required' } })
+      expect(row()).toEqual(lost)
+    }
     const prior = owner.closures.records[0]!.peer
     active.closures.inspect = inventory => ({ ...inventory, peer: prior })
     expect(await attempt()).toMatchObject({ error: { code: 'closing-required' } })
@@ -769,7 +804,7 @@ describe.runIf(process.platform === 'win32' || process.platform === 'darwin' || 
     const read = expectOk(await admit(active, 'read'))
     expect(read.stamps.find(stamp => stamp.hostRun === run)).toMatchObject({ registration: rebound, gen: active.authorityHost.generation })
     expectOk(await admit(next, 'read'))
-    if (loss === 'committed') {
+    if (submitted) {
       expect(await admit(next, 'write')).toMatchObject({ error: { code: 'admission-denied' } })
     }
     if (loss === 'takeover') {

@@ -29,6 +29,7 @@ import type {
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { LocalReferenceTable as ReferenceTable, fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createWorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
   acceptBarrier, markBarrierCommitted, recordBlocked, resumeBarrier,
   admittedHostRun, evaluateAdmission,
@@ -1223,6 +1224,28 @@ describe('S6-2 Authority shared logic', () => {
         expect(await h.owner.facade.retire({ version, retirement: fakeHash('retired'), sealed }, h.budget()))
           .toMatchObject({ error: { code: 'retirement-incomplete' } })
         expect(h.store.hostRuns.get(h.profile.run)).toEqual(before)
+      } finally { await h.owner.dispose() }
+    })
+
+    it('requires a supervised witness even for a well-formed ordered-only retirement', async () => {
+      const h = await startHarness({ prepare: false })
+      try {
+        const draft: AdmissionDomain = { key: h.key, scope: sha256Hex(canonicalJson(h.key)), version: ZERO_U64,
+          use: 'grant', routes: [{ id: asId('authority.execution'), class: 'ordered' }] }
+        const registration = registrationOf(h.profile, [draft])
+        const version = requireValue(await h.owner.facade.register(registration, h.budget()))
+        const domain = { ...draft, version }
+        const { binding, runtime } = registration
+        const observed = { run: h.profile.run, gen: h.owner.generation, version, binding,
+          processInstance: runtime.processInstance, stopped: true, running: null, activation: 'inert', effective: null }
+        const sealed = [{ scope: domain.scope, version, binding, routes: [],
+          entryClosed: sha256Hex(canonicalJson({ observed, routes: domain.routes })),
+          copiesInvalidated: sha256Hex(canonicalJson({ observed, scope: domain.scope, local: [] })),
+          queueDisposition: sha256Hex(canonicalJson({ observed, domain, closed: true })) }]
+        const retirement = sha256Hex(canonicalJson({ observed, sealed }))
+        expect(await h.owner.facade.retire({ version, sealed, retirement }, h.budget()))
+          .toMatchObject({ error: { code: 'retirement-incomplete' } })
+        expect(h.store.hostRuns.get(h.profile.run)).toMatchObject({ phase: 'held', retirementProof: null, domains: [domain] })
       } finally { await h.owner.dispose() }
     })
 

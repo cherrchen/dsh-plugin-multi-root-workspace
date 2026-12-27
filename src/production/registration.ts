@@ -4,14 +4,16 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AdmissionDomain, Budget, Id, OriginRef, Result, U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import type { AuthorityHost, ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { supervisedFollowerExit, type AuthorityHost, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
 import { resolveRootLiveSession } from './root-gate.ts'
 
-const processInstance = sha256Hex(randomUUID())
+const localInstance = sha256Hex(randomUUID())
 
 /** Domains accumulate until retirement. An old version can never remove a route. */
 export function createSessionRegistration(ctx: Context, host: AuthorityHost, managed: ManagedHost) {
+  const handoff = supervisedFollowerExit(host)
+  const processInstance = handoff?.instance ?? localInstance
   const domains = new Map<string, AdmissionDomain>()
   const binding = managed.binding
   const digest = sha256Hex(canonicalJson(binding))
@@ -20,6 +22,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
   let version = '0' as U64
   const connected = host.captureConnection()
   let closed = false
+  let drained: AbortSignal | undefined
   let unresolved = false
   const next = (value: U64) => String(BigInt(value) + 1n)
   let queue = Promise.resolve()
@@ -91,7 +94,15 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       [...domains.values()].some(domain => domain.routes.some(route => route.class !== 'ordered'))) {
       throw new Error('retirement-incomplete')
     }
+    if (handoff) {
+      // A supervised Follower can prepare closure only while still bound.
+      // Its manager must observe actual exit and a separate Owner result
+      // before it can mark this Host clean.
+      await handoff.defer(version, digest)
+      return
+    }
     if (!domains.size) return
+    drained = stopped
     const observed = {
       run: binding.hostRun, gen: binding.authorityGeneration, version, binding: digest, processInstance,
       stopped: stopped.aborted, running: state.running, activation: state.activation, effective: state.effective,
@@ -109,5 +120,8 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       throw new Error('retirement-unconfirmed')
     }
   }
-  return { register, retire }
+  return { register, retire, snapshot(signal: AbortSignal) {
+    if (drained !== signal || !closed || !signal.aborted || unresolved || !connected() || !host.connected) return
+    return { version, processInstance, domains: structuredClone([...domains.values()]) }
+  } }
 }

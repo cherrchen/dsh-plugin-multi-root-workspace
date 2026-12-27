@@ -167,6 +167,7 @@ import {
   activeBarriersFor,
   admittedHostRun,
   confirmsUnstartedClose,
+  computeRoster,
   createBarrierRegistry,
   evaluateExecution,
   incrementVersion,
@@ -208,6 +209,19 @@ export type AuthorityOwnerOptions = {
   readonly mediumCurrent?: () => boolean
   /** Private Adapter read port for an authenticated registration or recovery. */
   readonly bindClosureLookup?: (peer: ClosurePeer) => ClosureLookup | undefined
+  /** Strict attachments only. An inactive local observer can never serve a peer. */
+  readonly orderedInstallation?: () => Readonly<{
+    profile: Profile
+    gen: U64
+    install: Hash
+    binding: Hash
+    phase: 'serving' | 'disposed'
+    inactive?: Readonly<{ version: U64; processInstance: Hash; roster: Hash }>
+  }> | undefined
+  /** Private inheriting supervisor only. The business facade has no exit command. */
+  readonly observeManagedExits?: (accept: (command: ManagedExitCommand) => Promise<boolean>) => void
+  readonly managedPeer?: (peer: NonNullable<Channel['peer']>) =>
+    Readonly<{ pid: number; binding: Hash; processInstance: Hash }> | undefined
   profileOperation?: (selection: Opaque) => ProfileOperation | undefined
   migrationSource?: (op: Id) => MigrationSource | undefined
   profile: Profile
@@ -228,6 +242,21 @@ export type AuthorityOwnerOptions = {
   platform?: Platform
   onGeneration?: (generation: U64) => void
 }
+
+/** Only the inherited installation manager may call this private port. */
+export type ManagedExitCommand = Readonly<{
+  phase: 'drain' | 'exited' | 'empty'
+  id: Id
+  run: Id
+  owner: Id
+  pid: number
+  install: Hash
+  instance: Hash
+  binding: Hash
+  gen: U64
+  version: U64
+  roster: Hash
+}>
 
 /** Running Authority Owner handle. */
 export type AuthorityOwner = Owned & {
@@ -592,6 +621,15 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     lookup: ClosureLookup | undefined
   }
   const registrations = new Map<Id, LiveRegistration>()
+  type DrainingExit = {
+    authority: ManagedExitCommand
+    row: HostRunRecord
+    channel: Id
+    transport: NonNullable<ClosurePeer['transport']>
+    lost: ReturnType<typeof Promise.withResolvers<boolean>>
+    consumed: boolean
+  }
+  const draining = new Map<Id, DrainingExit>()
   // A verified resume settles the old change. It cannot reopen a sealed
   // version. Preserve that risk even if its authenticated connection is lost.
   type PendingRenewal = {
@@ -603,7 +641,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     decision: ResumeRequest['decision']
     revision: U64
     request: Id | null
+    unresumed?: Receipt
   }
+  const committedClosures = new WeakMap<Barrier, { actor: Id; receipt: Receipt }>()
   const pending = new Set<PendingRenewal>()
   const pendingFor = (keys: readonly Key[]) => [...pending].filter(entry =>
     keys.some(key => workspaceKeyEquals(key, entry.domain.key)))
@@ -631,7 +671,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   const stampVersion = (run: HostRunRecord, key: Key) =>
     run.domains.find(domain => workspaceKeyEquals(domain.key, key))?.version ?? run.version
   const registered = (connection: ConnectionState) =>
-    !connection.closed && registrations.get(connection.hostRun)?.connection === connection
+    !connection.closed && !draining.has(connection.hostRun) && registrations.get(connection.hostRun)?.connection === connection
   const registrationLost = () => fail<never>('registration-changed', 'the registration belongs to another connection')
 
   const verifyClosure: VerifyClosure = (run, domain, seal, claim) => {
@@ -666,6 +706,55 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return result
   }
 
+  // Losing the original channel can never act as a resume. Move only
+  // closures actually verified in the committed transaction into the
+  // still-closed inventory. All other barriers retain their reservations.
+  function preserveCommittedClosures(prior: LiveRegistration) {
+    const { store, lease } = o
+    if (!store || !lease || unanchored || !prior.peer.transport || !prior.connection.closed ||
+      !ready().ok || !lease.assertHeld().ok) return
+    const candidates = o.barriers.states.filter(state => state.channelId === prior.channel &&
+      state.status === 'committed' && state.keys.length === 1 && state.seals.length === 1 &&
+      committedClosures.has(state.barrier))
+    if (!candidates.length) return
+    const snapshot = fetchSnapshot()
+    if (!snapshot.ok) return
+    const runs = snapshot.value.hostRuns
+    const run = runs.find(row => row.run === prior.record.run)
+    const version = incrementVersion(prior.record.version)
+    if (!run || !version.ok || run.version !== version.value || run.phase !== 'uncertain' ||
+      run.bindingDigest !== prior.peer.binding || run.lastGen !== o.generation ||
+      run.processInstance !== prior.peer.processInstance || run.install !== prior.peer.install ||
+      run.bindingEpoch !== prior.peer.bindingEpoch || run.retirementProof !== null) return
+    for (const state of candidates) {
+      const { barrier, committedRequest, committedRev } = state
+      if (committedRequest === null || committedRev === null) continue
+      const { actor, receipt } = committedClosures.get(barrier)!
+      const key = state.keys[0]!
+      const seal = state.seals[0]!
+      const domain = run.domains.find(item => workspaceKeyEquals(item.key, key))
+      const revision = nextU64(barrier.base)
+      if (!domain || !domain.routes.some(route => route.class === 'local') ||
+        seal.scope !== domain.scope || seal.version !== domain.version || seal.binding !== run.bindingDigest ||
+        barrier.binding !== run.bindingDigest || barrier.epoch !== o.generation ||
+        computeRoster(runs, state.keys) !== barrier.roster || !revision.ok || revision.value !== committedRev ||
+        receipt.rev !== committedRev || receipt.request !== committedRequest || receipt.digest !== barrier.scope) continue
+      const commit = store.commitRecord(lease, committedRequest)
+      if (!commit.ok || !commit.value || commit.value.actor !== actor || commit.value.gen !== o.generation ||
+        commit.value.request !== committedRequest || commit.value.rev !== committedRev) continue
+      const document = parseExecutionDocument(commit.value.planCanonical)
+      if (!document.ok || document.value.planId !== barrier.change || document.value.planDigest !== barrier.scope ||
+        !workspaceKeyEquals(document.value.key, key)) continue
+      const durable = store.receipt(lease, actor, committedRequest)
+      if (!durable.ok || !durable.value || canonicalJson(durable.value) !== canonicalJson(receipt)) continue
+      const index = o.barriers.states.indexOf(state)
+      if (index < 0) continue
+      pending.add({ run: run.run, channel: prior.channel, domain, seal, barrier, decision: 'committed',
+        revision: committedRev, request: committedRequest, unresumed: receipt })
+      o.barriers.states.splice(index, 1)
+    }
+  }
+
   function withdrawRegistration(connection: ConnectionState) {
     const run = connection.hostRun
     const prior = registrations.get(run)
@@ -673,8 +762,16 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     registrations.delete(run)
     o.runtimes.delete(run)
     const keys = prior.record.domains.map(domain => domain.key)
-    void runQueued({ hostRun: run, keys }, () => markLost(run, prior.record.version)).then(result => {
+    const exit = draining.get(run)
+    void runQueued({ hostRun: run, keys }, async () => {
+      const result = await markLost(run, prior.record.version)
+      if (result.ok && !exit) {
+        try { preserveCommittedClosures(prior) } catch { /* Keep the barrier reserved. */ }
+      }
+      return result
+    }).then(result => {
       if (!result.ok) rosterCurrent = false
+      if (exit?.channel === prior.channel) exit.lost.resolve(result.ok)
     })
   }
   const policyChanged = () => fail<never>('authority-unavailable', 'the installed protection policy changed')
@@ -1752,7 +1849,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
   }
 
-  function checkClosing(record: PlanRecord, key: Key, keyAggregates: readonly RootAggregate[], hostRuns: readonly HostRunRecord[]): Result<true> {
+  function checkClosing(record: PlanRecord, key: Key, keyAggregates: readonly RootAggregate[],
+    hostRuns: readonly HostRunRecord[], verified?: Set<Barrier>): Result<true> {
     if (pendingFor([key]).length || unresolvedLocal(hostRuns, key)) return renewalRequired()
     const barriers = activeBarriersFor(o.barriers, [key])
     const conflicting = barriers.filter(state => state.barrier.change !== record.plan.id)
@@ -1763,7 +1861,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     if (isTighteningChange(record.change, keyAggregates)) {
       const closing = verifyClosingForCommit({
-        verifyClosure,
+        verifyClosure: (run, domain, seal, claim) => {
+          if (!verifyClosure(run, domain, seal, claim)) return false
+          if (claim.kind === 'blocked') verified?.add(claim.barrier)
+          return true
+        },
         liveChannel: run => registrations.get(run)?.channel,
         registry: o.barriers,
         generation: o.generation,
@@ -1780,7 +1882,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   function executeMutation(
     tx: RegistryTransaction,
-    ctx: { mutation: MutationPlan; record: PlanRecord; key: Key; observations: ReadonlyMap<Id, RootObservation> },
+    ctx: { mutation: MutationPlan; record: PlanRecord; key: Key; observations: ReadonlyMap<Id, RootObservation>; verified: Set<Barrier> },
   ): Result<{ summary: readonly string[] }> {
     const { mutation, record, key, observations } = ctx
     if (tx.meta.gen !== o.generation) return fail('authority-changed', 'the Authority generation changed inside the commit transaction')
@@ -1813,7 +1915,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       roster = tx.readHostRuns()
     }
-    const closing = checkClosing(record, key, aggregates, roster)
+    const closing = checkClosing(record, key, aggregates, roster, ctx.verified)
     if (!closing.ok) return closing
     if (mutation.kind === 'migrate') {
       if (!record.binding) return fail('confirmation-required', 'migration requires a confirmed plan')
@@ -2130,10 +2232,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       effects: { grants: effects },
     })
     const planCanonical = encodeExecutionDocument(document)
+    const verified = new Set<Barrier>()
     const execution: PlanExecution = {
       ...common,
       planCanonical,
       execute: (tx: RegistryTransaction) => executeMutation(tx, {
+        verified,
         mutation,
         record,
         key,
@@ -2178,6 +2282,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!highWater.ok) return pendingAnchor(request)
     } catch { return pendingAnchor(request) }
     unanchored = false
+    for (const barrier of verified) committedClosures.set(barrier, { actor: common.actor, receipt: { ...receipt } })
     return ok(receipt)
   }
 
@@ -2277,7 +2382,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const replacing = prior ? [] : [...pending].filter(entry => entry.run === connection.hostRun)
     const keys = renewing.length ? renewing.map(entry => entry.domain.key)
       : (changed.length ? changed : registration.domains).map(domain => domain.key)
-    const available = () => !connection.closed && (!registrations.has(connection.hostRun) || registered(connection))
+    const available = () => !connection.closed && !draining.has(connection.hostRun) &&
+      (!registrations.has(connection.hostRun) || registered(connection))
     return runQueued({ hostRun: connection.hostRun, keys }, async () => {
       const running = checkBudget(b)
       if (!running.ok) return running
@@ -2285,6 +2391,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       if (!policyCurrent()) return policyChanged()
       // The receipt channel remains live for lookup and retirement only.
       if (unanchored) return pendingAnchor()
+      // A queued replacement must not adopt a later loss decision, even
+      // when its caller predicted the CAS. Re-read on a fresh attempt.
+      if (!prior && [...pending].some(entry => entry.run === connection.hostRun && !replacing.includes(entry))) {
+        return renewalRequired()
+      }
       const held = pendingFor(keys)
       if ((prior && held.some(entry => !renewing.some(next => workspaceKeyEquals(next.domain.key, entry.domain.key)))) ||
         [...renewing, ...replacing].some(entry => !pending.has(entry))) return renewalRequired()
@@ -2330,7 +2441,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           domain.routes.some(route => route.class === 'local'))) {
           const attempt = bindRegistration(connection, planned.value.record)
           const settled = replacing.map(entry => ({ scope: entry.domain.scope, barrier: entry.barrier,
-            decision: entry.decision, revision: entry.revision, ...(entry.request && { request: entry.request }) }))
+            decision: entry.decision, revision: entry.revision, ...(entry.request && { request: entry.request }),
+            ...(entry.unresumed && { receipt: entry.unresumed }) }))
           if (!matchesRecovery(attempt.peer, attempt.lookup, existing, registration, tx.meta.rev, settled) ||
             !available() || !policyCurrent()) return renewalRequired()
           recovered = attempt
@@ -2360,6 +2472,176 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       return ok(result.value.version)
     })
   }
+
+  // A route label alone does not establish ordering. Only the controlled
+  // all-grant entry has no independently usable local capability. The sender
+  // checks its actual cleanup before it can send this frame. These digests
+  // correlate that frame with our own complete durable roster, never grant
+  // the authority to remove a row by themselves.
+  const orderedInstallation = options.orderedInstallation
+  function controlledRetirement(live: LiveRegistration, run: HostRunRecord, frame: HostRetirement): boolean {
+    if (!orderedInstallation || frame.keys || !run.domains.length || run.domains.length !== frame.sealed.length ||
+      run.phase === 'retired' || run.phase === 'uncertain' || run.lastGen !== o.generation ||
+      live.channel !== live.peer.channel || live.peer.gen !== run.lastGen || live.peer.run !== run.run ||
+      live.peer.bindingEpoch !== run.bindingEpoch || live.peer.bindingEpoch !== o.profile.bindingEpoch ||
+      live.peer.profile !== o.profile.id || live.peer.store !== o.profile.store ||
+      live.record.version !== run.version || live.peer.binding !== run.bindingDigest ||
+      live.peer.install !== run.install || live.peer.processInstance !== run.processInstance ||
+      !registered(live.connection)) return false
+    try {
+      const witness = orderedInstallation()
+      if (!witness || witness.gen !== o.generation || witness.install !== run.install ||
+        canonicalJson(witness.profile) !== canonicalJson(o.profile)) return false
+      if (live.connection.role !== 'owner' || witness.phase !== 'disposed' ||
+        witness.binding !== run.bindingDigest || run.run !== o.profile.run) return false
+      if (witness.inactive && (witness.inactive.version !== run.version ||
+        witness.inactive.processInstance !== run.processInstance || witness.inactive.roster !== rosterDigest(run))) return false
+      const observed = { run: run.run, gen: run.lastGen, version: run.version, binding: run.bindingDigest,
+        processInstance: run.processInstance, stopped: true, running: null, activation: 'inert', effective: null }
+      if (!managedDomains(run)) return false
+      for (const seal of frame.sealed) {
+        const domain = run.domains.find(item => item.scope === seal.scope)
+        if (!domain ||
+          seal.entryClosed !== sha256Hex(canonicalJson({ observed, routes: domain.routes })) ||
+          seal.copiesInvalidated !== sha256Hex(canonicalJson({ observed, scope: domain.scope, local: [] })) ||
+          seal.queueDisposition !== sha256Hex(canonicalJson({ observed, domain, closed: true }))) return false
+      }
+      return frame.retirement === sha256Hex(canonicalJson({ observed, sealed: frame.sealed }))
+    } catch { return false }
+  }
+
+  // The manager controls only the supervised, Authority-ordered grant
+  // route. An independent local route, delegate or partial roster needs
+  // separate Adapter evidence and is never cleared by process exit here.
+  function managedDomains(row: HostRunRecord): boolean {
+    return row.domains.length > 0 && row.domains.every(domain => domain.use === 'grant' &&
+      domain.key.store === o.profile.store && domain.scope === sha256Hex(canonicalJson(domain.key)) &&
+      domain.routes.length === 1 && domain.routes[0]!.id === 'authority.execution' && domain.routes[0]!.class === 'ordered')
+  }
+
+  const rosterDigest = (row: HostRunRecord) =>
+    sha256Hex(canonicalJson([...row.domains].sort((a, b) => a.scope.localeCompare(b.scope))))
+
+  function managerCurrent(command: ManagedExitCommand): boolean {
+    const observer = orderedInstallation?.()
+    return !!observer && !observer.inactive && observer.phase === 'serving' && command.run !== o.profile.run &&
+      Number.isSafeInteger(command.pid) && command.pid > 0 &&
+      command.owner === o.profile.run && observer.install === command.install &&
+      canonicalJson(observer.profile) === canonicalJson(o.profile) && observer.gen === o.generation &&
+      command.gen === o.generation && ready().ok && o.lease?.assertHeld().ok === true
+  }
+
+  function originalChannel(live: LiveRegistration, command: ManagedExitCommand): boolean {
+    const transport = live.peer.transport
+    if (!transport || transport !== authenticatedPeers.get(live.connection)) return false
+    // Only this channel can correlate the kernel instance and transcript
+    // with the PID of the original, still live supervised ChildProcess.
+    const channels = [...o.channelList].filter(channel => channel.peer?.profile.run === command.run ||
+      channel.peer?.processInstance === transport.processInstance)
+    if (channels.length !== 1) return false
+    const channel = channels[0]!
+    if (!channel.peer || channel.generation !== o.generation || o.channels.get(channel) !== live.connection ||
+      channel.peer.profile.run !== command.run || channel.peer.binding !== transport.binding ||
+      channel.peer.processInstance !== transport.processInstance) return false
+    const actual = options.managedPeer?.(channel.peer)
+    return actual?.pid === command.pid && actual.binding === transport.binding &&
+      actual.processInstance === transport.processInstance
+  }
+
+  const noLiveAgent = (run: Id, transport?: NonNullable<ClosurePeer['transport']>) =>
+    !registrations.has(run) && !o.runtimes.has(run) &&
+    ![...o.connections].some(connection => connection.hostRun === run) &&
+    ![...o.channelList].some(channel => channel.peer?.profile.run === run ||
+      (transport && channel.peer?.processInstance === transport.processInstance))
+
+  async function managedExit(input: ManagedExitCommand): Promise<boolean> {
+    const command = structuredClone(input)
+    if (!managerCurrent(command)) return false
+    const { run, phase } = command
+    const store = o.store
+    const lease = o.lease
+    if (!store || !lease) return false
+    const live = registrations.get(run)
+    const exit = draining.get(run)
+    if (phase === 'exited') {
+      // The parent's ChildProcess close event and the Authority disconnect
+      // are observed independently. Wait outside the queue for markLost.
+      if (!exit || exit.consumed || canonicalJson({ ...command, phase: 'drain' }) !== canonicalJson(exit.authority)) return false
+      exit.consumed = true
+      const timeout = setTimeout(() => exit.lost.resolve(false), 5000)
+      try { if (!await exit.lost.promise) return false } finally { clearTimeout(timeout) }
+    } else if (phase !== 'empty' && phase !== 'drain') return false
+    const b = { signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000 }
+    const keys = (live?.record ?? exit?.row)?.domains.map(domain => domain.key) ?? []
+    const result = await runQueued({ hostRun: run, keys }, async () => {
+      if (!managerCurrent(command) || activeBarriersFor(o.barriers, keys).length || pendingFor(keys).length) {
+        return renewalRequired()
+      }
+      if (phase === 'empty') {
+        if (command.version !== ZERO_U64 || command.roster !== sha256Hex(canonicalJson([])) ||
+          exit || !noLiveAgent(run)) return registrationLost()
+        const snapshot = store.snapshot(lease)
+        return snapshot.ok && !snapshot.value.hostRuns.some(row => row.run === run) ? ok(true) : registrationLost()
+      }
+      const written = await store.mutate<HostRunRecord>(lease, o.generation, tx => {
+        if (!managerCurrent(command) || tx.meta.gen !== o.generation || tx.meta.store !== o.profile.store ||
+          tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') return registrationLost()
+        const row = tx.readHostRun(run)
+        if (!row || row.lastGen !== o.generation || row.bindingEpoch !== o.profile.bindingEpoch ||
+          row.install !== command.install || row.processInstance !== command.instance || row.bindingDigest !== command.binding ||
+          row.retirementProof !== null || !managedDomains(row) || rosterDigest(row) !== command.roster) return registrationLost()
+        if (phase === 'drain') {
+          if (!live || !registered(live.connection) || live.connection.role !== 'follower' ||
+            registrations.get(run) !== live || !originalChannel(live, command) || live.peer.profile !== o.profile.id ||
+            live.peer.store !== o.profile.store || live.peer.gen !== command.gen || live.peer.run !== run ||
+            live.peer.bindingEpoch !== row.bindingEpoch || live.peer.processInstance !== command.instance ||
+            live.peer.install !== row.install || live.peer.binding !== row.bindingDigest ||
+            live.record.version !== row.version || row.version !== command.version ||
+            (row.phase !== 'held' && row.phase !== 'admitted') || draining.size >= MAX_STORE_REQUESTS ||
+            [...o.connections].some(other => other.hostRun === run && other !== live.connection)) return registrationLost()
+          // Advance only the registration CAS. A draining receipt is not a
+          // retirement proof and never clears a domain version or a grant.
+          const next = incrementVersion(row.version)
+          if (!next.ok) return next
+          const closing = { ...row, version: next.value, phase: 'draining' as const }
+          tx.putHostRun(closing)
+          return ok(closing)
+        }
+        if (!exit || draining.get(run) !== exit || !noLiveAgent(run, exit.transport) || row.phase !== 'uncertain') return registrationLost()
+        const lost = incrementVersion(exit.row.version)
+        if (!lost.ok || canonicalJson(row) !== canonicalJson({ ...exit.row, version: lost.value, phase: 'uncertain' })) {
+          return registrationLost()
+        }
+        const next = incrementVersion(row.version)
+        if (!next.ok) return next
+        const retired = { ...row, version: next.value, phase: 'retired' as const, domains: [],
+          retirementProof: sha256Hex(canonicalJson({ command, observed: row, transport: exit.transport })) }
+        tx.putHostRun(retired)
+        return ok(retired)
+      }, b)
+      if (!written.ok) return written
+      if (phase === 'drain') {
+        if (!live?.peer.transport || !registered(live.connection) || registrations.get(run) !== live) {
+          // A withdrawal racing the write may only know the prior CAS.
+          await markLost(run, written.value.version)
+          return registrationLost()
+        }
+        live.record = written.value
+        draining.set(run, { authority: command, row: written.value, channel: live.channel, transport: live.peer.transport,
+          lost: Promise.withResolvers<boolean>(), consumed: false })
+        o.runtimes.delete(run)
+        // Keep the fence even if the original channel ceased to be unique
+        // after the durable transition and before this acknowledgement.
+        if (!originalChannel(live, command)) return registrationLost()
+      } else draining.delete(run)
+      return ok(true)
+    })
+    return result.ok
+  }
+
+  if (orderedInstallation) options.observeManagedExits?.(async command => {
+    try { return await managedExit(command) } catch { return false }
+  })
 
   async function doRetire(
     connection: ConnectionState,
@@ -2397,11 +2679,14 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         if (existing?.version !== existingPreview.version) return fail('stale-registration', 'the queued retirement roster changed')
         const planned = planRetirement({ retirement, connectionHostRun: connection.hostRun, existing })
         if (!planned.ok) return planned
-        for (const seal of retirement.sealed) {
-          const domain = existing.domains.find(candidate => candidate.scope === seal.scope)!
-          if (domain.routes.some(route => route.class === 'local') &&
-            !verifyClosure(existing, domain, seal, { kind: 'retire', version: existing.version, retirement: retirement.retirement })) {
-            return fail('retirement-incomplete', 'the selected domain lacks a live Adapter retirement record')
+        const live = registrations.get(connection.hostRun)!
+        if (!controlledRetirement(live, existing, retirement)) {
+          if (!retirement.sealed.length) return fail('retirement-incomplete', 'no independent retirement record')
+          for (const seal of retirement.sealed) {
+            const domain = existing.domains.find(candidate => candidate.scope === seal.scope)!
+            if (!verifyClosure(existing, domain, seal, { kind: 'retire', version: existing.version, retirement: retirement.retirement })) {
+              return fail('retirement-incomplete', 'the selected domain lacks a live Adapter retirement record')
+            }
           }
         }
         if (!registered(connection)) return registrationLost()
@@ -3224,6 +3509,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       o.disposing = false
       o.reconstruction = null
       o.committedPlans.clear()
+      for (const exit of draining.values()) exit.lost.resolve(false)
+      draining.clear()
       registrations.clear()
       pending.clear()
       o.runtimes = new Map<Id, HostRuntime>()

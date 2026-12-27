@@ -80,16 +80,18 @@ async function startListener(
   fixture: IpcFixture,
   handler: IncomingRequestHandler = echoHandler,
   options: { readonly overrides?: Partial<NativeTransportConfig>; readonly allowRestricted?: boolean } = {},
-): Promise<{ readonly accepted: Channel[]; readonly endpoint: string }> {
+) {
   const accepted: Channel[] = []
-  const transport = createNativeTransport(ipcConfig(fixture, options.allowRestricted ?? allowRestricted, options.overrides))
+  const observations: Array<{ peer: Readonly<ChannelPeer>; pid: number; closed: Channel['closed'] }> = []
+  const transport = createNativeTransport(ipcConfig(fixture, options.allowRestricted ?? allowRestricted, options.overrides),
+    (peer, pid, closed) => { observations.push({ peer, pid, closed }) })
   const result = await transport.listen(ipcLease(), channel => {
     accepted.push(channel)
     channel.serve(handler)
   }, ipcBudget())
   if (!result.ok) throw new Error('listen failed: ' + result.error.code + ': ' + result.error.message)
   cleanups.push(() => result.value.dispose())
-  return { accepted, endpoint: nativeTransportEndpoint({ store: fixture.store, endpointDirectory: fixture.endpointDirectory }) }
+  return { accepted, observations, endpoint: nativeTransportEndpoint({ store: fixture.store, endpointDirectory: fixture.endpointDirectory }) }
 }
 
 function childAttachConfig(fixture: IpcFixture, overrides: Partial<IpcChildAttachConfig> = {}): IpcChildAttachConfig {
@@ -151,6 +153,13 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(peer?.binding).toBe(verified[0]?.binding)
     expect(peer?.processInstance).toBe(verified[0]?.processInstance)
     expect(listener.accepted[0]?.generation).toBe(IPC_GENERATION)
+    expect(listener.observations).toHaveLength(1)
+    const observation = listener.observations[0]!
+    expect(observation.peer).toBe(peer)
+    expect(observation.pid).toBeGreaterThan(0)
+    expect(observation.pid).not.toBe(process.pid)
+    expect(observation.closed).toBe(listener.accepted[0]!.closed)
+    await observation.closed
   })
 
   it.runIf(!hostRestricted)('accepts a same-uid unrestricted child under the strict default peer policy', async () => {
@@ -164,6 +173,8 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(result['ok']).toBe(true)
     expect(result['request']).toEqual({ ok: true, body: { kind: 'echo', echo: 'strict' } })
     expect(listener.accepted).toHaveLength(1)
+    expect(listener.observations).toHaveLength(1)
+    expect(listener.observations[0]!.peer).toBe(listener.accepted[0]!.peer)
   })
 
   it.skipIf(process.platform === 'win32')('rejects a restricted child at kernel attestation before any frame', async context => {
@@ -187,6 +198,7 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(result['code']).toBe('peer-rejected')
     expect(listener.accepted).toHaveLength(0)
     expect(handlerCalls).toBe(0)
+    expect(listener.observations).toHaveLength(0)
   })
 
   it.skipIf(process.platform === 'win32')('rejects a same-uid child when the listener expects another uid', async () => {
@@ -235,6 +247,7 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(result['code']).toBe('profile-mismatch')
     expect(listener.accepted).toHaveLength(0)
     expect(seen).toHaveLength(1)
+    expect(listener.observations).toHaveLength(0)
     expect(seen[0]?.profile.id).toBe(IPC_PROFILE_ID)
     expect(seen[0]?.profile.anchor).toBe('e'.repeat(64))
     expect(seen[0]?.health).toBe(IPC_HEALTH)

@@ -74,6 +74,30 @@ type Startup = {
 }
 
 const starts = new WeakMap<Context, Startup>()
+type ReadColdExit = NonNullable<NonNullable<Parameters<typeof attachInstalledAuthority>[4]>['coldOwnerExit']>
+type ColdExit = NonNullable<ReturnType<ReadColdExit>>
+const exits = new WeakMap<Startup, ReadColdExit>()
+
+/** Bind the original private runtime once. This cannot supply installation
+ * evidence or enable a dispatch, and it never accepts a retirement frame. */
+export function observeColdOwner(ctx: Context, managed: ColdExit['managed'],
+  signal: AbortSignal, snapshot: () => Pick<ColdExit, 'version' | 'processInstance' | 'domains'> | undefined) {
+  const startup = installedAuthority(ctx)
+  const owner = startup?.host
+  const identity = startup?.identity
+  if (!startup || !owner || !identity || owner.role !== 'owner' || exits.has(startup) ||
+    startup.launch.ticket || startup.launch.supervisedEntry || startup.launch.journalDigest || startup.launch.enhanced) return
+  const connected = owner.captureConnection()
+  const binding = managed.binding
+  exits.set(startup, () => {
+    if (installedAuthority(ctx) !== startup || startup.retired || startup.host !== owner || startup.identity !== identity ||
+      !connected() || !owner.connected || !signal.aborted || managed.binding !== binding ||
+      binding.config !== identity.config || binding.connection !== identity.connection ||
+      binding.hostRun !== identity.hostRun || owner.profile !== identity.profile || !startup.freshLease?.isCurrent()) return
+    const current = snapshot()
+    if (current) return { ...current, managed, owner, signal }
+  })
+}
 
 /** Called only by trusted assembly before plugin activation. Never read from row config. */
 export function stageAuthorityLaunch(ctx: Context, launch: Launch): void {
@@ -220,7 +244,8 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
         }
         return current()
       },
-    }, { ...boundaries.options, boundariesCurrent: boundaries.current })
+    }, { ...boundaries.options, boundariesCurrent: boundaries.current,
+      coldOwnerExit: () => current() ? exits.get(startup)?.() : undefined })
     if (!result.ok) return result.error.code
     return await publish(ctx, startup, dir, result.value, legacy, freshLease)
   } finally {

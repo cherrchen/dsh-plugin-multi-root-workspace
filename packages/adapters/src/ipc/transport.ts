@@ -515,14 +515,21 @@ function normalizeRejectCode(code: string): string {
   return /^[a-z][a-z0-9-]{0,63}$/u.test(code) ? code : 'profile-mismatch'
 }
 
+// Internal management observation only. No process facts are added to a
+// frame, to ChannelPeer or to the public transport configuration.
+type ObserveAcceptedPeer = (peer: Readonly<ChannelPeer>, pid: number, closed: Channel['closed']) => void
+
 /**
  * Native mrw-authority/2 transport over Unix domain sockets.
  */
 class NativeTransport implements AuthorityTransport {
   private readonly config: ResolvedConfig
 
-  constructor(config: NativeTransportConfig) {
+  private readonly observe: ObserveAcceptedPeer | undefined
+
+  constructor(config: NativeTransportConfig, observe?: ObserveAcceptedPeer) {
     this.config = resolveConfig(config)
+    this.observe = observe
   }
 
   /**
@@ -893,6 +900,9 @@ class NativeTransport implements AuthorityTransport {
       void channel.closed.then(() => { runtime.channels.delete(channel) })
       try {
         accept(channel)
+        // Only after kernel and transcript verification, verifyAttach,
+        // successful channel creation and acceptance by this listener.
+        this.observe?.(peer, attested.pid, channel.closed)
       } catch {
         pump.destroy()
         runtime.channels.delete(channel)
@@ -1172,8 +1182,9 @@ class NativeTransport implements AuthorityTransport {
  * Creates the native authenticated IPC transport for one Store.
  *
  * @param config transport configuration; invalid static options throw
+ * @param observe private listener for the supervised installation manager
  * @returns the {@link AuthorityTransport} implementation
  */
-export function createNativeTransport(config: NativeTransportConfig): AuthorityTransport {
-  return new NativeTransport(config)
+export function createNativeTransport(config: NativeTransportConfig, observe: ObserveAcceptedPeer | undefined = undefined): AuthorityTransport {
+  return new NativeTransport(config, observe)
 }

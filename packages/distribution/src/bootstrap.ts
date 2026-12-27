@@ -17,6 +17,7 @@ import { provisionAuthorityStore } from './internal/provision.ts'
 import { inspectProfileDirectory } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
+import { childExitPort } from './internal/managed-exit.ts'
 import { authorizeLaunch, claimEvidence, mandatory, type issueEvidence } from './internal/launch-evidence.ts'
 import type {
   AuthorityControlFacade,
@@ -24,6 +25,7 @@ import type {
   BoundSelection,
   Budget,
   Hash,
+  HostRegistration,
   Id,
   IdentityBinding,
   Invocation,
@@ -43,7 +45,7 @@ import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/appli
 import type { Platform, ProtectedBoundary, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import { createAuthorityFollower } from '@dsh-plugin-multi-root-workspace/authority/follower'
 import { createAuthorityOwner } from '@dsh-plugin-multi-root-workspace/authority/owner'
-import { createNativeTransport } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
+import { createNativeTransport, type AttachPeer } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
 import {
   createPhysicalIdentity,
   createPlatformLeaseProvider,
@@ -265,6 +267,42 @@ export { inspectProfileDirectory, planProfileInstallation, type ProfileReservati
 export type InstalledAuthority = Required<Pick<AuthorityHostOptions,
   'profile' | 'locator' | 'root' | 'endpointDirectory' | 'budget' | 'artifact' | 'install' | 'health' | 'activation'>>
 
+// A cold installation without a supervised ticket has no executable
+// dispatch. Only this module can observe that exact composition's cleanup.
+type ColdOwnerExit = Readonly<{
+  owner: AuthorityHost
+  managed: ManagedHost
+  signal: AbortSignal
+  version: U64
+  processInstance: Hash
+  domains: HostRegistration['domains']
+}>
+const inactiveOwners = new WeakMap<ManagedHost, Readonly<{
+  original: RunBinding
+  signal: AbortSignal
+  closed(): boolean
+}>>()
+
+type OrderedDispatch = Readonly<{
+  binding: RunBinding
+  digest: Hash
+  phase(): 'serving' | 'disposed' | undefined
+  matches(request: HostRegistration): boolean
+}>
+
+// Only claimEvidence can associate the original inherited ticket with the
+// live dispatch. Neither row configuration nor startAuthorityHost supplies it.
+const supervisedDispatch = new WeakMap<ReturnType<typeof issueEvidence>, OrderedDispatch>()
+const followerExits = new WeakMap<AuthorityHost, Readonly<{
+  instance: Hash
+  defer(version: U64, binding: Hash): Promise<void>
+}>>()
+
+/** Internal runtime adapter only. A prepared exit is never a retirement receipt. */
+export function supervisedFollowerExit(host: AuthorityHost) {
+  return followerExits.get(host)
+}
+
 /** Strict attachment. No test transport, synthetic physical identity or caller-supplied key. */
 export async function attachInstalledAuthority(dir: string, launch: InstalledAuthority, installation?: {
   operation: Id
@@ -273,7 +311,8 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   legacy?: Parameters<typeof provisionAuthorityStore>[0]['legacy']
   verify(): boolean
 }, mediumGuard?: AuthorityHostOptions['mediumGuard'],
-  boundaries?: Required<Pick<AuthorityHostOptions, 'protectedPaths' | 'primaryDirectory' | 'maxAdditionalRoots' | 'boundariesCurrent' | 'policyCurrent'>>,
+  boundaries?: Required<Pick<AuthorityHostOptions, 'protectedPaths' | 'primaryDirectory' | 'maxAdditionalRoots' | 'boundariesCurrent' | 'policyCurrent'>> &
+    { coldOwnerExit?(): ColdOwnerExit | undefined },
 ): Promise<Result<AuthorityHost>> {
   const { profile, locator, root, endpointDirectory, budget, artifact, install, health, activation } = launch
   const observed = await inspectProfileDirectory(dir, budget)
@@ -311,13 +350,38 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
     if (!prepared.ok) return prepared
     if (!verified()) return invalidate()
   }
-  const attached = await startAuthorityHost({
+  const ticket = (launch as InstalledAuthority & { ticket?: ReturnType<typeof issueEvidence> }).ticket
+  const control = ticket && childExitPort(ticket)
+  const supervised = ticket && mediumGuard && boundaries ? () => {
+    const dispatch = supervisedDispatch.get(ticket)
+    if (!dispatch || !boundaries.boundariesCurrent() || dispatch.binding.install !== install ||
+      dispatch.binding.artifact !== artifact || canonicalJson(dispatch.binding.profile) !== canonicalJson(profile)) return
+    return dispatch
+  } : undefined
+  let originalOwner: AuthorityHost | undefined
+  const readExit = boundaries?.coldOwnerExit
+  const coldExit = !ticket && mediumGuard && readExit ? () => {
+    const exit = readExit()
+    if (!exit || !originalOwner || exit.owner !== originalOwner || !originalOwner.connected ||
+      originalOwner.role !== 'owner' || exit.managed.profile !== profile ||
+      exit.managed.authority?.propose !== originalOwner.facade.propose) return
+    const runtime = inactiveOwners.get(exit.managed)
+    if (!runtime || runtime.signal !== exit.signal || !runtime.closed()) return
+    const binding = runtime.original
+    if (binding !== exit.managed.binding || binding.role !== 'owner' || binding.install !== install ||
+      binding.artifact !== artifact || binding.authorityGeneration !== originalOwner.generation ||
+      canonicalJson(binding.profile) !== canonicalJson(profile)) return
+    return { profile, gen: binding.authorityGeneration, install, binding: sha256Hex(canonicalJson(binding)),
+      phase: 'disposed' as const, inactive: { version: exit.version, processInstance: exit.processInstance,
+        roster: sha256Hex(canonicalJson([...exit.domains].sort((a, b) => a.scope.localeCompare(b.scope)))) } }
+  } : undefined
+  const attached = await openAuthorityHost({
     profile, locator, root, endpointDirectory, budget, artifact, install, health, activation,
     ...(legacy ? { migrationSource: legacy.read } : {}),
     ...(mediumGuard ? { mediumGuard } : {}),
     ...(boundaries && { policyCurrent: boundaries.policyCurrent, boundariesCurrent: boundaries.boundariesCurrent, protectedPaths: boundaries.protectedPaths, primaryDirectory: boundaries.primaryDirectory,
       maxAdditionalRoots: boundaries.maxAdditionalRoots }),
-  })
+  }, supervised, control, coldExit)
   if (!attached.ok) return installation && !verified() ? invalidate() : attached
   const current = await inspectProfileDirectory(dir, budget)
   if (installation && (attached.value.role !== 'owner' || !verified())) {
@@ -326,6 +390,54 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
   if (!current.ok || current.value.anchor !== profile.anchor || current.value.locator !== locator) {
     await attached.value.dispose()
     return fail('profile-mismatch', 'Profile changed while attaching')
+  }
+  if (coldExit && attached.value.role === 'owner') originalOwner = attached.value
+  if (supervised) {
+    const host = attached.value
+    const valid = () => {
+      const dispatch = supervised()
+      return dispatch && host.connected && dispatch.binding.role === host.role &&
+        dispatch.binding.authorityGeneration === host.generation ? dispatch : undefined
+    }
+    const api = host.facade
+    const register = api.register.bind(api)
+    const retire = api.retire.bind(api)
+    let registered: { dispatch: OrderedDispatch; version: U64; roster: Hash } | undefined
+    api.register = async (request, b) => {
+      const current = valid()
+      const snapshot = structuredClone(request)
+      if (!current?.matches(snapshot) || (control && host.role === 'follower' && snapshot.runtime.processInstance !== control.instance)) {
+        return fail('registration-required', 'the supervised dispatch is unavailable')
+      }
+      const result = await register(snapshot, b)
+      if (result.ok) {
+        const domains = snapshot.domains.map(domain => domain.version === ZERO_U64 ? { ...domain, version: result.value } : domain)
+        const roster = sha256Hex(canonicalJson(domains.sort((a, b) => a.scope.localeCompare(b.scope))))
+        registered = { dispatch: current, version: result.value, roster }
+      }
+      return result
+    }
+    api.retire = async (request, b) => {
+      if (!registered || registered.version !== request.version || valid() !== registered.dispatch ||
+        registered.dispatch.phase() !== 'disposed') {
+        return fail('retirement-incomplete', 'supervised dispatch cleanup was not established')
+      }
+      return retire(request, b)
+    }
+    if (control && host.role === 'follower') {
+      followerExits.set(host, Object.freeze({
+        instance: control.instance,
+        async defer(version: U64, binding: Hash) {
+          const current = valid()
+          if (!current || current.digest !== binding || current.phase() !== 'disposed' ||
+            (registered ? registered.version !== version || registered.dispatch !== current : version !== ZERO_U64)) {
+            throw new Error('retirement-incomplete')
+          }
+          const roster = registered?.roster ?? sha256Hex(canonicalJson([]))
+          if (!await control.ask({ version, binding, gen: host.generation, roster })) throw new Error('retirement-incomplete')
+        },
+      }))
+    }
   }
   return attached
 }
@@ -344,6 +456,15 @@ function disposeQuietly(task: () => Promise<void>): Promise<void> {
  * @returns the started host, or a structured denial when neither role can start.
  */
 export async function startAuthorityHost(options: AuthorityHostOptions): Promise<Result<AuthorityHost>> {
+  return openAuthorityHost(options)
+}
+
+async function openAuthorityHost(
+  options: AuthorityHostOptions,
+  supervised?: () => OrderedDispatch | undefined,
+  control?: ReturnType<typeof childExitPort>,
+  coldExit?: Parameters<typeof createAuthorityOwner>[0]['orderedInstallation'],
+): Promise<Result<AuthorityHost>> {
   const { profile } = options
   const platform = hostPlatform(options.platform)
   const references = options.references ?? createAuthorityReferences()
@@ -416,6 +537,8 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
   let openedStore: AuthorityStore | undefined
   let heldLease: Lease | undefined
   let listenGeneration: U64 = ZERO_U64
+  const supervisedPeers = supervised && control
+    ? new WeakMap<Readonly<AttachPeer>, Readonly<{ pid: number; binding: Hash; processInstance: Hash }>>() : undefined
   const transport = createNativeTransport({
     profileBinding,
     store: profile.store,
@@ -438,7 +561,13 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     },
     allowRestricted: options.allowRestricted === true,
     platform,
-  })
+  }, supervisedPeers ? (peer, pid, closed) => {
+    if (!Number.isSafeInteger(pid) || pid < 1 || supervisedPeers.has(peer)) throw new Error('invalid supervised peer')
+    const identity = Object.freeze({ pid, binding: peer.binding, processInstance: peer.processInstance })
+    supervisedPeers.set(peer, identity)
+    const forget = () => { supervisedPeers.delete(peer) }
+    void closed.then(forget, forget)
+  } : undefined)
   const openStore = async (resolveProof: (proof: Opaque) => PlanExecution | undefined, lease: Lease): Promise<Result<AuthorityStore>> => {
     if (options.mediumGuard && !await options.mediumGuard.acquire()) {
       return fail('legacy-writer-not-isolated', 'the original writer lock is not held')
@@ -483,6 +612,20 @@ export async function startAuthorityHost(options: AuthorityHostOptions): Promise
     ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
     ...(options.migrationSource ? { migrationSource: options.migrationSource } : {}),
     ...(options.bindClosureLookup ? { bindClosureLookup: options.bindClosureLookup } : {}),
+    ...(supervisedPeers && control ? {
+      observeManagedExits(accept) { control.accept = accept },
+      managedPeer(peer) { return supervisedPeers.get(peer) },
+    } : {}),
+    ...(supervised || coldExit ? { orderedInstallation() {
+      if (!openedStore || !heldLease || !valid() || !options.mediumGuard?.current()) return
+      if (!supervised) return coldExit?.()
+      const dispatch = supervised()
+      if (!dispatch || dispatch.binding.role !== 'owner') return
+      const phase = dispatch.phase()
+      if (!phase) return
+      return { profile: dispatch.binding.profile, gen: dispatch.binding.authorityGeneration,
+        install: dispatch.binding.install, binding: dispatch.digest, phase }
+    } } : {}),
     profile,
     leaseProvider,
     openStore,
@@ -963,11 +1106,12 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     capabilityEpoch: binding.capabilityEpoch,
     enabled: [],
   }
-  const attested = options.ticket ? claimEvidence(options.ticket, {
+  const ticket = options.ticket
+  const attested = ticket ? claimEvidence(ticket, {
     mode: options.mode, profile: binding.profile, hostKind: options.hostKind, install: binding.install, artifact: binding.artifact,
     config: binding.config, connection: binding.connection,
   }) : undefined
-  if (options.ticket && (!attested || (options.mode === 'enhanced' && !enhancedProviders) || options.capabilities || options.capabilityCatalog)) {
+  if (ticket && (!attested || (options.mode === 'enhanced' && !enhancedProviders) || options.capabilities || options.capabilityCatalog)) {
     return fail('invalid-composition', 'installation evidence is absent, replayed or mixed')
   }
   const originalBinding = binding
@@ -985,6 +1129,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   let capabilityResolver = bindCapabilities()
   let lastObserved = options.lastObserved
   let disposed = false
+  let cleanupComplete = false
   let cleanup: Promise<void> | undefined
   let invalidated = false
   let dispatchCheck: (() => boolean) | undefined
@@ -1349,13 +1494,49 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
           try { await host.dispose() } catch (error) { failures.push(error) }
         }
         if (failures.length) throw new AggregateError(failures, 'managed Host cleanup incomplete')
+        cleanupComplete = true
       })
       return cleanup
     },
   }
-  if (attested) {
+  if (!ticket && !attested && authority && role === 'owner' && options.mode === 'native' &&
+    !options.capabilities && !capabilityResolver && !nativePlanA && !enhancedProviders &&
+    required.length === mandatory.length && mandatory.every(id => required.includes(id))) {
+    const initial = verified
+    const digest = sha256Hex(canonicalJson(originalBinding))
+    const signal = options.budget.signal
+    inactiveOwners.set(hostObject, { original: originalBinding, signal, closed() {
+      return signal.aborted && disposed && cleanupComplete && binding === originalBinding &&
+        digest === sha256Hex(canonicalJson(binding)) && !mountedDispatch.has(hostObject) &&
+        !dispatchCheck && !invalidated && !retirements.length && !fenceRestores.length && !hostContributions.length &&
+        !capabilityResolver && verified === initial && verified.context === null && !verified.enabled.length &&
+        running === null && activationState === 'inert' && effective === null
+    } })
+  }
+  if (attested && ticket) {
     certifiedNeeds.set(hostObject, attested.requirements)
     attested.attach(hostObject)
+    const digest = sha256Hex(canonicalJson(originalBinding))
+    const phase = () => {
+      if (binding !== originalBinding || sha256Hex(canonicalJson(binding)) !== digest || !process.connected) return
+      if (!disposed) return attested.approved() && mountedDispatch.has(hostObject) && !invalidated ? 'serving' : undefined
+      if (cleanupComplete && !mountedDispatch.has(hostObject) && !ticket.supervised() &&
+        running === null && activationState === 'inert' && effective === null) {
+        return 'disposed'
+      }
+    }
+    supervisedDispatch.set(ticket, {
+      binding: originalBinding, digest, phase,
+      matches(request) {
+        const runtime = request.runtime
+        const state = currentState()
+        return phase() === 'serving' && state.ready && request.binding === digest && runtime.mode === state.effective &&
+          runtime.run === originalBinding.hostRun && runtime.install === originalBinding.install &&
+          runtime.bindingEpoch === originalBinding.profile.bindingEpoch && runtime.composition === originalBinding.compositionHash &&
+          runtime.compositionEpoch === originalBinding.compositionEpoch && runtime.capabilityEpoch === originalBinding.capabilityEpoch &&
+          runtime.capabilities === sha256Hex(canonicalJson(state.verified))
+      },
+    })
   }
   return ok(hostObject)
 }

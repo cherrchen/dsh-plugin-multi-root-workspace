@@ -271,8 +271,10 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner'].includes(variant) ? await installCli() : undefined
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+    'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+      'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
@@ -436,6 +438,44 @@ describe('S6-4 real activation and migration', () => {
         try {
           db.exec(`CREATE TRIGGER refuse_pid BEFORE UPDATE OF pid ON runs BEGIN SELECT RAISE(${action}); END`)
         } finally { db.close() }
+      }
+      let interrupted = 0
+      let expired = false
+      const replacement = JSON.stringify([randomUUID(), plan.profile.store])
+      if (['shared-owner-timeout', 'shared-owner-replaced', 'shared-owner-expired'].includes(variant)) {
+        // Keep both real processes and the kernel-attested transport. Drop
+        // only a private drain request or change management state while
+        // waiting for the real post-exit Owner acknowledgement.
+        const original = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+        vi.mocked(fork).mockImplementationOnce((entry, args, options) => {
+          const actual = original.fork(entry, args, options)
+          const send = actual.send
+          actual.send = function (...params: unknown[]) {
+            const { command } = params[0] as { command?: { phase: string; run: string; pid: number } }
+            if (command?.phase === 'drain' && variant === 'shared-owner-timeout') {
+              interrupted++
+              const callback = params.at(-1)
+              if (typeof callback === 'function') queueMicrotask(() => callback(null))
+              return true
+            }
+            const result = Reflect.apply(send, actual, params)
+            if (command?.phase === 'exited') {
+              if (variant === 'shared-owner-expired') {
+                expired = true
+                interrupted++
+              } else if (variant === 'shared-owner-replaced') {
+                const activation = new DatabaseSync(activationPath)
+                try {
+                  const changed = activation.prepare("UPDATE runs SET owner=? WHERE run=? AND pid=? AND phase='serving'")
+                    .run(replacement, command.run, command.pid)
+                  interrupted += Number(changed.changes)
+                } finally { activation.close() }
+              }
+            }
+            return result
+          }
+          return actual
+        })
       }
       const handoff = variant.startsWith('handoff-')
       const child = await (async () => {
@@ -601,14 +641,48 @@ describe('S6-4 real activation and migration', () => {
       if (cold && variant.startsWith('shared-owner')) {
         expect(await child.ready).toBe(true)
         expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
-        const args = [...launch.args.slice(0, -1), variant === 'shared-owner-crash' ? 'shared-follower-loss' : 'shared-follower']
+        const peerMode = variant === 'shared-owner-crash' ? 'shared-follower-loss'
+          : variant === 'shared-owner-handoff' ? 'shared-follower-delayed'
+            : variant === 'shared-owner-withdrawn' ? 'shared-follower-failed' : 'shared-follower'
+        const args = [...launch.args.slice(0, -1), peerMode]
         const peerProgram = sha256Hex(canonicalJson({ entry: launch.entry, args, execArgv: launch.execArgv,
           content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
         const webPin = { ...evidencePin, runtime: web.runtime, certification: sha256Hex(canonicalJson(web)) }
         const peerOptions = { ...cold, host: 'web' as const, args, confirm: async () => true,
-          inspect: () => ({ ...installed!.options.inspect(), program: peerProgram, evidencePin: webPin }) }
+          inspect: () => {
+            if (expired) throw new Error('installation-continuity-unknown')
+            return { ...installed!.options.inspect(), program: peerProgram, evidencePin: webPin }
+          } }
         await expect(openInstalledSupervisor({ ...peerOptions, inspect: () => ({ ...cold.inspect(), program: peerProgram }) }))
           .rejects.toThrow('capability-evidence-invalid')
+        if (variant === 'shared-owner-foreign') {
+          const entry = fileURLToPath(new URL('../support/authority-exit-parent.ts', import.meta.url))
+          const manager = fork(entry, [], { execArgv: launch.execArgv, timeout: 40_000 })
+          const closed = once(manager, 'close')
+          const observations: Array<{ run: string; ready: boolean; clean: boolean }> = []
+          manager.on('message', message => { observations.push(message as typeof observations[number]) })
+          const { host, dir, root: storeRoot, legacyRoot, endpointDirectory, maxAdditionalRoots, config, health } = peerOptions
+          manager.send({ host, dir, root: storeRoot, legacyRoot, endpointDirectory, maxAdditionalRoots, config, health,
+            entry: launch.entry, args, execArgv: launch.execArgv, observed: peerOptions.inspect(), catalog: bytes })
+          expect(await closed).toEqual([0, null])
+          expect(observations).toHaveLength(1)
+          const [remote] = observations
+          expect(remote).toMatchObject({ ready: true, clean: false })
+          expect(remote!.run).not.toBe(child.run)
+          const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+          const activation = new DatabaseSync(activationPath, { readOnly: true })
+          try {
+            const row = db.prepare('SELECT phase, retirement_proof FROM host_run WHERE run=?')
+            await expect.poll(() => row.get(remote!.run), { timeout: 8000 })
+              .toMatchObject({ phase: 'uncertain', retirement_proof: null })
+            expect(activation.prepare('SELECT phase FROM runs WHERE run=?').get(remote!.run)?.phase).toBe('uncertain')
+            expect(await child.stop()).toBe(true)
+            expect(row.get(child.run)?.phase).toBe('retired')
+            expect(row.get(remote!.run)).toMatchObject({ phase: 'uncertain', retirement_proof: null })
+            expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
+          } finally { activation.close(); db.close() }
+          return
+        }
         const peer = await openInstalledSupervisor(peerOptions)
         try {
           const second = peer.start()
@@ -677,6 +751,67 @@ describe('S6-4 real activation and migration', () => {
             try { expect(() => changed.start()).toThrow('installation-continuity-unknown') }
             finally { await changed.close() }
             const removal = asId(randomUUID())
+            if (['shared-owner-timeout', 'shared-owner-replaced', 'shared-owner-expired'].includes(variant)) {
+              expect(await second.stop()).toBe(false)
+              expect(interrupted).toBe(1)
+              const activation = new DatabaseSync(activationPath, { readOnly: true })
+              try {
+                const row = activation.prepare('SELECT phase, owner FROM runs WHERE run=?').get(second.run)
+                if (variant === 'shared-owner-replaced') {
+                  expect(row).toEqual({ phase: 'serving', owner: replacement })
+                } else {
+                  expect(row?.phase).toBe('uncertain')
+                }
+              } finally { activation.close() }
+              const state = db.prepare('SELECT phase, length(retirement_proof) AS proof FROM host_run WHERE run=?')
+              // A technical retirement can finish before the management
+              // receipt loses continuity. Neither can stand in for the other.
+              const expected = variant === 'shared-owner-timeout' ? { phase: 'uncertain', proof: null }
+                : { phase: 'retired', proof: 32 }
+              await expect.poll(() => state.get(second.run), { timeout: 8000 }).toEqual(expected)
+              expect(await child.stop()).toBe(true)
+              expect(state.get(second.run)).toEqual(expected)
+              expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
+              return
+            }
+            if (variant === 'shared-owner-handoff' || variant === 'shared-owner-withdrawn') {
+              const state = db.prepare('SELECT phase, version, domains, retirement_proof FROM host_run WHERE run=?')
+              const before = (run: string) => {
+                const row = state.get(run)!
+                return { ...row, domains: createHash('sha256').update(row.domains as Uint8Array).digest('hex') }
+              }
+              const owner = before(child.run)
+              const prior = before(second.run)
+              let done = false
+              const stopping = second.stop().then(result => { done = true; return result })
+              try {
+                await expect.poll(() => existsSync(join(base, 'exit-prepared')) && before(second.run)?.phase,
+                  { timeout: 8000 }).toBe('uncertain')
+                expect(done).toBe(false)
+                expect(before(second.run)).toMatchObject({ version: Number(prior.version) + 2,
+                  domains: prior.domains, retirement_proof: null })
+                expect(before(child.run)).toEqual(owner)
+                expect(await child.stop()).toBe(false)
+              } finally {
+                writeFileSync(join(base, 'release-exit'), '')
+              }
+              const complete = variant === 'shared-owner-handoff'
+              expect(await stopping).toBe(complete)
+              const after = before(second.run)
+              if (complete) {
+                expect(after).toMatchObject({ version: Number(prior.version) + 3, phase: 'retired' })
+                expect(after.retirement_proof).toHaveLength(32)
+              } else {
+                expect(after).toMatchObject({ version: Number(prior.version) + 2,
+                  phase: 'uncertain', domains: prior.domains, retirement_proof: null })
+              }
+              expect(before(child.run)).toEqual(owner)
+              expect(await child.stop()).toBe(true)
+              expect(before(child.run)?.phase).toBe('retired')
+              expect(before(second.run)).toEqual(after)
+              expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
+              return
+            }
             if (variant === 'shared-owner-first') {
               confirmed = true
               await expect(supervisor.activateEnhanced(child.run, version, Date.now() + 60_000)).rejects.toThrow('retirement-incomplete')

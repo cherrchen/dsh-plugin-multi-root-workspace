@@ -41,10 +41,19 @@ export async function inheritedNativeFixture(base: string) {
     if (world.fs && originals.some(([key, method]) => Reflect.get(world.fs!, key) !== method)) throw new Error('patch delegate was not restored')
     if (world.fs && ((world.fs as typeof ctx.fs).writeText !== originalWrite || (world.fs as typeof ctx.fs).editText !== originalEdit)) throw new Error('delegate was not restored')
     const marker = process.argv[5] === 'shared-follower-loss' ? 'released-' + process.pid : process.argv[5]?.endsWith('-mode') ? 'restored-' + process.pid
-      : process.argv[5] === 'shared-follower' ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'
+      : process.argv[5]?.startsWith('shared-follower') ? 'peer-restored' : recoveringReceipt ? 'lookup-restored' : 'delegate-restored'
     writeFileSync(join(base, marker), 'yes', { flag: 'wx' })
     await world.dispose()
     await ctx.fiber.dispose()
+    if (process.argv[5] === 'shared-follower-delayed' || process.argv[5] === 'shared-follower-failed') {
+      writeFileSync(join(base, 'exit-prepared'), 'yes', { flag: 'wx' })
+      const until = Date.now() + 12_000
+      while (!existsSync(join(base, 'release-exit'))) {
+        if (Date.now() >= until) throw new Error('release-timeout')
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      if (process.argv[5] === 'shared-follower-failed') throw new Error('cleanup-failed')
+    }
   }
   try {
     await mountCompat(ctx)

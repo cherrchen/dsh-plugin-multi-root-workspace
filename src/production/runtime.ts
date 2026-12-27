@@ -10,7 +10,7 @@
  */
 
 import { createSessionRegistration } from './registration.ts'
-import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
+import { disposeInstalledAuthority, installedAuthority, observeColdOwner } from './installed-authority.ts'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -293,6 +293,11 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const unsubscribers: Array<() => void> = []
   if (installed?.host) {
     registration = createSessionRegistration(root, installed.host, managedHost)
+    observeColdOwner(root, managedHost, controller.signal, () => {
+      const entry = runtimes.get(root)
+      if (!entry?.closing || entry.identity !== identity || entry.runtime?.managedHost !== managedHost) return
+      return registration?.snapshot(controller.signal)
+    })
     const hold = registration.register
     const observe = async (id: string) => {
       const ref = rootOriginOf(root, id)

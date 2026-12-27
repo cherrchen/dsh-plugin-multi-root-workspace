@@ -581,6 +581,9 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
     } finally { await concurrent.dispose() }
     expect(owner?.connected).toBe(true)
     const register = vi.spyOn(owner!.facade, 'register')
+    const mounted = must(await getProductionRuntime(cold.ctx))
+    const original = mounted.managedHost
+    expect(original.currentState().verified.missingMandatory).toHaveLength(6)
     const submitRetirement = owner!.facade.retire.bind(owner!.facade)
     const retire = vi.spyOn(owner!.facade, 'retire')
     const enter = (name: string, cwd: string) => {
@@ -599,8 +602,17 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       // Cordis invokes the Registry and runtime disposers concurrently. Both
       // must await the same retirement without closing the Owner underneath it.
       const hold = Promise.withResolvers<void>()
+      const denials: Result<unknown>[] = []
       retire.mockImplementationOnce(async (request, input) => {
         await hold.promise
+        // The original, correctly formed retirement must remain unusable
+        // while the runtime is pointing at another object, even a copy.
+        try {
+          Reflect.set(mounted, 'managedHost', { ...original })
+          denials.push(await submitRetirement(request, input))
+        } finally { Reflect.set(mounted, 'managedHost', original) }
+        denials.push(await submitRetirement({ ...request, version: register.mock.calls[1]![0].version }, input))
+        denials.push(await submitRetirement({ ...request, sealed: request.sealed.slice(1) }, input))
         return submitRetirement(request, input)
       })
       const closing = cold.ctx.fiber.dispose()
@@ -614,6 +626,11 @@ it.runIf(process.platform === 'darwin')('mounts the protected Owner under Cordis
       }
       expect(retire).toHaveBeenCalledTimes(1)
       expect(must(await retire.mock.results[0]!.value)).toBe('3')
+      expect(denials).toMatchObject([
+        { ok: false, error: { code: 'retirement-incomplete' } },
+        { ok: false, error: { code: 'stale-registration' } },
+        { ok: false, error: { code: 'retirement-incomplete' } },
+      ])
       expect(register).toHaveBeenCalledTimes(2)
       const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
       try {

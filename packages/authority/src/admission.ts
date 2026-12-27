@@ -33,6 +33,7 @@ import type {
   Key,
   Origin,
   Profile,
+  Receipt,
   RegistryTransaction,
   RemoteGrantRecord,
   Relative,
@@ -328,7 +329,15 @@ export type RecoveryInventory = Readonly<{
   previous: HostRunRecord
   currentRev: U64
   runtime: HostRuntime
-  settled: readonly Readonly<{ scope: Hash; barrier: Barrier; decision: ResumeRequest['decision']; revision: U64; request?: Id }>[]
+  settled: readonly Readonly<{
+    scope: Hash
+    barrier: Barrier
+    decision: ResumeRequest['decision']
+    revision: U64
+    request?: Id
+    /** A disconnected, unresumed closure needs its exact observed receipt. */
+    receipt?: Receipt
+  }>[]
   previousEntriesClosed: true
   copiesInvalidated: true
   pendingWithdrawn: true
