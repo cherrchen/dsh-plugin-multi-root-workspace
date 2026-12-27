@@ -8,7 +8,8 @@
  */
 
 import { protectedStorePaths } from '../../packages/adapters/src/platform/protected-store.ts'
-import { windowsKey, windowsLayout } from '../../packages/adapters/src/platform/windows.ts'
+import { windowsKey, windowsLayout, windowsNative } from '../../packages/adapters/src/platform/windows.ts'
+import { windowsIpc } from '../../packages/adapters/src/ipc/windows.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -541,6 +542,7 @@ export type IpcChildListenConfig = {
 
 /** Union of child-process modes. */
 export type IpcChildConfig = IpcChildAttachConfig | IpcChildListenConfig
+  | { readonly mode: 'restricted-windows-pipe'; readonly endpointDirectory: string }
 
 function emit(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + '\n')
@@ -636,12 +638,86 @@ async function runListen(config: IpcChildListenConfig): Promise<void> {
   await new Promise<void>(() => {})
 }
 
+// As in windows-authority.spec.ts, narrow only this child's calling thread.
+// Restrict to the existing user SID so the unmodified private pipe DACL can
+// admit the connection. A DACL denial would never exercise server attestation.
+function withRestrictedPipeToken(connectPeer: () => void): void {
+  const win = windowsNative()
+  const source = Buffer.alloc(8)
+  const result = Buffer.alloc(8)
+  const thread = Buffer.alloc(8)
+  const user = Buffer.alloc(1024)
+  const actual = Buffer.alloc(1024)
+  const size = Buffer.alloc(4)
+  const ptr = (value: Buffer) => Number(value.readBigUInt64LE())
+  const get = win.a('int GetTokenInformation(intptr, int, void *, uint, void *)')
+  const restrict = win.a('int CreateRestrictedToken(intptr, uint, uint, void *, uint, void *, uint, void *, void *)')
+  const impersonate = win.a('int ImpersonateLoggedOnUser(intptr)')
+  const current = win.a('int OpenThreadToken(intptr, uint, int, void *)')
+  const restricted = win.a('int IsTokenRestricted(intptr)')
+  const equal = win.a('int EqualSid(intptr, intptr)')
+  const revert = win.a('int RevertToSelf()')
+  function closeTokens(): void {
+    let incomplete = false
+    for (const out of [thread, result, source]) {
+      const handle = ptr(out)
+      if (!handle) continue
+      try {
+        if (!win.close(handle)) incomplete = true
+      } catch { incomplete = true }
+    }
+    if (incomplete) throw new Error('child token cleanup incomplete')
+  }
+  try {
+    if (!win.a('int OpenProcessToken(intptr, uint, void *)')(-1, 10, source)
+      || !get(ptr(source), 1, user, user.length, size)) throw new Error('child token unavailable')
+    // TOKEN_USER starts with the SID_AND_ATTRIBUTES for our own user.
+    if (!restrict(ptr(source), 1, 0, null, 0, null, 1, user, result)
+      || !impersonate(ptr(result))) throw new Error('child restriction failed')
+    try {
+      if (!current(-2, 8, 1, thread) || !restricted(ptr(thread))
+        || !get(ptr(thread), 1, actual, actual.length, size)
+        || !equal(ptr(user), ptr(actual))) throw new Error('restricted same-user thread required')
+      // Both opening the pipe and sending the v2 preamble must be synchronous.
+      connectPeer()
+    } finally { if (!revert()) process.abort() }
+  } finally { closeTokens() }
+}
+
+async function runRestrictedWindowsPipe(endpointDirectory: string): Promise<void> {
+  const endpoint = nativeTransportEndpoint({ store: IPC_STORE, endpointDirectory })
+  const pipe = windowsIpc()
+  const fd = pipe.open()
+  let peer: ReturnType<typeof pipe.attest> | undefined
+  let received = 0
+  try {
+    withRestrictedPipeToken(() => {
+      if (!pipe.connect(fd, endpoint)) throw new Error('private pipe connection failed')
+      // Retain the pin even if cleanup of the thread token then fails.
+      peer = pipe.attest(fd)
+    })
+    const socket = pipe.wrap(fd)
+    socket.on('data', (bytes: Buffer) => { received += bytes.length })
+    await new Promise<void>((resolve, reject) => {
+      socket.once('error', reject)
+      socket.once('close', resolve)
+    })
+  } finally {
+    try { peer?.release() } finally {
+      pipe.closeFd(fd)
+      pipe.assertCleanup?.()
+    }
+  }
+  emit({ event: 'restricted-pipe-closed', received })
+}
+
 async function runChildMain(): Promise<void> {
   try {
     const raw = process.argv[2]
     if (raw === undefined) throw new Error('missing IPC child configuration')
     const config = JSON.parse(raw) as IpcChildConfig
-    if (config.mode === 'attach') await runAttach(config)
+    if (config.mode === 'restricted-windows-pipe') await runRestrictedWindowsPipe(config.endpointDirectory)
+    else if (config.mode === 'attach') await runAttach(config)
     else await runListen(config)
   } catch (error) {
     emit({ event: 'child-error', message: error instanceof Error ? error.message : String(error) })

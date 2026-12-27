@@ -10,6 +10,8 @@ on:
       - tests/client-panel.spec.tsx
       - tests/client-ssh-panel.spec.tsx
       - tests/remote-preflight.test.mjs
+      - tests/integration/ipc-peer-auth.spec.ts
+      - tests/support/ipc-peer-child.ts
       - package.json
 
 permissions:
@@ -592,7 +594,7 @@ jobs:
             DSH_AUTHORITY_FIXTURE_ROOT=$(node -p "require('node:os').homedir()")
             export DSH_AUTHORITY_FIXTURE_ROOT
             pnpm exec vitest run tests/integration/windows-authority.spec.ts tests/integration/sqlite-storage.spec.ts tests/integration/ipc-peer-auth.spec.ts tests/authority-native.spec.ts \
-              --testNamePattern 'rejects a restricted Windows token and|rejects NTFS junctions and stale case|binds NTFS volume, full FileIdInfo and|creates private media and detects an|attests both Windows pipe peers before|keeps an exclusive lease until the|excludes concurrent holders and verifies SQLite|refuses unprotected Windows directories before creating|accepts a same-uid unrestricted child under|rejects a tampered handshake transcript proof|authenticates a same-user unrestricted Host and|refuses a real Windows ACL runner' \
+              --testNamePattern 'rejects a restricted Windows token and|rejects NTFS junctions and stale case|binds NTFS volume, full FileIdInfo and|creates private media and detects an|attests both Windows pipe peers before|keeps an exclusive lease until the|excludes concurrent holders and verifies SQLite|refuses unprotected Windows directories before creating|accepts a same-uid unrestricted child under|rejects a tampered handshake transcript proof|authenticates a same-user unrestricted Host and|refuses a real Windows ACL runner|rejects a Windows child with a restricted same-user pipe token before the first v2 frame' \
               --reporter=json --outputFile.json="$RUNNER_TEMP/ordinary.json" > "$RUNNER_TEMP/ordinary.log" 2>&1
           fi
       - name: Exercise strict mrw-authority/2 rejection under NoNewPrivs
@@ -687,6 +689,7 @@ jobs:
               'tests/integration/ipc-peer-auth.spec.ts': [
                 'accepts a same-uid unrestricted child under the strict default peer policy',
                 'rejects a tampered handshake transcript proof with peer-rejected',
+                'rejects a Windows child with a restricted same-user pipe token before the first v2 frame',
               ],
               'tests/authority-native.spec.ts': [
                 'authenticates a same-user unrestricted Host and bounds requests to its epoch',
@@ -706,6 +709,9 @@ jobs:
             if (/MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|Cannot find module|ENOENT/iu.test(text)) return 'missing-input'
             if (/EACCES|EPERM|access denied|permission denied|operation not permitted/iu.test(text)) return 'access-refused'
             if (/capability-missing|native-unavailable|SANDBOX_UNAVAILABLE|unavailable on this host/iu.test(text)) return 'native-unavailable'
+            if (/child token unavailable|child restriction failed|restricted same-user thread required/u.test(text)) return 'child-token-prerequisite'
+            if (/private pipe connection failed/u.test(text)) return 'pipe-connection'
+            if (/cannot pin process|pipe process unavailable|Windows process token failed|unverified Windows process lifetime|pipe preamble failed/u.test(text)) return 'pipe-peer-prerequisite'
             if (/AssertionError|expected .+ to /iu.test(text)) return 'assertion'
             return 'test-error'
           }

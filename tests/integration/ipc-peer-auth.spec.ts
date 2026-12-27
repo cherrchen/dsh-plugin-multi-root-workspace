@@ -10,9 +10,10 @@
  * kernel attestation or transcript proof, never simulated.
  */
 
-import { chmodSync, linkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, lstatSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as windows from '../../packages/adapters/src/ipc/windows.ts'
 import type { Hash, StoreId, U64 } from '@dsh-plugin-multi-root-workspace/domain'
 import {
   fail,
@@ -90,8 +91,10 @@ async function startListener(
     channel.serve(handler)
   }, ipcBudget())
   if (!result.ok) throw new Error('listen failed: ' + result.error.code + ': ' + result.error.message)
-  cleanups.push(() => result.value.dispose())
-  return { accepted, observations, endpoint: nativeTransportEndpoint({ store: fixture.store, endpointDirectory: fixture.endpointDirectory }) }
+  const dispose = () => result.value.dispose()
+  cleanups.push(dispose)
+  const endpoint = nativeTransportEndpoint({ store: fixture.store, endpointDirectory: fixture.endpointDirectory })
+  return { accepted, observations, endpoint, dispose }
 }
 
 function childAttachConfig(fixture: IpcFixture, overrides: Partial<IpcChildAttachConfig> = {}): IpcChildAttachConfig {
@@ -175,6 +178,59 @@ describe.skipIf(!availability.available)('mrw-authority/2 kernel peer authentica
     expect(listener.accepted).toHaveLength(1)
     expect(listener.observations).toHaveLength(1)
     expect(listener.observations[0]!.peer).toBe(listener.accepted[0]!.peer)
+  })
+
+  it.runIf(process.platform === 'win32')('rejects a Windows child with a restricted same-user pipe token before the first v2 frame', async () => {
+    const fixture = makeFixture()
+    const handled: string[] = []
+    const verified: AttachPeer[] = []
+    // Observe the actual listener. A client-side refusal or a broken connection
+    // alone cannot establish that the server rejected the effective pipe token.
+    const factory = vi.spyOn(windows, 'windowsIpc')
+    cleanups.push(() => { factory.mockRestore() })
+    const listener = await startListener(fixture, async msg => {
+      handled.push(msg.kind)
+      return ok({ request: msg.id, body: msg.body })
+    }, {
+      allowRestricted: false,
+      overrides: { verifyAttach: peer => { verified.push(peer); return ok(true) } },
+    })
+    const created = factory.mock.results[0]
+    if (created?.type !== 'return') throw new Error('Windows listener backend unavailable')
+    const attest = vi.spyOn(created.value, 'attest')
+    const wrap = vi.spyOn(created.value, 'wrap')
+    cleanups.push(() => { wrap.mockRestore(); attest.mockRestore() })
+
+    const denied = await runIpcChild({ mode: 'restricted-windows-pipe', endpointDirectory: fixture.endpointDirectory })
+    expect(denied.events).toEqual([{ event: 'restricted-pipe-closed', received: 0 }])
+    expect(denied.code).toBe(0)
+    expect(attest).toHaveBeenCalledTimes(1)
+    const rejected = attest.mock.results[0]
+    expect(rejected?.type).toBe('throw')
+    expect(rejected?.value).toMatchObject({ message: 'restricted token' })
+    expect(wrap).not.toHaveBeenCalled()
+    expect(verified).toHaveLength(0)
+    expect(listener.accepted).toHaveLength(0)
+    expect(listener.observations).toHaveLength(0)
+    expect(handled).toHaveLength(0)
+
+    const ordinary = await runIpcChild(childAttachConfig(fixture, {
+      allowRestricted: false,
+      request: { kind: 'echo', body: 'strict' },
+    }))
+    expect(ordinary.code).toBe(0)
+    expect(attachResult(ordinary)).toMatchObject({ ok: true, request: { ok: true, body: 'strict' } })
+    expect(attest.mock.results.map(call => call.type)).toEqual(['throw', 'return'])
+    expect(wrap).toHaveBeenCalledTimes(1)
+    expect(verified).toHaveLength(1)
+    expect(listener.accepted).toHaveLength(1)
+    expect(listener.observations).toHaveLength(1)
+    expect(handled).toEqual(['echo'])
+    await listener.observations[0]!.closed
+    // afterEach is best-effort. Require successful native cleanup on this path.
+    await listener.dispose()
+    fixture.cleanup()
+    expect(lstatSync(fixture.base, { throwIfNoEntry: false })).toBeUndefined()
   })
 
   it.skipIf(process.platform === 'win32')('rejects a restricted child at kernel attestation before any frame', async context => {
