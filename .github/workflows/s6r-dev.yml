@@ -22,6 +22,8 @@ jobs:
             files: >-
               tests/contracts/authority.spec.ts
               tests/contracts/authority-follower.spec.ts
+              tests/contracts/file-effects-stage6.spec.ts
+              tests/contracts/process-fence-stage6.spec.ts
               tests/e2e/authority-process.e2e.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
@@ -217,6 +219,12 @@ jobs:
           if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(installation?.length, 8)
             for (const test of installation) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
+          if (LANE === 'authority') {
+            for (const file of ['tests/contracts/file-effects-stage6.spec.ts', 'tests/contracts/process-fence-stage6.spec.ts']) {
+              const row = rows.find(test => test.file === file)
+              assert.ok(row && row.passed === row.total && row.passed > 0, file)
+            }
           }
           if (LANE === 'management') {
             assert.equal(panel?.length, 4)
