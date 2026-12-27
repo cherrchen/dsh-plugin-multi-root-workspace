@@ -2454,10 +2454,12 @@
         "resources:check",
         "baseline:multi-environment",
         "helper:measure-skills",
-        "ci:version-lane"
+        "ci:version-lane",
+        "ci:s6r-remote"
       ],
       "outputs": [
-        "separate G0, Ubuntu group 1 and hosted runner inventory records per run and attempt"
+        "separate G0, Ubuntu group 1 and hosted runner inventory records per run and attempt",
+        "isolated Windows remote inventory with tool status and no guest execution"
       ],
       "sideEffects": [
         "isolated CI checkouts, disposable G0 profiles and temporary ext4 volumes"
@@ -2467,6 +2469,46 @@
       "platforms": [
         "linux",
         "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "ci:s6r-remote-test",
+      "entry": "node --test tests/remote-preflight.test.mjs",
+      "class": "test",
+      "level": "lightweight",
+      "resourceProfile": "ci",
+      "dependsOn": [],
+      "outputs": [
+        "remote inventory parser, identity and redaction checks"
+      ],
+      "sideEffects": [],
+      "measurement": "test",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "ci:s6r-remote",
+      "script": "ci/s6r/remote-preflight.mjs",
+      "class": "probe",
+      "level": "manual",
+      "resourceProfile": "probe",
+      "dependsOn": [
+        "ci:s6r-remote-test"
+      ],
+      "outputs": [
+        "per-run and attempt Windows remote inventory in s0-windows.json"
+      ],
+      "sideEffects": [
+        "short local client version and registration queries on an isolated Windows runner"
+      ],
+      "measurement": "manual",
+      "defaultAcceptance": false,
+      "platforms": [
         "windows"
       ]
     },

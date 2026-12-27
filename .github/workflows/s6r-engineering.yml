@@ -9,6 +9,7 @@ on:
       - src/client/**/*
       - tests/client-panel.spec.tsx
       - tests/client-ssh-panel.spec.tsx
+      - tests/remote-preflight.test.mjs
       - package.json
 
 permissions:
@@ -446,5 +447,33 @@ jobs:
         with:
           name: s6r-platform-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/p0-${{ matrix.platform }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  remote:
+    name: S6-R engineering / remote inventory (windows)
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-remote]')
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Check remote inventory parsing, identity and redaction
+        run: node --test tests/remote-preflight.test.mjs
+      - name: Observe system clients without starting a guest or connection
+        id: collect
+        env:
+          S0_ENVIRONMENT: ${{ runner.environment }}
+          S0_LABEL: windows-2025
+        run: node scripts/ci/s6r/remote-preflight.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.collect.outputs.collected == 'true'
+        with:
+          name: s6r-remote-windows-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/s0-windows.json
           if-no-files-found: error
           retention-days: 7
