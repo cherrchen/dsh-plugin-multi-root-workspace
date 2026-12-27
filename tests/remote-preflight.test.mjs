@@ -21,7 +21,7 @@ const success = (stdout, stderr = '', encoding = 'utf8') => ({
 })
 const results = [
   success(sha + '\r\n' + tree + '\r\n'),
-  success('', 'OpenSSH_for_Windows_9.5p2, private-marker\n'),
+  success('', 'OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2\n'),
   success(version + 'Windows version: 10.0.26100.0\r\n', '', 'utf16le'),
   success('Default Distribution: private-marker\r\nDefault Version: 2\r\n'),
   success('\uFEFF' + list, '', 'utf16le'),
@@ -231,5 +231,104 @@ test('never marks an existing or partially written report and emits only a fixed
     })
     assert.equal(result, phase)
     assert.deepEqual(markers, [])
+  }
+})
+
+const ssh255 = { ...success('', 'private-marker'), status: 255 }
+const observedSSH = { state: 'OBSERVED', exit: 0, version: 'OpenSSH_for_Windows_9.5p2' }
+const failedSSH = { state: 'FAILED', exit: 255, reason: 'tool-exit' }
+const win32Env = {
+  ProgramData: 'C:\\ProgramData', SystemDrive: 'C:', windir: 'C:\\Windows',
+  USERPROFILE: 'C:\\home\\profile-marker', USERNAME: 'runner-marker',
+}
+
+function comparison(controls = [results[1], results[1], results[1]], system = win32Env) {
+  const { get, log } = fixture([results[0], ssh255, ...controls, ...results.slice(2)], {
+    env: { ...system, SSH_AUTH_SOCK: 'excluded', GITHUB_OUTPUT: 'excluded', GITHUB_TOKEN: 'excluded' },
+  })
+  const report = get()
+  assert.deepEqual(report.probes.openSSH, failedSSH)
+  assert.equal(report.certification, false)
+  assert.deepEqual(Object.values(report.execution), Array(4).fill('NOT_RUN'))
+  assert.doesNotMatch(JSON.stringify(report), /runner-marker|profile-marker|private-marker|excluded|ProgramData|System32/u)
+  return { report, log }
+}
+
+test('retains 255 and compares only pipe and Win32 defaults on the same targetless version command', () => {
+  const { report, log } = comparison()
+  assert.equal(report.complete, true)
+  assert.deepEqual(report.openSSHControls, { pipe: observedSSH, windows: observedSSH, windowsPipe: observedSSH, versions: 'same' })
+  assert.deepEqual(report.probes, { ...fixture().get().probes, openSSH: failedSSH })
+  assert.equal(log.length, 8)
+  const minimal = log[0].settings.env
+  assert.deepEqual(Object.keys(minimal).sort(), ['Path', 'SystemRoot', 'TEMP', 'TMP', 'WSL_UTF8'])
+  for (const [index, { command, args, settings }] of log.entries()) {
+    const pipe = index === 2 || index === 4
+    const windows = index === 3 || index === 4
+    assert.deepEqual(settings.env, windows ? { ...minimal, ...win32Env } : minimal)
+    if (index < 1 || index > 4) continue
+    assert.equal(command, 'C:\\Windows\\System32\\OpenSSH\\ssh.exe')
+    assert.deepEqual(args, ['-V'])
+    assert.equal(settings.shell, false)
+    assert.ok(settings.timeout > 0 && settings.timeout <= 15000)
+    assert.ok(settings.maxBuffer > 0 && settings.maxBuffer <= 65536)
+    assert.deepEqual(settings.stdio, [pipe ? 'pipe' : 'ignore', 'pipe', 'pipe'])
+    assert.deepEqual(settings.input, pipe ? Buffer.alloc(0) : undefined)
+  }
+})
+
+test('does not issue extra commands on any first observation other than a normal exit 255', () => {
+  for (const value of [results[1], { ...ssh255, status: 1 }, { ...ssh255, signal: 'SIGKILL' },
+    success('', 'OpenSSH_for_Windows_9.5p2, private-marker\n')]) {
+    const { get, log } = fixture({ 1: value }, { env: win32Env })
+    const report = get()
+    assert.equal(log.length, 5)
+    assert.ok(!('openSSHControls' in report))
+    if (value.status === 0 && value !== results[1]) {
+      assert.equal(report.complete, false)
+      assert.equal(report.probes.openSSH.reason, 'unknown-output')
+    }
+    assert.doesNotMatch(JSON.stringify(report), /private-marker/u)
+  }
+})
+
+test('retains every nonzero control and refuses a conflicting version even when the third fails', () => {
+  const partial = comparison([ssh255, results[1], results[1]]).report
+  assert.equal(partial.complete, true)
+  assert.deepEqual(partial.openSSHControls, { pipe: failedSSH, windows: observedSSH, windowsPipe: observedSSH, versions: 'insufficient' })
+  for (const third of [ssh255, results[1]]) {
+    const conflict = comparison([results[1], success('OpenSSH_for_Windows_9.8p1\n'), third]).report
+    assert.equal(conflict.complete, false)
+    assert.equal(conflict.openSSHControls.versions, 'different')
+    assert.equal(conflict.openSSHControls.pipe.version, 'OpenSSH_for_Windows_9.5p2')
+    assert.equal(conflict.openSSHControls.windows.version, 'OpenSSH_for_Windows_9.8p1')
+    assert.deepEqual(conflict.openSSHControls.windowsPipe, third === ssh255 ? failedSSH : observedSSH)
+  }
+})
+
+test('fails collection on a mixed stream, ambiguous version, timeout or oversize in a control', () => {
+  for (const [value, reason] of [
+    [success('private-marker', 'OpenSSH_for_Windows_9.5p2'), 'diagnostic-output'],
+    [success('', 'OpenSSH_for_Windows_9.5p2\nprivate-marker'), 'unknown-output'],
+    [success('', 'OpenSSH_for_Windows_9.5p2, private-marker'), 'unknown-output'],
+    [{ error: { code: 'ETIMEDOUT' } }, 'timeout'],
+    [{ error: { code: 'ENOBUFS' } }, 'oversize'],
+  ]) {
+    const { report, log } = comparison([value, results[1], results[1]])
+    assert.equal(report.complete, false)
+    assert.equal(report.openSSHControls.versions, 'insufficient')
+    assert.deepEqual(report.openSSHControls.pipe, { state: 'ERROR', reason, exit: value.status ?? null })
+    assert.equal(log.length, 8)
+  }
+})
+
+test('withholds both Win32 controls when their exact environment cannot be established', () => {
+  for (const missing of Object.keys(win32Env)) {
+    const { report, log } = comparison([results[1]], { ...win32Env, [missing]: undefined })
+    assert.equal(log.length, 6)
+    assert.equal(report.complete, false)
+    const blocked = { state: 'NOT_RUN', reason: 'missing-environment', exit: null }
+    assert.deepEqual(report.openSSHControls, { pipe: observedSSH, windows: blocked, windowsPipe: blocked, versions: 'insufficient' })
+    assert.deepEqual(report.probes, { ...fixture().get().probes, openSSH: failedSSH })
   }
 })

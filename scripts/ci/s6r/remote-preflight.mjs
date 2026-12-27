@@ -18,8 +18,22 @@ function decode(bytes) {
 }
 
 function sshVersion(text) {
-  const version = /^(OpenSSH_for_Windows_\d{1,3}\.\d{1,3}(?:p\d{1,3})?)(?:, [^\r\n]+)?$/u.exec(text)
+  const version = /^(OpenSSH_for_Windows_\d{1,3}\.\d{1,3}(?:p\d{1,3})?)(?:, (?:LibreSSL|OpenSSL) \d{1,3}\.\d{1,3}\.\d{1,3}[a-z]?)?$/u.exec(text)
   return version && { version: version[1] }
+}
+
+// Only fixed System32 ssh.exe -V controls see this extra local environment.
+function windowsVersionEnvironment(env) {
+  const ProgramData = env.ProgramData ?? env.PROGRAMDATA
+  const SystemDrive = env.SystemDrive ?? env.SYSTEMDRIVE
+  const windir = env.windir ?? env.WINDIR
+  const { USERPROFILE, USERNAME } = env
+  if (typeof SystemDrive !== 'string' || SystemDrive.toLowerCase() !== env.SystemRoot.slice(0, 2).toLowerCase() ||
+    typeof windir !== 'string' || windir.toLowerCase() !== env.SystemRoot.toLowerCase() ||
+    typeof ProgramData !== 'string' || ProgramData.toLowerCase() !== SystemDrive.toLowerCase() + '\\programdata' ||
+    typeof USERPROFILE !== 'string' || !/^[A-Z]:\\[^/:\r\n]+$/iu.test(USERPROFILE) ||
+    typeof USERNAME !== 'string' || !/^[a-z0-9._-]{1,64}$/iu.test(USERNAME)) return null
+  return { ProgramData, SystemDrive, windir, USERPROFILE, USERNAME }
 }
 
 function wslVersions(text) {
@@ -113,10 +127,10 @@ export function inspectRemoteRunner(env, host, { execute = spawnSync, stat = lst
   const files = Object.fromEntries(Object.entries(paths).map(([key, path]) => [key, inventoryFile(path, stat)]))
   let complete = !Object.values(files).includes('read-failed')
 
-  function observe(key, args, parser) {
+  function observe(key, args, parser, settings = options) {
     if (files[key] !== 'present') return { state: 'NOT_RUN', reason: files[key], exit: null }
     let result
-    try { result = execute(paths[key], args, options) }
+    try { result = execute(paths[key], args, settings) }
     catch { result = { error: {} } }
     if (result.error || result.signal || !Number.isInteger(result.status)) {
       complete = false
@@ -147,8 +161,28 @@ export function inspectRemoteRunner(env, host, { execute = spawnSync, stat = lst
     complete = false
     return { state: 'ERROR', reason: 'unknown-output', exit: 0 }
   }
+  const queryVersion = settings => observe('ssh', ['-V'], sshVersion, settings)
+  const openSSH = queryVersion(options)
+  let openSSHControls
+  // Keep the original observation. Complete a two-factor comparison only for the observed 255.
+  if (openSSH.state === 'FAILED' && openSSH.exit === 255) {
+    const pipeOptions = { ...options, stdio: ['pipe', 'pipe', 'pipe'], input: Buffer.alloc(0) }
+    const pipe = queryVersion(pipeOptions)
+    const extra = windowsVersionEnvironment(env)
+    const compare = base => extra
+      ? queryVersion({ ...base, env: { ...base.env, ...extra } })
+      : { state: 'NOT_RUN', reason: 'missing-environment', exit: null }
+    const windows = compare(options)
+    const windowsPipe = compare(pipeOptions)
+    const observed = [pipe, windows, windowsPipe].filter(row => row.state === 'OBSERVED')
+    const conflict = new Set(observed.map(row => row.version)).size > 1
+    if (conflict || !extra) complete = false
+    const versions = conflict ? 'different' : observed.length === 3 ? 'same' : 'insufficient'
+    openSSHControls = { pipe, windows, windowsPipe, versions }
+  }
+
   const probes = {
-    openSSH: observe('ssh', ['-V'], sshVersion),
+    openSSH,
     wslVersion: observe('wsl', ['--version'], wslVersions),
     wslStatus: observe('wsl', ['--status'], wslStatus),
     wslList: observe('wsl', ['--list', '--verbose'], distributionCounts),
@@ -157,7 +191,7 @@ export function inspectRemoteRunner(env, host, { execute = spawnSync, stat = lst
     schema: 1, kind: 'remote-inventory', certification: false,
     sha, tree, runId, attempt: Number(env.GITHUB_RUN_ATTEMPT), job, lane: 'remote-windows',
     runner: env.S0_LABEL, image, imageVersion, platform, arch, node, osBuild,
-    complete, files, probes,
+    complete, files, probes, ...(openSSHControls ? { openSSHControls } : {}),
     execution: { openssh: 'NOT_RUN', wslBridge: 'NOT_RUN', guest: 'NOT_RUN', broker: 'NOT_RUN' },
   }
 }
