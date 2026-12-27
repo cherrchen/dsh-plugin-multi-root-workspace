@@ -33,6 +33,7 @@ jobs:
             files: >-
               tests/integration/migration.spec.ts
               tests/integration/profile-identity.spec.ts
+              tests/integration/installation-recovery.integration.spec.ts
           - lane: native-linux
             os: ubuntu-latest
             files: >-
@@ -46,11 +47,13 @@ jobs:
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/production-identity.spec.ts
+              tests/integration/installation-recovery.integration.spec.ts
           - lane: authority-windows
             os: windows-2025
             files: >-
               tests/e2e/authority-process.e2e.ts
               tests/integration/windows-authority.spec.ts
+              tests/integration/installation-recovery.integration.spec.ts
               tests/engineering/process-lifecycle.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
@@ -153,6 +156,16 @@ jobs:
           const retirement = observe('tests/integration/lifecycle-activation.integration.spec.ts',
             ['-crash', '-first', '-handoff', '-withdrawn', '-timeout', '-foreign', '-replaced', '-expired', '']
               .map(suffix => 'binds the inspected catalog to the inherited Host (shared-owner' + suffix + ')'))
+          const installation = observe('tests/integration/installation-recovery.integration.spec.ts', [
+            'requires both the original writer lock and independent exclusion before reserving the installation',
+            'refuses fresh installation over an unclaimed multi_root_workspace document',
+            'refuses fresh installation over an unclaimed multi_root_workspace_remote document',
+            'refuses an ordinary writer that queued before the installer took the old lock',
+            'rejects a new legacy document after transfer of the one-shot creation proof',
+            'rechecks writer exclusion before schema creation and only resumes unpublished work',
+            'rechecks writer exclusion before publication and only resumes unpublished work',
+            'rechecks writer exclusion after publication and only resumes unpublished work',
+          ])
           const panel = observe('tests/client-panel.spec.tsx', [
             'keeps a new committed receipt when a pre-commit list arrives after reopening',
             'keeps a replacement committed receipt when a pre-commit list arrives after reopening',
@@ -181,7 +194,7 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            rows, registration, recovery, cleanup, statRace, peer, retirement, panel, ssh, certification: false,
+            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, certification: false,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
@@ -197,6 +210,10 @@ jobs:
           if (['native-linux', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(retirement?.length, 9)
             for (const test of retirement) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
+          if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
+            assert.equal(installation?.length, 8)
+            for (const test of installation) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'management') {
             assert.equal(panel?.length, 4)
