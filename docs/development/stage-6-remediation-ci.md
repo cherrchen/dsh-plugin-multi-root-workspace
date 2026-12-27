@@ -19,6 +19,8 @@ date: 2026-12-27
 
 Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.yml)。在 develop 推送的最后一条提交消息中写入 `[s6r-test]`，或在 Actions 已列出该工作流时选 develop 手动触发。八个独立作业并行验证 Authority、迁移、Linux 与 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。为避免整组超时，macOS 受管启动单独使用一台运行器。两台 macOS 运行器都启用原生校验。核对时只汇总同一提交、同一次运行与尝试的八份摘要。管理作业要求两个面板套件中的四个迟到回执场景和一个仅移除 SSH 登记的场景各通过一次。Linux 的独立 ext4 卷、macOS 和 `windows-2025` 均运行 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)，核对同代幸存域与接管后的重新登记。该项跳过、重复或未通过均阻断作业。
 
+macOS 的激活作业在独占运行器的用户目录新建一个权限为 `0700` 的短路径目录。仅测试进程及其子进程通过 `DSH_AUTHORITY_FIXTURE_ROOT` 使用它，减少重复检查路径祖先的次数。原有路径校验、单 Worker、题目清单与 20 分钟上限不变。退出时先核对用户目录和夹具的身份，再移除空目录。身份变化或目录非空时保留现场并报错。作业被强制终止时不能据此推断清理成功。
+
 上述三个系统还启用严格的本机对端校验，要求[三进程撤权与接管](../../tests/e2e/authority-process.e2e.ts)恰好通过一次。观察顺序可在作业日志按 `authority-recovery` 定位。三平台同时验证[独立子进程及默认严格策略](../../tests/integration/ipc-peer-auth.spec.ts)。各系统的[受管启动测试](../../tests/integration/lifecycle-activation.integration.spec.ts)须分别执行九个共享 Owner 变体，覆盖正常、故障和管理交接。每个指定项均须恰好通过一次。各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数及指定回归的结果。Linux 驱动与 Windows 原生作业另核对退出码、子进程退出和测量回收。
 
 Linux 的 Authority 作业还逐文件检查五组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。受管装配另核对真实 DSH guard 拒绝场景，要求该项恰好通过一次。

@@ -124,6 +124,54 @@ jobs:
             export DSH_AUTHORITY_FIXTURE_ROOT
           fi
           read -r -a files <<< "$FILES"
+          if [[ "$LANE" == activation-macos ]]; then
+            activation_dir= activation_id=
+            activation_stamp() {
+              local stamp
+              stamp=$(LC_ALL=C /usr/bin/stat -f '%d:%i:%.9FB:%u:%p' "$1" 2>/dev/null) || return 1
+              [[ $stamp =~ ^[0-9]+:[1-9][0-9]*:[1-9][0-9]*[.][0-9]+:$EUID:$2$ ]] || return 1
+              printf '%s\n' "$stamp"
+            }
+            finish_activation() {
+              local rc=$1 current
+              trap - EXIT
+              trap 'if (( rc == 0 )); then rc=129; fi' HUP
+              trap 'if (( rc == 0 )); then rc=130; fi' INT
+              trap 'if (( rc == 0 )); then rc=143; fi' TERM
+              unset DSH_AUTHORITY_FIXTURE_ROOT
+              if (( rc == 0 )); then rc=$2; fi
+              if [[ -n "$activation_dir" ]]; then
+                if [[ -z "$activation_id" ]] ||
+                   ! current=$(activation_stamp "$HOME" '407[0145][0145]') || [[ "$current" != "$home_id" ]] ||
+                   ! current=$(activation_stamp "$activation_dir" 40700) || [[ "$current" != "$activation_id" ]]; then
+                  echo '::error::Activation fixture identity missing or changed'
+                elif ! /bin/rmdir "$activation_dir" 2>/dev/null; then
+                  echo '::error::Activation fixture not empty or removal failed'
+                else
+                  exit "$rc"
+                fi
+                if (( rc == 0 )); then rc=1; fi
+              fi
+              exit "$rc"
+            }
+            trap 'finish_activation "$?" 0' EXIT
+            trap 'finish_activation "$?" 129' HUP
+            trap 'finish_activation "$?" 130' INT
+            trap 'finish_activation "$?" 143' TERM
+            if [[ "$RUNNER_OS" != macOS || "${HOME:-}" != /* || "$HOME" == / ]] ||
+               ! canonical=$(cd -P -- "$HOME" 2>/dev/null && pwd -P) || [[ "$canonical" != "$HOME" ]] ||
+               ! home_id=$(activation_stamp "$HOME" '407[0145][0145]'); then
+              echo '::error::Activation fixture needs a canonical, owner-controlled macOS home'
+              exit 1
+            fi
+            if ! activation_dir=$(umask 077 && /usr/bin/mktemp -d "$HOME/.a-XXXXXX" 2>/dev/null) ||
+               [[ "$activation_dir" != "$HOME"/.a-?????? ]] ||
+               ! activation_id=$(activation_stamp "$activation_dir" 40700); then
+              echo '::error::Could not create a private activation fixture'
+              exit 1
+            fi
+            export DSH_AUTHORITY_FIXTURE_ROOT="$activation_dir"
+          fi
           pnpm exec vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/results.json"
       - name: Verify file coverage and summarize without absolute paths
         if: always()

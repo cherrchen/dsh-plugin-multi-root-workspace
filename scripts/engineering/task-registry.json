@@ -2410,7 +2410,8 @@
         "per-run, attempt and lane focused.json development summary"
       ],
       "sideEffects": [
-        "isolated runner fixtures, including temporary Linux ext4 volumes"
+        "isolated runner fixtures, including temporary Linux ext4 volumes",
+        "one private temporary directory under the runner home for macOS activation fixtures"
       ],
       "measurement": "test",
       "defaultAcceptance": false,
