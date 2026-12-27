@@ -70,13 +70,19 @@ function Write-S4Stage([string] $line) {
 }
 
 Write-S4Stage 's4|cim|import-start'
+Write-S4Stage 's5|cim|manifest'
 try {
+  if ($PSVersionTable.PSVersion.Major -ne 7 -or $PSHOME -ne [IO.Path]::Combine($env:ProgramFiles, 'PowerShell\7')) {
+    throw 'host'
+  }
   $PSModuleAutoLoadingPreference = 'None'
   $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
   $manifest = [IO.Path]::Combine($env:PSModulePath, 'CimCmdlets\CimCmdlets.psd1')
   if (-not [IO.File]::Exists($manifest)) { throw 'manifest' }
   $required = @('Get-CimInstance', 'New-CimInstance')
+  Write-S4Stage 's5|cim|import'
   Import-Module -Name $manifest -Cmdlet $required -Scope Local -ErrorAction Stop
+  Write-S4Stage 's5|cim|command'
   foreach ($cmd in $required) {
     $loaded = @(Get-Command -ListImported -Name $cmd -CommandType Cmdlet -Module CimCmdlets -ErrorAction Stop)
     if ($loaded.Count -ne 1 -or $loaded[0].Name -cne $cmd) { throw 'command' }
@@ -87,12 +93,14 @@ try {
 }
 Write-S4Stage 's4|cim|import-ready'
 
+Write-S4Stage 's5|query|machine'
 try {
   $machine = @(Get-CimInstance -ClassName Win32_ComputerSystem -Property HypervisorPresent -OperationTimeoutSec 3)
   $hypervisor = Get-S2Flag $machine 'HypervisorPresent'
   Write-S3Source 'machine' @($hypervisor) $false
 } catch { Write-S3Source 'machine' @('unknown') $true }
 
+Write-S4Stage 's5|query|processor'
 try {
   $processors = @(Get-CimInstance -ClassName Win32_Processor -Property VirtualizationFirmwareEnabled,VMMonitorModeExtensions,SecondLevelAddressTranslationExtensions -OperationTimeoutSec 3)
   $flags = @(
@@ -103,7 +111,9 @@ try {
   Write-S3Source 'processor' $flags $false
 } catch { Write-S3Source 'processor' @('unknown', 'unknown', 'unknown') $true }
 
+Write-S4Stage 's5|query|virtualMachinePlatform'
 Write-S3Feature 'virtualMachinePlatform' 'VirtualMachinePlatform'
+Write-S4Stage 's5|query|subsystem'
 Write-S3Feature 'subsystem' 'Microsoft-Windows-Subsystem-Linux'`
 
 const flags = ['yes', 'no', 'unknown']
@@ -165,31 +175,49 @@ const importStart = 's4|cim|import-start'
 const importReady = 's4|cim|import-ready'
 const importFailed = 's4|cim|import-failed'
 
-// These markers only locate the module load between registry and machine.
-// They are never observations of a CIM source.
+const cimPoints = ['manifest', 'import', 'command']
+const loadMarkers = [...cimPoints.map(point => 's5|cim|' + point), importReady]
+const queryPoints = Object.keys(sourceFields).slice(1)
+
+// Only complete markers locate a pending operation. Observations still require
+// the corresponding source line, validated independently of the marker stream.
 function systemFacts(text, partial = false) {
   const [registry, ...rows] = text.split('\n')
   if (!rows.length) return null
   const tail = rows.pop()
+  const sources = [registry]
   const matchesCut = marker => marker.startsWith(tail) || tail === marker + '\r'
-  function registryOnly(cimStage) {
-    const facts = sourceFacts(registry + '\n', true)
-    if (!facts) return null
-    if (cimStage) facts.cimStage = cimStage
-    if (!partial) return { ...facts, state: 'ERROR', reason: 'module-load' }
-    return facts
+  function incomplete(position, fragment = '') {
+    const facts = sourceFacts([...sources, fragment].join('\n'), true)
+    return facts && { ...facts, ...position }
   }
 
-  if (!rows.length) return partial && matchesCut(importStart) ? registryOnly() : null
-  if (rows[0] !== importStart) return null
-  if (rows.length === 1) {
-    return partial && (matchesCut(importReady) || matchesCut(importFailed)) ? registryOnly('import-start') : null
+  if (!rows.length) return partial && matchesCut(importStart) ? incomplete({}) : null
+  if (rows.shift() !== importStart) return null
+  for (const [i, marker] of loadMarkers.entries()) {
+    const cimPoint = cimPoints[i - 1]
+    if (!rows.length) {
+      if (!partial || !(matchesCut(marker) || (cimPoint && matchesCut(importFailed)))) return null
+      return incomplete({ cimStage: 'import-start', ...(cimPoint ? { cimPoint } : {}) })
+    }
+    const row = rows.shift()
+    if (row === importFailed && cimPoint && !rows.length && !tail) {
+      return incomplete({ cimStage: 'import-failed', cimPoint,
+        ...(partial ? {} : { state: 'ERROR', reason: 'module-load' }) })
+    }
+    if (row !== marker) return null
   }
-  if (rows[1] === importFailed) return rows.length === 2 && !tail ? registryOnly('import-failed') : null
-  if (rows[1] !== importReady) return null
-  const facts = sourceFacts([registry, ...rows.slice(2), tail].join('\n'), partial)
-  if (facts && partial && rows.length === 2) facts.cimStage = 'import-ready'
-  return facts
+
+  for (const queryPoint of queryPoints) {
+    const marker = 's5|query|' + queryPoint
+    const position = sources.length === 1 ? { cimStage: 'import-ready' } : {}
+    if (!rows.length) return partial && matchesCut(marker) ? incomplete(position) : null
+    if (rows.shift() !== marker) return null
+    if (!rows.length) return partial ? incomplete({ ...position, queryPoint }, tail) : null
+    sources.push(rows.shift())
+  }
+  if (rows.length || tail) return null
+  return sourceFacts([...sources, ''].join('\n'), partial)
 }
 
 function defaultVersion(text) {
@@ -263,7 +291,9 @@ export function inspectWslPrerequisites(env, host, execute = spawnSync) {
     /^[A-Z]:\\Windows$/iu.test(env.SystemRoot) && localPath(env.RUNNER_TEMP))) throw new Error('identity')
 
   const bin = win32.join(env.SystemRoot, 'System32')
-  const ps = win32.join(bin, 'WindowsPowerShell', 'v1.0')
+  const drive = win32.parse(env.SystemRoot).root
+  const programFiles = win32.join(drive, 'Program Files')
+  const ps = win32.join(programFiles, 'PowerShell', '7')
   const options = {
     cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     timeout: Math.min(20_000, policy.timeoutMs), maxBuffer: Math.min(64 * 1024, policy.maxFileReadBytes, policy.maxLogBytes),
@@ -315,12 +345,14 @@ export function inspectWslPrerequisites(env, host, execute = spawnSync) {
 
   const wsl = win32.join(bin, 'wsl.exe')
   const probes = {
-    system: observe(win32.join(ps, 'powershell.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', readSystem],
+    system: observe(win32.join(ps, 'pwsh.exe'), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', readSystem],
       systemFacts, {
         ...options,
         env: {
-          ...options.env, Path: [bin, win32.join(bin, 'wbem'), ps].join(';'),
-          windir: env.SystemRoot, PSModulePath: win32.join(ps, 'Modules'),
+          SystemRoot: env.SystemRoot, windir: env.SystemRoot, TEMP: env.TEMP, TMP: env.TMP,
+          SystemDrive: drive.slice(0, 2), ProgramFiles: programFiles, Path: [bin, win32.join(bin, 'wbem'), ps].join(';'),
+          PSModulePath: win32.join(ps, 'Modules'), PSModuleAnalysisCachePath: 'NUL',
+          POWERSHELL_TELEMETRY_OPTOUT: '1', POWERSHELL_UPDATECHECK: 'Off',
         },
       }),
     status: observe(wsl, ['--status'], defaultVersion),
