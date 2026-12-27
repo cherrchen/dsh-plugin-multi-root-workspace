@@ -25,7 +25,7 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 三个系统另核对受管启动文件中的 14 个卸载和重装场景，每项须恰好通过一次，整份文件至少 68 项且须全部通过。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
 
-Linux 的 Authority 作业还逐文件检查六组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。
+Linux 的 Authority 作业还逐文件检查八组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。调用与派发、Host 与调度两组还核对完整的套件路径、标题和通过状态。两组的结果仅适用于当前安装的精确版本。
 
 受管装配同时在 Linux、macOS 和 Windows 运行，分别由 `authority`、`native-macos` 和 `authority-windows` 作业核对模式、套件与测试标题组成的完整清单。Native 和 Enhanced 各 42 项，另有真实 DSH guard 的拒绝检查，以及通过临时 SQLite Owner 读取视图但缺少受信票据的拒绝检查。每项须恰好通过一次。清单不依赖执行顺序，首个失败及重试按提交和尝试号分别保留。
 
@@ -34,6 +34,8 @@ Linux 的 Authority 作业还逐文件检查六组专项，每个文件均须达
 | [分步文件效果](../../tests/contracts/file-effects-stage6.spec.ts) | 4 | 私有临时文件与模拟准入 |
 | [进程准入与复用](../../tests/contracts/process-fence-stage6.spec.ts) | 4 | 模拟准入和进程句柄 |
 | [安装操作要求](../../tests/contracts/managed-operation-needs-stage6.spec.ts) | 60 | 49 条操作、缺少可选项、附加约束、旧表、无效标识、未知项与不可变快照，逐项匹配完整标题 |
+| [调用与派发](../../tests/contracts/managed-dispatch-stage6.spec.ts) | 103 | 原调用、嵌套、参数、信号和操作要求，模拟适配器及 OPS 等待后复核 |
+| [Host 与调度](../../tests/integration/lifecycle-hosts.integration.spec.ts) | 9 | Host 夹具、实际 DSH 写工具与 guard 接缝、过期投影、能力条件与混合 Provider 拒绝 |
 | [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 86 | 两模式投影、登记域、连接和执行核对，以及两项缺证拒绝 |
 | [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |
 | [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |

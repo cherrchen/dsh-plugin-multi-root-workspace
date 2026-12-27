@@ -18,6 +18,7 @@ import { inspectProfileDirectory } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
 import { childExitPort } from './internal/managed-exit.ts'
+import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, type issueEvidence } from './internal/launch-evidence.ts'
 import type {
@@ -1317,6 +1318,31 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     return contribution
   }
 
+  async function runManaged<T>(
+    invocation: Invocation,
+    budget: Budget,
+    body: (handle: Opaque) => Task<T>,
+    callOptions: ManagedHostCallOptions = {},
+  ): Task<T> {
+    if (attested && invocation.tool !== callOptions.need?.operation) {
+      return fail('capability-condition-unavailable', 'tool does not match the installed requirement')
+    }
+    const selected = capabilityResolver
+    const request = { ...callOptions, correlation: invocation.call }
+    const preview = precheck(request)
+    if (!preview.ok) return fail(preview.error.code, preview.error.message, preview.error) as Result<T>
+    if (selected && !request.need) {
+      return fail('capability-condition-unavailable', 'the bound Host requires operation capabilities')
+    }
+    return await enforcement.withOperation(invocation, budget, async handle => {
+      const view = enforcement.assertActive(handle)
+      if (selected !== capabilityResolver) return fail('stale-composition', 'capability binding changed during admission')
+      const post = gateManagedCall(callInput(request, view.admission, invocation.call))
+      if (!post.ok) return fail(post.error.code, post.error.message, post.error) as Result<T>
+      return await body(handle)
+    })
+  }
+
   const hostObject: ManagedHost = {
     ...(authority === undefined ? {} : { authority }),
     profile: options.profile,
@@ -1340,30 +1366,15 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       const need = attested?.requirements.find(row => row.operation === operation)
       return !!need && precheck({ need, facts }).ok
     },
-    async runManaged<T>(
-      invocation: Invocation,
-      budget: Budget,
-      body: (handle: Opaque) => Task<T>,
-      callOptions: ManagedHostCallOptions = {},
-    ): Task<T> {
-      if (attested && invocation.tool !== callOptions.need?.operation) {
-        return fail('capability-condition-unavailable', 'tool does not match the installed requirement')
+    // An installed Host admits calls only from its own private composition.
+    // A public caller cannot turn an approved row and self-reported facts into A.
+    runManaged: attested ? async (invocation, _budget, _body, callOptions = {}) => {
+      if (invocation.tool === callOptions.need?.operation) {
+        const checked = precheck({ ...callOptions, correlation: invocation.call })
+        if (!checked.ok) return checked
       }
-      const selected = capabilityResolver
-      const request = { ...callOptions, correlation: invocation.call }
-      const preview = precheck(request)
-      if (!preview.ok) return fail(preview.error.code, preview.error.message, preview.error) as Result<T>
-      if (selected && !request.need) {
-        return fail('capability-condition-unavailable', 'the bound Host requires operation capabilities')
-      }
-      return await enforcement.withOperation(invocation, budget, async handle => {
-        const view = enforcement.assertActive(handle)
-        if (selected !== capabilityResolver) return fail('stale-composition', 'capability binding changed during admission')
-        const post = gateManagedCall(callInput(request, view.admission, invocation.call))
-        if (!post.ok) return fail(post.error.code, post.error.message, post.error) as Result<T>
-        return await body(handle)
-      })
-    },
+      return fail('capability-condition-unavailable', 'a live installed operation binding is required')
+    } : runManaged,
     bindDispatch(check) {
       if (dispatchCheck || disposed || invalidated) return fail('invalid-composition', 'dispatch cannot be rebound')
       dispatchCheck = check
@@ -1515,7 +1526,9 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     } })
   }
   if (attested && ticket) {
-    certifiedNeeds.set(hostObject, attested.requirements)
+    certifiedDispatch.set(hostObject, Object.freeze({
+      requirements: attested.requirements, release: attested.release, run: runManaged,
+    }))
     requireFeatureAdmission(hostObject)
     attested.attach(hostObject)
     const digest = sha256Hex(canonicalJson(originalBinding))
@@ -1570,7 +1583,7 @@ export async function authorizeEnhancedDispatch(ticket: ReturnType<typeof issueE
   await authorizeLaunch(ticket, host)
 }
 
-const certifiedNeeds = new WeakMap<ManagedHost, readonly CapabilityNeed[]>()
+const certifiedDispatch = new WeakMap<ManagedHost, InstalledDispatch>()
 const mountedDispatch = new WeakSet<ManagedHost>()
 export type DispatchExecution = Readonly<{ name: string; callId: string; environment?: unknown; agent?: unknown; arguments?: unknown }>
 export type DispatchPort = {
@@ -1600,20 +1613,32 @@ export type DispatchBinding = {
 /** Install before publishing the contribution. No tool definition is registered here. */
 export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): Result<() => void> {
   const { hostContext: ctx } = port
-  const needs = certifiedNeeds.get(host)
-  if (needs ? (port.catalog !== undefined || port.context !== undefined) : (!port.catalog || !port.context)) {
+  const installed = certifiedDispatch.get(host)
+  if (installed ? (port.catalog !== undefined || port.context !== undefined) : (!port.catalog || !port.context)) {
     return fail('stale-composition', 'dispatch must use the installed capability source')
   }
-  const initial = port.services()
+  // Retain prototype methods and their original receiver. A different adapter
+  // cannot take over a mounted Host by replacing callbacks on the same object.
+  const { services, installation, resolve, prepare, around, preserveRead, catalog, context } = port
+  if (typeof services !== 'function' || typeof installation !== 'function' || typeof resolve !== 'function' ||
+    (installed && (typeof prepare !== 'function' || typeof around !== 'function'))) {
+    return fail('native-contract-unsupported', 'the dispatch adapter is incomplete')
+  }
+  const { tools } = port.services()
+  const { fs, sandbox } = port.native
   const release = classifyInstallationVersions(port.installation())
-  if (release.verdict !== 'supported' || typeof ctx.tools.guard !== 'function') {
+  if (release.verdict !== 'supported' || (installed && release.release !== installed.release) ||
+    typeof ctx.tools.guard !== 'function') {
     return fail('native-contract-unsupported', 'the loaded tool runtime lacks a verified guard')
   }
   const verify = () => {
+    if (port.services !== services || port.installation !== installation || port.hostContext !== ctx ||
+      port.resolve !== resolve || port.prepare !== prepare || port.around !== around || port.preserveRead !== preserveRead ||
+      port.native.fs !== fs || port.native.sandbox !== sandbox || port.catalog !== catalog || port.context !== context) return false
     const live = port.services()
     const current = classifyInstallationVersions(port.installation())
     if (current.verdict !== 'supported' || current.release !== release.release
-      || live.tools !== initial.tools || live.fs !== host.providers.fs || live.sandbox !== host.providers.sandbox) return false
+      || live.tools !== tools || live.fs !== host.providers.fs || live.sandbox !== host.providers.sandbox) return false
     return host.enhanced !== undefined || host.binding.providers.fs.branded === true
       ? validateEnhancedPair(live.fs, live.sandbox).ok
       : live.fs instanceof port.native.fs && live.sandbox instanceof port.native.sandbox
@@ -1621,24 +1646,7 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
   if (!verify()) return fail('invalid-composition', 'live services do not match the expected installation')
   const bound = host.bindDispatch(verify)
   if (!bound.ok) return bound
-  const resolve = (exec: DispatchExecution) => {
-    const before = host.precheck()
-    if (!before.ok) return before
-    if (exec.environment !== undefined) return fail<never>('native-contract-unsupported', 'non-local tool dispatch')
-    const call = port.resolve(exec)
-    if (!call.ok) return call
-    const { invocation, facts } = call.value
-    const need = needs ? needs.find(row => row.operation === exec.name) : call.value.need
-    if (!need) return fail<never>('capability-condition-unavailable', 'no installed requirement for this operation')
-    if (invocation.tool !== exec.name || invocation.origin.hostRun !== host.binding.hostRun
-      || !need.all.length || need.operation !== exec.name) {
-      return fail<never>('invalid-composition', 'the live operation has no matching capability requirement')
-    }
-    const check = needs ? { need, facts } : { catalog: port.catalog!, context: port.context!, need, facts }
-    const verified = host.precheck(check)
-    if (!verified.ok) return verified
-    return ok({ ...call.value, check })
-  }
+  const handlers = dispatchHandlers(host, port, installed)
   const removers: Array<() => void> = []
   const close = () => {
     mountedDispatch.delete(host)
@@ -1649,48 +1657,8 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
     if (failures.length) throw new AggregateError(failures, 'dispatch cleanup incomplete')
   }
   try {
-    removers.push(ctx.tools.guard(exec => {
-      try {
-        if (needs && port.preserveRead?.(exec)) return undefined
-        const checked = resolve(exec)
-        return checked.ok ? undefined : checked.error.code
-      } catch { return 'invalid-composition' }
-    }))
-     removers.push(ctx.on('tools/execute', async (exec, next) => {
-       if (needs && port.preserveRead?.(exec)) return await next()
-       if (needs) await port.prepare?.(exec)
-       const prepared = resolve(exec)
-       if (!prepared.ok) throw new Error(prepared.error.code)
-       const { invocation, budget, check } = prepared.value
-       const executeBody = async (): Promise<Result<unknown>> => {
-         const final = resolve(exec)
-         if (!final.ok) return final
-         if (canonicalJson(final.value.invocation) !== canonicalJson(invocation)) {
-           return fail('stale-authorization', 'the tool policy changed while awaiting admission')
-         }
-         const rechecked = host.precheck(check)
-         if (!rechecked.ok) return rechecked
-         return ok(await (needs && port.around ? port.around(exec, next) : next()))
-       }
-      const result = await host.runManaged(invocation, budget, async () => {
-        const guard = host.opsDispatchGuard()
-        if (guard === undefined) return await executeBody()
-        return await guard({
-          trustedDispatch: true,
-          origin: invocation.origin,
-          operation: exec.name,
-          tool: exec.name,
-          kind: invocation.kind,
-          argsHash: invocation.args,
-          targets: invocation.targets,
-          callId: invocation.call,
-          protectionReady: host.precheck(check).ok,
-          capabilityProven: true,
-        }, budget, executeBody)
-      }, check)
-       if (!result.ok) throw new Error(result.error.code)
-       return result.value
-     }, { global: true }))
+    removers.push(ctx.tools.guard(handlers.guard))
+    removers.push(ctx.on('tools/execute', handlers.execute, { global: true }))
     mountedDispatch.add(host)
     host.ownDispatch(close)
     // Provider scope withdrawal invalidates the run but must not remove the

@@ -1,0 +1,246 @@
+/** Private DSH guard and waterfall shared by the installed Host and development ports. */
+import { isDeepStrictEqual } from 'node:util'
+import { fail, ok, type Budget, type Invocation, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type { CapabilityNeed } from '@dsh-plugin-multi-root-workspace/domain'
+import { activeOperationFrame } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import type { DispatchBinding, DispatchExecution, ManagedHost, ManagedHostCallOptions } from '../bootstrap.ts'
+
+type Facts = NonNullable<ManagedHostCallOptions['facts']>
+type Check = ManagedHostCallOptions & { need: CapabilityNeed; facts: Facts }
+type Prepared = { invocation: Invocation; budget: Budget; check: Check; requirements: readonly CapabilityNeed[] }
+export type InstalledDispatch = Readonly<{
+  requirements: readonly CapabilityNeed[]
+  release: string
+  run: ManagedHost['runManaged']
+}>
+
+const stale = 'stale-authorization'
+const missing = 'capability-condition-unavailable'
+
+function changed() {
+  return fail<never>(stale, 'the live dispatch differs from the original call')
+}
+
+function unwrap<T>(result: Result<T>): T {
+  if (result.ok) return result.value
+  throw Object.assign(new Error(result.error.code), { code: result.error.code })
+}
+
+// Neither a copied call ID nor equal argument bytes identify the DSH execution.
+// The entry references and their mutable contents both have to survive awaits.
+function identify(exec: DispatchExecution & {
+  signal?: AbortSignal; parentCallId?: string; rootCallId?: string; token?: symbol
+  parent?: unknown; schema?: unknown; toolStep?: unknown; toolSet?: unknown; definition?: unknown
+}) {
+  const session = (exec.agent as { session?: { id?: string } } | undefined)?.session
+  return {
+    name: exec.name, call: exec.callId, signal: exec.signal, token: exec.token, root: exec.rootCallId,
+    parent: exec.parent, parentCallId: exec.parentCallId, schema: exec.schema,
+    toolSet: exec.toolSet, toolStep: exec.toolStep, definition: exec.definition,
+    agent: exec.agent, session, sessionId: session?.id, args: exec.arguments, environment: exec.environment,
+    digest: exec.arguments === undefined ? undefined : sha256Hex(canonicalJson(exec.arguments)),
+  }
+}
+
+type Source = ReturnType<typeof identify>
+function sameSource(first: Source, current: Source) {
+  return (Object.keys(first) as Array<keyof Source>).every(key => first[key] === current[key])
+}
+
+function immutable<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) immutable(child)
+    Object.freeze(value)
+  }
+  return value
+}
+
+function timely(budget: Budget) {
+  if (budget.signal.aborted) return fail<never>('cancelled', 'the tool dispatch was cancelled')
+  if (!(performance.now() < budget.deadlineMonoMs)) return fail<never>('timeout', 'the tool deadline elapsed')
+  return ok(true)
+}
+
+function matches(first: Prepared, current: Prepared, preparing: boolean) {
+  // The file adapter binds zero or more ordered targets during preparation.
+  // Its synchronous guard budget is provisional; the prepared one is final.
+  const invocation = preparing && first.invocation.targets.length === 0
+    ? { ...first.invocation, targets: current.invocation.targets } : first.invocation
+  return first.budget.signal === current.budget.signal &&
+    (preparing || first.budget.deadlineMonoMs === current.budget.deadlineMonoMs) &&
+    isDeepStrictEqual(invocation, current.invocation) && isDeepStrictEqual(first.requirements, current.requirements) &&
+    isDeepStrictEqual(first.check.facts, current.check.facts)
+}
+
+/** The source is selected by the Host adapter, never from the DSH payload.
+ *  Only the file adapter is presently wired. PTY input must stay out of the
+ *  admission path. Persistent runtime.run retains the run_code tool identity. */
+export function toolRequirements(
+  requirements: readonly CapabilityNeed[], invocation: Invocation, facts: Facts,
+  source: 'file' | 'ptc-resubmit' | 'pty-input',
+): Result<readonly CapabilityNeed[]> {
+  const row = requirements.find(candidate => candidate.operation === invocation.tool)
+  if (!row) return fail(missing, 'no installed requirement for this operation')
+  if (source === 'ptc-resubmit' && invocation.tool === 'run_code') {
+    const additional = requirements.find(candidate => candidate.operation === 'ptc.resubmit')
+    if (!additional || typeof facts['run.covered'] !== 'boolean') return fail(missing, 'missing live PTC coverage')
+    if (!facts['run.covered']) return fail('capability-missing', 'the retained worker does not cover this run', {
+      contract: additional.contract, scope: additional.denialScope, missing: ['ptc.snapshot'],
+    })
+    return ok([row, additional])
+  }
+  if (source === 'pty-input' || invocation.tool === 'terminal_send') {
+    return fail(missing, 'terminal input requires the live PTY owner and original snapshot, not a new root admission')
+  }
+  if (source !== 'file' || invocation.kind !== 'write' || !['write', 'edit', 'apply_patch'].includes(invocation.tool)) {
+    return fail(missing, 'no live adapter for this operation')
+  }
+  return ok([row])
+}
+
+type Guarded = { source: Source; call?: Prepared } | { denied: string }
+
+export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, installed?: InstalledDispatch) {
+  // Set before invoking any adapter. A failed or abandoned attempt is never
+  // replayable; a later prepare with the same call ID has a new object.
+  const seen = new WeakSet<DispatchExecution>()
+  const guards = new WeakMap<DispatchExecution, Guarded>()
+  const { preserveRead: read, prepare, around, resolve: readCall } = port
+  const run = installed?.run ?? host.runManaged.bind(host)
+  const preserveRead = (exec: DispatchExecution) => installed && !host.enhanced && exec.environment === undefined &&
+    ['read', 'read_image', 'list', 'glob', 'grep'].includes(exec.name) && read === port.preserveRead && read?.call(port, exec) === true
+
+  const live = (exec: DispatchExecution) => {
+    const before = host.precheck()
+    if (!before.ok) return before
+    if (exec.environment !== undefined) return fail<never>('native-contract-unsupported', 'non-local tool dispatch')
+    return ok(true)
+  }
+
+  const resolve = (exec: DispatchExecution, original?: Source): Result<Prepared> => {
+    const before = live(exec)
+    if (!before.ok) return before
+    const call = readCall.call(port, exec)
+    if (!call.ok) return call
+    const { invocation, facts, budget } = call.value
+    const source = identify(exec)
+    if (original && !sameSource(original, source)) return changed()
+    let requirements: readonly CapabilityNeed[] | undefined = call.value.need ? [call.value.need] : undefined
+    if (installed) {
+      if (!installed.requirements.some(row => row.operation === exec.name)) {
+        return fail(missing, 'no installed requirement for this operation')
+      }
+      if (invocation.tool !== exec.name || invocation.origin.hostRun !== host.binding.hostRun) {
+        return fail('invalid-composition', 'the installed operation does not belong to this dispatch')
+      }
+      const selected = toolRequirements(installed.requirements, invocation, facts, 'file')
+      if (!selected.ok) return selected
+      requirements = selected.value
+      // Both released pipelines provide token and root. The parent is a token
+      // on rc.5 and a { token, environment } record on alpha.4.
+      if (call.value.need !== undefined || !prepare || !around || invocation.env.kind !== 'local' ||
+        !isDeepStrictEqual(facts, { 'session.workspaceWrite': true, 'dispatch.known': true, 'target.unrestricted': false }) ||
+        source.sessionId !== invocation.origin.session || source.digest !== invocation.args ||
+        source.parent !== undefined || source.parentCallId !== undefined || invocation.parent !== undefined ||
+        typeof source.token !== 'symbol' || source.root !== invocation.call || !source.signal || source.signal !== budget.signal) {
+        return fail('invalid-composition', 'the installed file operation is not bound to this live call')
+      }
+    }
+    if (!requirements?.length) return fail(missing, 'no installed requirement for this operation')
+    if (!exec.callId || invocation.call !== exec.callId || invocation.tool !== exec.name ||
+      invocation.origin.hostRun !== host.binding.hostRun || requirements.some(row => !row.all.length) ||
+      requirements[0]!.operation !== exec.name) {
+      return fail('invalid-composition', 'the live operation has no matching capability requirement')
+    }
+    const copy = immutable(structuredClone({ invocation, facts, requirements }))
+    const check = { facts: copy.facts, need: copy.requirements[0]!, correlation: copy.invocation.call,
+      ...(installed ? {} : { catalog: port.catalog!, context: port.context! }) }
+    // Supplemental obligations narrow the same call without changing its tool.
+    for (const need of copy.requirements) {
+      const verified = host.precheck({ ...check, need })
+      if (!verified.ok) return verified
+    }
+    return ok({ invocation: copy.invocation, budget: Object.freeze({ ...budget }), check, requirements: copy.requirements })
+  }
+
+  const guard = (exec: DispatchExecution) => {
+    try {
+      if (seen.has(exec)) {
+        guards.delete(exec)
+        return stale
+      }
+      seen.add(exec)
+      if (preserveRead(exec)) {
+        guards.set(exec, { source: identify(exec) })
+        return
+      }
+      const call = resolve(exec)
+      if (!call.ok) {
+        guards.set(exec, { denied: call.error.code })
+        return call.error.code
+      }
+      guards.set(exec, { source: identify(exec), call: call.value })
+    } catch { return 'invalid-composition' }
+  }
+
+  const execute = async (exec: DispatchExecution, next: () => Promise<unknown>) => {
+    const initial = guards.get(exec)
+    guards.delete(exec)
+    if (initial && 'denied' in initial) {
+      unwrap(live(exec))
+      throw new Error(initial.denied)
+    }
+    if (initial && !initial.call && preserveRead(exec) && sameSource(initial.source, identify(exec))) return await next()
+    unwrap(live(exec))
+    if (!initial?.call || !sameSource(initial.source, identify(exec))) throw new Error(stale)
+    unwrap(timely(initial.call.budget))
+    if (installed) await prepare!.call(port, exec)
+    const prepared = unwrap(resolve(exec, initial.source))
+    if (!matches(initial.call, prepared, !!installed)) throw new Error(stale)
+    const { invocation, budget, check } = prepared
+    unwrap(timely(budget))
+    const ops = host.opsDispatchGuard()
+    const result = await run(invocation, budget, async handle => {
+      const accepted = host.enforcement.operation(handle)
+      if (!accepted || host.opsDispatchGuard() !== ops || accepted.invocation !== invocation ||
+        accepted.admission.call !== invocation.call || activeOperationFrame()?.handle !== handle) return changed()
+      const admission = canonicalJson(accepted.admission)
+      const current = () => {
+        const frame = host.enforcement.operation(handle)
+        if (!frame || host.opsDispatchGuard() !== ops || activeOperationFrame()?.handle !== handle ||
+          frame.invocation !== invocation || frame.scope !== accepted.scope || frame.admission !== accepted.admission ||
+          canonicalJson(frame.admission) !== admission) return changed()
+        const now = timely(budget)
+        if (!now.ok) return now
+        const final = resolve(exec, initial.source)
+        if (!final.ok) return final
+        if (!matches(prepared, final.value, false)) return changed()
+        return timely(budget)
+      }
+      let entered = false
+      const enter = async (): Promise<Result<unknown>> => {
+        if (entered) return changed()
+        entered = true
+        const ready = current()
+        if (!ready.ok) return ready
+        if (!installed) return ok(await next())
+        let consumed = false
+        return ok(await around!.call(port, exec, async () => {
+          if (consumed) throw Object.assign(new Error(stale), { code: stale })
+          consumed = true
+          unwrap(current())
+          return await next()
+        }))
+      }
+      if (!ops) return await enter()
+      return await ops({
+        trustedDispatch: true, origin: invocation.origin, operation: invocation.tool,
+        tool: invocation.tool, kind: invocation.kind, argsHash: invocation.args, targets: invocation.targets,
+        callId: invocation.call, protectionReady: host.precheck(check).ok, capabilityProven: true,
+      }, budget, enter)
+    }, check)
+    return unwrap(result)
+  }
+  return { guard, execute }
+}
