@@ -2457,12 +2457,14 @@
         "ci:version-lane",
         "ci:s6r-remote",
         "ci:install-runtime",
-        "ci:execution-no-broker"
+        "ci:execution-no-broker",
+        "ci:s6r-wsl"
       ],
       "outputs": [
         "separate G0, Ubuntu group 1 and hosted runner inventory records per run and attempt",
         "isolated Windows remote inventory with tool status and no guest execution",
-        "per-platform native.json for temporary Linux and Windows development checks"
+        "per-platform native.json for temporary Linux and Windows development checks",
+        "separate hosted Windows WSL prerequisites without guest installation or startup"
       ],
       "sideEffects": [
         "isolated CI checkouts, disposable G0 profiles and temporary ext4 volumes",
@@ -2509,6 +2511,46 @@
       ],
       "sideEffects": [
         "short local client version and registration queries on an isolated Windows runner"
+      ],
+      "measurement": "manual",
+      "defaultAcceptance": false,
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "ci:s6r-wsl-test",
+      "entry": "node --test tests/wsl-preflight.test.mjs",
+      "class": "test",
+      "level": "lightweight",
+      "resourceProfile": "ci",
+      "dependsOn": [],
+      "outputs": [
+        "WSL prerequisite parser, identity, conflicting observations and redaction checks"
+      ],
+      "sideEffects": [],
+      "measurement": "test",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
+      "id": "ci:s6r-wsl",
+      "script": "ci/s6r/wsl-preflight.mjs",
+      "class": "probe",
+      "level": "manual",
+      "resourceProfile": "probe",
+      "dependsOn": [
+        "ci:s6r-wsl-test"
+      ],
+      "outputs": [
+        "per-run and attempt WSL prerequisite inventory in s2-windows.json"
+      ],
+      "sideEffects": [
+        "read-only system, registration count and WSL settings queries on one hosted Windows runner"
       ],
       "measurement": "manual",
       "defaultAcceptance": false,

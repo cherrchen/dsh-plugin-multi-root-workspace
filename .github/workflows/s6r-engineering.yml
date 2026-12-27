@@ -10,6 +10,7 @@ on:
       - tests/client-panel.spec.tsx
       - tests/client-ssh-panel.spec.tsx
       - tests/remote-preflight.test.mjs
+      - tests/wsl-preflight.test.mjs
       - tests/integration/ipc-peer-auth.spec.ts
       - tests/support/ipc-peer-child.ts
       - package.json
@@ -477,6 +478,34 @@ jobs:
         with:
           name: s6r-remote-windows-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/s0-windows.json
+          if-no-files-found: error
+          retention-days: 7
+
+  wsl:
+    name: S6-R engineering / WSL2 prerequisites (windows)
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-wsl]')
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Check WSL inventory parsing, identity and redaction
+        run: node --test tests/wsl-preflight.test.mjs
+      - name: Observe local WSL settings and virtualization facts without guest startup
+        id: collect
+        env:
+          S2_ENVIRONMENT: ${{ runner.environment }}
+          S2_LABEL: windows-2025
+        run: node scripts/ci/s6r/wsl-preflight.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.collect.outputs.collected == 'true'
+        with:
+          name: s6r-wsl-windows-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/s2-windows.json
           if-no-files-found: error
           retention-days: 7
 
