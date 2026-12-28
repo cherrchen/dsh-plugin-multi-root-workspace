@@ -9,7 +9,7 @@ import { fail, type Invocation } from '@dsh-plugin-multi-root-workspace/applicat
 import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -20,6 +20,7 @@ import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
 import { checkWriteParents, checkEdits, checkNativePatch } from './write-parents.ts'
 import { exerciseSupervisedFiles } from './supervised-files.ts'
+import { installWorktreeSettings } from '../../src/compat/worktree-settings.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 
 export async function inheritedNativeFixture(base: string) {
@@ -37,7 +38,7 @@ export async function inheritedNativeFixture(base: string) {
   const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
-    if (['native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
+    if (['native-fixture', 'native-files', 'native-files-revocation', 'native-worktree', 'native-skills', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && originals.some(([key, method]) => Reflect.get(world.fs!, key) !== method)) throw new Error('patch delegate was not restored')
@@ -403,6 +404,84 @@ export async function inheritedNativeFixture(base: string) {
         const refusedSkills = await skills.listCatalog(origin.value, fileBudget())
         if (refusedSkills.ok || refusedSkills.error.code !== 'capability-condition-unavailable') {
           throw new Error('uninstalled skills requirement was not refused')
+        }
+        const refusedWorktree = await installedAuthority(ctx)!.management?.discoverWorktrees?.(origin.value, fileBudget())
+        if (!refusedWorktree || refusedWorktree.ok || refusedWorktree.error.code !== 'capability-condition-unavailable') {
+          throw new Error('uninstalled worktree requirement was not refused')
+        }
+      }
+      if (fault === 'native-worktree') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised worktree origin')
+        const discover = installedAuthority(ctx)!.management!.discoverWorktrees!
+        const disabled = await discover(origin.value, fileBudget())
+        if (disabled.ok || disabled.error.code !== 'worktree/not-enabled') {
+          throw new Error('disabled worktree discovery was served')
+        }
+        let enabled = true
+        installWorktreeSettings(ctx, () => enabled, () => {})
+        const linked = realpathSync(join(base, 'linked'))
+        const hasLinked = (result: Awaited<ReturnType<typeof discover>>) =>
+          result.ok && result.value.some(candidate => candidate.kind === 'B' &&
+            candidate.canonical === linked && candidate.proof.length !== 0)
+        if (!hasLinked(await discover(origin.value, fileBudget()))) {
+          throw new Error('supervised worktree discovery did not return the real B proof')
+        }
+        const copied = await discover({ ...origin.value }, fileBudget())
+        if (copied.ok) throw new Error('a copied origin discovered worktrees')
+        const aborted = await discover(origin.value, {
+          signal: AbortSignal.abort(), deadlineMonoMs: performance.now() + 20_000 })
+        if (aborted.ok) throw new Error('an aborted budget discovered worktrees')
+        const api = installedAuthority(ctx)!.host!.facade
+        const admitWorktree = api.admitExecution!
+        const worktreeAdmissions: Invocation[] = []
+        let flip = false
+        api.admitExecution = (async (invocation, budget) => {
+          const admitted = await admitWorktree(invocation, budget)
+          if (invocation.tool === 'worktree') {
+            worktreeAdmissions.push(invocation)
+            if (flip) enabled = false
+          }
+          return admitted
+        }) as typeof api.admitExecution
+        try {
+          if (!hasLinked(await discover(origin.value, fileBudget())) ||
+            worktreeAdmissions.length !== 1 || worktreeAdmissions[0]!.kind !== 'read' ||
+            worktreeAdmissions[0]!.targets.length !== 0) {
+            throw new Error('supervised worktree admission shape changed')
+          }
+          flip = true
+          const denied = await discover(origin.value, fileBudget())
+          if (denied.ok || worktreeAdmissions.length !== 2) {
+            throw new Error('disabled worktree discovery delivered candidates')
+          }
+        } finally {
+          api.admitExecution = admitWorktree
+        }
+        enabled = true
+        if (!hasLinked(await discover(origin.value, fileBudget()))) {
+          throw new Error('worktree discovery did not resume after silent reopen')
+        }
+        let rotate = false
+        api.admitExecution = (async (invocation, budget) => {
+          const admitted = await admitWorktree(invocation, budget)
+          if (invocation.tool === 'worktree' && rotate) {
+            installWorktreeSettings(ctx, () => false, () => {})
+            installWorktreeSettings(ctx, () => true, () => {})
+          }
+          return admitted
+        }) as typeof api.admitExecution
+        try {
+          rotate = true
+          if ((await discover(origin.value, fileBudget())).ok) {
+            throw new Error('disable-reopen during admission delivered')
+          }
+          rotate = false
+          if (!hasLinked(await discover(origin.value, fileBudget()))) {
+            throw new Error('fresh worktree discovery failed after reopen')
+          }
+        } finally {
+          api.admitExecution = admitWorktree
         }
       }
       if (process.argv[5] === 'peer-release-loss') {

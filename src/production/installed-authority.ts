@@ -68,6 +68,7 @@ type Startup = {
     lookupApproved?: import('./managed-change.ts').LookupApproved
     canOfferWrite(sessionId: string): boolean
     skills?: import('./managed-skills-panel.ts').ManagedSkillsPanel
+    discoverWorktrees?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').supervisedWorktreeDiscovery>>
   }
   limit?: number
   policyCurrent?: () => boolean

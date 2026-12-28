@@ -23,6 +23,7 @@ import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import type { FeatureComposition } from './internal/feature-composition.ts'
 import { managedFiles, type SupervisedFiles, type SupervisedSkills } from './internal/managed-files.ts'
+import { managedWorktreeDiscovery, type SupervisedWorktreeDiscovery } from './internal/managed-worktrees.ts'
 import type { ManagedOpsSource } from './internal/managed-ops.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, matchesEvidence, type issueEvidence } from './internal/launch-evidence.ts'
@@ -1666,6 +1667,37 @@ export function supervisedFiles(
     matchesEvidence(ticket, host) &&
     dispatch.binding === host.binding && dispatch.phase() === 'serving'
   return managedFiles(host, composition, certified, serving, resolve, observe)
+}
+
+const boundWorktreeReaders = new WeakSet<ManagedHost>()
+
+/** Only the original supervised Owner Host exposes one narrow read-only Git
+ * worktree discovery port, after its Files port is already bound. It returns
+ * the port or undefined and never hands the raw run to a caller. */
+export type { SupervisedWorktreeDiscovery } from './internal/managed-worktrees.ts'
+
+export function supervisedWorktreeDiscovery(
+  ticket: ReturnType<typeof issueEvidence>,
+  host: ManagedHost,
+  composition: FeatureComposition,
+  resolve: Parameters<typeof managedFiles>[4],
+  observe: Parameters<typeof managedFiles>[5],
+): SupervisedWorktreeDiscovery | undefined {
+  const dispatch = supervisedDispatch.get(ticket)
+  const certified = certifiedDispatch.get(host)
+  const ops = supervisedOps.get(host)
+  if (!dispatch || !certified || !ops || !boundFileReaders.has(host) ||
+    host.binding.role !== 'owner' || boundWorktreeReaders.has(host)) {
+    return undefined
+  }
+  const serving = () => supervisedDispatch.get(ticket) === dispatch && certifiedDispatch.get(host) === certified &&
+    supervisedCompositions.get(host) === composition && composition.gate === ops.gate &&
+    composition.managedHost === host && supervisedOps.get(host) === ops &&
+    matchesEvidence(ticket, host) &&
+    dispatch.binding === host.binding && dispatch.phase() === 'serving'
+  if (!serving()) return undefined
+  boundWorktreeReaders.add(host)
+  return managedWorktreeDiscovery(host, composition, certified, serving, resolve, observe)
 }
 
 // Reserve only for an original, still-serving Host. The remote adapter

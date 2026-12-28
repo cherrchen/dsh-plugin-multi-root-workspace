@@ -1,0 +1,142 @@
+/**
+ * Private supervised Git worktree discovery for the installed composition
+ * only. One ordered dispatch turn narrows this exact composition's
+ * `worktree` requirement to the certified dispatch for the lifetime of a
+ * single read-only discovery call; it is not a public gate, exposes no
+ * panel or write port, and hands no path or proof to any caller.
+ */
+
+import { isDeepStrictEqual } from 'node:util'
+import {
+  fail,
+  ok,
+  type Budget,
+  type Id,
+  type Invocation,
+  type OriginRef,
+  type Result,
+} from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type { CapabilityId } from '@dsh-plugin-multi-root-workspace/domain'
+import { activeOperationFrame, type OperationView } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { WORKTREE_ERROR_CODES, worktreeEpoch } from '@dsh-plugin-multi-root-workspace/features/worktrees'
+import { createNodeGitInventory, type GitWorktreeCandidate } from '@dsh-plugin-multi-root-workspace/adapters/git'
+import { dispatchCallId, inFileDispatch } from './managed-call-ids.ts'
+import { inOpsProjection } from './managed-ops.ts'
+import type { InstalledDispatch } from './managed-dispatch.ts'
+import type { ManagedFileObservation, ManagedFileSource } from './managed-files.ts'
+import type { ManagedHost } from '../bootstrap.ts'
+import type { FeatureComposition } from './feature-composition.ts'
+
+export type SupervisedWorktreeDiscovery = (
+  origin: OriginRef,
+  parent: Budget,
+) => Promise<Result<readonly GitWorktreeCandidate[]>>
+
+const stale = () => fail<never>('stale-authorization', 'the supervised worktree dispatch is stale')
+
+/** One supervised discovery = one ordered dispatch turn, zero rights. The
+ * original OriginRef, the feature, its settings method and the live switch
+ * are captured before the first await; under a read-only session mode the
+ * primary checkout (kind 'A') is filtered out, while a non-read-only mode
+ * may report it alongside linked worktrees. A missing installed `worktree`
+ * requirement merely refuses the call, it never removes the attachment. */
+export function managedWorktreeDiscovery(
+  host: ManagedHost,
+  composition: FeatureComposition,
+  dispatch: InstalledDispatch,
+  serving: () => boolean,
+  resolve: (ref: OriginRef) => Result<ManagedFileSource>,
+  observe: (frame: OperationView, budget: Budget) => Result<ManagedFileObservation>,
+): SupervisedWorktreeDiscovery {
+  const git = createNodeGitInventory()
+  const feature = composition.worktrees
+  const sync = feature.syncSettings
+  const binding = host.binding
+  const resolver = host.capabilityResolver
+  const need = dispatch.requirements.find(row => row.operation === 'worktree')
+
+  const discover: SupervisedWorktreeDiscovery = async (origin: OriginRef, parent: Budget) => {
+    if (!origin || activeOperationFrame() !== undefined || inFileDispatch() || inOpsProjection()) {
+      return stale()
+    }
+    if (!serving()) return stale()
+    if (parent.signal.aborted) return fail('cancelled', 'the worktree discovery was cancelled')
+    if (!Number.isFinite(parent.deadlineMonoMs) || !(performance.now() < parent.deadlineMonoMs)) {
+      return fail('timeout', 'the worktree discovery deadline elapsed')
+    }
+    if (!need || !need.all.includes('worktree.proof' as CapabilityId)) {
+      return fail('capability-condition-unavailable', 'the installed Host has no worktree proof requirement')
+    }
+    const resolved = resolve(origin)
+    if (!resolved.ok) return resolved
+    const source = resolved.value
+    if (sync.call(feature) !== true) {
+      return fail(WORKTREE_ERROR_CODES.notEnabled, 'worktree suggestions are disabled')
+    }
+    const epoch = worktreeEpoch(feature)
+    if (epoch === undefined) return stale()
+    const parentSignal = parent.signal
+    const parentDeadline = parent.deadlineMonoMs
+    const current = () => serving() && !composition.disposed && source.current() &&
+      composition.worktrees === feature && feature.syncSettings === sync &&
+      sync.call(feature) === true && worktreeEpoch(feature) === epoch &&
+      host.binding === binding && host.capabilityResolver === resolver &&
+      parent.signal === parentSignal && parent.deadlineMonoMs === parentDeadline &&
+      !parentSignal.aborted && performance.now() < parentDeadline &&
+      host.precheck({ need }).ok
+
+    const call = dispatchCallId(host, 'worktree.discover' as Id)
+    if (!call.ok) return call
+    const invocation: Invocation = {
+      call: call.value,
+      origin,
+      tool: 'worktree',
+      kind: 'read',
+      env: { kind: 'local', namespace: source.namespace },
+      policy: source.policy,
+      limits: source.limits,
+      args: sha256Hex(canonicalJson({ operation: 'worktree.discover' })),
+      targets: [],
+    }
+    if (!current()) return stale()
+    const budget = Object.freeze({ signal: parentSignal, deadlineMonoMs: parentDeadline })
+    const result = await dispatch.run<readonly GitWorktreeCandidate[]>(invocation, budget, async handle => {
+      const frame = host.enforcement.operation(handle)
+      if (!frame || activeOperationFrame()?.handle !== frame.handle || frame.invocation !== invocation ||
+        frame.admission.call !== invocation.call ||
+        !isDeepStrictEqual(frame.admission.rights, [])) return stale()
+      if (!current()) return stale()
+      const execution = frame.scope
+      if (execution.activeTool !== invocation.tool || execution.roots.length !== 0 ||
+        execution.writableRoots.length !== 0 || execution.sessionMode === 'danger-full-access') {
+        return stale()
+      }
+      const own = frame.admission.stamps.filter(stamp => stamp.hostRun === origin.hostRun)
+      if (own.length !== 1) return stale()
+      const observed = observe(frame, budget)
+      if (!observed.ok) return observed
+      const before = observed.value.current()
+      if (!before.ok) return before
+      if (!current() || activeOperationFrame()?.handle !== frame.handle) return stale()
+      const discovered = await git.discover(execution.primaryRoot, budget)
+      if (!current() || activeOperationFrame()?.handle !== frame.handle) return stale()
+      const after = observed.value.current()
+      if (!after.ok) return after
+      if (!discovered.ok) return discovered
+      return ok(Object.freeze(discovered.value
+        .filter(candidate => execution.sessionMode !== 'read-only' || candidate.kind === 'B')
+        .map(candidate => Object.freeze({ ...candidate }))))
+    }, { need })
+    if (!current()) return stale()
+    return result
+  }
+
+  return async (origin: OriginRef, parent: Budget): Promise<Result<readonly GitWorktreeCandidate[]>> => {
+    try {
+      return await discover(origin, parent)
+    } catch {
+      return stale()
+    }
+  }
+}

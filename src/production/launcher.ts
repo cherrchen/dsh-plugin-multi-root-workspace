@@ -92,6 +92,7 @@ export async function serveInheritedHost(load: LoadWorld) {
             canOfferWrite: instance.canOfferWrite,
             ...(confirmRoots && { confirm: confirmRoots }),
             skills: createManagedSkillsPanel(world.ctx, instance.skills),
+            ...(instance.discoverWorktrees && { discoverWorktrees: instance.discoverWorktrees }),
             ...(lookupApproved && { lookupApproved }),
           })
           Object.defineProperty(startup, 'management', {

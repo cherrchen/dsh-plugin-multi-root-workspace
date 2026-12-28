@@ -347,6 +347,13 @@ function appendBounded(existing: readonly string[] | undefined, additions: reado
   return merged.length <= max ? merged : merged.slice(merged.length - max)
 }
 
+const worktreeEpochs = new WeakMap<WorktreeFeature, object>()
+
+/** @internal Private epoch for the supervised distribution discovery port. */
+export function worktreeEpoch(feature: WorktreeFeature): object | undefined {
+  return worktreeEpochs.get(feature)
+}
+
 class WorktreeFeatureImpl implements WorktreeFeature {
   private readonly options: WorktreeFeatureOptions
   private readonly scheduler: FeatureScheduler
@@ -373,6 +380,7 @@ class WorktreeFeatureImpl implements WorktreeFeature {
         // An inaccessible settings provider is simply disabled (fail closed).
       }
     }
+    worktreeEpochs.set(this, {})
   }
 
   private readSettingsEnabled(): boolean {
@@ -388,6 +396,7 @@ class WorktreeFeatureImpl implements WorktreeFeature {
   private transitionDisabled(): void {
     this.enabled = false
     this.generation += 1
+    worktreeEpochs.set(this, {})
     for (const activation of this.activations.values()) activation.prompts.clear()
     this.activations.clear()
     this.failAllWaitersLost()

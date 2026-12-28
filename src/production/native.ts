@@ -11,7 +11,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { fail, ok, type Id, type Invocation, type Budget, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { mountManagedDispatch, supervisedFiles, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { mountManagedDispatch, supervisedFiles, supervisedWorktreeDiscovery, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import type { LocalByteContent, LocalListing, LocalSearchResult, LocalStat, LocalTextContent } from '@dsh-plugin-multi-root-workspace/features/files'
 import type { SkillInvocation, SkillsCatalog } from '@dsh-plugin-multi-root-workspace/features/context'
 import { MultiRootProviders, isMultiRootProvider } from '../providers.ts'
@@ -601,10 +601,16 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
     const { skills: skillsPort, ...fileMethods } = supervised
     const skills: SupervisedSkills = skillsPort
     const files: SupervisedFiles = Object.freeze(fileMethods)
+    const discoverWorktrees = supervisedWorktreeDiscovery(
+      startup.launch.ticket, host, result.value.composition,
+      ref => installedFileSource(ctx, ref),
+      (frame, budget) => takeInstalledOperation(host, frame, budget),
+    )
     return {
       host,
       files,
       skills,
+      ...(discoverWorktrees && { discoverWorktrees }),
       canOfferWrite(sessionId: string) {
         const ref = rootOriginOf(ctx, sessionId)
         if (!ref.ok) return false
