@@ -48,4 +48,14 @@ export async function exerciseSupervisedFiles(
   if (escape.ok || 'value' in escape) throw new Error('a parent escape component was accepted')
   const copied = await files.readBytes({ ...origin } as OriginRef, root, [file], budget(), 0, 1)
   if (copied.ok || 'value' in copied) throw new Error('a copied origin reached readBytes')
+  const found = await files.search(origin, root, [], budget(), ` ${file} `)
+  if (!found.ok || found.value.matches.length !== 1 ||
+    found.value.matches[0]!.path !== file || found.value.matches[0]!.type !== 'file' ||
+    found.value.truncated || found.value.incomplete) {
+    throw new Error('supervised search missed the fixture file')
+  }
+  const copiedSearch = await files.search({ ...origin } as OriginRef, root, [], budget(), file)
+  if (copiedSearch.ok || 'value' in copiedSearch) throw new Error('a copied origin reached search')
+  const emptyQuery = await files.search(origin, root, [], budget(), '   ')
+  if (emptyQuery.ok || 'value' in emptyQuery) throw new Error('an empty search query was accepted')
 }

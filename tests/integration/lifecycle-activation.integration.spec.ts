@@ -298,7 +298,8 @@ describe('S6-4 real activation and migration', () => {
     const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
       (['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) ||
-        (['native-fixture', 'switch-mode'].includes(variant) && r.operation === 'files')) &&
+        (['native-fixture', 'switch-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
+        (variant === 'peer-release-loss' && r.operation === 'files')) &&
       r.operation !== (variant === 'no-delete' ? 'delete' : variant === 'no-patch' ? 'apply_patch' : variant.replace('no-', 'write.')))
     const requirement = requirements.find((r: { operation: string }) => r.operation === 'write')
     const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||
@@ -547,6 +548,7 @@ describe('S6-4 real activation and migration', () => {
         const approved = variant === 'peer-release-loss'
         expect(await child.ready).toBe(approved)
         if (approved) {
+          expect(readFileSync(join(base, 'search-refused'), 'utf8')).toBe('yes')
           expect(() => supervisor.start()).toThrow('activation-in-progress')
           expect(await child.stop()).toBe(true)
         }

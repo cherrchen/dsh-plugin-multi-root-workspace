@@ -12,7 +12,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { fail, ok, type Id, type Invocation, type Budget, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { mountManagedDispatch, supervisedFiles, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import type { LocalByteContent, LocalListing, LocalStat, LocalTextContent } from '@dsh-plugin-multi-root-workspace/features/files'
+import type { LocalByteContent, LocalListing, LocalSearchResult, LocalStat, LocalTextContent } from '@dsh-plugin-multi-root-workspace/features/files'
 import { MultiRootProviders, isMultiRootProvider } from '../providers.ts'
 import { installedFileSource, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootOriginOf, takeInstalledOperation, type RootLiveSession } from './root-gate.ts'
 import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
@@ -567,6 +567,8 @@ type SupervisedFiles = Readonly<{
     components: readonly string[], budget: Budget) => Promise<Result<LocalStat>>
   readBytes: (origin: OriginRef, root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
     components: readonly string[], budget: Budget, offset: number, length: number) => Promise<Result<LocalByteContent>>
+  search: (origin: OriginRef, root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
+    components: readonly string[], budget: Budget, query: string) => Promise<Result<LocalSearchResult>>
 }>
 
 export async function openSupervised(ctx: Context, legacyRoot: string) {

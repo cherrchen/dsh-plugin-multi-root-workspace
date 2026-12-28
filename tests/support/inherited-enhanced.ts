@@ -92,8 +92,9 @@ export async function inheritedEnhancedFixture(base: string) {
       const revokedList = await files.list(ref.value, { kind: 'additional', rootId: member }, [], fileBudget())
       const revokedStat = await files.stat(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
       const revokedBytes = await files.readBytes(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget(), 0, 2)
+      const revokedSearch = await files.search(ref.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'enhanced.txt')
       if (revokedList.ok || 'value' in revokedList || revokedStat.ok || 'value' in revokedStat ||
-        revokedBytes.ok || 'value' in revokedBytes) {
+        revokedBytes.ok || 'value' in revokedBytes || revokedSearch.ok || 'value' in revokedSearch) {
         throw new Error('revoked member operation delivered a value')
       }
       await checkRevoked()
@@ -108,7 +109,8 @@ export async function inheritedEnhancedFixture(base: string) {
           'a root stat without components was not refused', 'supervised stat returned the wrong directory attributes',
           'supervised readBytes returned the wrong slice', 'supervised readBytes past EOF was not empty',
           'a negative byte range was accepted', 'a parent escape component was accepted',
-          'a copied origin reached readBytes',
+          'a copied origin reached readBytes', 'supervised search missed the fixture file',
+          'a copied origin reached search', 'an empty search query was accepted',
           'parent publication failed', 'parent replacement not refused', 'exclusive write contention',
           'edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit', 'replace-all', 'revoked edit']
         const phase = error instanceof Error && known.includes(error.message) ? error.message : 'unexpected-error'

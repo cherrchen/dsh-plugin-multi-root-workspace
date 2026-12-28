@@ -174,6 +174,10 @@ describe('node local files port', () => {
       ok: false,
       error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
     })
+    expect.soft(await noFollow.search({ rootPath: sub, query: 'bound' })).toMatchObject({
+      ok: false,
+      error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
+    })
     expect(await noFollow.list(dirRequest)).toMatchObject({
       ok: false,
       error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
@@ -194,6 +198,14 @@ describe('node local files port', () => {
     const ranged = await ordinary.readBytes({ ...request, offset: 1, length: 3 })
     expect(ranged.ok).toBe(true)
     if (ranged.ok) expect(Buffer.from(ranged.value.bytes).toString('utf8')).toBe('oun')
+    expect(await noFollow.search({ rootPath: real, query: 'bound' })).toMatchObject({
+      ok: true,
+      value: { matches: [{ path: 'bound.txt', type: 'file' }], truncated: false, incomplete: false },
+    })
+    expect(await ordinary.search({ rootPath: linkedDir, query: 'bound' })).toMatchObject({
+      ok: true,
+      value: { matches: [{ path: 'bound.txt', type: 'file' }] },
+    })
   })
 
   it('searches with independent truncated/incomplete flags, root-only ignore files and symlink skipping', async () => {

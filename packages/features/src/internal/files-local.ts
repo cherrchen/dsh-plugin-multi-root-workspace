@@ -693,7 +693,8 @@ export class LocalFilesEngine {
     }
     // On an admitted read the recorded grant must still resolve to the same
     // canonical root; a replaced directory or symlink makes it unavailable.
-    if (scope.activeTool === 'files' && !samePath(rootCanonical.value, rootInfo.value.path, platform)) {
+    if ((scope.activeTool === 'files' || scope.activeTool === 'search') &&
+      !samePath(rootCanonical.value, rootInfo.value.path, platform)) {
       return fail('root-unavailable', 'the admitted root changed')
     }
     const targetCanonical = await this.canonicalize(port, requestedPath, budget)
@@ -1040,7 +1041,11 @@ export class LocalFilesEngine {
       operation: 'search',
       kind: 'search',
       allowRoot: true,
-      run: async (_scope, target, budget, port) => {
+      run: async (scope, target, budget, port) => {
+        if (scope.activeTool === 'search' &&
+          target.rootInfo.withheldPaths.some(path => withinRoot(target.canonicalTarget, path, scope.platform))) {
+          return fail('path-withheld', 'the search would cross a withheld boundary')
+        }
         try {
           const answer = await port.search!({
             rootPath: target.canonicalTarget,

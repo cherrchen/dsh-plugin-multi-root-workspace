@@ -385,6 +385,21 @@ export async function inheritedNativeFixture(base: string) {
         if (refused.ok || refused.error.code !== 'capability-condition-unavailable') {
           throw new Error('uninstalled files requirement was not refused')
         }
+        const refusedSearch = await files.search(origin.value, 'primary', [], fileBudget(), 'dispatch')
+        if (refusedSearch.ok || refusedSearch.error.code !== 'capability-condition-unavailable') {
+          throw new Error('uninstalled search requirement was not refused')
+        }
+      }
+      if (process.argv[5] === 'peer-release-loss') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised file origin')
+        const direct = await readFile(origin.value, 'primary', ['dispatch.txt'], fileBudget())
+        if (!direct.ok || direct.value.text !== 'isolated') throw new Error('supervised primary read failed')
+        const refusedSearch = await files.search(origin.value, 'primary', [], fileBudget(), 'dispatch')
+        if (refusedSearch.ok || refusedSearch.error.code !== 'capability-condition-unavailable') {
+          throw new Error('uninstalled search requirement was not refused')
+        }
+        writeFileSync(join(base, 'search-refused'), 'yes', { flag: 'wx' })
       }
       phase = 'management-contract'
       const sessionId = world.session.id
@@ -492,6 +507,9 @@ export async function inheritedNativeFixture(base: string) {
         writeFileSync(join(primary, 'blob.bin'), Buffer.from([0xff, 0xfe, 0xff]))
         mkdirSync(join(primary, 'sub'))
         mkdirSync(join(extra, 'sub'))
+        writeFileSync(join(primary, 'sub', 'shown.marker'), 'shown')
+        writeFileSync(join(primary, 'sub', 'hidden.marker'), 'hidden')
+        writeFileSync(join(primary, 'sub', '.gitignore'), 'hidden.marker\n')
         const binaryRead = await readFile(origin.value, 'primary', ['blob.bin'], fileBudget())
         if (binaryRead.ok || 'value' in binaryRead) throw new Error('invalid UTF-8 text was accepted')
         const binarySlice = await files.readBytes(origin.value, 'primary', ['blob.bin'], fileBudget(), 0, 2)
@@ -501,6 +519,12 @@ export async function inheritedNativeFixture(base: string) {
         }
         await exerciseSupervisedFiles(files, origin.value, 'primary', { file: 'dispatch.txt', text: 'isolated', dir: ['sub'] }, fileBudget)
         await exerciseSupervisedFiles(files, origin.value, { kind: 'additional', rootId: member }, { file: 'once.txt', text: 'one-shot', dir: ['sub'] }, fileBudget)
+        const scoped = await files.search(origin.value, 'primary', ['sub'], fileBudget(), 'marker')
+        if (!scoped.ok || scoped.value.matches.length !== 1 ||
+          scoped.value.matches[0]!.path !== 'shown.marker' || scoped.value.matches[0]!.type !== 'file' ||
+          scoped.value.truncated || scoped.value.incomplete) {
+          throw new Error('supervised subdirectory search missed or exposed entries')
+        }
         const admitExecution = api.admitExecution!
         let calls = 0
         const seen: Invocation[] = []
@@ -656,6 +680,27 @@ export async function inheritedNativeFixture(base: string) {
       phase = 'remove-member'
       let removed: Awaited<ReturnType<typeof panel>>
       if (fault === 'native-fixture') {
+        const searching = originOf(world.session.id)
+        if (!searching.ok) throw new Error('missing supervised file origin')
+        const admitSearch = api.admitExecution!
+        const searchAdmissions: Invocation[] = []
+        api.admitExecution = (async (invocation, budget) => {
+          if (invocation.tool === 'search') searchAdmissions.push(invocation)
+          return await admitSearch(invocation, budget)
+        }) as typeof api.admitExecution
+        try {
+          const memberSearch = await files.search(searching.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'once.txt')
+          if (!memberSearch.ok || memberSearch.value.matches.length !== 1 ||
+            memberSearch.value.matches[0]!.path !== 'once.txt') {
+            throw new Error('supervised member search failed')
+          }
+          if (searchAdmissions.length !== 2 ||
+            searchAdmissions.some(inv => inv.kind !== 'read' || inv.targets.length !== 1 || inv.targets[0]?.member !== member)) {
+            throw new Error('supervised member search admission shape changed')
+          }
+        } finally {
+          api.admitExecution = admitSearch
+        }
         const racing = originOf(world.session.id)
         if (!racing.ok) throw new Error('missing supervised file origin')
         const admit = api.admitExecution!
@@ -705,8 +750,9 @@ export async function inheritedNativeFixture(base: string) {
         const removedList = await files.list(origin.value, { kind: 'additional', rootId: member }, [], fileBudget())
         const removedStat = await files.stat(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
         const removedBytes = await files.readBytes(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget(), 0, 2)
+        const removedSearch = await files.search(origin.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'once.txt')
         if (removedList.ok || 'value' in removedList || removedStat.ok || 'value' in removedStat ||
-          removedBytes.ok || 'value' in removedBytes) {
+          removedBytes.ok || 'value' in removedBytes || removedSearch.ok || 'value' in removedSearch) {
           throw new Error('removed member operation delivered a value')
         }
       }

@@ -26,7 +26,7 @@ import {
   parseFileRelativeComponents,
   type LocalByteContent,
   type LocalListing,
-  type LocalReadBytesInput,
+  type LocalSearchResult,
   type LocalStat,
   type LocalTextContent,
 } from '@dsh-plugin-multi-root-workspace/features/files'
@@ -63,6 +63,13 @@ export type SupervisedFiles = Readonly<{
     offset: number,
     length: number,
   ) => Promise<Result<LocalByteContent>>
+  search: (
+    origin: OriginRef,
+    root: Root,
+    components: readonly string[],
+    budget: Budget,
+    query: string,
+  ) => Promise<Result<LocalSearchResult>>
 }>
 
 type Slot = { gate: FeatureGate; origin: OriginRef; run: FeatureGate['run'] }
@@ -112,17 +119,19 @@ export function managedFiles(
   const gate = composition.gate
   const binding = host.binding
   const resolver = host.capabilityResolver
-  const need = dispatch.requirements.find(row => row.operation === 'files')
+  const filesNeed = dispatch.requirements.find(row => row.operation === 'files')
+  const searchNeed = dispatch.requirements.find(row => row.operation === 'search')
 
-  const bind = <T>(
-    action: 'read' | 'readBytes' | 'list' | 'stat',
-    method: (input: LocalReadBytesInput, budget: Budget) => Promise<Result<T>>,
+  const bind = <T, I>(
+    action: 'read' | 'readBytes' | 'list' | 'stat' | 'search',
+    method: (input: I, budget: Budget) => Promise<Result<T>>,
   ) => async (
     origin: OriginRef,
     root: Root,
     components: readonly string[],
     parent: Budget,
     range?: Readonly<{ offset: number; length: number }>,
+    query?: string,
   ): Promise<Result<T>> => {
     if (!origin || reads.getStore() !== undefined || activeOperationFrame() !== undefined ||
       inFileDispatch() || inOpsProjection()) {
@@ -135,10 +144,16 @@ export function managedFiles(
     }
     const parentSignal = parent.signal
     const parentDeadline = parent.deadlineMonoMs
+    const need = action === 'search' ? searchNeed : filesNeed
     if (!need || !need.all.includes('files.local' as CapabilityId)) {
       return fail('capability-condition-unavailable', 'the installed Host has no local files requirement')
     }
-    if ((action === 'readBytes') !== (range !== undefined)) return stale()
+    if ((action === 'readBytes') !== (range !== undefined) ||
+      (action === 'search') !== (query !== undefined)) return stale()
+    if (action === 'search' && (typeof query !== 'string' || query.trim().length === 0)) {
+      return fail('invalid-ref', 'the search query is invalid')
+    }
+    const needle = action === 'search' ? query!.trim() : undefined
     if (range !== undefined &&
       (!Number.isSafeInteger(range.offset) || !Number.isSafeInteger(range.length) ||
         range.offset < 0 || range.length < 0 || !Number.isSafeInteger(range.offset + range.length))) {
@@ -177,6 +192,7 @@ export function managedFiles(
       root: selected.value,
       components: parts,
       ...span,
+      ...(needle === undefined ? {} : { query: needle }),
     }))
 
     let turns = 0
@@ -211,8 +227,8 @@ export function managedFiles(
         const invocation: Invocation = {
           call: call.value,
           origin,
-          tool: 'files',
-          kind: expected.kind,
+          tool: need.operation,
+          kind: action === 'search' ? 'read' : expected.kind,
           env: { kind: 'local', namespace: source.namespace },
           policy: source.policy,
           limits: source.limits,
@@ -232,7 +248,8 @@ export function managedFiles(
           if (!current() || activeOperationFrame()?.handle !== frame.handle) return stale()
           const granted = new Set(frame.admission.rights.map(right => right.target.member))
           const execution = frame.scope
-          if (execution.writableRoots.length !== 0 || execution.roots.length !== granted.size ||
+          if (execution.writableRoots.length !== 0 || execution.activeTool !== invocation.tool ||
+            execution.roots.length !== granted.size ||
             execution.roots.some(row => !granted.has(row.id))) return stale()
           for (const row of execution.roots) {
             const observedRow = observed.value.rows.find(candidate => candidate.member === row.id)
@@ -298,7 +315,7 @@ export function managedFiles(
             registered,
             writableRoots: [...execution.writableRoots],
             deniedRoots: [...execution.deniedRoots],
-            activeTool: 'files',
+            activeTool: invocation.tool,
             ...(execution.protectedHome === undefined ? {} : { protectedHome: execution.protectedHome }),
             ...(execution.toolAccess === undefined ? {} : { toolAccess: execution.toolAccess }),
             ...(execution.toolAccessInvalid === undefined ? {} : { toolAccessInvalid: execution.toolAccessInvalid }),
@@ -315,9 +332,12 @@ export function managedFiles(
     }
 
     try {
-      const input = { origin, root: selected.value, components: parts, ...span }
+      const input = {
+        origin, root: selected.value, components: parts, ...span,
+        ...(needle === undefined ? {} : { query: needle }),
+      }
       const budget = Object.freeze({ signal: parentSignal, deadlineMonoMs: parentDeadline })
-      const result = await reads.run({ gate, origin, run }, () => method.call(files, input, budget))
+      const result = await reads.run({ gate, origin, run }, () => method.call(files, input as I, budget))
       return result.ok && (turns !== 2 || !current()) ? stale() : result
     } finally {
       open = false
@@ -325,11 +345,14 @@ export function managedFiles(
   }
 
   const bytes = bind('readBytes', files.readBytes)
+  const found = bind('search', files.search)
   return Object.freeze({
     read: bind('read', files.read),
     list: bind('list', files.list),
     stat: bind('stat', files.stat),
     readBytes: (origin, root, components, budget, offset, length) =>
       bytes(origin, root, components, budget, { offset, length }),
+    search: (origin, root, components, budget, query) =>
+      found(origin, root, components, budget, undefined, query),
   } satisfies SupervisedFiles)
 }

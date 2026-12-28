@@ -618,6 +618,9 @@ async function readBoundedBytes(
 
   let handle: FileHandle | undefined
   try {
+    if (options.expectedCanonical !== undefined && await realpath(path) !== options.expectedCanonical) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
+    }
     if (!options.followSymlinks) {
       if (process.platform === 'win32') {
         const entry = await lstat(path)
@@ -971,6 +974,7 @@ async function readIgnoreFile(
   absolutePath: string,
   budget: { remaining: number; incomplete: boolean },
   signal?: AbortSignal,
+  supervised = false,
 ): Promise<string | undefined> {
   const cancelled = cancelledResult<string>(signal)
   if (cancelled !== undefined) throw new LocalCancelled()
@@ -989,6 +993,7 @@ async function readIgnoreFile(
       followSymlinks: false,
       maxAllowed: Math.max(budget.remaining, MAX_IGNORE_FILE_BYTES),
       ...(signal === undefined ? {} : { signal }),
+      ...(supervised ? { expectedCanonical: absolutePath } : {}),
     })
     if (!read.ok) {
       if (read.error.code === LOCAL_FS_ERROR_CODES.notFound) return undefined
@@ -1017,18 +1022,23 @@ function normalizeExcludedPath(value: string): string | undefined {
   return value.replaceAll('\\', '/').replace(/\/+$/u, '')
 }
 
-async function searchTree(input: LocalSearchInput): Promise<Result<LocalSearchResult>> {
+async function searchTree(input: LocalSearchInput, supervised = false): Promise<Result<LocalSearchResult>> {
   if (typeof input.query !== 'string') {
     return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the search query must be a string')
   }
   const rootResult = await canonicalizePath(input.root, input.signal)
   if (!rootResult.ok) return rootResult
   const root = rootResult.value
+  if (supervised && root !== input.root) {
+    return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted search root changed')
+  }
   const rootEntry = await lstatPath(root, input.signal)
   if (!rootEntry.ok) return rootEntry
   if (!rootEntry.value.isDirectory) {
     return fail(LOCAL_FS_ERROR_CODES.notADirectory, 'the search root is not a directory')
   }
+  const original = supervised ? await boundEntry(root, true) : undefined
+  if (original !== undefined && !original.ok) return original
   const maxMatches = input.maxMatches ?? DEFAULT_SEARCH_MAX_MATCHES
   const maxVisited = input.maxVisited ?? DEFAULT_SEARCH_MAX_VISITED
   const maxReadBytes = input.maxReadBytes ?? DEFAULT_SEARCH_MAX_READ_BYTES
@@ -1065,7 +1075,7 @@ async function searchTree(input: LocalSearchInput): Promise<Result<LocalSearchRe
     if (gitEntry !== undefined && gitEntry.isDirectory() && !gitEntry.isSymbolicLink()) {
       const info = await lstat(join(gitRoot, 'info')).catch(() => undefined)
       if (info !== undefined && info.isDirectory() && !info.isSymbolicLink()) {
-        const text = await readIgnoreFile(join(gitRoot, 'info', 'exclude'), ignoreBudget, input.signal)
+        const text = await readIgnoreFile(join(gitRoot, 'info', 'exclude'), ignoreBudget, input.signal, supervised)
         if (text !== undefined) {
           rootGitInfo.rules.push(...parseIgnoreRules(text, '', ignoreBudget))
         }
@@ -1087,11 +1097,13 @@ async function searchTree(input: LocalSearchInput): Promise<Result<LocalSearchRe
       if (cancelled !== undefined) return cancelled
       if (searchStopped) break
       const frame = stack.pop()!
+      const before = supervised ? await boundEntry(frame.abs, true) : undefined
+      if (before !== undefined && !before.ok) return before
       let rules = frame.rules
       if (respectGitignore) {
         const localRules: IgnoreRule[] = []
         for (const ignoreName of ['.gitignore', '.ignore', '.rgignore']) {
-          const text = await readIgnoreFile(join(frame.abs, ignoreName), ignoreBudget, input.signal)
+          const text = await readIgnoreFile(join(frame.abs, ignoreName), ignoreBudget, input.signal, supervised)
           if (text !== undefined) {
             const parsed = parseIgnoreRules(text, frame.rel, ignoreBudget)
             localRules.push(...parsed)
@@ -1107,6 +1119,9 @@ async function searchTree(input: LocalSearchInput): Promise<Result<LocalSearchRe
         if (frame.rel === '') return mapFsFailure(error, 'search')
         incomplete = true
         continue
+      }
+      if (before !== undefined && !await stillBound(frame.abs, before.value.info, frame.abs, 'directory')) {
+        return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the search directory changed')
       }
       entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
       const childFrames: Frame[] = []
@@ -1173,6 +1188,9 @@ async function searchTree(input: LocalSearchInput): Promise<Result<LocalSearchRe
   }
   if (abortError(input.signal) !== undefined) {
     return fail(LOCAL_FS_ERROR_CODES.cancelled, 'the local search was cancelled')
+  }
+  if (original !== undefined && !await stillBound(root, original.value.info, root, 'directory')) {
+    return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the search root changed')
   }
   if (ignoreBudget.incomplete) incomplete = true
   return ok({ matches, truncated, incomplete })
@@ -1767,7 +1785,7 @@ export function createNodeLocalFilesPort(options: LocalFilesPortOptions = {}): L
         ...(searchDefaults.maxVisited === undefined ? {} : { maxVisited: searchDefaults.maxVisited }),
         ...(searchDefaults.maxReadBytes === undefined ? {} : { maxReadBytes: searchDefaults.maxReadBytes }),
         ...(context.signal === undefined ? {} : { signal: context.signal }),
-      })
+      }, !followSymlinks)
       if (!result.ok) return result
       return ok({
         matches: result.value.matches.map(match => ({
