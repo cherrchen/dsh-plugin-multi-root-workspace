@@ -206,6 +206,7 @@ export type AuthorityHost = {
   readonly proposeMigration?: OwnerInstance['proposeMigration'] | undefined
   readonly proposeWorktree?: OwnerInstance['proposeWorktree'] | undefined
   readonly takeWorktreeAddition?: OwnerInstance['takeWorktreeAddition'] | undefined
+  readonly worktreeSnapshot?: OwnerInstance['worktreeSnapshot'] | undefined
   /** Receipt transport may remain connected after business use is fenced. */
   readonly businessReady: boolean
   readonly connected: boolean
@@ -507,6 +508,7 @@ async function openAuthorityHost(
     get proposeMigration() { return state.owner?.proposeMigration },
     get proposeWorktree() { return state.owner?.proposeWorktree },
     get takeWorktreeAddition() { return state.owner?.takeWorktreeAddition },
+    get worktreeSnapshot() { return state.owner?.worktreeSnapshot },
     captureConnection() {
       const peer = state.owner ?? state.follower
       if (!peer) return () => false

@@ -309,6 +309,13 @@ export type AuthorityOwner = Owned & {
    * on proof of the exact submitted plan, receipt and still-live origin.
    */
   takeWorktreeAddition(plan: Id, receipt: Receipt, origin: Origin, b: Budget): Result<WorktreeAddition>
+  /**
+   * Private self-connection only read, mirroring `proposeWorktree`: delivers
+   * the queued management view to a synchronous consumer INSIDE the
+   * serialized turn, on proof of the live bound origin, a held lease and an
+   * unchanged revision — never from the wire, never on Follower.
+   */
+  worktreeSnapshot(origin: Origin, b: Budget, consume: (view: ManagementView) => void): Task<ManagementView>
   /** Business readiness is independent of transport availability for receipt queries. */
   readonly businessReady: boolean
   readonly connected: boolean
@@ -1627,7 +1634,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget): Promise<Result<View>>
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true): Promise<Result<ManagementView>>
-  async function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management = false): Promise<Result<View | ManagementView>> {
+  function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true,
+    consume: (view: ManagementView) => void): Promise<Result<ManagementView>>
+  async function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management = false,
+    consume?: (view: ManagementView) => void): Promise<Result<View | ManagementView>> {
     const started = ready()
     if (!started.ok) return started
     const bound = liveBoundOrigin(connection, origin)
@@ -1683,7 +1693,31 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
           ...(membership.aliasId === undefined ? {} : { aliasId: membership.aliasId }),
         })
       }
-      return parseManagementView({ kind: 'management', key, version: stamp, rows })
+      const parsed = parseManagementView({ kind: 'management', key, version: stamp, rows })
+      if (!parsed.ok || consume === undefined) return parsed
+      // The synchronous consumer runs inside this queued turn, on a cloned
+      // view, and only for the Owner's own self connection — no callback
+      // ever arrives over the wire.
+      if (connection !== o.selfConnection || !registered(connection)) {
+        return fail('authority-unavailable', 'the management consumer requires the self connection')
+      }
+      const gated = recheckBinding(connection, bound.value, b)
+      if (!gated.ok) return gated
+      if (o.lease?.assertHeld().ok !== true) return fail('authority-unavailable', 'Owner lease unavailable')
+      // currentRevision() returns a sentinel on a failed info read; compare
+      // the live header directly so the check cannot pass on an unreadable
+      // store.
+      const unchanged = () => {
+        const info = o.lease === null ? undefined : o.store?.info(o.lease)
+        return info?.ok === true && info.value.gen === meta.gen && info.value.rev === meta.rev
+      }
+      if (!unchanged()) return fail('authority-changed', 'the management view changed before consumption')
+      consume(structuredClone(parsed.value))
+      if (!registered(connection) || o.lease?.assertHeld().ok !== true ||
+        !recheckBinding(connection, bound.value, b).ok || !unchanged()) {
+        return fail('authority-changed', 'the management view changed during consumption')
+      }
+      return parsed
     })
   }
 
@@ -3879,6 +3913,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       delete saved.worktree
       return ok(original.addition)
     },
+    worktreeSnapshot: (origin, b, consume) => doReadView(o.selfConnection, origin, b, true, consume),
     captureConnection() {
       const connection = o.selfConnection
       return () => o.selfConnection === connection && !connection.closed

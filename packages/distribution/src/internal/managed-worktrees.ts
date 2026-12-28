@@ -38,6 +38,10 @@ export type SupervisedWorktreeDiscovery = ((
   readonly guard: (origin: OriginRef, candidate: GitWorktreeCandidate) => Result<WorktreeAddGuard>
   readonly current: (origin: OriginRef, candidate: GitWorktreeCandidate) => boolean
   readonly samePrimary: (left: GitWorktreeCandidate, right: GitWorktreeCandidate) => boolean
+  /** Capture the current switch epoch as a reusable liveness check, or
+   * `undefined` when suggestions are off or undispatchable right now. A
+   * captured check never outlives an epoch change. */
+  readonly captureEnabled: () => (() => boolean) | undefined
 }
 
 const stale = () => fail<never>('stale-authorization', 'the supervised worktree dispatch is stale')
@@ -214,6 +218,27 @@ export function managedWorktreeDiscovery(
       const a = guards.get(left)
       const b = guards.get(right)
       return !!a && !!b && a.primaryProof === b.primaryProof
+    },
+    captureEnabled(): (() => boolean) | undefined {
+      try {
+        if (need === undefined || !need.all.includes('worktree.proof' as CapabilityId)) return undefined
+        if (sync.call(feature) !== true) return undefined
+        const epoch = worktreeEpoch(feature)
+        if (epoch === undefined) return undefined
+        const guards = () => serving() && !composition.disposed &&
+          composition.worktrees === feature && feature.syncSettings === sync &&
+          sync.call(feature) === true && worktreeEpoch(feature) === epoch &&
+          host.binding === binding && host.capabilityResolver === resolver
+        return () => {
+          try {
+            return guards() && host.precheck({ need }).ok && guards()
+          } catch {
+            return false
+          }
+        }
+      } catch {
+        return undefined
+      }
     },
   }))
 }

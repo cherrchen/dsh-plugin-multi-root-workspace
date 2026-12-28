@@ -34,6 +34,7 @@ import type { ManagementView, Id, RootEdit } from '@dsh-plugin-multi-root-worksp
 import { changeInstalledRoot, queryInstalledChange, cancelRootChange, type Intent } from './production/managed-change.ts'
 import { installedAuthority } from './production/installed-authority.ts'
 import { readInstalledRoots, rootOriginOf } from './production/root-gate.ts'
+import { reconcileManagedWorktrees } from './production/managed-worktree-tracker.ts'
 import { sshTarget } from './remote/ssh-location.ts'
 import { AuthorityRpcError } from './authority/protocol.ts'
 import { statSync } from 'node:fs'
@@ -995,9 +996,20 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
   const session = ctx.get('sessions')?.get(request.sessionId as SessionId)
   if (session === undefined) throw new RootValidationError('session-not-found', 'the panel session closed during the request')
   const scope = ctx.get('multiRootScope')
-  const worktreeInfo = await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
+  // On the installed Host the legacy worktree service is never consulted;
+  // durable sidecar reconciliation runs through the private snapshot port.
+  const worktreeInfo = managed ? undefined : await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
   const currentGrants = new Set<string>()
   if (origin?.ok) {
+    // Prune the durable worktree sidecar against the Owner's serialized
+    // view BEFORE the projection read below, so the list never displays a
+    // view taken before the prune's own queue turn. A sidecar failure can
+    // never fail this list.
+    if (detectWorktree) {
+      await reconcileManagedWorktrees(ctx, origin.value, {
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
+      }).catch(() => {})
+    }
     const result = await readInstalledRoots(ctx, origin.value, {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
     }, 'management')

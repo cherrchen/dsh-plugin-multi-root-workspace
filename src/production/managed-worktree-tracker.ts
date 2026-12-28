@@ -1,31 +1,45 @@
 /** Durable B tracking for supervised Worktree adds: appends the committed
  * addition to the workspace sidecar from inside the Owner queue, after the
  * receipt's high-water mark, through the private guard `track` callback
- * (ADR-0039 §5). The sidecar is NOT authorization data — losing it only
- * degrades the committed root to an ordinary manual one, so any failure
- * emits one fixed sanitized warning and never throws or retries. No read
- * or write happens outside this guarded call.
+ * (ADR-0039 §5), and prunes mappings back to the serialized management view
+ * through the private `worktreeSnapshot` consume port (§6.8). The sidecar is
+ * NOT authorization data — losing it only degrades the committed root to an
+ * ordinary manual one, so any failure emits one fixed sanitized warning and
+ * never throws or retries. No read or write happens outside these guarded
+ * calls.
  *
- * The tracker is reachable ONLY through {@link trackedWorktreeGuard}: it is
- * bound once to the exact AuthorityHost at launch and is never placed on
- * the startup controller, the panel, the Host facade or any discovery
- * result, so no client or intermediate can invoke it with fabricated
- * additions.
+ * The tracker is reachable ONLY through {@link trackedWorktreeGuard} and
+ * {@link reconcileManagedWorktrees}: it is bound once to the exact
+ * AuthorityHost at launch and is never placed on the startup controller, the
+ * panel, the Host facade or any discovery result, so no client or
+ * intermediate can invoke it with fabricated facts.
  */
 
 import { lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
 import type { AuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import type { Budget, ManagementView, OriginRef } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { existingStoreIdentity } from '../authority/native.ts'
 import { primaryKey, samePath } from '../roots.ts'
-import { readSidecar, sidecarPath, SIDECAR_DIRECTORY, writeSidecar, type WorktreeMapping } from '../worktrees/sidecar.ts'
+import {
+  readSidecar, sidecarPath, SIDECAR_DIRECTORY, writeSidecar,
+  type WorktreeMapping, type WorktreeSidecarDocument,
+} from '../worktrees/sidecar.ts'
 import type { WorktreeAddition, WorktreeCandidate } from './managed-change.ts'
+import { installedAuthority } from './installed-authority.ts'
+import { sessionProposalRef } from './managed-session-ids.ts'
+import { productionRootContext } from './root-context.ts'
+import { managedSessionOrigin, recheckLiveSession, resolveRootLiveSession } from './root-gate.ts'
 
-const WARNING = 'multi-root worktrees: the committed root was added but its tracking record could not be persisted'
+const WARNING = 'multi-root worktrees: the durable worktree tracking sidecar could not be updated'
 
 type FileIdentity = Readonly<{ dev: bigint; ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint }>
 type AddGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1] & { kind: 'add' }
-type ManagedWorktreeTracker = (primary: string, candidate: WorktreeCandidate, addition: WorktreeAddition, rev: string) => void
+type ManagedWorktreeTracker = Readonly<{
+  track: (primary: string, candidate: WorktreeCandidate, addition: WorktreeAddition, rev: string) => void
+  reconcile: (view: ManagementView, enabled: () => boolean) => void
+}>
 
 function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktreeTracker {
   const medium = existingStoreIdentity(root)
@@ -56,22 +70,24 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
   const fileAcceptable = (info: { isFile(): boolean; isSymbolicLink(): boolean; nlink: bigint }) =>
     info.isFile() && !info.isSymbolicLink() && info.nlink === 1n
 
-  return (primary, candidate, addition, rev) => {
+  /** Shared file access: one sidecar document read + conditional atomic
+   * rewrite under the pinned medium and pinned directory identity. `change`
+   * returns the next document, or `undefined` for a no-op (warn() inside it
+   * turns the no-op into a refusal). With `create: false` an absent
+   * directory or file returns silently — no mkdir, no empty write. */
+  const update = (primary: string, create: boolean, gate: (() => boolean) | undefined,
+    change: (doc: WorktreeSidecarDocument) => WorktreeSidecarDocument | undefined): void => {
     try {
-      if (candidate.kind !== 'B' || typeof candidate.adminId !== 'string' || candidate.adminId.length === 0
-        || typeof candidate.commonDir !== 'string' || addition.path !== candidate.canonical
-        || !Number.isSafeInteger(Number(rev))) {
-        return warn()
-      }
       if (!sameMedium()) return warn()
       const key = primaryKey(primary)
       const target = sidecarPath(directory, key)
       let dirInfo = stat(directory)
       if (dirInfo === undefined && pinnedDirectory !== undefined) return warn()
       if (dirInfo === undefined) {
-        // A racing creator (EEXIST) is not trusted: the directory identity is
-        // pinned on first sight and every later call must observe the SAME
-        // directory, including refusing its disappearance.
+        if (!create) return
+        // A racing creator (EEXIST) is not trusted: the directory identity
+        // is pinned on first sight and every later call must observe the
+        // SAME directory, including refusing its disappearance.
         try {
           mkdirSync(directory, { mode: 0o700 })
           dirInfo = stat(directory)
@@ -84,20 +100,19 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
       if (pinnedDirectory === undefined) pinnedDirectory = dirId
       else if (pinnedDirectory.dev !== dirId.dev || pinnedDirectory.ino !== dirId.ino) return warn()
       const fileInfo = stat(target)
+      if (fileInfo === undefined && !create) return
       if (fileInfo !== undefined && !fileAcceptable(fileInfo)) return warn()
       const pinned = fileInfo === undefined ? undefined : fileIdentity(fileInfo)
       const result = readSidecar(directory, key, primary)
       if (!result.ok || primaryKey(result.document.primaryRoot) !== key) return warn()
       const document = result.document
       if (!Number.isSafeInteger(document.revision) || document.revision < 0) return warn()
-      const revision = document.revision + 1
-      if (!Number.isSafeInteger(revision)
-        || document.worktreeRoots.some(mapping => mapping.rootId === addition.memberId)) {
-        return warn()
-      }
+      const changed = change(document)
+      if (changed === undefined) return
       // Recheck medium, directory and file identity before the write: the
-      // document just read must still be the same file in the same place.
-      if (!sameMedium()) return warn()
+      // document just read must still be the same file in the same place,
+      // and the caller's original condition must still hold.
+      if (!sameMedium() || (gate !== undefined && !gate())) return warn()
       const dirNow = stat(directory)
       if (dirNow === undefined || dirNow.dev !== dirId.dev || dirNow.ino !== dirId.ino) return warn()
       const fileNow = stat(target)
@@ -106,10 +121,31 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
         : fileNow === undefined || !sameIdentity(pinned, fileIdentity(fileNow))) {
         return warn()
       }
+      writeSidecar(directory, key, changed)
+    } catch {
+      warn()
+    }
+  }
+
+  const track: ManagedWorktreeTracker['track'] = (primary, candidate, addition, rev) => {
+    const adminId = candidate.adminId
+    const commonDir = candidate.commonDir
+    if (candidate.kind !== 'B' || typeof adminId !== 'string' || adminId.length === 0
+      || typeof commonDir !== 'string' || addition.path !== candidate.canonical
+      || !Number.isSafeInteger(Number(rev))) {
+      return warn()
+    }
+    update(primary, true, undefined, document => {
+      const revision = document.revision + 1
+      if (!Number.isSafeInteger(revision)
+        || document.worktreeRoots.some(mapping => mapping.rootId === addition.memberId)) {
+        warn()
+        return undefined
+      }
       const mapping: WorktreeMapping = {
         rootId: addition.memberId,
-        adminId: candidate.adminId,
-        common: candidate.commonDir,
+        adminId,
+        common: commonDir,
         path: addition.path,
         rootAddedAt: addition.addedAt,
         addedAt: new Date().toISOString(),
@@ -117,16 +153,53 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
         registryEpoch: gen,
         registryRevision: Number(rev),
       }
-      writeSidecar(directory, key, {
+      return {
         ...document,
         revision,
         ignored: document.ignored.filter(entry => entry.key !== String(candidate.id) && !samePath(entry.path, addition.path)),
         worktreeRoots: [...document.worktreeRoots, mapping],
-      })
-    } catch {
-      warn()
-    }
+      }
+    })
   }
+
+  /**
+   * Prune tracked mappings back to the serialized management view: a mapping
+   * survives only while an exact member row still carries the same path and
+   * `addedAt` it was created with. Retained mappings from an older registry
+   * epoch are rebound to the current generation and revision under a new
+   * mapRevision; unchanged same-epoch mappings and a no-change document are
+   * left alone. Members missing from the view drop their mapping; no client
+   * list ever participates. Ignored/snooze data is untouched.
+   */
+  const reconcile: ManagedWorktreeTracker['reconcile'] = (view, enabled) => {
+    if (String(view.version.gen) !== gen) return warn()
+    const rev = Number(view.version.rev)
+    if (!Number.isSafeInteger(rev)) return warn()
+    update(view.key.primarySpelling, false, enabled, document => {
+      const revision = document.revision + 1
+      if (!Number.isSafeInteger(revision)) {
+        warn()
+        return undefined
+      }
+      let changed = false
+      const worktreeRoots = document.worktreeRoots.flatMap(mapping => {
+        const row = view.rows.find(candidate => candidate.member.id === mapping.rootId)
+        if (row === undefined || row.path !== mapping.path || row.addedAt !== mapping.rootAddedAt) {
+          changed = true
+          return []
+        }
+        // Same registry epoch keeps the ORIGINAL receipt attribution —
+        // unrelated commits must not rewrite it.
+        if (mapping.registryEpoch === gen) return [mapping]
+        changed = true
+        return [{ ...mapping, registryEpoch: gen, registryRevision: rev, mapRevision: revision }]
+      })
+      if (!changed) return undefined
+      return { ...document, revision, worktreeRoots }
+    })
+  }
+
+  return Object.freeze({ track, reconcile })
 }
 
 const trackers = new WeakMap<AuthorityHost, ManagedWorktreeTracker>()
@@ -155,7 +228,51 @@ export function trackedWorktreeGuard(
   return Object.freeze({
     ...guard,
     track: (addition: WorktreeAddition, rev: string) => {
-      if (current() && guard.current()) tracker(primary, candidate, addition, rev)
+      if (current() && guard.current()) tracker.track(primary, candidate, addition, rev)
     },
   }) as AddGuard
+}
+
+/**
+ * Prune the durable sidecar back to the Owner's own serialized management
+ * view. Called only from the explicit managed `list` path — never from a
+ * fresh worktreePrompt — and only while the original startup, host,
+ * controller, connection, live session, proposal binding, switch and budget
+ * all still hold. The management read succeeds whether or not the sidecar
+ * is writable; nothing about the sidecar crosses back to the caller.
+ */
+export async function reconcileManagedWorktrees(ctx: Context, ref: OriginRef, budget: Budget): Promise<void> {
+  const startup = installedAuthority(ctx)
+  const host = startup?.host
+  const controller = startup?.management
+  const discover = controller?.discoverWorktrees
+  const snapshot = host?.worktreeSnapshot
+  const tracker = host === undefined ? undefined : trackers.get(host)
+  const live = ref === undefined ? undefined : resolveRootLiveSession(ctx, ref)
+  const connected = host?.captureConnection()
+  // The switch check is captured ONCE before any await; a captured check is
+  // bound to its epoch and is never recaptured inside this call.
+  const enabled = discover?.captureEnabled()
+  if (startup === undefined || host === undefined || controller === undefined || discover === undefined ||
+    snapshot === undefined || tracker === undefined || live === undefined || !live.ok ||
+    connected === undefined || enabled === undefined || startup.retired) {
+    return
+  }
+  const root = productionRootContext(ctx)
+  const origin = managedSessionOrigin(root, live.value)
+  const valid = () => installedAuthority(ctx) === startup && !startup.retired && startup.host === host &&
+    startup.management === controller && controller.discoverWorktrees === discover &&
+    host.businessReady && connected() && trackers.get(host) === tracker &&
+    host.worktreeSnapshot === snapshot && enabled() &&
+    recheckLiveSession(ctx, live.value).ok &&
+    sessionProposalRef(host, ref).ok && !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
+  if (!valid()) return
+  try {
+    await snapshot(origin, budget, view => {
+      if (valid()) tracker.reconcile(view, valid)
+    })
+  } catch {
+    // The sidecar is not authorization data: a reconciliation failure can
+    // never fail the management list that triggered it.
+  }
 }

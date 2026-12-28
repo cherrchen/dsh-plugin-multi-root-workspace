@@ -1226,6 +1226,18 @@ export async function inheritedNativeFixture(base: string) {
           reviewed.join(',') !== 'add,add,add,add,access,remove,add,add,add,remove') {
           throw new Error('linked worktree removal failed')
         }
+        const sidecarDir = join(base, 'legacy', SIDECAR_DIRECTORY)
+        const prunedAfterRemove = readSidecar(sidecarDir, primaryKey(primary), primary)
+        if (!prunedAfterRemove.ok || !prunedAfterRemove.exists || prunedAfterRemove.document.revision !== 2 ||
+          prunedAfterRemove.document.worktreeRoots.length !== 0) {
+          throw new Error('the removed worktree mapping was not pruned by the list')
+        }
+        const unchangedList = await list()
+        const stillPruned = readSidecar(sidecarDir, primaryKey(primary), primary)
+        if (!unchangedList.ok || !stillPruned.ok || stillPruned.document.revision !== 2 ||
+          stillPruned.document.worktreeRoots.length !== 0) {
+          throw new Error('a repeated list rewrote an already-pruned sidecar')
+        }
         const reOffered = await promptNow()
         if (reOffered.prompts.length !== 1 || reOffered.prompts[0]!.path !== linked) {
           throw new Error('a removed checkout was not re-offered')
@@ -1265,10 +1277,10 @@ export async function inheritedNativeFixture(base: string) {
           !resolvedList.ok || resolvedList.value.count !== 1 || resolvedList.value.roots[0]?.id !== resolveMember) {
           throw new Error('the panel worktree add does not match the management view')
         }
-        const retracked = readSidecar(join(base, 'legacy', SIDECAR_DIRECTORY), primaryKey(primary), primary)
-        const reMapping = retracked.ok ? retracked.document.worktreeRoots[1] : undefined
-        if (!retracked.ok || !retracked.exists || retracked.document.revision !== 2 ||
-          retracked.document.worktreeRoots.length !== 2 || reMapping?.rootId !== resolveMember ||
+        const retracked = readSidecar(sidecarDir, primaryKey(primary), primary)
+        const reMapping = retracked.ok ? retracked.document.worktreeRoots[0] : undefined
+        if (!retracked.ok || !retracked.exists || retracked.document.revision !== 3 ||
+          retracked.document.worktreeRoots.length !== 1 || reMapping?.rootId !== resolveMember ||
           reMapping.path !== linked || reMapping.mapRevision !== retracked.document.revision ||
           !Number.isSafeInteger(reMapping.registryRevision) ||
           reMapping.registryEpoch !== installedAuthority(ctx)!.host!.generation) {
@@ -1284,11 +1296,35 @@ export async function inheritedNativeFixture(base: string) {
           worktreeAddReviews !== 4 || !replayList.ok || replayList.value.count !== 1) {
           throw new Error('a consumed prompt id was resolved again')
         }
+        installWorktreeSettings(ctx, () => false, () => {})
         const removedResolved = await panel('remove', { sessionId: world.session.id, id: resolveMember }, requestSignal())
+        const disabledList = await list()
+        const preserved = readSidecar(sidecarDir, primaryKey(primary), primary)
+        if (!removedResolved.ok || removedResolved.value.count !== 0 || !disabledList.ok || disabledList.value.count !== 0 ||
+          !preserved.ok || !preserved.exists || preserved.document.revision !== 3 ||
+          preserved.document.worktreeRoots.length !== 1 || preserved.document.worktreeRoots[0]!.rootId !== resolveMember) {
+          throw new Error('a disabled reconciliation pruned the sidecar')
+        }
+        installWorktreeSettings(ctx, () => true, () => {})
         const finalList = await list()
-        if (!removedResolved.ok || removedResolved.value.count !== 0 || !finalList.ok || finalList.value.count !== 0 ||
+        const pruned = readSidecar(sidecarDir, primaryKey(primary), primary)
+        if (!finalList.ok || finalList.value.count !== 0 || !existsSync(linked) ||
+          !pruned.ok || pruned.document.revision !== 4 || pruned.document.worktreeRoots.length !== 0 ||
           reviewed.join(',') !== 'add,add,add,add,access,remove,add,add,add,remove,add,remove') {
-          throw new Error('the panel worktree root was not removed')
+          throw new Error('the panel worktree root was not removed or pruned')
+        }
+        const capturedEnabled = discover.captureEnabled()
+        if (typeof capturedEnabled !== 'function' || capturedEnabled() !== true) {
+          throw new Error('an enabled worktree switch was not captured')
+        }
+        installWorktreeSettings(ctx, () => false, () => {})
+        if (capturedEnabled() !== false || discover.captureEnabled() !== undefined) {
+          throw new Error('a disabled worktree switch stayed captured')
+        }
+        installWorktreeSettings(ctx, () => true, () => {})
+        const recapturedEnabled = discover.captureEnabled()
+        if (capturedEnabled() !== false || typeof recapturedEnabled !== 'function' || recapturedEnabled() !== true) {
+          throw new Error('a captured worktree switch check outlived its epoch')
         }
       }
       phase = 'complete'
