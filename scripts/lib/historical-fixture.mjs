@@ -25,7 +25,7 @@
  * @module scripts/lib/historical-fixture
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertIsolatedHome } from './dsh-runtime.mjs'
@@ -55,6 +55,13 @@ export function historicalFixtureDir(label) {
 }
 
 /**
+ * The fixture build directories THIS process created exclusively. Only these
+ * may be installed or disposed — a stale or foreign tree is refused, never
+ * adopted or removed.
+ */
+const ownedBuilds = new Set()
+
+/**
  * Build the fixture package: the host bundle with the historical Registry
  * substituted, plus a `package.json` mirroring the shipped exports map
  * (default conditions only — the loader resolves `name/subpath` rows through
@@ -65,10 +72,15 @@ export function historicalFixtureDir(label) {
  */
 export async function ensureHistoricalFixture(label) {
   const dir = historicalFixtureDir(label)
-  if (existsSync(dir)) {
+  // Exclusive create: any preexisting entry — directory, file, or symlink —
+  // is refused by EEXIST, never silently reused or deleted.
+  mkdirSync(join(REPO_ROOT, '.dsh-smoke'), { recursive: true })
+  try {
+    mkdirSync(dir)
+  } catch {
     throw new Error(`[historical-fixture] refusing to reuse a preexisting fixture dir: ${dir}`)
   }
-  mkdirSync(dir, { recursive: true })
+  ownedBuilds.add(dir)
   const result = await runLocalBin('tsdown', ['-c', 'tsdown.historical.config.ts', '--out-dir', join(dir, 'lib')], { cwd: REPO_ROOT })
   if (result.code !== 0) throw new Error(`[historical-fixture] tsdown build exited ${result.code}`)
   if (!existsSync(join(dir, 'lib', 'registry.js'))) {
@@ -102,6 +114,11 @@ export async function ensureHistoricalFixture(label) {
  * this module ever deletes; unrelated `.dsh-smoke/` content stays.
  */
 export async function disposeHistoricalFixture(dir) {
+  // `delete` also disarms the entry: a second teardown of the same dir is
+  // refused, and a dir this process never created can never be removed.
+  if (!ownedBuilds.delete(dir)) {
+    throw new Error(`[historical-fixture] refusing to remove a fixture dir this process did not create (or already disposed): ${dir}`)
+  }
   await removeScratchTree(dir)
 }
 
@@ -120,15 +137,32 @@ export async function disposeHistoricalFixture(dir) {
  */
 export function installHistoricalFixturePackage(home, profile, fixtureDir) {
   assertIsolatedHome(home)
+  if (!ownedBuilds.has(fixtureDir)) {
+    throw new Error(`[historical-fixture] refusing to install a fixture build this process did not create: ${fixtureDir}`)
+  }
+  if (typeof profile !== 'string' || profile === '' || profile === '.' || profile === '..' || /[/\\]/.test(profile)) {
+    throw new Error(`[historical-fixture] invalid profile name ${JSON.stringify(profile)}`)
+  }
   const profileDir = join(home, 'profiles', profile)
-  const manifestPath = join(profileDir, 'package.json')
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  manifest.dependencies = { ...manifest.dependencies, [HISTORICAL_FIXTURE_NAME]: `file:${fixtureDir.split(sep).join('/')}` }
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
   const target = join(profileDir, 'node_modules', ...HISTORICAL_FIXTURE_NAME.split('/'))
-  if (existsSync(target)) {
+  // lstat, not existsSync: an existing symlink at the target must be refused
+  // before the manifest is written, not followed into.
+  let targetStat
+  try {
+    targetStat = lstatSync(target)
+  } catch (error) {
+    if ((error)?.code !== 'ENOENT') throw error
+  }
+  if (targetStat !== undefined) {
     throw new Error(`[historical-fixture] refusing to overwrite an existing fixture package: ${target}`)
   }
+  const manifestPath = join(profileDir, 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  if (Object.hasOwn(manifest.dependencies ?? {}, HISTORICAL_FIXTURE_NAME)) {
+    throw new Error(`[historical-fixture] ${profile} already declares the fixture package`)
+  }
+  manifest.dependencies = { ...manifest.dependencies, [HISTORICAL_FIXTURE_NAME]: `file:${fixtureDir.split(sep).join('/')}` }
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
   mkdirSync(dirname(target), { recursive: true })
   cpSync(fixtureDir, target, { recursive: true })
   return HISTORICAL_FIXTURE_NAME

@@ -273,13 +273,9 @@ async function runBehaviorTarget({ kind, tarball, entry }, keep) {
       if (keep) {
         outcome.cleanup.fixtureKept = existsSync(fixtureRoot)
       } else if (existsSync(fixtureRoot)) {
-        try {
-          await removeScratchTree(fixtureRoot)
-          outcome.cleanup.fixtureRemoved = !existsSync(fixtureRoot)
-          if (!outcome.cleanup.fixtureRemoved) cleanupErrors.push(`fixture root still exists: ${fixtureRoot}`)
-        } catch (error) {
-          cleanupErrors.push(`fixture cleanup failed: ${errorMessage(error)}`)
-        }
+        // The child may have refused a pre-existing tree. A PID is not proof of ownership.
+        outcome.cleanup.fixtureRemoved = false
+        cleanupErrors.push('child fixture remains; ownership unverified')
       } else {
         outcome.cleanup.fixtureRemoved = true
       }

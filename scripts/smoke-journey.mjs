@@ -34,7 +34,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createChecker } from './lib/check.mjs'
 import {
   assertIsolatedHome,
@@ -636,12 +636,18 @@ async function runHeadlessLeg(model, prompt = 'work across both repositories') {
   return await captureDsh(['--profile', 'headless', prompt], legEnvironment(model), { cwd: primaryRepo })
 }
 
+// Exclusive creation OUTSIDE the cleanup block: a stale or symlinked scratch
+// target (left by a crashed run or planted by another process) is refused by
+// EEXIST, never removed — teardown below only ever deletes trees this process
+// created itself.
+mkdirSync(dirname(home), { recursive: true })
+mkdirSync(home)
+mkdirSync(dirname(fixtureRoot), { recursive: true })
+mkdirSync(fixtureRoot)
+
 try {
   if (!existsSync(join(REPO_ROOT, 'lib', 'registry.js'))) throw new Error('lib/ is missing — run `pnpm build` before the smoke')
 
-  rmSync(home, { recursive: true, force: true })
-  rmSync(fixtureRoot, { recursive: true, force: true })
-  mkdirSync(home, { recursive: true })
   assertIsolatedHome(home)
 
   // Instruction files at all four levels: the primary root and the user-global

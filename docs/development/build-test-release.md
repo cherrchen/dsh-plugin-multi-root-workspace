@@ -119,7 +119,7 @@ pnpm install --frozen-lockfile
 ### 冒烟
 
 - `smoke:compose`：真实安装两个 profile，逐行比较 `--dump-config`；只允许 `fs-sandbox` / `sandbox` 变 `disabled` 与新增插件行，捕捉 disable 静默失效。
-- `smoke:behavior`：进程内 boot 整棵配置树，比较空根时 fs/shell 与基线逐项一致；再注册一个附加根，断言 fs、宿主真实方言与受限 bash 的同权行为。第二阶段为历史参考相位：在隔离 HOME 内用独立夹具构建（`tsdown.historical.config.ts`，经 tsdown `--out-dir` 覆写到 `.dsh-smoke/historical-fixture-<标签>-<pid>/`，`lib` 之外）替换历史 Registry，沿用旧断言分母复验历史加宽组合；夹具只活在 scratch 中，不改动已安装文件。夹具构建每次调用都写入本进程专属的 outDir（并发 smoke 不共享、陈旧目录被拒绝而非复用），并逐 profile 以真实副本装入该 profile 的 `node_modules`（已存在即拒绝覆盖）；相位据此对装入副本的 `fs.js`/`sandbox.js` 做正向 instanceof 断言。进程只清理自己创建的夹具目录（`disposeHistoricalFixture`，整树删除重试同 `removeScratchTree`）；`smoke:journey` 与 `smoke:auto-review` 的历史相位走同一机制，按各自标签建独立构建并逐 profile 装入。`smoke:auto-review` 另外在历史 patch 中插入一行 `multi-root-auto-review-historical`（`disabled: true`、`required: true`）指向夹具包的 `/auto-review` 入口：发布 patch 把 `multi-root-auto-review` 的 `name` 钉在制品上，patch 语法拒绝改已有行的 `name`，且发布的 `getProductionRuntime` 只认自身 provider 类的 instanceof 对，因此历史相位改切换该夹具行。夹具构建失败（tsdown 非零退出、缺 `lib/registry.js`）或目标 outDir 已存在都直接抛错：outDir 按 `<标签>-<pid>` 唯一，陈旧残留（崩溃后遗目录）被拒绝而非复用；重跑前手动删 `.dsh-smoke/historical-fixture-*` 即可，进程只删自己创建的目录。
+- `smoke:behavior`：进程内 boot 整棵配置树，比较空根时 fs/shell 与基线逐项一致；再注册一个附加根，断言 fs、宿主真实方言与受限 bash 的同权行为。在装夹具之前还跑一个独立负向控制：把同一份历史组合 patch 的行名指向**已安装制品本身**（`legacyCompositionFixture` 以 `resolvePluginIdentity` 解析出的真实包名改写），boot 后断言真实 slim Registry 行已挂载、`authority` 为 `storage-failed`/`config`、`refresh` 返回空、`add` 以 `storage-unavailable` 拒绝，且既有 denial/字节/lease/journal 断言（含 dispose 后复查）全部成立——证明退役语义属于发布行本身而非测试替身。第二阶段为历史参考相位：在隔离 HOME 内用独立夹具构建（`tsdown.historical.config.ts`，经 tsdown `--out-dir` 覆写到 `.dsh-smoke/historical-fixture-<标签>-<pid>/`，`lib` 之外）替换历史 Registry，沿用旧断言分母复验历史加宽组合；夹具只活在 scratch 中，不改动已安装文件。夹具构建每次调用都写入本进程专属的 outDir（并发 smoke 不共享、陈旧目录被拒绝而非复用），并逐 profile 以真实副本装入该 profile 的 `node_modules`（已存在即拒绝覆盖）；相位据此对装入副本的 `fs.js`/`sandbox.js` 做正向 instanceof 断言。进程只清理自己创建的夹具目录（`disposeHistoricalFixture`，整树删除重试同 `removeScratchTree`）；`smoke:journey` 与 `smoke:auto-review` 的历史相位走同一机制，按各自标签建独立构建并逐 profile 装入。`smoke:auto-review` 另外在历史 patch 中插入一行 `multi-root-auto-review-historical`（`disabled: true`、`required: true`）指向夹具包的 `/auto-review` 入口：发布 patch 把 `multi-root-auto-review` 的 `name` 钉在制品上，patch 语法拒绝改已有行的 `name`，且发布的 `getProductionRuntime` 只认自身 provider 类的 instanceof 对，因此历史相位改切换该夹具行。夹具构建失败（tsdown 非零退出、缺 `lib/registry.js`）或目标 outDir 已存在都直接抛错：outDir 按 `<标签>-<pid>` 唯一，陈旧残留（崩溃后遗目录）被拒绝而非复用；重跑前手动删 `.dsh-smoke/historical-fixture-*` 即可，进程只删自己创建的目录。
 - `smoke:journey`：隔离 `$DSH_HOME` + 两个真实 Git 仓库，脚本化模型端点回放读/写/git diff/检查/根外拒绝；web 与 headless 双腿，断言落在世界状态与模型请求体。
 - 三个冒烟都要求先 `pnpm build`；受限 bash 在无法嵌套内核沙箱的宿主上显式 skip 并打印原因。
 - `smoke:packed` 把 tarball 装进隔离 `$DSH_HOME`，从安装副本跑 behavior battery；`DSH_SMOKE_KEEP=1` 保留现场。
@@ -134,7 +134,7 @@ pnpm install --frozen-lockfile
 | `DSH_SMOKE_PLUGIN_SOURCE` | `smoke:behavior` 的 `dsh plugin add` 来源(目录或 tarball);`smoke:packed` 内部指向打出的 `.tgz` |
 | `DSH_SMOKE_DEFER_HOME_CLEANUP=1` | 内部清理交接:子进程保留临时 home,由父进程删除;普通运行不设置 |
 
-冒烟永远不写操作者真实的 `$DSH_HOME`:脚本在组合 profile 前把进程内 `DSH_HOME` 指向临时目录,并在启动时断言目标不是真实家目录。清理交接只延迟删除,不改变隔离目标。矩阵回归的 `DSH_CLI` 必须指向独立安装快照;基线探针拒绝用同一 checkout 的安装树冒充另一个 pin(`G0_RUNTIME_MISMATCH`)。
+冒烟永远不写操作者真实的 `$DSH_HOME`:脚本在组合 profile 前把进程内 `DSH_HOME` 指向临时目录,并在启动时断言目标不是真实家目录。各冒烟的 per-PID scratch home/fixture 目录一律排他创建（父级递归、目标 `mkdirSync` 非递归）：已存在的树或符号链接被 EEXIST 拒绝而非删除或沿用，清理只删本进程自己创建的树；重跑撞上残留时先手动删对应 `<标签>-<pid>` 目录。清理交接只延迟删除,不改变隔离目标。矩阵回归的 `DSH_CLI` 必须指向独立安装快照;基线探针拒绝用同一 checkout 的安装树冒充另一个 pin(`G0_RUNTIME_MISMATCH`)。
 
 ### 打包与许可
 

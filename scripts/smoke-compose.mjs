@@ -85,11 +85,16 @@ function pluginRows(rows) {
     .map(row => row.id)
 }
 
+// Exclusive creation OUTSIDE the cleanup block: a stale or symlinked scratch
+// home (left by a crashed run or planted by another process) is refused by
+// EEXIST, never removed — teardown below only ever deletes a tree this
+// process created itself.
+mkdirSync(join(home, '..'), { recursive: true })
+mkdirSync(home)
+
 try {
   if (!existsSync(join(REPO_ROOT, 'lib', 'fs.js'))) throw new Error('lib/ is missing — run `pnpm build` before the smoke')
 
-  rmSync(home, { recursive: true, force: true })
-  mkdirSync(home, { recursive: true })
   assertIsolatedHome(home)
 
   const baselineProfile = 'mr-baseline'

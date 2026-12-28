@@ -894,12 +894,18 @@ function identitiesOf(profile, ctx, widened = profile === PLUGIN_PROFILE) {
   return names
 }
 
+// Exclusive creation OUTSIDE the cleanup block: a stale or symlinked scratch
+// target (left by a crashed run or planted by another process) is refused by
+// EEXIST, never removed — teardown below only ever deletes trees this process
+// created itself.
+mkdirSync(dirname(home), { recursive: true })
+mkdirSync(home)
+mkdirSync(dirname(fixtureRoot), { recursive: true })
+mkdirSync(fixtureRoot)
+
 try {
   if (!existsSync(join(REPO_ROOT, 'lib', 'fs.js'))) throw new Error('lib/ is missing — run `pnpm build` before the smoke')
 
-  rmSync(home, { recursive: true, force: true })
-  rmSync(fixtureRoot, { recursive: true, force: true })
-  mkdirSync(home, { recursive: true })
   mkdirSync(primaryRoot, { recursive: true })
   mkdirSync(outsideRoot, { recursive: true })
   mkdirSync(extraRoot, { recursive: true })
@@ -920,9 +926,9 @@ try {
   const addCode = await installPluginProfile(PLUGIN_PROFILE, home, pluginSource)
   check.ok(addCode === 0, 'plugin installed into a profile', `exit ${addCode}`)
   // Validate the install source's identity up front (the packed path asserts
-  // on the resolved copy below); the historical phase no longer routes rows
-  // into it, so its name is not needed here.
-  await resolvePluginIdentity(pluginSource)
+  // on the resolved copy below); the explicit shipped-row control below routes
+  // its legacy rows to this REAL artifact name — never the fixture package.
+  const { name: installedPackageName } = await resolvePluginIdentity(pluginSource)
 
   if (PLUGIN_SOURCE !== undefined) {
     // smoke:packed — the battery above must have run against the INSTALLED
@@ -1038,6 +1044,41 @@ try {
       } finally {
         await reopened.ctx.fiber.dispose()
       }
+
+      // 3. The explicit SHIPPED row under the widened patch: a profile that
+      // opts into the historical composition on the REAL artifact (rows
+      // resolved to the installed package's own name — no fixture build is
+      // involved at this stage) mounts the retired slim Registry, which stays
+      // permanently unavailable over the stored grant.
+      writeFileSync(join(home, 'profiles', PLUGIN_PROFILE, 'cordis.patch.yml'),
+        legacyCompositionFixture(home, installedPackageName))
+      const explicit = await bootProfile(PLUGIN_PROFILE, home)
+      try {
+        const registry = explicit.ctx.get('multiRootRegistry')
+        check.ok(registry !== undefined, 'explicit-shipped-row: the widened shipped patch mounts the slim registry')
+        check.equal(registry?.authority?.kind, 'storage-failed',
+          'explicit-shipped-row: the registry reports storage-failed', registry?.unavailable)
+        check.equal(registry?.authority?.recovery, 'config',
+          'explicit-shipped-row: the failure belongs to the config class')
+        const policy = explicit.ctx.sandboxPolicy.resolve({})
+        check.equal((await registry.refresh(policy.workspaceRoot)).length, 0,
+          'explicit-shipped-row: refresh returns no rows over the stored grant')
+        let addError
+        try {
+          await registry.add(policy.workspaceRoot, { path: extraRoot })
+        } catch (error) {
+          addError = error
+        }
+        check.equal(addError?.code, 'storage-unavailable',
+          'explicit-shipped-row: add rejects with storage-unavailable', describe(addError))
+        await assertInert(explicit.ctx, 'explicit-shipped-row')
+      } finally {
+        await explicit.ctx.fiber.dispose()
+      }
+      check.equal(readFileSync(document, 'utf8'), bytes,
+        'explicit-shipped-row: the legacy document is byte-for-byte unchanged after disposal')
+      check.ok(!existsSync(join(storagesDir, 'multi_root_workspace.lock')),
+        'explicit-shipped-row: no registry lock exists after disposal')
 
       // This seed is the test's own scratch file; remove it once BOTH contexts
       // are disposed, before the historical composition boots a real Registry

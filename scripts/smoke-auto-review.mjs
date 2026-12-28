@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 // HMR treats the linked checkout as reloadable. Keep its app-boot copy in
 // the launcher's static graph so the root Include survives profile reloads.
 import '@deepseek-ai/dsh-app-boot'
@@ -24,7 +24,10 @@ if (installedBaseline === undefined) {
 console.log(`[auto-review] joint baseline ${installedBaseline} on DSH ${installedRelease}`)
 const app = await loadAppBoot()
 const home = resolveScratchHome(`auto-review-${process.pid}`)
-mkdirSync(home, { recursive: true })
+// Exclusive create: a stale or symlinked scratch home is refused by EEXIST,
+// never adopted or removed — cleanup only ever deletes this process's tree.
+mkdirSync(dirname(home), { recursive: true })
+mkdirSync(home)
 const packed = process.env.DSH_AUTO_REVIEW_PACKED === '1'
 const pack = packed ? await ensureTarball({ policy: resolveResourcePolicy() }) : undefined
 if (pack) {
