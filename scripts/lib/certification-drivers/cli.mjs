@@ -43,6 +43,7 @@ import { ensureProfileCopyImport } from '../dsh-runtime.mjs'
 import {
   boundedText,
   normalizeVersion,
+  reportedDshVersion,
   redactText,
   runBounded,
   startSupervisedProcess,
@@ -701,9 +702,8 @@ async function runExactCliVersion(cli, context, policy) {
     timeoutMs: Math.min(policy.timeoutMs, 30_000),
     maxBytes: Math.min(policy.maxLogBytes, 1024 * 1024),
   })
-  const output = `${run.stdout}\n${run.stderr}`
   const expected = normalizeVersion(String(context.version))
-  const found = /\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/u.exec(output)?.[1]
+  const found = reportedDshVersion(run)
   return {
     ok: run.code === 0 && found !== undefined && normalizeVersion(found) === expected,
     run,

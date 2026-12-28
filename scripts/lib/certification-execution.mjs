@@ -50,6 +50,14 @@ export function normalizeVersion(value) {
   return token
 }
 
+/** DSH prints one release on stdout. Diagnostic text is never a runtime identity. */
+export function reportedDshVersion(run) {
+  if (run.code !== 0 || run.error || run.signal || run.timedOut || run.overflow || typeof run.stdout !== 'string') return undefined
+  const value = run.stdout.trim()
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.test(value)
+    ? value : undefined
+}
+
 /** Canonical requirement/context version: stripped DSH, `tui-` prefixed TUI. */
 export function canonicalTargetVersion(target, value) {
   if (value === undefined || value === null || value === '') {
@@ -414,10 +422,9 @@ async function detectCliVersion(cliPath, env) {
   const pkg = findDshPackageJson(cliPath)
   if (pkg !== undefined) return { version: pkg.manifest.version, packageRoot: pkg.directory }
   const captured = await runBounded(process.execPath, [cliPath, '--version'], { env, timeoutMs: 15_000 })
-  if (captured.code !== 0) throw new Error(`cannot determine DSH CLI version: exit ${captured.code}`)
-  const match = `${captured.stdout}\n${captured.stderr}`.match(/\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/u)
-  if (match === null) throw new Error('cannot determine DSH CLI version from --version output')
-  return { version: match[1], packageRoot: undefined }
+  const version = reportedDshVersion(captured)
+  if (!version) throw new Error('cannot determine DSH CLI version from --version output')
+  return { version, packageRoot: undefined }
 }
 
 async function resolveSingleCli({ root, env, version }) {

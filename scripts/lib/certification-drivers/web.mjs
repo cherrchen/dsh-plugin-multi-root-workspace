@@ -30,6 +30,7 @@ import { ensureProfileCopyImport } from '../dsh-runtime.mjs'
 import {
   boundedText,
   normalizeVersion,
+  reportedDshVersion,
   redactText,
   redactUrl,
   runBounded,
@@ -707,9 +708,7 @@ async function actualCliVersion(cliPath, env) {
   const fromManifest = cliPackageVersion(cliPath)
   if (fromManifest !== undefined) return fromManifest
   const captured = await runBounded(process.execPath, [cliPath, '--version'], { env, timeoutMs: 15_000 })
-  if (captured.code !== 0) return undefined
-  const match = `${captured.stdout}\n${captured.stderr}`.match(/\b(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b/u)
-  return match?.[1]
+  return reportedDshVersion(captured)
 }
 
 function linuxKernelInfo() {
@@ -1826,7 +1825,7 @@ async function handleHost025(state) {
   const actualVersion = await actualCliVersion(obs.runtimeEntry.cli, context.env ?? process.env)
   const exact = normalizeVersion(obs.runtimeEntry.version) === WEB_ALPHA4_VERSION
     && normalizeVersion(context.version ?? '') === WEB_ALPHA4_VERSION
-    && (actualVersion === undefined || actualVersion === WEB_ALPHA4_VERSION)
+    && actualVersion === WEB_ALPHA4_VERSION
   checkResult(checks, 'alpha4-exact-runtime-identity', 'allow',
     'the Web Host runs the exact 0.2.3-alpha.4 CLI runtime and never reuses the rc.5 lane',
     WEB_ALPHA4_VERSION, JSON.stringify({ contextVersion: context.version, runtime: obs.runtimeEntry.version, actualVersion }),
@@ -3206,7 +3205,7 @@ export async function runCase(contextInput) {
   const cli = runtimeEntry.cli
   if (!existsSync(cli)) return blockedResult(`exact DSH CLI entry is missing: ${cli}`, events, caseId)
   const actualVersion = await actualCliVersion(cli, env)
-  if (actualVersion !== undefined && normalizeVersion(actualVersion) !== normalizeVersion(runtimeEntry.version)) {
+  if (actualVersion === undefined || normalizeVersion(actualVersion) !== normalizeVersion(runtimeEntry.version)) {
     return blockedResult(`exact DSH CLI runtime for ${runtimeEntry.version} resolved to ${actualVersion}`, events, caseId)
   }
 

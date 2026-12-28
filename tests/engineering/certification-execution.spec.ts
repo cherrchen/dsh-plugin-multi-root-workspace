@@ -8,6 +8,7 @@ import { archiveFixture, installFixtureToolchain, stageFixture } from '../suppor
 import { persistCertificationRecord } from '../../scripts/lib/certification.mjs'
 import {
   normalizeVersion,
+  resolveHostRuntime,
   redactText,
   redactUrl,
   runBounded,
@@ -33,6 +34,25 @@ const HASH = (char: string) => char.repeat(64)
 const VERSION = '1.0.0'
 const DSH_VERSION = '0.2.2-rc.5'
 const roots: string[] = []
+
+it('requires an unambiguous DSH stdout release when no package manifest identifies the CLI', async () => {
+  const root = scratch()
+  const cli = join(root, 'cli.mjs')
+  const resolveRuntime = () => resolveHostRuntime({
+    root, target: { host: 'cli', dshVersion: DSH_VERSION }, env: { ...process.env, DSH_CERT_DSH_CLI: cli },
+  })
+  for (const source of [
+    `console.error('warning: expected ${DSH_VERSION}')`,
+    `console.log('requires ${DSH_VERSION}')`,
+    `console.log('${DSH_VERSION}\\n0.2.3-alpha.4')`,
+    `console.log('${DSH_VERSION}'); process.exitCode = 1`,
+  ]) {
+    writeFileSync(cli, source)
+    await expect(resolveRuntime()).rejects.toThrow(/cannot determine DSH CLI version/u)
+  }
+  writeFileSync(cli, `console.error('warning: 0.2.3-alpha.4'); console.log('${DSH_VERSION}')`)
+  await expect(resolveRuntime()).resolves.toMatchObject({ dshVersion: DSH_VERSION })
+})
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
