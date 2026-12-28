@@ -4,7 +4,7 @@ id: arch-registry-authority-service
 type: architecture
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-28
 ---
 
 # 架构：多 Host 共享 Registry 权威服务
@@ -14,6 +14,8 @@ date: 2026-12-08
 多个 Host 可以共用同一物理登记介质，但始终只有一个进程持有 store-wide 内核 lease 并打开 JSON domain。该进程的 Registry 承载权威核心；其他 Registry 实例是 facade，经本机 IPC 提交管理操作与本次操作的 admission，再把结果发布到本 Host 的 scope。
 
 边界：本服务只管理根登记与准入，不替代各 Host 的 Session 政策、工具上限或本地 scope 计算。授权语义归[本地授权合同](../contracts/local-authorization.md)，持久化与 mutation 顺序归[根注册表合同](../contracts/root-registry.md)。首版范围是同机器、同 OS 用户、同锁命名空间、同物理介质；网络盘、跨机器、不同用户与容器间不同挂载视图不在合同内。
+
+当前发布形态：发布行 `src/registry.ts` 已退役为仅受管启动的服务——没有暂存安装授权时是稳定的 `storage-failed`/`config-invalid` 拒绝体，不取锁、不开域、不起 IPC、不发布 scope；本文件描述的 JSON 权威实现整体保存为仅测试用的历史夹具 `tests/support/historical-registry.ts`，其行级数据与协议行为由夹具及其引用的 `src/authority/*`、`src/registry-lease*.ts` 源码保持。受管组合下的共享权威语义不变。
 
 ## 组件与依赖
 
@@ -30,7 +32,7 @@ flowchart TB
 
 | 组件 | 源码 | 职责 |
 | --- | --- | --- |
-| Registry 核心与 facade | `src/registry.ts` | 唯一写入/重分类/排序核心；owner/follower 两种角色 |
+| Registry 核心与 facade | `tests/support/historical-registry.ts`（历史夹具；发布行 `src/registry.ts` 为仅受管启动服务） | 唯一写入/重分类/排序核心；owner/follower 两种角色 |
 | 协议 | `src/authority/protocol.ts` | 版本 1 严格 NDJSON：hello、snapshot、admit、管理方法、通知 |
 | 原生认证传输 | `src/authority/native.ts`、`src/authority/native-win32.ts` | POSIX endpoint / Windows pipe 与内核 peer 认证 |
 | 存储适配 | `src/compat/authority-storage.ts` | 公开 `JsonStorageBackend` / `DomainFacility` 打开显式介质 |
@@ -84,7 +86,7 @@ flowchart TB
 
 ## 代码与验证入口
 
-- 实现：`src/registry.ts`、`src/registry-operation.ts`、`src/authority/protocol.ts`、`src/authority/native.ts`、`src/authority/native-win32.ts`、`src/authority/recovery.ts`、`src/compat/authority-storage.ts`。
+- 实现：`tests/support/historical-registry.ts`（历史夹具）、`src/registry-operation.ts`、`src/authority/protocol.ts`、`src/authority/native.ts`、`src/authority/native-win32.ts`、`src/authority/recovery.ts`、`src/compat/authority-storage.ts`；发布行 `src/registry.ts` 为仅受管启动服务。
 - 测试：`tests/shared-registry-multiprocess.e2e.ts`、`tests/shared-registry.spec.ts`、`tests/shared-consumers.spec.ts`、`tests/authority-native.spec.ts`、`tests/recovery.spec.ts`、`tests/registry-recovery-soak.e2e.ts`、`tests/registry-semaphore-win32.e2e.ts`、`tests/registry-lease.spec.ts`。
 - 门禁：`pnpm registry:probe --required`（正常原生 runner 的共享能力）、`pnpm test`、`pnpm typecheck`、`pnpm docs:check`。
 

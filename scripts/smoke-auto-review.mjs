@@ -11,6 +11,7 @@ import { autoReviewBattery } from './lib/auto-review-battery.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from './lib/auto-review-development.mjs'
 import { bootProfile, composeProfile } from './lib/profile-boot.mjs'
 import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
+import { disposeHistoricalFixture, ensureHistoricalFixture, installHistoricalFixturePackage } from './lib/historical-fixture.mjs'
 import { profileContextOverlays } from './lib/profile-context.mjs'
 import { removeBehaviorHome } from './lib/smoke-cleanup.mjs'
 import { loadAppBoot, loadRuntimeModule, resolveScratchHome, installPluginProfile, ensureProfileCopyImport, runtimeRequire } from './lib/dsh-runtime.mjs'
@@ -33,6 +34,18 @@ if (pack) {
 }
 const official = '@deepseek-ai/dsh-experimental-auto-review'
 const entryId = 'include:multi-root-auto-review'
+// The shipped patch pins `multi-root-auto-review` to the artifact's
+// `/auto-review` entry and the patch grammar cannot repoint a row name (an
+// id-targeted `name` mismatch is skipped), so the HISTORICAL leg keeps that
+// row disabled and mounts the fixture's own auto-review entry under a
+// separate row id — the shipped `getProductionRuntime` instanceof pair check
+// only recognizes ITS provider classes.
+const fixtureRowId = 'multi-root-auto-review-historical'
+const fixtureEntryId = `include:${fixtureRowId}`
+// The HISTORICAL legs route their fixture rows to this process's own
+// scratch fixture package (retired JSON registry), never to the installed
+// artifact; the per-process build dir is removed in the finally below.
+const fixtureBuildDir = await ensureHistoricalFixture('auto-review')
 try {
   for (const template of ['web', 'headless']) for (const first of [true, false]) {
     const name = `${template}-${first}`
@@ -65,7 +78,11 @@ try {
     // HISTORICAL: the rest of this battery exercises the legacy Auto Review
     // composition, so the non-shipped fixture is applied as a TEST profile
     // patch inside this scratch home only, before the legacy row is enabled.
-    const legacyPatch = legacyCompositionFixture(home) + baselinePatch
+    // Its rows resolve into the scratch-only historical fixture package —
+    // the installed artifact is never patched.
+    const fixturePackage = installHistoricalFixturePackage(home, name, fixtureBuildDir)
+    const fixtureAutoReviewRow = `- insert:\n    - id: ${fixtureRowId}\n      name: '${fixturePackage}/auto-review'\n      disabled: true\n      required: true\n`
+    const legacyPatch = legacyCompositionFixture(home, fixturePackage) + fixtureAutoReviewRow + baselinePatch
     writeFileSync(patch,legacyPatch)
     const manifest = app.readProfileManifest('probe',dir)
     const bundles = manifest.dsh.profile.bundles
@@ -81,13 +98,13 @@ try {
       console.log(`[auto-review] ${name}: row -> ${enabled}`)
       const manager = ctx.get('pluginManager')
       if (manager !== undefined) {
-        const row = (await manager.listPlugins()).find(row => row.entryId === entryId)
+        const row = (await manager.listPlugins()).find(row => row.entryId === fixtureEntryId)
         assert.ok(row); assert.equal(row.readOnlyReason,undefined)
-        const result = await manager.setPluginEnabled(entryId,enabled)
+        const result = await manager.setPluginEnabled(fixtureEntryId,enabled)
         assert.notEqual(result.application,'failed',JSON.stringify(result))
         if (result.application === 'restart-required') await recompose()
       } else {
-        writeFileSync(patch,`${legacyPatch}- id: multi-root-auto-review\n  disabled: ${!enabled}\n`)
+        writeFileSync(patch,`${legacyPatch}- id: ${fixtureRowId}\n  disabled: ${!enabled}\n`)
         await recompose()
       }
     }
@@ -124,4 +141,5 @@ try {
   }
 } finally {
   await removeBehaviorHome(home,process.env.DSH_SMOKE_DEFER_HOME_CLEANUP === '1')
+  await disposeHistoricalFixture(fixtureBuildDir)
 }

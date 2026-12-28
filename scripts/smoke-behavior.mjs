@@ -34,6 +34,7 @@
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { FileSystem } from '@deepseek-ai/dsh-fs'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import { captureCommand } from './lib/dsh-runtime.mjs'
@@ -46,6 +47,7 @@ import { requireKernelRunner } from '../tests/support/kernel-runner.ts'
 import { assertIsolatedHome, ensureProfileCopyImport, installPluginProfile, pluginPackageDir, REPO_ROOT, resolvePluginIdentity, resolveScratchHome, runDsh, runtimeRequire } from './lib/dsh-runtime.mjs'
 import { bootProfile } from './lib/profile-boot.mjs'
 import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
+import { disposeHistoricalFixture, ensureHistoricalFixture, installHistoricalFixturePackage, installedHistoricalFixtureDir } from './lib/historical-fixture.mjs'
 import { runForeground } from './lib/shell-exec.mjs'
 
 const home = resolveScratchHome(`behavior-${process.pid}`)
@@ -802,9 +804,45 @@ async function runProfile(profile, mode, widened = profile === PLUGIN_PROFILE) {
   process.env.DSH_PERMISSION_MODE = mode
   const { ctx } = await bootProfile(profile, home)
   try {
+    if (widened && expectedProviderCopy === 'fixture') await importFixtureProviders()
     return { identities: identitiesOf(profile, ctx, widened), outcomes: await battery(ctx) }
   } finally {
     await ctx.fiber.dispose()
+  }
+}
+
+/**
+ * Which bundle copy the widened profile's providers must be: this checkout's
+ * `lib/` in PHASE 1, the scratch fixture bundle in the HISTORICAL phase. The
+ * fixture is a separate module graph — its providers implement the same
+ * contract but are DIFFERENT class identities from the shipped copy, which
+ * is itself the proof the profile mounted the substituted build.
+ */
+let expectedProviderCopy = 'checkout'
+/**
+ * The fixture bundle's OWN provider constructors, imported from the package
+ * copy inside the scratch profile — the exact files the loader resolves its
+ * rerouted rows to. `instanceof` against these is the positive identity
+ * check; `fixtureDir` tracks the per-process build for cleanup.
+ */
+let fixtureProviders = undefined
+let historicalFixtureBuildDir = undefined
+
+/**
+ * Import the provider constructors from the INSTALLED fixture copy — the
+ * exact files the `name/fs` and `name/sandbox` rows resolve to. Must be
+ * called while a PluginPackages-mounted context is alive: the runtime's
+ * process-wide package interception is what resolves the bundle's external
+ * `@deepseek-ai/*` imports to the runtime's own copies, and a plain import
+ * outside a booted context cannot resolve them. The imported modules are the
+ * very ones the loader mounted, so `instanceof` is a positive identity check.
+ */
+async function importFixtureProviders() {
+  if (fixtureProviders !== undefined) return
+  const dir = installedHistoricalFixtureDir(home, PLUGIN_PROFILE)
+  fixtureProviders = {
+    fs: (await import(pathToFileURL(join(dir, 'lib', 'fs.js')).href)).default,
+    sandbox: (await import(pathToFileURL(join(dir, 'lib', 'sandbox.js')).href)).default,
   }
 }
 
@@ -825,7 +863,22 @@ function identitiesOf(profile, ctx, widened = profile === PLUGIN_PROFILE) {
     `${profile}: provider-conflict gate ${widened ? 'is mounted' : 'is absent under the cold Native default'}`)
   check.equal(ctx.get('multiRootWorktrees')?.compositionMounted, widened ? true : undefined,
     `${profile}: live distribution composition is attached to the installed Worktrees row`)
-  if (widened && PLUGIN_SOURCE === undefined) {
+  if (widened && expectedProviderCopy === 'fixture') {
+    // Positive fixture identity: the mounted providers are instances of the
+    // EXACT constructors the loader resolved — imported from the installed
+    // fixture copy, so the same module instances (and class identities) the
+    // composition produced. Runs in packed mode too: the fixture package is
+    // built and installed the same way either way.
+    check.ok(fixtureProviders !== undefined, 'historical: the fixture provider constructors were imported')
+    if (fixtureProviders !== undefined) {
+      check.ok(ctx.get('fs') instanceof fixtureProviders.fs, 'historical: ctx.fs is the fixture bundle\'s own fs class')
+      check.ok(ctx.get('sandbox') instanceof fixtureProviders.sandbox, 'historical: ctx.sandbox is the fixture bundle\'s own sandbox class')
+    }
+    check.ok(!(ctx.get('fs') instanceof MultiRootFileSystem), 'historical: ctx.fs is not the shipped copy\'s fs class')
+    check.ok(!(ctx.get('sandbox') instanceof MultiRootSandboxProvider), 'historical: ctx.sandbox is not the shipped copy\'s sandbox class')
+    check.ok(ctx.get('fs') instanceof FileSystem, 'ctx.fs shares the host filesystem seam identity')
+    check.ok(ctx.get('sandbox') instanceof LocalSandboxProvider, 'ctx.sandbox keeps the upstream provider as its base class')
+  } else if (widened && PLUGIN_SOURCE === undefined) {
     check.ok(ctx.get('fs') instanceof MultiRootFileSystem, 'ctx.fs is this plugin\'s class')
     check.ok(ctx.get('sandbox') instanceof MultiRootSandboxProvider, 'ctx.sandbox is this plugin\'s class')
     check.ok(ctx.get('fs') instanceof FileSystem, 'ctx.fs shares the host filesystem seam identity')
@@ -866,10 +919,10 @@ try {
   const pluginSource = PLUGIN_SOURCE ?? pluginPackageDir()
   const addCode = await installPluginProfile(PLUGIN_PROFILE, home, pluginSource)
   check.ok(addCode === 0, 'plugin installed into a profile', `exit ${addCode}`)
-  // The installed artifact's declared name — the historical fixture's row
-  // names must resolve inside it, so an alias artifact gets the same prefix
-  // rewrite artifact-parity proves.
-  const { name: installedPackageName } = await resolvePluginIdentity(pluginSource)
+  // Validate the install source's identity up front (the packed path asserts
+  // on the resolved copy below); the historical phase no longer routes rows
+  // into it, so its name is not needed here.
+  await resolvePluginIdentity(pluginSource)
 
   if (PLUGIN_SOURCE !== undefined) {
     // smoke:packed — the battery above must have run against the INSTALLED
@@ -994,10 +1047,20 @@ try {
 
     // --- PHASE 2: HISTORICAL legacy composition (isolated reference) --------
     // The non-shipped fixture is applied as a TEST profile patch inside this
-    // scratch home only. Everything below is the pre-switch battery,
-    // unchanged, as an explicit historical reference.
+    // scratch home only, with every row rerouted to the scratch-only fixture
+    // package — a host build where tests/support/historical-registry.ts
+    // substitutes src/registry.ts — so the retired multi-process JSON
+    // authority mounts without touching the installed artifact's files.
+    // Everything below is the pre-switch battery, unchanged, as an explicit
+    // historical reference.
     console.log('[smoke:behavior] HISTORICAL phase — legacy composition via test profile patch')
-    writeFileSync(join(home, 'profiles', PLUGIN_PROFILE, 'cordis.patch.yml'), legacyCompositionFixture(home, installedPackageName))
+    // A per-process fixture build dir: concurrent smokes never share a tsdown
+    // outDir, and this process removes only the directory it created.
+    historicalFixtureBuildDir = await ensureHistoricalFixture('behavior')
+    const fixturePackage = installHistoricalFixturePackage(home, PLUGIN_PROFILE, historicalFixtureBuildDir)
+    expectedProviderCopy = 'fixture'
+    console.log(`[smoke:behavior] historical fixture package: ${fixturePackage} (scratch-only; not a production composition)`)
+    writeFileSync(join(home, 'profiles', PLUGIN_PROFILE, 'cordis.patch.yml'), legacyCompositionFixture(home, fixturePackage))
 
     for (const mode of ['workspace-write', 'read-only']) {
       const plugin = await runProfile(PLUGIN_PROFILE, mode)
@@ -1175,9 +1238,11 @@ try {
 } finally {
   rmSync(join(tmpdir(), `dsh-mr-behavior-${process.pid}.txt`), { force: true })
   if (keep) {
-    console.log(`[smoke:behavior] kept scratch home at ${home} and fixture at ${fixtureRoot}`)
+    console.log(`[smoke:behavior] kept scratch home at ${home}, fixture at ${fixtureRoot}` +
+      (historicalFixtureBuildDir === undefined ? '' : `, and historical fixture build at ${historicalFixtureBuildDir}`))
   } else {
     await removeBehaviorHome(home, process.env.DSH_SMOKE_DEFER_HOME_CLEANUP === '1')
     await removeScratchTree(fixtureRoot)
+    if (historicalFixtureBuildDir !== undefined) await disposeHistoricalFixture(historicalFixtureBuildDir)
   }
 }

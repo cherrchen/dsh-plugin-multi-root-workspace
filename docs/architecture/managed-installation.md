@@ -64,7 +64,7 @@ date: 2026-12-28
 
 私有迁移确认在加载前固定会话实例，Owner 使用该会话的来源提案。等待确认时失去旧写入方排除证明，仍可在预算内丢弃本地 Owner 连接上尚未批准的迁移计划。该清理不访问 Store、不确认提交，也不撤销其他会话的登记。恢复证明后须重新提案。多会话时不按连接中的会话数量猜测来源。提交成功、回包丢失或超时后均按原请求查证回执，核对计划摘要、原修订加一及返回的回执身份，不自动重放。无法查证时保留 outcome-unknown，私有调用者可凭 correlation 追查原请求。重复释放返回同一结果，失败不得登记退役。
 
-[私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在受管子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。此入口不接受从子进程发起的建库或迁移，Enhanced 装配必须具备本次的双品牌绑定。
+[私有进程监督器](../../packages/distribution/src/internal/supervisor.ts)可在受管子进程启动时传递已安装的受保护地址。地址摘要参与安装连续性检查，子进程经继承通道接收后，Registry 构造前只可消费一次。再次构造不能回退旧介质。每个 Registry 行在构造时钉住自己拥有的暂存启动：只有尚未激活、未绑定 Host、未标记 `supervisedEntry`、未退役者才可被本行拥有；找不到可拥有启动的行不声明 scope 准入证明、不激活也不处置——竞争行不能改写或拆除既有保护（LC-2，验证见[注册表退役回归](../../tests/registry-retirement.spec.ts)）。此入口不接受从子进程发起的建库或迁移，Enhanced 装配必须具备本次的双品牌绑定。
 
 ### 查询未确认的变更
 
@@ -128,4 +128,4 @@ date: 2026-12-28
 
 ## 代码与验证入口
 
-[管理入口测试](../../tests/engineering/managed-installation.spec.ts)检查缺证与索引不符的真实拒绝，用隔离夹具检查认证后的换源失效。[归档和目录测试](../../tests/engineering/packed-lifecycle.spec.ts)覆盖两种包名的内容和身份变化。[工作区集成](../../tests/integration/authority-workspace.spec.ts)覆盖首次预留中断与争锁。现有受管进程测试仍使用部分夹具，真实部署证明和人工交互待验。
+[管理入口测试](../../tests/engineering/managed-installation.spec.ts)检查缺证与索引不符的真实拒绝，用隔离夹具检查认证后的换源失效。[归档和目录测试](../../tests/engineering/packed-lifecycle.spec.ts)覆盖两种包名的内容和身份变化。[工作区集成](../../tests/integration/authority-workspace.spec.ts)覆盖首次预留中断与争锁。[注册表退役回归](../../tests/registry-retirement.spec.ts)固定发布行的无授权拒绝与竞争行不越权。现有受管进程测试仍使用部分夹具，真实部署证明和人工交互待验。

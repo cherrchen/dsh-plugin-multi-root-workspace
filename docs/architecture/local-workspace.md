@@ -22,7 +22,7 @@ date: 2026-12-08
 
 ## 组件与依赖
 
-发布的 `cordis.patch.yml` 是**冷 Native 默认**：它只插入三行——`multi-root-compat`、`multi-root-client`（裸包名锚点）、`multi-root-auto-review`（`disabled: true`、`required: true`）——不禁用任何上游行，因此普通安装保留宿主 `fs`/`sandbox` provider，不装载 Registry、scope、process-fence 或远端工具，也不会自动迁移旧 JSON。下表描述的是**历史加宽组合**（非默认）：`tests/support/legacy-composition.patch.yml` 是该组合的非发布测试夹具，仅供隔离回归使用；相关导出代码行尚未退役，受管运行进程仍保留 LC1-4 下的既有控制。历史组合先禁用上游 `fs-sandbox` 与 `sandbox`，再插入以下行：
+发布的 `cordis.patch.yml` 是**冷 Native 默认**：它只插入三行——`multi-root-compat`、`multi-root-client`（裸包名锚点）、`multi-root-auto-review`（`disabled: true`、`required: true`）——不禁用任何上游行，因此普通安装保留宿主 `fs`/`sandbox` provider，不装载 Registry、scope、process-fence 或远端工具，也不会自动迁移旧 JSON。下表描述的是**历史加宽组合**（非默认）：`tests/support/legacy-composition.patch.yml` 是该组合的非发布测试夹具，仅供隔离回归使用。其中 `multi-root-registry` 行的多进程 JSON authority 已从生产退役：发布的 `src/registry.ts` 是仅接受受管（installed-authority）启动的瘦身服务；历史实现完整保留在测试夹具 `tests/support/historical-registry.ts`，由 `scripts/lib/historical-fixture.mjs` 的独立构建替换注入到隔离 scratch profile，绝不改动已安装文件。受管运行进程仍保留 LC1-4 下的既有控制。历史组合先禁用上游 `fs-sandbox` 与 `sandbox`，再插入以下行：
 
 | 行 | 源码 | 职责 |
 | --- | --- | --- |
@@ -44,6 +44,8 @@ date: 2026-12-08
 依赖方向：registry → scope → providers/consumers；compat 是安全相关行的注入前置；providers 品牌门禁是拓宽授权行的注入前置。`multi-root-process-fence` 是 Full-access 的独立执行围栏：上游 `ctx.sandbox.confine` 在 Full-access 下可能被绕过，shell/PTC/PTY 的公开入口必须由它按当前 scope 包装；用户面板终端不带 `DSH_PTY_SESSION_ID`，按用户行为直通。registry 不直接授予权限，只把状态发布为 scope 快照；所有执行消费者只读 scope。
 
 ## 数据流与生命周期
+
+本节描述**历史加宽组合**的多进程 JSON authority 生命周期；它已从生产退役，仅由上述测试夹具复现。发布的瘦身 `multi-root-registry` 服务只在已暂存 installed-authority 的受管启动中消费并激活该 authority，随后通过 `getProductionRuntime` 装配生产运行时；普通冷 Native 组合不装载此行，也无存储、lease、IPC 或 scope 写路径。未获 owned startup 时服务只校验配置并稳定报告 `storage-failed`/`config-invalid`，拒绝一切 mutation（保留结构化结果），不触碰域、lease 或远端平面。
 
 **登记。** 命令或面板到达 registry；registry 在按主根串行的队列内读取存储、重分类、校验候选、写入新记录，然后重新发布 scope。候选 canonical 路径必须等于授予目标；主根身份按原始拼写键控。
 
@@ -81,9 +83,9 @@ date: 2026-12-08
 
 - 入口与 patch：`src/index.ts`、`cordis.patch.yml`、`package.json`。
 - 授权核心：`src/scope.ts`、`src/fs.ts`、`src/sandbox.ts`、`src/dialects.ts`、`src/roots.ts`。
-- 注册表：`src/registry.ts`、`src/registry-operation.ts`、`src/registry-lease.ts`、`src/authority/`。
+- 注册表：`src/registry.ts`（受管瘦身服务）、`src/registry-operation.ts`、`src/registry-lease.ts`、`src/authority/`；已退役的 JSON authority 实现仅存于测试夹具 `tests/support/historical-registry.ts`。
 - 消费方：`src/instructions.ts`、`src/lsp.ts`、`src/workspace-files.ts`、`src/worktrees.ts`、`src/ops-compatibility.ts`。
-- 测试入口：`tests/fs-parity.spec.ts`、`tests/scope.spec.ts`、`tests/tool-access.spec.ts`、`tests/dialects.spec.ts`、`tests/provider-conflict.spec.ts`、`tests/compat.spec.ts`、`tests/registry.spec.ts`、`tests/registry-lease.spec.ts`、`tests/shared-registry-multiprocess.e2e.ts`、`scripts/smoke-behavior.mjs`（脚本位于 `scripts/`）。
+- 测试入口：`tests/fs-parity.spec.ts`、`tests/scope.spec.ts`、`tests/tool-access.spec.ts`、`tests/dialects.spec.ts`、`tests/provider-conflict.spec.ts`、`tests/compat.spec.ts`、`tests/registry.spec.ts`、`tests/registry-lease.spec.ts`、`tests/registry-retirement.spec.ts`（退役回归）、`tests/shared-registry-multiprocess.e2e.ts`、`scripts/smoke-behavior.mjs`（脚本位于 `scripts/`）。
 - 门禁：`pnpm docs:check`、`pnpm typecheck`、`pnpm test`、`pnpm compat:check`、`pnpm kernel:probe`、`pnpm smoke`、`pnpm pack:check`。
 
 

@@ -16,7 +16,8 @@ import { Context, type Fiber } from '@deepseek-ai/cordis'
 import Storage from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
-import MultiRootRegistry, { DOMAIN_NAME, type Config as RegistryConfig } from '../../src/registry.ts'
+import MultiRootRegistry from './historical-registry.ts'
+import { DOMAIN_NAME, type Config as RegistryConfig } from '../../src/registry.ts'
 import { loadDeploymentManifest } from '../../src/remote/manifest.ts'
 import MultiRootScopeService from '../../src/scope.ts'
 import type { Config as ScopeConfig } from '../../src/scope.ts'
@@ -126,7 +127,9 @@ export async function mountRegistryStack(storeRoot: string, registryConfig: Regi
   ctx.multiRootRegistry.setWorktreeGateProvider(() => true)
   return {
     ctx,
-    registry: ctx.multiRootRegistry,
+    // The mounted instance IS the historical class; the Context augmentation
+    // is keyed on the shipped slim service, so this one cast bridges them.
+    registry: ctx.multiRootRegistry as unknown as MultiRootRegistry,
     registryFiber,
     scope: ctx.multiRootScope,
     storeRoot,

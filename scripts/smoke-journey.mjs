@@ -46,6 +46,7 @@ import {
 } from './lib/dsh-runtime.mjs'
 import { bootProfile } from './lib/profile-boot.mjs'
 import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
+import { disposeHistoricalFixture, ensureHistoricalFixture, installHistoricalFixturePackage } from './lib/historical-fixture.mjs'
 import { chatCompletionFrames, messagesFrames } from './lib/scripted-model-frames.mjs'
 import { requireKernelRunner } from '../tests/support/kernel-runner.ts'
 
@@ -85,6 +86,8 @@ const primaryRepo = join(fixtureRoot, 'repo-a')
 const additionalRepo = join(fixtureRoot, 'repo-b')
 const outsideRoot = join(fixtureRoot, 'outside')
 const keep = process.env.DSH_SMOKE_KEEP === '1'
+/** This process's own fixture build dir, created lazily before the first leg. */
+let fixtureBuildDir = undefined
 // This journey only uses local fixture repositories. Do not forward a parent
 // credential-helper tuple into a shell that may filter individual key/value
 // fields but retain GIT_CONFIG_COUNT, leaving Git with a malformed tuple.
@@ -313,9 +316,12 @@ function capShellTool(profile) {
   // The journey exercises the HISTORICAL legacy composition: the non-shipped
   // fixture is prepended as a TEST profile patch inside this scratch home
   // only (never an operator profile or a production composition), then the
-  // smoke's own scope override follows it in the same layer.
+  // smoke's own scope override follows it in the same layer. Its rows are
+  // routed to the scratch-only historical fixture package (whose `registry`
+  // row mounts the retired JSON authority), never to the installed artifact.
+  const fixturePackage = installHistoricalFixturePackage(home, profile, fixtureBuildDir)
   writeFileSync(join(home, 'profiles', profile, 'cordis.patch.yml'),
-    legacyCompositionFixture(home) + [
+    legacyCompositionFixture(home, fixturePackage) + [
       '# smoke override: the shell tool may never write an additional root.',
       '- id: multi-root-scope',
       '  config:',
@@ -682,6 +688,9 @@ try {
   const model = await startScriptedModel()
   const originalCwd = process.cwd()
   try {
+    // Both legs run the HISTORICAL composition; build this process's own
+    // fixture package once, then each profile gets its own installed copy.
+    fixtureBuildDir = await ensureHistoricalFixture('journey')
     // ---- the browser composition ---------------------------------------------
     await prepareProfile('web')
     capShellTool('web')
@@ -896,9 +905,11 @@ try {
   check.finish()
 } finally {
   if (keep) {
-    console.log(`[smoke:journey] kept scratch home at ${home} and fixture at ${fixtureRoot}`)
+    console.log(`[smoke:journey] kept scratch home at ${home}, fixture at ${fixtureRoot}` +
+      (fixtureBuildDir === undefined ? '' : `, and historical fixture build at ${fixtureBuildDir}`))
   } else {
     rmSync(home, { recursive: true, force: true })
     rmSync(fixtureRoot, { recursive: true, force: true })
+    if (fixtureBuildDir !== undefined) await disposeHistoricalFixture(fixtureBuildDir)
   }
 }
