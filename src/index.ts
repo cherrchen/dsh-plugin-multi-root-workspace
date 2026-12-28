@@ -3,14 +3,14 @@
  *
  * The loader mounts the plugin's responsibilities through the subpath entries
  * declared in `package.json` and `cordis.patch.yml` (`./fs`, `./sandbox`,
- * `./scope`, `./registry`, `./command`); this entry carries only the no-op
- * `apply` below. The patch still inserts a row with THIS specifier (the bare
- * package name) because the web client-module scan reads a package's
- * `dsh.client` declaration solely from a loader row mounted at its package
- * root — subpath rows are never client rows — so without that row the browser
- * is never served `lib/client.js` and the sidebar footer action never
- * registers. The barrel itself stays side-effect free so tests can import the
- * whole public surface from a single specifier.
+ * `./scope`, `./registry`, `./command`). The patch still inserts a row with
+ * THIS specifier (the bare package name) because the web client-module scan
+ * reads a package's `dsh.client` declaration solely from a loader row mounted
+ * at its package root — subpath rows are never client rows — so without that
+ * row the browser is never served `lib/client.js` and the sidebar footer
+ * action never registers. Besides re-exporting the public surface, this row's
+ * `apply` registers the read-only `workspace-folders-status` command; it
+ * reports diagnostic status words only and carries no authorization.
  *
  * The two facts worth remembering about this surface: a registration carries the
  * canonical directory it was GRANTED for (`recordedPath`), the panel channel
@@ -20,6 +20,9 @@
  *
  * @module @dsh-electron/dsh-plugin-multi-root-workspace
  */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { registerInstallationStatus } from './production/installation-status.ts'
 
 export { DshCompatUnsupportedError, MultiRootCompatService, assertSupportedInstallation } from './compat.ts'
 export {
@@ -104,10 +107,15 @@ export { searchAdditionalRoot } from './files-search.ts'
 
 /**
  * Carrier plugin face for the bare-package-name loader row (see the module
- * doc). It deliberately provides nothing: every host responsibility is owned
- * by a subpath entry, and this row exists only so the web client-module scan
- * can locate the package root and read its `dsh.client` declaration.
+ * doc). It registers only the read-only `workspace-folders-status` command —
+ * a diagnostic that reports a fixed status word and carries no authorization,
+ * performs no patch switch, and changes no protection. Every other host
+ * responsibility is owned by a subpath entry, and this row exists primarily
+ * so the web client-module scan can locate the package root and read its
+ * `dsh.client` declaration.
  */
 export const inject: string[] = []
 
-export function apply(): void {}
+export function apply(ctx?: Context): void {
+  if (ctx) registerInstallationStatus(ctx)
+}

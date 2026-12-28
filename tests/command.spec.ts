@@ -9,7 +9,8 @@
  * browser panel — belongs to `smoke:behavior` and the client spec.
  */
 
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
@@ -17,6 +18,8 @@ import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthorityRpcError } from '../src/authority/protocol.ts'
 import * as CommandModule from '../src/command.ts'
+import * as IndexModule from '../src/index.ts'
+import { stageAuthorityLaunch } from '../src/production/installed-authority.ts'
 import { SshEnvironmentError } from '../src/remote/ssh-environment.ts'
 import { parseFoldersCommand, renderRootsReport, revealAccepted, revealArgv } from '../src/command.ts'
 import { PANEL_CHANNEL, type PanelRequest, type RootsView } from '../src/contract.ts'
@@ -1659,5 +1662,153 @@ describe('the additional-root search endpoint', () => {
     expect((await callPanel('search', { rootId: 'x', query: 'a' })).error?.code).toBe('panel/bad-request')
     expect((await callPanel('search', { sessionId: 'ghost', rootId: 'x', query: 'a' })).error?.code).toBe('session-not-found')
     expect((await search({ rootId: 'x', query: 'a', rootPath: primary })).error?.code).toBe('panel/bad-request')
+  })
+})
+
+describe('the workspace-folders-status command', () => {
+  const STATUS = 'workspace-folders-status'
+  const statusContexts: Context[] = []
+
+  afterEach(async () => {
+    const pending = statusContexts
+    for (const ctx of pending.splice(0).reverse()) await ctx.fiber.dispose()
+  })
+
+  /** A bare root context plus the stubs the bare entry's inject list needs. */
+  async function mountStatus(options: { compat?: boolean; home?: string; registry?: boolean } = {}): Promise<void> {
+    const ctx = new Context()
+    statusContexts.push(ctx)
+    registered.clear()
+    ctx.provide('commands', {
+      register: (definition: CommandDefinition) => {
+        registered.set(definition.name, definition)
+        return () => {}
+      },
+    } as never)
+    if (options.compat !== false) ctx.provide('multiRootCompat', {} as never)
+    if (options.registry === true) ctx.provide('multiRootRegistry', {} as never)
+    if (options.home !== undefined) ctx.provide('profileContext', { home: options.home } as never)
+    IndexModule.apply(ctx)
+    for (let i = 0; i < 100 && !registered.has(STATUS); i += 1) {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+  }
+
+  function status(rawInput = ''): Promise<{ kind: string; text?: string }> {
+    return run(rawInput, STATUS)
+  }
+
+  function storages(): string {
+    return join(fixture.base, 'home', 'storages')
+  }
+
+  /** Every file under `home` with its digest — must be identical after a read-only status call. */
+  function homeSnapshot(): Map<string, string> {
+    const dir = join(fixture.base, 'home')
+    const files = new Map<string, string>()
+    for (const name of readdirSync(dir, { recursive: true })) {
+      const path = join(dir, name)
+      try {
+        files.set(name, createHash('sha256').update(readFileSync(path)).digest('hex'))
+      } catch {
+        files.set(name, '<entry>')
+      }
+    }
+    return files
+  }
+
+  it('registers only where the compat gate and a command registry are composed', async () => {
+    await mountStatus({ compat: false, home: join(fixture.base, 'home') })
+    expect(registered.has(STATUS)).toBe(false)
+    await mountStatus({ compat: true, home: join(fixture.base, 'home') })
+    const definition = registered.get(STATUS)
+    expect(definition).toMatchObject({ recordInput: false })
+    expect(definition?.description).toContain('installation')
+  })
+
+  it('walks one captured command through fresh, unmanaged documents and a journal', async () => {
+    mkdirSync(join(fixture.base, 'home'), { recursive: true })
+    await mountStatus({ home: join(fixture.base, 'home') })
+    expect((await status()).text).toContain('initialization-required')
+    expect(homeSnapshot()).toEqual(new Map())
+    mkdirSync(storages(), { recursive: true })
+    writeFileSync(join(storages(), 'multi_root_workspace.json'), '{}')
+    writeFileSync(join(storages(), 'multi_root_workspace_remote.json'), '{}')
+    const withDocs = homeSnapshot()
+    const migrated = await status()
+    expect(migrated.text).toContain('migration-required')
+    expect(migrated.text).toContain('Additional roots unavailable')
+    mkdirSync(join(storages(), '.multi-root-installation-v1'))
+    const journaled = await status()
+    expect(journaled.text).toContain('verification-required')
+    expect(journaled.text).toContain('Additional roots unavailable')
+    expect(homeSnapshot()).toEqual(new Map([...withDocs, [join('storages', '.multi-root-installation-v1'), '<entry>']]))
+  })
+
+  it('reports migration-required for either single retained document and keeps the bytes', async () => {
+    for (const name of ['multi_root_workspace.json', 'multi_root_workspace_remote.json']) {
+      mkdirSync(storages(), { recursive: true })
+      const original = JSON.stringify({ roots: [name] })
+      writeFileSync(join(storages(), name), original)
+      const before = homeSnapshot()
+      await mountStatus({ home: join(fixture.base, 'home') })
+      const result = await status()
+      expect(result.kind).toBe('success')
+      expect(result.text).toContain('migration-required')
+      expect(result.text).not.toContain(fixture.base)
+      expect(homeSnapshot()).toEqual(before)
+      rmSync(join(fixture.base, 'home'), { recursive: true, force: true })
+    }
+  })
+
+  it('reports legacy-present when a Registry row is composed, ahead of any disk names', async () => {
+    mkdirSync(storages(), { recursive: true })
+    writeFileSync(join(storages(), 'multi_root_workspace.json'), '{}')
+    const before = homeSnapshot()
+    await mountStatus({ home: join(fixture.base, 'home'), registry: true })
+    const result = await status()
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('legacy-present')
+    expect(result.text).not.toContain(fixture.base)
+    expect(homeSnapshot()).toEqual(before)
+  })
+
+  it('reports installation-unknown on hard-linked or malformed entries and bad homes', async () => {
+    mkdirSync(storages(), { recursive: true })
+    writeFileSync(join(storages(), 'multi_root_workspace.json'), '{}')
+    linkSync(join(storages(), 'multi_root_workspace.json'), join(storages(), 'multi_root_workspace_remote.json'))
+    await mountStatus({ home: join(fixture.base, 'home') })
+    expect((await status()).text).toContain('installation-unknown')
+    rmSync(join(fixture.base, 'home'), { recursive: true, force: true })
+    mkdirSync(join(storages(), 'multi_root_workspace.json'), { recursive: true })
+    await mountStatus({ home: join(fixture.base, 'home') })
+    expect((await status()).text).toContain('installation-unknown')
+    await mountStatus({ home: 'relative/not-absolute' })
+    expect((await status()).text).toContain('installation-unknown')
+  })
+
+  it('lets a staged launch take precedence over any disk names', async () => {
+    mkdirSync(storages(), { recursive: true })
+    writeFileSync(join(storages(), 'multi_root_workspace.json'), '{}')
+    writeFileSync(join(storages(), 'multi_root_workspace_remote.json'), '{}')
+    await mountStatus({ home: join(fixture.base, 'home') })
+    const ctx = statusContexts[statusContexts.length - 1]
+    stageAuthorityLaunch(ctx, {
+      profile: {}, root: '', endpointDirectory: '', locator: '',
+      budget: { signal: new AbortController().signal }, hostKind: 'cli',
+      config: '', connection: '', artifact: '', install: '', health: '', activation: '',
+    } as never)
+    expect((await status()).text).toContain('managed-unavailable')
+  })
+
+  it('rejects any arguments without touching the medium', async () => {
+    mkdirSync(join(fixture.base, 'home'), { recursive: true })
+    await mountStatus({ home: join(fixture.base, 'home') })
+    for (const rawInput of ['x', ' --force', 'add /tmp/anything']) {
+      const result = await status(rawInput)
+      expect(result.kind, rawInput).toBe('error')
+      expect(result.text).toContain('accepts no arguments')
+    }
+    expect(homeSnapshot()).toEqual(new Map())
   })
 })

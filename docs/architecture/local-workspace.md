@@ -73,6 +73,7 @@ date: 2026-12-08
 - macOS（Seatbelt）与 Linux（bwrap / Landlock）提供内核级多根；Windows 使用 root-set ACL runner，enforcement 为 partial，网络/设备路径不能成为根，已启动进程保留启动时快照。
 - 可选能力（Worktree、Auto Review、OPS、SSH）各自默认关闭，且不改变本地核心的默认行为。
 - 私有受管路径的 [Owner](../../packages/authority/src/owner.ts) 仅在自用连接提供 proposeWorktree。提案、批准和提交在队列内复核原守卫及会话，事务内同步检查开关与目标。禁止复活，清理绑定成员、路径、登记时间与授权实例。Follower 无此入口；尚未接入受管 Host 的 Git 证明和交互确认。
+- 只读诊断命令 `workspace-folders-status` 由裸包入口在 `commands` 与 `multiRootCompat` 齐备时登记（[installation-status.ts](../../src/production/installation-status.ts)）。它仅报告固定状态词：存活受管启动优先于磁盘名；文件存在本身不能证明 Registry 活跃或 Native 干净，普通路径只对指定最终条目做 lstat 元数据检查（不打开文档或数据库、不读配置或环境变量，父级路径不在证明范围内）。状态不授予或撤销任何授权，不执行迁移或解除保护；patch 切换尚未接入。
 - 详细历史设计与被否决方案见[历史归档索引](../reference/historical-archive.md)与相关 ADR；归档正文不再作为当前行为依据。
 
 ## 代码与验证入口
