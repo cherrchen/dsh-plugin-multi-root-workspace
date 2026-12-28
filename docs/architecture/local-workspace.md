@@ -72,6 +72,7 @@ date: 2026-12-08
 - 未登记附加根时，provider 行为与上游逐项一致；这是核心兼容承诺。
 - macOS（Seatbelt）与 Linux（bwrap / Landlock）提供内核级多根；Windows 使用 root-set ACL runner，enforcement 为 partial，网络/设备路径不能成为根，已启动进程保留启动时快照。
 - 可选能力（Worktree、Auto Review、OPS、SSH）各自默认关闭，且不改变本地核心的默认行为。
+- 私有受管路径的 [Owner](../../packages/authority/src/owner.ts) 仅在自用连接提供 proposeWorktree。提案、批准和提交在队列内复核原守卫及会话，事务内同步检查开关与目标。禁止复活，清理绑定成员、路径、登记时间与授权实例。Follower 无此入口；尚未接入受管 Host 的 Git 证明和交互确认。
 - 详细历史设计与被否决方案见[历史归档索引](../reference/historical-archive.md)与相关 ADR；归档正文不再作为当前行为依据。
 
 ## 代码与验证入口

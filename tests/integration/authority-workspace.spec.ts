@@ -1,5 +1,6 @@
 import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { parseExecutionProjection } from '../../packages/authority/src/protocol.ts'
+import type { WorktreeGuard } from '../../packages/authority/src/owner.ts'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -651,4 +652,157 @@ it('does not checkpoint or publish a reservation if the medium disappears while 
     expect(must(index.highWater(input.profile.store))).toBeNull()
   } finally { await index.dispose() }
   expect(must(await provisionAuthorityStore({ ...input, verifyInstallation: () => true })).phase).toBe('active')
+})
+
+function worktreeOrigin(host: AuthorityTestHost) {
+  return { session: host.origin.session, epoch: host.origin.epoch, hostRun: host.origin.hostRun }
+}
+
+function worktreeAddGuard(path: string, live: () => boolean, recheck?: () => Promise<Result<true>>): WorktreeGuard {
+  return { kind: 'add', path, current: live, recheck: recheck ?? (async () => ok(true)) }
+}
+
+it('commits a guarded Worktree add and matched cleanup through the ordered Owner port', async () => {
+  const host = await start(directory('primary'))
+  const follower = await start(directory('peer'), host)
+  const propose = host.authorityHost.proposeWorktree
+  expect(propose).toBeTypeOf('function')
+  expect(follower.authorityHost.proposeWorktree).toBeUndefined()
+  let rechecks = 0
+  const live = () => true
+  const counted = async () => { rechecks += 1; return ok(true) }
+  const extra = directory('extra')
+  const candidate = must(await host.facade.bindCandidate(extra, host.budget))
+  const plan = must(await propose!(
+    { kind: 'add', candidate, access: 'read-write', origin: worktreeOrigin(host) },
+    worktreeAddGuard(extra, live, counted), host.budget))
+  expect(rechecks).toBe(1)
+  const token = must(await host.approve(plan))
+  expect(rechecks).toBe(2)
+  must(await host.submit(plan, token))
+  expect(rechecks).toBe(3)
+  const added = must(await host.facade.management(host.origin, host.budget)).rows[0]!
+  expect(added.path).toBe(extra)
+  const cleanup = must(await propose!(
+    { kind: 'remove', member: added.member.id, origin: worktreeOrigin(host) },
+    {
+      kind: 'remove', member: added.member.id, path: added.path,
+      addedAt: added.addedAt, incarnation: added.incarnation, current: live, recheck: counted,
+    }, host.budget))
+  const cleanupToken = must(await host.approve(cleanup))
+  must(await host.submit(cleanup, cleanupToken))
+  expect(must(await host.list()).rows).toEqual([])
+})
+
+it('rejects a guarded Worktree add that would revive a redirected member', async () => {
+  const host = await start(directory('primary'))
+  const propose = host.authorityHost.proposeWorktree!
+  const extra = directory('extra')
+  must(await host.addRoot(extra, 'read-write'))
+  const member = must(await host.list()).rows[0]!.id
+  const displaced = join(base, 'displaced')
+  renameSync(extra, displaced)
+  mkdirSync(extra, { mode: 0o700 })
+  const store = inspect(host)
+  const snapshot = () => ['access_grant', 'member', 'meta', 'consumption', 'commits', 'receipt'].map(table =>
+    store.prepare('SELECT * FROM ' + table).all())
+  const before = snapshot()
+  const candidate = must(await host.facade.bindCandidate(extra, host.budget))
+  const result = await propose(
+    { kind: 'add', candidate, access: 'read-write', origin: worktreeOrigin(host) },
+    worktreeAddGuard(extra, () => true), host.budget)
+  expect(result).toMatchObject({ ok: false, error: { code: 'plan-mismatch' } })
+  expect(snapshot()).toEqual(before)
+  expect(must(await host.refresh()).rows[0]).toMatchObject({ id: member })
+})
+
+it.each(['approve', 'submit'] as const)('invalidates a guarded Worktree plan when the guard lapses at %s', async phase => {
+  const host = await start(directory('primary'))
+  const propose = host.authorityHost.proposeWorktree!
+  const store = inspect(host)
+  const snapshot = () => ['access_grant', 'member', 'meta', 'consumption', 'commits', 'receipt'].map(table =>
+    store.prepare('SELECT * FROM ' + table).all())
+  const before = snapshot()
+  let live = true
+  const extra = directory('extra')
+  const candidate = must(await host.facade.bindCandidate(extra, host.budget))
+  const plan = must(await propose(
+    { kind: 'add', candidate, access: 'read-write', origin: worktreeOrigin(host) },
+    worktreeAddGuard(extra, () => live), host.budget))
+  if (phase === 'approve') {
+    live = false
+    expect(await host.approve(plan)).toMatchObject({ error: { code: 'plan-mismatch' } })
+    expect(await host.approve(plan)).toMatchObject({ error: { code: 'plan-not-found' } })
+  } else {
+    const token = must(await host.approve(plan))
+    live = false
+    expect(await host.submit(plan, token)).toMatchObject({ error: { code: 'plan-mismatch' } })
+  }
+  expect(snapshot()).toEqual(before)
+  expect(must(await host.list()).rows).toEqual([])
+})
+
+it('rejects a guarded Worktree cleanup whose snapshot does not match the live aggregate', async () => {
+  const host = await start(directory('primary'))
+  const propose = host.authorityHost.proposeWorktree!
+  const extra = directory('extra')
+  must(await host.addRoot(extra, 'read-write'))
+  const row = must(await host.facade.management(host.origin, host.budget)).rows[0]!
+  const store = inspect(host)
+  const snapshot = () => ['access_grant', 'member', 'meta', 'consumption', 'commits', 'receipt'].map(table =>
+    store.prepare('SELECT * FROM ' + table).all())
+  const before = snapshot()
+  for (const patch of [
+    { incarnation: 'stale-incarnation' as Id },
+    { addedAt: '2000-01-01T00:00:00.000Z' },
+    { member: 'other-member' as Id },
+  ]) {
+    const guard: WorktreeGuard = {
+      kind: 'remove', member: row.member.id, path: row.path,
+      addedAt: row.addedAt, incarnation: row.incarnation,
+      current: () => true, recheck: async () => ok(true), ...patch,
+    }
+    const result = await propose(
+      { kind: 'remove', member: row.member.id, origin: worktreeOrigin(host) },
+      guard, host.budget)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(['plan-mismatch', 'unknown-member']).toContain(result.error.code)
+  }
+  expect(snapshot()).toEqual(before)
+  expect(must(await host.list()).rows).toMatchObject([{ id: row.member.id }])
+})
+
+it.each(['propose', 'approve', 'submit'] as const)('rejects a guarded Worktree %s when the session unbinds during the awaited recheck', async phase => {
+  const host = await start(directory('primary'))
+  const propose = host.authorityHost.proposeWorktree!
+  const store = inspect(host)
+  const snapshot = () => ['access_grant', 'member', 'meta', 'consumption', 'commits', 'receipt'].map(table =>
+    store.prepare('SELECT * FROM ' + table).all())
+  const before = snapshot()
+  const unbindAt = phase === 'propose' ? 1 : phase === 'approve' ? 2 : 3
+  let calls = 0
+  const extra = directory('extra')
+  const candidate = must(await host.facade.bindCandidate(extra, host.budget))
+  const guard = worktreeAddGuard(extra, () => true, async () => {
+    calls += 1
+    if (calls === unbindAt) must(await host.facade.unbindOrigin(host.origin, host.budget))
+    return ok(true)
+  })
+  const plan = await propose(
+    { kind: 'add', candidate, access: 'read-write', origin: worktreeOrigin(host) },
+    guard, host.budget)
+  if (phase === 'propose') {
+    expect(plan).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+  } else {
+    const token = await host.approve(must(plan))
+    if (phase === 'approve') {
+      expect(token).toMatchObject({ ok: false, error: { code: 'session-stale' } })
+    } else {
+      expect(await host.submit(must(plan), must(token)))
+        .toMatchObject({ ok: false, error: { code: 'session-stale' } })
+    }
+  }
+  expect(calls).toBe(unbindAt)
+  expect(snapshot()).toEqual(before)
+  expect((await host.list()).ok).toBe(false)
 })

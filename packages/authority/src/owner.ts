@@ -264,11 +264,26 @@ export type ManagedExitCommand = Readonly<{
   roster: Hash
 }>
 
+/**
+ * Private ordered Worktree guard bound to one Owner plan. Snapshot at propose
+ * time; the Owner keeps the only copy and never reads it back from the wire,
+ * the Plan, the Change, receipts or storage.
+ */
+export type WorktreeGuard = Readonly<{
+  current: () => boolean
+  recheck: (budget: Budget) => Promise<Result<true>>
+} & (
+  | { kind: 'add'; path: string }
+  | { kind: 'remove'; member: Id; path: string; addedAt: string; incarnation: ManagementView['rows'][number]['incarnation'] }
+)>
+
 /** Running Authority Owner handle. */
 export type AuthorityOwner = Owned & {
   readonly facade: AuthorityControlFacade
   proposeRestore(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
   proposeMigration(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
+  /** Private self-connection only port; not part of the facade or Follower surface. */
+  proposeWorktree(change: Change & { kind: 'add' | 'remove' }, guard: WorktreeGuard, b: Budget): Task<Plan>
   /** Business readiness is independent of transport availability for receipt queries. */
   readonly businessReady: boolean
   readonly connected: boolean
@@ -519,6 +534,84 @@ function membershipWithoutAlias(membership: Membership, keepAliasId = true): Mem
   }
 }
 
+/** Copy the guard fields and callbacks once, before the plan enters the queue. */
+function snapshotWorktreeGuard(guard: WorktreeGuard): Result<WorktreeGuard> {
+  if (typeof guard !== 'object' || guard === null
+    || typeof guard.current !== 'function' || typeof guard.recheck !== 'function') {
+    return fail('invalid-ref', 'a Worktree guard requires current and recheck callbacks')
+  }
+  const { current, recheck } = guard
+  if (guard.kind === 'add') {
+    if (typeof guard.path !== 'string' || guard.path.length === 0) {
+      return fail('invalid-ref', 'a Worktree add guard requires a non-empty path')
+    }
+    return ok({ kind: 'add', path: guard.path, current, recheck })
+  }
+  if (guard.kind === 'remove') {
+    if (typeof guard.member !== 'string' || typeof guard.path !== 'string'
+      || typeof guard.addedAt !== 'string' || typeof guard.incarnation !== 'string') {
+      return fail('invalid-ref', 'a Worktree remove guard requires member, path, addedAt and incarnation')
+    }
+    return ok({
+      kind: 'remove', member: guard.member, path: guard.path,
+      addedAt: guard.addedAt, incarnation: guard.incarnation, current, recheck,
+    })
+  }
+  return fail('invalid-ref', 'a Worktree guard must target an add or remove change')
+}
+
+/** Synchronous currency check; fails closed on drift or a throwing callback. */
+function worktreeGuardHold(guard: WorktreeGuard): Result<true> {
+  try {
+    return guard.current() === true
+      ? ok(true)
+      : fail('plan-mismatch', 'the Worktree guard is no longer current')
+  } catch {
+    return fail('plan-mismatch', 'the Worktree guard currency check threw')
+  }
+}
+
+/** Ordered guard recheck around the only awaited boundary; fails closed. */
+async function recheckWorktreeGuard(guard: WorktreeGuard, b: Budget): Promise<Result<true>> {
+  const before = worktreeGuardHold(guard)
+  if (!before.ok) return before
+  let rechecked: Result<true>
+  try {
+    rechecked = await guard.recheck(b)
+    if (rechecked?.ok !== true || rechecked.value !== true) {
+      return fail('plan-mismatch', 'the Worktree guard recheck refused the plan')
+    }
+  } catch {
+    return fail('plan-mismatch', 'the Worktree guard recheck threw')
+  }
+  return worktreeGuardHold(guard)
+}
+
+/** Compare the rebuilt plan targets against the private guard snapshot. */
+function checkWorktreeTargets(
+  planned: PlannedChange,
+  aggregates: readonly RootAggregate[],
+  guard: WorktreeGuard,
+): Result<true> {
+  if (guard.kind === 'add') {
+    if (planned.kind !== 'add' || planned.candidatePath !== guard.path
+      || planned.anchor.canonical !== guard.path || planned.revive !== null) {
+      return fail('plan-mismatch', 'the Worktree guard no longer matches the planned add')
+    }
+    return ok(true)
+  }
+  if (planned.kind !== 'remove' || planned.member !== guard.member) {
+    return fail('plan-mismatch', 'the Worktree guard no longer matches the planned remove')
+  }
+  const aggregate = aggregates.find(candidate => candidate.membership.memberId === guard.member)
+  if (aggregate === undefined || aggregate.grant.canonical !== guard.path
+    || aggregate.grant.incarnation !== guard.incarnation
+    || aggregate.membership.addedAt !== guard.addedAt) {
+    return fail('plan-mismatch', 'the Worktree cleanup target drifted from the guard snapshot')
+  }
+  return ok(true)
+}
+
 /**
  * Create the Authority Owner for one Profile and Store.
  * @param options profile, lease provider, store opener, proof table, transport, physical identity and tuning.
@@ -552,6 +645,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     profile,
     hostRun: profile.run,
   })
+  // Private guard snapshots keyed by the original plan record; never on the
+  // wire, in the Plan, in receipts or in storage.
+  const worktreeGuards = new WeakMap<PlanRecord, WorktreeGuard>()
   const o: OwnerRuntime = {
     profile,
     proofs: options.proofs,
@@ -967,6 +1063,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     budget: Budget
     nowMs: number
     expected?: { gen: U64; rev: U64 }
+    guard?: WorktreeGuard
   }): Promise<Result<BuiltPlan>> {
     const { connection, change, origin, planId, budget } = input
     const within = checkBudget(budget)
@@ -1027,6 +1124,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       budget,
     })
     if (!draft.ok) return draft
+    if (input.guard !== undefined) {
+      const guarded = checkWorktreeTargets(draft.value.planned, aggregates, input.guard)
+      if (!guarded.ok) return guarded
+    }
     const target = draft.value.target
     const plan = buildAuthorityPlan({
       planId,
@@ -1557,6 +1658,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     change: Change,
     originHint: OriginRef | null,
     b: Budget,
+    guard?: WorktreeGuard,
   ): Promise<Result<Plan>> {
     const started = ready()
     if (!started.ok) return started
@@ -1589,8 +1691,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       const planId = o.newId()
       const nowMs = o.now()
       const cloned = structuredClone(change)
-      const built = await buildPlanFromChange({ connection, origin, change: cloned, planId, budget: b, nowMs })
+      const built = await buildPlanFromChange({ connection, origin, change: cloned, planId, budget: b, nowMs, ...(guard === undefined ? {} : { guard }) })
       if (!built.ok) return built
+      if (guard !== undefined) {
+        const held = await recheckWorktreeGuard(guard, b)
+        if (!held.ok) return held
+      }
       const live = recheckBinding(connection, origin, b)
       if (!live.ok) return live
       const record: PlanRecord = {
@@ -1610,6 +1716,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         approvedAtMs: null,
         committed: false,
       }
+      if (guard !== undefined) worktreeGuards.set(record, guard)
       connection.plans.set(record.plan.id, record)
       return ok(clonePlanValue(record.plan))
     })
@@ -1669,6 +1776,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         dropPlan(connection, planId)
         return fail('plan-mismatch', 'the Store revision changed after the plan was proposed')
       }
+      const recordGuard = worktreeGuards.get(record)
       const rebuilt = await buildPlanFromChange({
         connection,
         origin: record.origin,
@@ -1677,10 +1785,18 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         budget: b,
         nowMs,
         expected: { gen: record.version.gen, rev: record.version.rev },
+        ...(recordGuard === undefined ? {} : { guard: recordGuard }),
       })
       if (!rebuilt.ok) {
         if (rebuilt.error.code === 'plan-mismatch' || rebuilt.error.code === 'authority-changed') dropPlan(connection, planId)
         return rebuilt
+      }
+      if (recordGuard !== undefined) {
+        const held = await recheckWorktreeGuard(recordGuard, b)
+        if (!held.ok) {
+          dropPlan(connection, planId)
+          return held
+        }
       }
       const live = recheckBinding(connection, bound.value, b, record)
       if (!live.ok) return live
@@ -1891,6 +2007,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     ctx: { mutation: MutationPlan; record: PlanRecord; key: Key; observations: ReadonlyMap<Id, RootObservation>; verified: Set<Barrier> },
   ): Result<{ summary: readonly string[] }> {
     const { mutation, record, key, observations } = ctx
+    const worktreeGuard = worktreeGuards.get(record)
     if (tx.meta.gen !== o.generation) return fail('authority-changed', 'the Authority generation changed inside the commit transaction')
     if (tx.meta.rev !== record.version.rev) return fail('plan-mismatch', 'the Store revision changed inside the commit transaction')
     if (tx.meta.store !== o.profile.store || tx.meta.bindingEpoch !== o.profile.bindingEpoch || tx.meta.phase !== 'live') {
@@ -1952,6 +2069,14 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         const reviveMember = checked.value.revive?.membership.memberId ?? null
         if (reviveMember !== mutation.reviveMemberId) {
           return fail('plan-mismatch', 'the revive target changed inside the commit transaction')
+        }
+        if (worktreeGuard !== undefined) {
+          if (worktreeGuard.kind !== 'add' || mutation.candidatePath !== worktreeGuard.path
+            || mutation.anchor.canonical !== worktreeGuard.path || checked.value.revive !== null) {
+            return fail('plan-mismatch', 'the Worktree add target drifted inside the commit transaction')
+          }
+          const held = worktreeGuardHold(worktreeGuard)
+          if (!held.ok) return held
         }
         const anchor = mutation.anchor
         const verified = verifiedRootAnchor(anchor)
@@ -2038,6 +2163,17 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       case 'revoke': {
         const aggregate = aggregates.find(candidate => candidate.membership.memberId === mutation.memberId)
         if (aggregate === undefined) return fail('unknown-member', 'no registered root matches id "' + mutation.memberId + '"')
+        if (worktreeGuard !== undefined) {
+          if (worktreeGuard.kind !== 'remove' || mutation.kind !== 'remove'
+            || mutation.memberId !== worktreeGuard.member
+            || aggregate.grant.canonical !== worktreeGuard.path
+            || aggregate.grant.incarnation !== worktreeGuard.incarnation
+            || aggregate.membership.addedAt !== worktreeGuard.addedAt) {
+            return fail('plan-mismatch', 'the Worktree cleanup target drifted inside the commit transaction')
+          }
+          const held = worktreeGuardHold(worktreeGuard)
+          if (!held.ok) return held
+        }
         tx.removeMember(key, mutation.memberId)
         return ok({ summary: [mutation.kind + ' ' + mutation.memberId] })
       }
@@ -2170,6 +2306,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       return fail(validation.error.code, validation.error.message)
     }
+    const submittingGuard = worktreeGuards.get(record)
     const rebuilt = await buildPlanFromChange({
       connection,
       origin: record.origin,
@@ -2178,10 +2315,18 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       budget: b,
       nowMs,
       expected: { gen: record.version.gen, rev: record.version.rev },
+      ...(submittingGuard === undefined ? {} : { guard: submittingGuard }),
     })
     if (!rebuilt.ok) {
       if (rebuilt.error.code === 'plan-mismatch' || rebuilt.error.code === 'authority-changed') dropPlan(connection, planId)
       return rebuilt
+    }
+    if (submittingGuard !== undefined) {
+      const held = await recheckWorktreeGuard(submittingGuard, b)
+      if (!held.ok) {
+        dropPlan(connection, planId)
+        return held
+      }
     }
     const live = recheckBinding(connection, bound.value, b, record)
     if (!live.ok) return live
@@ -3627,6 +3772,18 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     facade,
     proposeRestore: (selection, origin, b) => doPropose(o.selfConnection, { kind: 'restore', selection }, origin, b),
     proposeMigration: (selection, origin, b) => doPropose(o.selfConnection, { kind: 'migrate', selection }, origin, b),
+    proposeWorktree: (change, guard, b) => {
+      if (change.kind !== 'add' && change.kind !== 'remove') {
+        return Promise.resolve(fail('invalid-ref', 'proposeWorktree requires an add or remove change'))
+      }
+      const snapshot = snapshotWorktreeGuard(guard)
+      if (!snapshot.ok) return Promise.resolve(snapshot)
+      if (snapshot.value.kind !== change.kind
+        || (change.kind === 'remove' && snapshot.value.kind === 'remove' && change.member !== snapshot.value.member)) {
+        return Promise.resolve(fail('plan-mismatch', 'the Worktree guard target does not match the change'))
+      }
+      return doPropose(o.selfConnection, structuredClone(change), null, b, snapshot.value)
+    },
     captureConnection() {
       const connection = o.selfConnection
       return () => o.selfConnection === connection && !connection.closed
