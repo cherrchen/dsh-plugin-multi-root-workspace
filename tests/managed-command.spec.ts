@@ -49,7 +49,7 @@ async function setup() {
     rawInput, agent: { session: current }, signal: new AbortController().signal,
   } as never)
   const panel = async (endpoint: string, fields = {}) => handlers.get(PANEL_CHANNEL)!(endpoint, { sessionId, ...fields })
-  return { stat, live, run, panel, origin, read, change, cancel, id, path, view, startup, controller, handlers,
+  return { stat, live, run, panel, origin, read, change, cancel, id, path, view, startup, controller, handlers, ctx,
     dispose: async () => { await ctx.fiber.dispose(); fixture.dispose() } }
 }
 
@@ -101,6 +101,20 @@ it('maps managed alias-id and skills edits from command and panel to opaque inte
     Reflect.deleteProperty(h.controller, 'confirm')
     expect(await h.run('alias-id 1 other-root')).toMatchObject({ kind: 'error' })
     expect(h.change).toHaveBeenCalledTimes(4)
+  } finally { await h.dispose() }
+})
+
+it('keeps the supervised Skills panel on the managed port only', async () => {
+  const h = await setup()
+  try {
+    const ordinary = { listSession: vi.fn(), previewSession: vi.fn(), changes: vi.fn() }
+    h.ctx.provide('multiRootSkills', ordinary as never)
+    expect(await h.panel('skillsList')).toMatchObject({ ok: false })
+    expect(ordinary.listSession).not.toHaveBeenCalled()
+    expect(await h.panel('skillsPreview')).toMatchObject({ ok: false, error: { code: 'panel/bad-request' } })
+    expect(await h.panel('skillsChanges', { name: 'a:b' })).toMatchObject({ ok: false, error: { code: 'panel/bad-request' } })
+    expect(ordinary.previewSession).not.toHaveBeenCalled()
+    expect(ordinary.changes).not.toHaveBeenCalled()
   } finally { await h.dispose() }
 })
 

@@ -1246,6 +1246,20 @@ async function dispatchPanelRequest(
 ): Promise<ConnectionRpcResult<unknown>> {
   let panelSessionId: string | undefined
   try {
+    if (!sshSettings && (SKILLS_ENDPOINTS as readonly string[]).includes(endpoint)) {
+      const parsedSkills = skillsRequestSchema.safeParse(payload)
+      if (!parsedSkills.success) return { ok: false, error: { code: 'panel/bad-request', message: 'invalid Skills request', details: {} } }
+      const request = parsedSkills.data
+      if ((endpoint === 'skillsPreview' && request.name === undefined) || (endpoint === 'skillsChanges' && request.generation === undefined)) return { ok: false, error: { code: 'panel/bad-request', message: 'missing Skills request field', details: {} } }
+      const startup = installedAuthority(ctx)
+      const skills = startup?.launch.supervisedEntry ? startup.management?.skills : ctx.get('multiRootSkills')
+      if (skills === undefined) throw new Error('multi-root skills: service is unavailable')
+      if (startup?.launch.supervisedEntry) panelSessionId = request.sessionId
+      const value = endpoint === 'skillsList' ? await skills.listSession(request.sessionId, signal)
+        : endpoint === 'skillsPreview' ? await skills.previewSession(request.sessionId, request.name ?? '', signal)
+        : await skills.changes(request.sessionId, request.generation ?? -1, signal)
+      return { ok: true, value }
+    }
     if (installedAuthority(ctx)?.launch.supervisedEntry) {
       const parsed = parsePanelCall(endpoint, payload)
       if (!parsed.ok) return panelParseFailure(endpoint, payload, parsed.message)
@@ -1358,18 +1372,6 @@ async function dispatchPanelRequest(
         case 'worktreeRootsCleanup':
           return { ok: true, value: await cleanupWorktreeRoots(ctx, call.sessionId, call.rootIds ?? [], signal) }
       }
-    }
-    if ((SKILLS_ENDPOINTS as readonly string[]).includes(endpoint)) {
-      const parsedSkills = skillsRequestSchema.safeParse(payload)
-      if (!parsedSkills.success) return { ok: false, error: { code: 'panel/bad-request', message: 'invalid Skills request', details: {} } }
-      const request = parsedSkills.data
-      if ((endpoint === 'skillsPreview' && request.name === undefined) || (endpoint === 'skillsChanges' && request.generation === undefined)) return { ok: false, error: { code: 'panel/bad-request', message: 'missing Skills request field', details: {} } }
-      const skills = ctx.get('multiRootSkills')
-      if (skills === undefined) throw new Error('multi-root skills: service is unavailable')
-      const value = endpoint === 'skillsList' ? await skills.listSession(request.sessionId, signal)
-        : endpoint === 'skillsPreview' ? await skills.previewSession(request.sessionId, request.name ?? '', signal)
-        : await skills.changes(request.sessionId, request.generation ?? -1, signal)
-      return { ok: true, value }
     }
     if ((SSH_ENDPOINTS as readonly string[]).includes(endpoint)) {
       const parsedSsh = parseSshCall(endpoint as SshEndpoint, payload)

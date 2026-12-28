@@ -67,6 +67,7 @@ type Startup = {
     confirm?: import('./managed-change.ts').ConfirmRoots
     lookupApproved?: import('./managed-change.ts').LookupApproved
     canOfferWrite(sessionId: string): boolean
+    skills?: import('./managed-skills-panel.ts').ManagedSkillsPanel
   }
   limit?: number
   policyCurrent?: () => boolean

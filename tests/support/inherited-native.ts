@@ -1,5 +1,6 @@
 /** Isolated real DSH services. The supervised plugin owns all admission and dispatch. */
 import { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type { rootOriginOf } from '../../src/production/root-gate.ts'
 import Commands from '@deepseek-ai/dsh-commands'
@@ -685,6 +686,10 @@ export async function inheritedNativeFixture(base: string) {
       }
       phase = 'remove-member'
       let removed: Awaited<ReturnType<typeof panel>>
+      let panelGeneration = 0
+      type SkillsReply = { ok: boolean; value?: unknown; error?: { code?: string } }
+      const skillsPanel = async (endpoint: string, payload: Record<string, unknown>, signal = requestSignal()): Promise<SkillsReply> =>
+        (await panel(endpoint, payload, signal)) as SkillsReply
       if (fault === 'native-files') {
         const named = await command('alias-id 1 docs-root')
         if (named?.kind !== 'success' || !named.text.includes('docs-root')) throw new Error('alias-id change failed')
@@ -765,6 +770,41 @@ export async function inheritedNativeFixture(base: string) {
         } finally {
           api.management = managementApi
         }
+        const listed = await skillsPanel('skillsList', { sessionId: world.session.id })
+        const catalog = listed.value as Record<string, unknown> | undefined
+        if (!listed.ok || catalog === undefined || !Number.isInteger(catalog.generation) || (catalog.generation as number) <= 0 ||
+          !isDeepStrictEqual({ ...catalog, generation: 0 },
+            { sessionId: world.session.id, generation: 0, enabled: true,
+              skills: [{ name: 'docs-root:review', description: 'review changes', modelInvocable: true }] })) {
+          throw new Error('supervised skillsList changed')
+        }
+        panelGeneration = catalog.generation as number
+        const preview = await skillsPanel('skillsPreview', { sessionId: world.session.id, name: 'docs-root:review' })
+        if (!preview.ok || !isDeepStrictEqual(preview.value,
+            { sessionId: world.session.id, generation: panelGeneration, enabled: true,
+              name: 'docs-root:review', content: 'body v2\n' })) {
+          throw new Error('supervised skillsPreview changed')
+        }
+        writeFileSync(skillFile, '---\nname: review\ndescription: updated review description\n---\nbody v2\n')
+        const changed = await skillsPanel('skillsChanges', { sessionId: world.session.id, generation: panelGeneration })
+        if (!changed.ok || !isDeepStrictEqual(Object.keys(changed.value as object).sort(), ['enabled', 'generation', 'sessionId']) ||
+          !isDeepStrictEqual({ ...(changed.value as Record<string, unknown>), generation: 0 },
+            { sessionId: world.session.id, generation: 0, enabled: true }) ||
+          !Number.isInteger((changed.value as Record<string, unknown>).generation) ||
+          ((changed.value as Record<string, unknown>).generation as number) <= panelGeneration) {
+          throw new Error('skillsChanges did not report the catalog change')
+        }
+        panelGeneration = (changed.value as Record<string, unknown>).generation as number
+        const relisted = await skillsPanel('skillsList', { sessionId: world.session.id })
+        const refreshed = relisted.value as Record<string, unknown> | undefined
+        if (!relisted.ok || !isDeepStrictEqual(refreshed,
+            { sessionId: world.session.id, generation: panelGeneration, enabled: true,
+              skills: [{ name: 'docs-root:review', description: 'updated review description', modelInvocable: true }] })) {
+          throw new Error('supervised skillsList missed the description change')
+        }
+        const injected = await skillsPanel('skillsList', { sessionId: world.session.id, primaryRoot: 'injected' })
+        const abortedChanges = await skillsPanel('skillsChanges', { sessionId: world.session.id, generation: panelGeneration }, AbortSignal.abort())
+        if (injected.ok || abortedChanges.ok) throw new Error('skills panel accepted an injected or aborted request')
         const searching = originOf(world.session.id)
         if (!searching.ok) throw new Error('missing supervised file origin')
         const admitSearch = api.admitExecution!
@@ -845,6 +885,17 @@ export async function inheritedNativeFixture(base: string) {
           (removedCatalog.ok && removedCatalog.value.skills.length !== 0)) {
           throw new Error('removed member operation delivered a value')
         }
+        const statusReply = await skillsPanel('skillsChanges', { sessionId: world.session.id, generation: panelGeneration })
+        const status = statusReply.value as Record<string, unknown> | undefined
+        if (!statusReply.ok || status === undefined ||
+          !isDeepStrictEqual(Object.keys(status).sort(), ['enabled', 'generation', 'sessionId']) ||
+          status.sessionId !== world.session.id ||
+          !Number.isInteger(status.generation) || (status.generation as number) <= panelGeneration ||
+          status.enabled !== true) {
+          throw new Error('skillsChanges did not return fresh status')
+        }
+        const removedPreview = await skillsPanel('skillsPreview', { sessionId: world.session.id, name: 'docs-root:review' })
+        if (removedPreview.ok || removedPreview.value !== undefined) throw new Error('skillsPreview delivered a removed skill')
       }
       phase = 'complete'
     }

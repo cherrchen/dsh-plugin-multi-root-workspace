@@ -11,6 +11,7 @@ import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
+import { createManagedSkillsPanel } from './managed-skills-panel.ts'
 export { stageAuthorityLaunch }
 
 export function stageInheritedAuthority(ctx: Context): void {
@@ -86,6 +87,7 @@ export async function serveInheritedHost(load: LoadWorld) {
           const startup = installedAuthority(world.ctx)
           if (!startup || startup.retired || world.ctx.get('multiRootRegistry')) throw new Error('invalid-composition')
           startup.management = { host: instance.host, canOfferWrite: instance.canOfferWrite, ...(world.confirmRoots ? { confirm: world.confirmRoots } : {}),
+            skills: createManagedSkillsPanel(world.ctx, instance.skills),
             ...(world.lookupApproved && { lookupApproved: world.lookupApproved }) }
           const { apply } = await import('../command.ts')
           await world.ctx.plugin({ name: 'managed-supervised-roots', inject: ['commands', 'sandboxPolicy'], apply })
