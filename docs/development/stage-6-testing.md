@@ -67,7 +67,7 @@ Linux CI 的 Authority 正向样本使用新建 ext4 卷，避免将宿主镜像
 
 ### S6-6 双制品与阶段退出车道
 
-[产品对账](../../scripts/check-stage6-product.mjs)从裸包、Registry 兼容行和私有启动器分别遍历 Host 静态与动态导入，逐入口核对安装桥接、启动器、安装器、组合根、Owner、Follower、IPC 和 SQLite 的非空输出。任何 Host 块含测试夹具代码均阻断。图可达不证明实际调用、旧写入方停用或保护交接。
+[产品对账](../../scripts/check-stage6-product.mjs)从裸包、Registry 兼容行和私有启动器分别遍历 Host 静态与动态导入，逐入口核对安装桥接、启动器、安装器、组合根、Owner、Follower、IPC 和 SQLite 的非空输出。模块记录必须与所在块的成员清单相符；两处任一列出测试夹具均阻断。图可达不证明实际调用、旧写入方停用或保护交接。
 
 [CLI 驱动](../../scripts/lib/certification-drivers/cli.mjs)在普通安装后解析 `headless --dump-config` 的 YAML 行，按[冷启动组合](../architecture/local-workspace.md#组件与依赖)核对双原生 Provider、当前制品的行序、裸包锚点与禁用的 Auto Review。历史 Registry、混装或重复行均拒绝。这一步只证明普通安装，不为受管命令、迁移、激活或执行准入提供运行证据。
 

@@ -43,14 +43,19 @@ export function authorityGraph(meta) {
     return reachable
   })
   const modules = required.map(id => {
-    const chunks = meta.modules.filter(row => row.id === id && row.renderedLength > 0).map(row => row.chunk)
+    const chunks = meta.modules.filter(row => row.id === id && Number.isSafeInteger(row.renderedLength) &&
+      row.renderedLength > 0 && Array.isArray(meta.chunks[row.chunk]?.moduleIds) &&
+      meta.chunks[row.chunk].moduleIds.includes(id)).map(row => row.chunk)
     const absentFrom = roots.filter((_, i) => !chunks.some(file => paths[i].has(file)))
     return { id, chunks, absentFrom }
   })
   const missing = modules.filter(row => row.absentFrom.length).map(row => row.id)
   // A historical implementation in ANY shipped chunk is a leak, even if
   // neither the default patch nor the supervised launcher imports that chunk.
-  const fixtures = meta.modules.filter(row => row.id.startsWith('tests/') && row.renderedLength > 0).map(row => row.id)
+  const fixtures = [...new Set([
+    ...meta.modules.map(row => row.id),
+    ...Object.values(meta.chunks).flatMap(chunk => chunk.moduleIds ?? []),
+  ].filter(id => id.startsWith('tests/')))]
   return { status: missing.length || fixtures.length ? 'FAIL' : 'PASS', digest: meta.digest, modules, missing, fixtures }
 }
 

@@ -811,7 +811,7 @@ test('a distribution barrel, a tree-shaken Owner and unreachable IPC cannot sati
   const graph = { schema: 1, digest: 'a'.repeat(64), face: 'host', entries: {
     registry: { file: 'registry.js' }, index: { file: 'index.js' }, 'authority-launcher': { file: 'launcher.js' }, unrelated: { file: 'unused.js' },
   },
-    chunks: { 'registry.js': { imports: [], dynamicImports: ['boot.js'] }, 'boot.js': chunk, 'unused.js': chunk,
+    chunks: { 'registry.js': { imports: [], dynamicImports: ['boot.js'] }, 'boot.js': { ...chunk, moduleIds: ids }, 'unused.js': chunk,
       'index.js': { imports: ['registry.js'], dynamicImports: [] }, 'launcher.js': { imports: ['boot.js'], dynamicImports: [] } },
     modules: ids.map(id => ({ id, chunk: 'boot.js', renderedLength: 100 })) }
   assert.throws(() => authorityGraph({ ...graph, digest: undefined }), /digest/)
@@ -830,6 +830,14 @@ test('a distribution barrel, a tree-shaken Owner and unreachable IPC cannot sati
   contaminated.modules.push({ id: 'tests/support/historical-registry.ts', chunk: 'unused.js', renderedLength: 1 })
   contaminated.digest = computeMetafileDigest(contaminated)
   assert.equal(authorityGraph(contaminated).status, 'FAIL')
+  const chunkOnly = structuredClone(graph)
+  chunkOnly.chunks['unused.js'].moduleIds = ['tests/support/historical-registry.ts']
+  chunkOnly.digest = computeMetafileDigest(chunkOnly)
+  assert.equal(authorityGraph(chunkOnly).status, 'FAIL')
+  const unbound = structuredClone(graph)
+  unbound.chunks['boot.js'].moduleIds = ids.filter(id => !id.endsWith('/owner.ts'))
+  unbound.digest = computeMetafileDigest(unbound)
+  assert.deepEqual(authorityGraph(unbound).missing, ['packages/authority/src/owner.ts'])
   graph.modules.find(m => m.id.endsWith('/owner.ts')).renderedLength = 0
   graph.modules.find(m => m.id.endsWith('/transport.ts')).chunk = 'unused.js'
   assert.throws(() => authorityGraph(graph), /digest/)
