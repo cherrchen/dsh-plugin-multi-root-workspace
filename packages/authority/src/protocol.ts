@@ -1136,8 +1136,8 @@ export async function sshResult<T>(run: () => Task<T>): Task<T> {
 export function parseSshInvocation(value: unknown): Result<Invocation> {
   const parsed = parseInvocation(value, 'ssh.invocation')
   if (!parsed.ok) return parsed
-  const { call, parent, env, tool, kind, targets } = parsed.value
-  if (!isValidUuid(call) || (parent !== undefined && !isValidUuid(parent)) || env.kind !== 'ssh' || targets.length ||
+  const { call, parent, env: invocationEnv, tool, kind, targets } = parsed.value
+  if (!isValidUuid(call) || (parent !== undefined && !isValidUuid(parent)) || invocationEnv.kind !== 'ssh' || targets.length ||
     (remoteFilesIntent(tool)?.kind !== kind && !sshCommandAction(tool, kind))) return reject('invalid SSH intent')
   return parsed
 }

@@ -868,12 +868,12 @@ export function evaluateAdmission(input: AdmitEvaluation): Result<Admission> {
 
 function remoteFilesGranted(
   input: AdmitEvaluation,
-  env: Extract<Invocation['env'], { kind: 'ssh' }>,
+  sshTarget: Extract<Invocation['env'], { kind: 'ssh' }>,
   assertion: string,
 ): boolean {
-  const rows = input.remoteGrants?.filter(row => workspaceKeyEquals(row.key, input.key) && row.environmentId === env.environment)
+  const rows = input.remoteGrants?.filter(row => workspaceKeyEquals(row.key, input.key) && row.environmentId === sshTarget.environment)
   if (!rows) return false
-  const matches = rows.filter(row => row.digest === env.binding)
+  const matches = rows.filter(row => row.digest === sshTarget.binding)
   const row = matches[0]
   if (!row || matches.length !== 1 || rows.some(other => other !== row && other.rootId === row.rootId)
     || row.state !== 'registered' || !Array.isArray(row.actions) || !row.actions.includes('read')
@@ -882,7 +882,7 @@ function remoteFilesGranted(
   const verified = verifyRemoteGrantRecord(row)
   if (!verified.ok) return false
   const { deployment, bindingId, path, verifiedTarget, optIns } = verified.value
-  if (deployment !== env.deployment || !verifiedTarget || optIns.directoryListing !== 'stable-path'
+  if (deployment !== sshTarget.deployment || !verifiedTarget || optIns.directoryListing !== 'stable-path'
     || optIns[assertion] !== 'stable-path') return false
   for (const value of [deployment, bindingId, row.environmentId, row.rootId, row.incarnation, verifiedTarget.value, path]) {
     if (!isLosslessText(value) || !value.trim()) return false
