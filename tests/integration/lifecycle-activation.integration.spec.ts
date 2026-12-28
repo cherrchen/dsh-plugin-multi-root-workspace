@@ -272,7 +272,7 @@ describe('S6-4 real activation and migration', () => {
   })
 
   it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
-    'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
       'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
@@ -298,7 +298,7 @@ describe('S6-4 real activation and migration', () => {
     const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
       (['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) ||
-        (['native-fixture', 'switch-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
+        (['native-fixture', 'native-files', 'switch-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
         (variant === 'peer-release-loss' && r.operation === 'files')) &&
       r.operation !== (variant === 'no-delete' ? 'delete' : variant === 'no-patch' ? 'apply_patch' : variant.replace('no-', 'write.')))
     const requirement = requirements.find((r: { operation: string }) => r.operation === 'write')
@@ -1007,7 +1007,7 @@ describe('S6-4 real activation and migration', () => {
         expect(await next.stop()).toBe(true)
         expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
         expect(existsSync(join(fixture.outside, 'once.txt'))).toBe(false)
-      } else if (variant === 'native-fixture' || installed) {
+      } else if (variant === 'native-fixture' || variant === 'native-files' || installed) {
         const ready = await child.ready
         if (!ready) await child.exited
         if (variant === 'native-fixture') {
@@ -1050,7 +1050,7 @@ describe('S6-4 real activation and migration', () => {
         expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')
         expect(await child.stop(), 'Native child did not retire cleanly').toBe(true)
         expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 },
-          counts: { rev: variant === 'native-fixture' ? 5 : 3, grants: 0, receipts: variant === 'native-fixture' ? 5 : 3 } })
+          counts: { rev: variant === 'native-files' ? 5 : 3, grants: 0, receipts: variant === 'native-files' ? 5 : 3 } })
       } else {
         expect(await child.ready).toBe(false)
         expect(await child.exited).toBe(false)

@@ -36,7 +36,7 @@ export async function inheritedNativeFixture(base: string) {
   const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
-    if (['native-fixture', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
+    if (['native-fixture', 'native-files', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && originals.some(([key, method]) => Reflect.get(world.fs!, key) !== method)) throw new Error('patch delegate was not restored')
@@ -92,7 +92,7 @@ export async function inheritedNativeFixture(base: string) {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
       reviewed.push(intent.kind)
-      if (process.argv[5] === 'native-fixture' && intent.kind === 'skills' && !intent.skillsEnabled) return null
+      if (process.argv[5] === 'native-files' && intent.kind === 'skills' && !intent.skillsEnabled) return null
       if ((process.argv[5] === 'index-fault' && reviewed.length === 4) || process.argv[5] === 'shared-owner-crash') {
         writeFileSync(approvedFile, JSON.stringify(lookup), { flag: 'wx', mode: 0o600 })
       }
@@ -498,7 +498,7 @@ export async function inheritedNativeFixture(base: string) {
       } finally { exclusive() }
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
-      if (fault === 'native-fixture') {
+      if (fault === 'native-files') {
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised file origin')
         const primaryRead = await readFile(origin.value, 'primary', ['dispatch.txt'], fileBudget())
@@ -680,7 +680,7 @@ export async function inheritedNativeFixture(base: string) {
       }
       phase = 'remove-member'
       let removed: Awaited<ReturnType<typeof panel>>
-      if (fault === 'native-fixture') {
+      if (fault === 'native-files') {
         const named = await command('alias-id 1 docs-root')
         if (named?.kind !== 'success' || !named.text.includes('docs-root')) throw new Error('alias-id change failed')
         const enabled = await panel('setSkillsEnabled', { sessionId: world.session.id, id: member, skillsEnabled: true }, requestSignal())
@@ -749,7 +749,7 @@ export async function inheritedNativeFixture(base: string) {
       } else {
         removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
       }
-      const expectedReviewed = fault === 'native-fixture' ? 'add,add,add,add,access,alias-id,skills,skills,remove' : 'add,add,add,add,access,remove'
+      const expectedReviewed = fault === 'native-files' ? 'add,add,add,add,access,alias-id,skills,skills,remove' : 'add,add,add,add,access,remove'
       if (!removed.ok || removed.value.count || reviewed.join() !== expectedReviewed) throw new Error('remove failed')
       await independent(retained)
       await checkRevoked?.()
@@ -757,7 +757,7 @@ export async function inheritedNativeFixture(base: string) {
       const revoked = await write(file, 'revoked')
       phase = 'verify-revocation'
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')
-      if (fault === 'native-fixture') {
+      if (fault === 'native-files') {
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised file origin')
         const removedRead = await readFile(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())

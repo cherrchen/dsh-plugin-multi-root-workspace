@@ -245,6 +245,10 @@ jobs:
             'rechecks writer exclusion before publication and only resumes unpublished work',
             'rechecks writer exclusion after publication and only resumes unpublished work',
           ])
+          const nativeJourneys = observe('tests/integration/lifecycle-activation.integration.spec.ts', [
+            'binds the inspected catalog to the inherited Host (native-fixture)',
+            'binds the inspected catalog to the inherited Host (native-files)',
+          ])
           const retirementContinuity = observe('tests/integration/lifecycle-activation.integration.spec.ts', [
             'binds the inspected catalog to the inherited Host (reinstall-restore)',
             'refuses to stop the CLI before durable removal (consumption)',
@@ -329,6 +333,7 @@ jobs:
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
             authorityProtocol, managedSsh, managedOps, windowsOps,
             managedNeeds, managedDispatch, hostDispatch, certification: false,
+            nativeJourneys,
             retirementContinuity,
             installerContinuity,
             migrationContinuity,
@@ -360,7 +365,9 @@ jobs:
             assert.equal(retirementContinuity?.length, 14)
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')
-            assert.ok(row && row.passed === row.total && row.passed >= 68, 'retirementContinuity')
+            assert.equal(nativeJourneys?.length, 2)
+            for (const test of nativeJourneys) assert.deepEqual(test.statuses, ['passed'], test.title)
+            assert.ok(row && row.passed === row.total && row.passed >= 69, 'retirementContinuity')
           }
           if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(installerContinuity?.length, 7)
