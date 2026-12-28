@@ -1013,6 +1013,40 @@ describe('S6-5C Worktree contract', () => {
     expect(harness.registryState.members.map(member => member.id)).toEqual(['member-old'])
   })
 
+  describe.each(['add', 'snooze'] as const)('%s admission', action => {
+    it.each(['disabled', 'aborted', 'reopened'] as const)('refuses %s during async admission', async scenario => {
+      const harness = createHarness({ candidates: [makeCandidate('b1', 'B')] })
+      const view = must(await harness.feature.activate(activationInput(harness, { fresh: true })))
+      const promptId = view.prompts[0]!.id
+      const controller = new AbortController()
+      const operation = action === 'add' ? 'worktree.resolve.add' : 'worktree.resolve.sidecar'
+      harness.gate.state.onAdmit = request => {
+        if (request.operation === operation) queueMicrotask(() => {
+          if (scenario === 'aborted') controller.abort()
+          else {
+            harness.settings.setEnabled(false)
+            if (scenario === 'reopened') {
+              harness.settings.emit()
+              harness.settings.setEnabled(true)
+              harness.settings.emit()
+            }
+          }
+        })
+        return ok(true as const)
+      }
+      const result = await harness.feature.resolve(resolveInput(harness, {
+        promptIds: [promptId],
+        action,
+        ...(action === 'snooze' ? { snooze: { mode: '7d' as const } } : {}),
+        budget: { signal: controller.signal, deadlineMonoMs: performance.now() + 5_000 },
+      }))
+      expect(denialCode(result)).toBe(
+        scenario === 'aborted' ? WORKTREE_ERROR_CODES.cancelled : WORKTREE_ERROR_CODES.notEnabled)
+      expect(harness.calls.addNew).toHaveLength(0)
+      expect(harness.calls.sidecarWrites).toBe(0)
+    })
+  })
+
   it('dispose is idempotent, clears waiters and timers, drops the settings subscription and never mutates the sidecar', async () => {
     const harness = createHarness({ candidates: [makeCandidate('b1', 'B')] })
     const view = must(await harness.feature.activate(activationInput(harness, { fresh: true })))

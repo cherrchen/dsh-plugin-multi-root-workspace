@@ -484,6 +484,18 @@ class WorktreeFeatureImpl implements WorktreeFeature {
     return fail(WORKTREE_ERROR_CODES.cancelled, checked.error.message)
   }
 
+  /**
+   * Synchronous recheck immediately before an actual mutation (or at the tail
+   * of an async admission): settings disable or generation reopen during the
+   * awaited span must still stop the write.
+   */
+  private mutationReady(ready: PreparedSession): Result<true> {
+    if (!this.syncSettings() || !this.isOperational(ready.generation)) {
+      return fail(WORKTREE_ERROR_CODES.notEnabled, 'worktree settings changed before mutation')
+    }
+    return this.checkBudget(ready.budget)
+  }
+
   private async readSidecar(primaryKey: string): Promise<Result<WorktreeSidecarState>> {
     const store = this.options.sidecar
     if (store === undefined) return fail(WORKTREE_ERROR_CODES.unavailable, 'the worktree sidecar provider is unavailable')
@@ -696,6 +708,9 @@ class WorktreeFeatureImpl implements WorktreeFeature {
         return ok(live)
       }))
     if (!result.ok && !entered) return this.mapAdmissionFailure(result)
+    if (!result.ok) return result
+    const afterAdmission = this.mutationReady(prepared)
+    if (!afterAdmission.ok) return afterAdmission
     return result
   }
 
@@ -1307,6 +1322,8 @@ class WorktreeFeatureImpl implements WorktreeFeature {
             { requireSameRoots: !rootsMutated },
           )
           if (!addRevalidated.ok) return addRevalidated
+          const beforeAddMutation = this.mutationReady(ready)
+          if (!beforeAddMutation.ok) return beforeAddMutation
           const added = await this.callPort('Registry addNew', () =>
             registry.addNew(ready.scope.origin, {
               path: record.candidate.path,
@@ -1412,6 +1429,8 @@ class WorktreeFeatureImpl implements WorktreeFeature {
           { requireSameRoots: !rootsMutated },
         )
         if (!sidecarRevalidated.ok) return sidecarRevalidated
+        const beforeSidecarMutation = this.mutationReady(ready)
+        if (!beforeSidecarMutation.ok) return beforeSidecarMutation
         const written = await this.writeSidecar(ready.primaryKey, sidecar)
         if (!written.ok) return written
       }
@@ -1605,6 +1624,8 @@ class WorktreeFeatureImpl implements WorktreeFeature {
           { requireSameRoots: !rootsMutated },
         )
         if (!removeRevalidated.ok) return removeRevalidated
+        const beforeRemoveMutation = this.mutationReady(ready)
+        if (!beforeRemoveMutation.ok) return beforeRemoveMutation
         const removedResult = await this.callPort('Registry removeTracked', () =>
           registry.removeTracked(ready.scope.origin, record.memberId, {
             path: record.path,
@@ -1642,6 +1663,8 @@ class WorktreeFeatureImpl implements WorktreeFeature {
           { requireSameRoots: !rootsMutated },
         )
         if (!sidecarRevalidated.ok) return sidecarRevalidated
+        const beforeCleanupSidecar = this.mutationReady(ready)
+        if (!beforeCleanupSidecar.ok) return beforeCleanupSidecar
         const written = await this.writeSidecar(ready.primaryKey, sidecar)
         if (!written.ok) return written
       }
