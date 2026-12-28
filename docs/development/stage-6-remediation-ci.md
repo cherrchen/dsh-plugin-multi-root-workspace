@@ -25,7 +25,7 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 上述三个系统还启用严格的本机对端校验，要求[三进程撤权与接管](../../tests/e2e/authority-process.e2e.ts)恰好通过一次。观察顺序可在作业日志按 `authority-recovery` 定位。三平台同时验证[独立子进程及默认严格策略](../../tests/integration/ipc-peer-auth.spec.ts)。各系统的[受管启动测试](../../tests/integration/lifecycle-activation.integration.spec.ts)须分别执行九个共享 Owner 变体，覆盖正常、故障和管理交接。每个指定项均须恰好通过一次。各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数及指定回归的结果。Linux 驱动与 Windows 原生作业另核对退出码、子进程退出和测量回收。
 
-三个系统另核对受管启动文件中的 14 个卸载和重装场景，每项须恰好通过一次，整份文件至少 72 项且须全部通过。其中 `native-fixture` 覆盖写入与补丁观察（3 个真实回执），`native-files` 在独立子进程覆盖 Files 观察（3 个真实回执），`native-skills` 在独立子进程覆盖 Skills 观察（5 个真实回执），三者各沿用 60 秒超时。Enhanced 三变体同样独立校验：`switch-mode` 覆盖写入与编辑检查（2 个真实回执），`files-mode` 覆盖 Files 观察（2 个真实回执），`skills-mode` 覆盖 Skills 观察（4 个真实回执），各沿用 60 秒超时。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
+三个系统另核对受管启动文件中的 14 个卸载和重装场景，每项须恰好通过一次，整份文件至少 73 项且须全部通过。其中 `native-fixture` 覆盖写入与补丁观察（3 个真实回执），`native-files` 在独立子进程覆盖 Files 正向读取、二进制、列目录与作用域搜索（3 个真实回执），`native-files-revocation` 覆盖拒达、副本与漂移检查、移除竞争及移除后拒绝（3 个真实回执），`native-skills` 在独立子进程覆盖 Skills 观察（5 个真实回执），四者各沿用 60 秒超时。Enhanced 三变体同样独立校验：`switch-mode` 覆盖写入与编辑检查（2 个真实回执），`files-mode` 覆盖 Files 观察（2 个真实回执），`skills-mode` 覆盖 Skills 观察（4 个真实回执），各沿用 60 秒超时。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
 
 Linux 的 Authority 作业逐项核对 [107 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)和 [28 项协议测试](../../tests/contracts/authority-protocol.spec.ts)的完整标题和通过状态。其中 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。私有 SSH 核验还检查原通道回执、登记、会话和应答复算，以及请求中途失效的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
 

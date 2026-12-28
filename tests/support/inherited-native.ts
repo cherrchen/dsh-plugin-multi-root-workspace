@@ -37,7 +37,7 @@ export async function inheritedNativeFixture(base: string) {
   const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
-    if (['native-fixture', 'native-files', 'native-skills', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
+    if (['native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && originals.some(([key, method]) => Reflect.get(world.fs!, key) !== method)) throw new Error('patch delegate was not restored')
@@ -562,6 +562,10 @@ export async function inheritedNativeFixture(base: string) {
           scoped.value.truncated || scoped.value.incomplete) {
           throw new Error('supervised subdirectory search missed or exposed entries')
         }
+      }
+      if (fault === 'native-files-revocation') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised file origin')
         const admitExecution = api.admitExecution!
         let calls = 0
         const seen: Invocation[] = []
@@ -836,7 +840,7 @@ export async function inheritedNativeFixture(base: string) {
         const abortedChanges = await skillsPanel('skillsChanges', { sessionId: world.session.id, generation: panelGeneration }, AbortSignal.abort())
         if (injected.ok || abortedChanges.ok) throw new Error('skills panel accepted an injected or aborted request')
       }
-      if (fault === 'native-files') {
+      if (fault === 'native-files-revocation') {
         const searching = originOf(world.session.id)
         if (!searching.ok) throw new Error('missing supervised file origin')
         const admitSearch = api.admitExecution!
@@ -900,7 +904,7 @@ export async function inheritedNativeFixture(base: string) {
       const revoked = await write(file, 'revoked')
       phase = 'verify-revocation'
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')
-      if (fault === 'native-files') {
+      if (fault === 'native-files' || fault === 'native-files-revocation') {
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised file origin')
         const removedRead = await readFile(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
