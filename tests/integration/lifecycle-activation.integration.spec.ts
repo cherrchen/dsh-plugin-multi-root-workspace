@@ -1053,14 +1053,15 @@ describe('S6-4 real activation and migration', () => {
             'extra-write', 'target-drift', 'literal-edit', 'edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit',
             'replace-all', 'patch-add', 'patch-multi-preflight', 'patch-multi', 'patch-multi-partial', 'patch-move', 'patch-update',
             'patch-conflict', 'patch-stale-delete', 'patch-delete', 'independent-after-edit', 'committed-refresh-failure',
-            'remove-member', 'verify-revocation']
+            'remove-member', 'verify-revocation', 'worktree-add']
           throw new Error('Native fixture stopped during ' + (known.includes(phase) ? phase : 'unknown'))
         }
         expect(readFileSync(join(base, 'primary', 'dispatch.txt'), 'utf8')).toBe('isolated')
         expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')
         expect(await child.stop(), 'Native child did not retire cleanly').toBe(true)
         expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 },
-          counts: { rev: variant === 'native-skills' ? 5 : 3, grants: 0, receipts: variant === 'native-skills' ? 5 : 3 } })
+          counts: { rev: variant === 'native-skills' || variant === 'native-worktree' ? 5 : 3, grants: 0,
+            receipts: variant === 'native-skills' || variant === 'native-worktree' ? 5 : 3 } })
       } else {
         expect(await child.ready).toBe(false)
         expect(await child.exited).toBe(false)

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { fail, ok, type Access, type Budget, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result, type RootEdit } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import type { ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import type { AuthorityHost, ManagedHost, SupervisedWorktreeDiscovery } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
 import { sessionProposalRef } from './managed-session-ids.ts'
 import { productionRootContext } from './root-context.ts'
@@ -24,6 +24,11 @@ function receiptScope(managed: ManagedHost, key: ManagementView['key']) {
   return sha256Hex(canonicalJson({ id, bindingEpoch, install: managed.binding.install, key }))
 }
 
+export type WorktreeCandidate = Parameters<SupervisedWorktreeDiscovery['guard']>[1]
+type WorktreeGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1]
+type WorktreeAddition = Extract<ReturnType<NonNullable<AuthorityHost['takeWorktreeAddition']>>, { ok: true }>['value']
+export type WorktreeRequest = Readonly<{ candidate: WorktreeCandidate; committed: (addition: WorktreeAddition) => void }>
+
 export type ConfirmRoots = (review: {
   lookup: ReceiptLookup
   origin: OriginRef; primary: string; intent: Intent; view: ManagementView; plan: Plan; request: Id
@@ -43,8 +48,14 @@ export function cancelRootChange(ctx: Context, origin: OriginRef, plan: string):
 
 export async function changeInstalledRoot(
   ctx: Context, managed: ManagedHost, ref: OriginRef, view: ManagementView,
-  intent: Intent, confirm: ConfirmRoots, external: AbortSignal,
+  intent: Intent, confirm: ConfirmRoots, external: AbortSignal, worktree?: WorktreeRequest,
 ): Promise<Result<Receipt>> {
+  intent = structuredClone(intent)
+  const candidateInput = worktree?.candidate
+  const committed = worktree?.committed
+  if (worktree !== undefined && (!candidateInput || typeof committed !== 'function')) {
+    return fail('invalid-ref', 'a worktree request requires a candidate and committed callback')
+  }
   const root = productionRootContext(ctx)
   const startup = installedAuthority(root)
   const host = startup?.host
@@ -57,9 +68,16 @@ export async function changeInstalledRoot(
   if (!live.ok) return live
   const origin = managedSessionOrigin(root, live.value)
   if (canonicalJson(origin.key) !== canonicalJson(view.key)) return fail('session-stale', 'workspace changed')
+  const proposeWorktree = host.proposeWorktree
+  const takeWorktreeAddition = host.takeWorktreeAddition
+  const discover = controller.discoverWorktrees
+  if (worktree !== undefined &&
+    (intent.kind !== 'add' || !proposeWorktree || !takeWorktreeAddition || !discover)) {
+    return fail('authority-unavailable', 'the original worktree connection is unavailable')
+  }
   const current = host.captureConnection()
   const api = host.facade
-  const { propose, bindInteraction, approve, submit, receipt: readReceipt } = api
+  const { propose, bindInteraction, bindCandidate, approve, submit, receipt: readReceipt } = api
   const binding = managed.binding
   const authority = managed.authority
   const ticket = startup.launch.ticket
@@ -67,7 +85,9 @@ export async function changeInstalledRoot(
     controller.host === managed && controller.confirm === confirm && managed.binding === binding &&
     managed.authority === authority && startup.launch.ticket === ticket && startup.host === host &&
     host.facade === api && api.propose === propose && api.bindInteraction === bindInteraction &&
-    api.approve === approve && api.submit === submit && api.receipt === readReceipt &&
+    api.bindCandidate === bindCandidate && api.approve === approve && api.submit === submit && api.receipt === readReceipt &&
+    host.proposeWorktree === proposeWorktree && host.takeWorktreeAddition === takeWorktreeAddition &&
+    controller.discoverWorktrees === discover &&
     !startup.retired && current()
   const cancel = new AbortController()
   const signal = AbortSignal.any([external, cancel.signal, AbortSignal.timeout(30_000)])
@@ -87,10 +107,32 @@ export async function changeInstalledRoot(
   try {
     if (!valid()) return fail('cancelled', 'the request expired')
     let submitPlan: () => ReturnType<typeof api.propose>
+    let guard: (WorktreeGuard & { kind: 'add' }) | undefined
+    let addPath: string | undefined
+    let addAccess: Access | undefined
     if (intent.kind === 'add') {
-      const candidate = await api.bindCandidate(intent.path, budget)
+      const path = intent.path
+      const access = intent.access
+      addPath = path
+      addAccess = access
+      if (worktree !== undefined) {
+        const issued = discover!.guard(ref, candidateInput!)
+        if (!issued.ok) return issued
+        if (issued.value.kind !== 'add' || issued.value.path !== path) {
+          return fail('plan-mismatch', 'the issued worktree guard does not match the requested add')
+        }
+        guard = issued.value
+      }
+      const candidate = await api.bindCandidate(path, budget)
       if (!candidate.ok) return candidate
-      submitPlan = () => api.propose({ kind: 'add', origin: ref, candidate: candidate.value, access: intent.access }, budget)
+      submitPlan = worktree === undefined
+        ? () => api.propose({ kind: 'add', origin: ref, candidate: candidate.value, access }, budget)
+        : async () => {
+          const source = sessionProposalRef(host, ref)
+          return source.ok
+            ? proposeWorktree!({ kind: 'add', origin: source.value, candidate: candidate.value, access }, guard!, budget)
+            : source
+        }
     } else if (intent.kind === 'alias-id' || intent.kind === 'skills') {
       if (!view.rows.some(row => row.member.id === intent.member)) return fail('invalid-ref', 'the selected member is unavailable')
       const edit = await api.bindEdit(intent, budget)
@@ -125,6 +167,12 @@ export async function changeInstalledRoot(
         'A session, policy, binding, revision or target change can invalidate this plan.',
         'Already admitted work may finish. Existing processes and terminals retain their permissions until restarted.',
         'Without active protection, native Full can still write. Saving access does not enable unsupported operations.',
+        ...(candidateInput?.kind === 'A'
+          ? ['The main checkout shares the same Git metadata; its shown path may be the parent directory of the Git store rather than the checkout itself.']
+          : []),
+        ...(candidateInput?.kind === 'B'
+          ? ['This linked checkout shares Git metadata with the main checkout. The selected access applies to this linked checkout.']
+          : []),
       ] })
     const cancelled = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
     const decision = await Promise.race([confirm(review, signal), cancelled])
@@ -163,6 +211,14 @@ export async function changeInstalledRoot(
       if (!recovered.ok || recovered.value.version.gen !== plan.version.gen ||
         BigInt(recovered.value.version.rev) < BigInt(receipt.value.rev) || !attached() ||
         !host.connected || !recheckLiveSession(root, live.value).ok) return unknown()
+    }
+    if (worktree !== undefined) {
+      const added = takeWorktreeAddition!(plan.id, receipt.value, origin, cleanup())
+      if (!added.ok || added.value.path !== addPath || added.value.access !== addAccess ||
+        !attached() || !host.connected || !recheckLiveSession(root, live.value).ok || !guard!.current()) {
+        return unknown()
+      }
+      committed!(added.value)
     }
     return ok(receipt.value)
   } catch {

@@ -25,13 +25,18 @@ import { dispatchCallId, inFileDispatch } from './managed-call-ids.ts'
 import { inOpsProjection } from './managed-ops.ts'
 import type { InstalledDispatch } from './managed-dispatch.ts'
 import type { ManagedFileObservation, ManagedFileSource } from './managed-files.ts'
-import type { ManagedHost } from '../bootstrap.ts'
+import type { AuthorityHost, ManagedHost } from '../bootstrap.ts'
 import type { FeatureComposition } from './feature-composition.ts'
 
-export type SupervisedWorktreeDiscovery = (
+type WorktreeGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1]
+type WorktreeAddGuard = WorktreeGuard & { kind: 'add' }
+
+export type SupervisedWorktreeDiscovery = ((
   origin: OriginRef,
   parent: Budget,
-) => Promise<Result<readonly GitWorktreeCandidate[]>>
+) => Promise<Result<readonly GitWorktreeCandidate[]>>) & {
+  readonly guard: (origin: OriginRef, candidate: GitWorktreeCandidate) => Result<WorktreeAddGuard>
+}
 
 const stale = () => fail<never>('stale-authorization', 'the supervised worktree dispatch is stale')
 
@@ -55,8 +60,9 @@ export function managedWorktreeDiscovery(
   const binding = host.binding
   const resolver = host.capabilityResolver
   const need = dispatch.requirements.find(row => row.operation === 'worktree')
+  const guards = new WeakMap<GitWorktreeCandidate, { origin: OriginRef; guard: WorktreeAddGuard }>()
 
-  const discover: SupervisedWorktreeDiscovery = async (origin: OriginRef, parent: Budget) => {
+  const discover = async (origin: OriginRef, parent: Budget): Promise<Result<readonly GitWorktreeCandidate[]>> => {
     if (!origin || activeOperationFrame() !== undefined || inFileDispatch() || inOpsProjection()) {
       return stale()
     }
@@ -78,13 +84,14 @@ export function managedWorktreeDiscovery(
     if (epoch === undefined) return stale()
     const parentSignal = parent.signal
     const parentDeadline = parent.deadlineMonoMs
-    const current = () => serving() && !composition.disposed && source.current() &&
+    const live = () => serving() && !composition.disposed && source.current() &&
       composition.worktrees === feature && feature.syncSettings === sync &&
       sync.call(feature) === true && worktreeEpoch(feature) === epoch &&
       host.binding === binding && host.capabilityResolver === resolver &&
-      parent.signal === parentSignal && parent.deadlineMonoMs === parentDeadline &&
-      !parentSignal.aborted && performance.now() < parentDeadline &&
       host.precheck({ need }).ok
+    const current = () => live() &&
+      parent.signal === parentSignal && parent.deadlineMonoMs === parentDeadline &&
+      !parentSignal.aborted && performance.now() < parentDeadline
 
     const call = dispatchCallId(host, 'worktree.discover' as Id)
     if (!call.ok) return call
@@ -124,19 +131,48 @@ export function managedWorktreeDiscovery(
       const after = observed.value.current()
       if (!after.ok) return after
       if (!discovered.ok) return discovered
+      const primaryRoot = execution.primaryRoot
       return ok(Object.freeze(discovered.value
         .filter(candidate => execution.sessionMode !== 'read-only' || candidate.kind === 'B')
-        .map(candidate => Object.freeze({ ...candidate }))))
+        .map(candidate => {
+          const frozen = Object.freeze({ ...candidate })
+          guards.set(frozen, {
+            origin,
+            guard: Object.freeze({
+              kind: 'add' as const,
+              path: candidate.canonical,
+              current: live,
+              async recheck(budget: Budget) {
+                if (!live()) return stale()
+                const checked = await git.recheck(primaryRoot, frozen, budget)
+                return checked.ok && checked.value === 'same' && live() ? ok(true as const) : stale()
+              },
+            }),
+          })
+          return frozen
+        })))
     }, { need })
     if (!current()) return stale()
     return result
   }
 
-  return async (origin: OriginRef, parent: Budget): Promise<Result<readonly GitWorktreeCandidate[]>> => {
+  const discoverSafe = async (origin: OriginRef, parent: Budget): Promise<Result<readonly GitWorktreeCandidate[]>> => {
     try {
       return await discover(origin, parent)
     } catch {
       return stale()
     }
   }
+  return Object.freeze(Object.assign(discoverSafe, {
+    guard(origin: OriginRef, candidate: GitWorktreeCandidate): Result<WorktreeAddGuard> {
+      const issued = guards.get(candidate)
+      if (!issued || issued.origin !== origin) return stale()
+      guards.delete(candidate)
+      try {
+        return issued.guard.current() ? ok(issued.guard) : stale()
+      } catch {
+        return stale()
+      }
+    },
+  }))
 }

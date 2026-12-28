@@ -3,13 +3,17 @@ import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type { rootOriginOf } from '../../src/production/root-gate.ts'
+import { readInstalledRoots } from '../../src/production/root-gate.ts'
+import { changeInstalledRoot, type WorktreeRequest } from '../../src/production/managed-change.ts'
+import type { GitWorktreeCandidate } from '@dsh-plugin-multi-root-workspace/adapters/git'
+import type { OriginRef } from '@dsh-plugin-multi-root-workspace/application/ports'
 import Commands from '@deepseek-ai/dsh-commands'
 import { installedAuthority } from '../../src/production/installed-authority.ts'
 import { fail, type Invocation } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -87,6 +91,8 @@ export async function inheritedNativeFixture(base: string) {
       return response.result
     }
     const reviewed: string[] = []
+    const linked = process.argv[5] === 'native-worktree' ? realpathSync(join(base, 'linked')) : ''
+    let worktreeAddReviews = 0
     const approvedFile = join(base, 'approved-lookup.json')
     let mismatch: Partial<ReceiptLookup> = {}
     let swapApproval = false
@@ -99,6 +105,23 @@ export async function inheritedNativeFixture(base: string) {
         const startup = installedAuthority(ctx)!
         if (Reflect.set(startup, 'management', { ...startup.management })) throw new Error('replaced controller')
         startup.host!.facade.approve = async () => { throw new Error('replacement called') }
+        return { id: plan.id, digest: plan.digest, request }
+      }
+      if (process.argv[5] === 'native-worktree' && intent.kind === 'add' && intent.path === linked) {
+        worktreeAddReviews += 1
+        const attempt = worktreeAddReviews
+        if (view.rows.length !== 0 || intent.access !== 'read-write' ||
+          !limitations.some(line => line.includes('Git metadata')) ||
+          !limitations.some(line => line.includes('linked checkout'))) {
+          throw new Error('worktree review scope changed')
+        }
+        reviewed.push(intent.kind)
+        if (attempt === 1) {
+          const cancelled = await command('cancel ' + plan.id)
+          if (cancelled.kind !== 'success' || !signal.aborted) throw new Error('worktree cancel did not interrupt review')
+          return null
+        }
+        if (attempt === 2) appendFileSync(join(primary, '.git', 'config'), '# fixture mutation\n')
         return { id: plan.id, digest: plan.digest, request }
       }
       reviewed.push(intent.kind)
@@ -420,7 +443,6 @@ export async function inheritedNativeFixture(base: string) {
         }
         let enabled = true
         installWorktreeSettings(ctx, () => enabled, () => {})
-        const linked = realpathSync(join(base, 'linked'))
         const hasLinked = (result: Awaited<ReturnType<typeof discover>>) =>
           result.ok && result.value.some(candidate => candidate.kind === 'B' &&
             candidate.canonical === linked && candidate.proof.length !== 0)
@@ -1017,6 +1039,72 @@ export async function inheritedNativeFixture(base: string) {
         }
         const removedPreview = await skillsPanel('skillsPreview', { sessionId: world.session.id, name: 'docs-root:review' })
         if (removedPreview.ok || removedPreview.value !== undefined) throw new Error('skillsPreview delivered a removed skill')
+      }
+      if (fault === 'native-worktree') {
+        phase = 'worktree-add'
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised worktree origin')
+        const discover = installedAuthority(ctx)!.management!.discoverWorktrees!
+        const additions: Array<Parameters<WorktreeRequest['committed']>[0]> = []
+        const freshView = async () => {
+          const view = await readInstalledRoots(ctx, origin.value, fileBudget(), 'management')
+          if (!view.ok) throw new Error('management view unavailable')
+          return view.value
+        }
+        const addLinked = async (ref: OriginRef, candidate: GitWorktreeCandidate) =>
+          changeInstalledRoot(ctx, host, ref, await freshView(),
+            { kind: 'add', path: linked, access: 'read-write' }, confirmRoots,
+            AbortSignal.timeout(30_000), { candidate, committed: addition => additions.push(addition) })
+        const findLinked = (result: Awaited<ReturnType<typeof discover>>) =>
+          result.ok ? result.value.find(entry => entry.kind === 'B' && entry.canonical === linked) : undefined
+        const first = findLinked(await discover(origin.value, fileBudget()))
+        if (!first) throw new Error('no fresh linked checkout proof')
+        if ((await addLinked(origin.value, { ...first })).ok) throw new Error('a cloned candidate reached the Owner')
+        if ((await addLinked({ ...origin.value }, first)).ok) throw new Error('a cloned origin reached the Owner')
+        const cancelled = await addLinked(origin.value, first)
+        const afterCancel = await list()
+        if (cancelled.ok || cancelled.error.code !== 'cancelled' || additions.length !== 0 ||
+          !afterCancel.ok || afterCancel.value.count !== 0) {
+          throw new Error('a cancelled worktree add left a member')
+        }
+        const second = findLinked(await discover(origin.value, fileBudget()))
+        if (!second) throw new Error('no second linked checkout proof')
+        const drifted = await addLinked(origin.value, second)
+        const afterDrift = await list()
+        if (drifted.ok || drifted.error.code !== 'plan-mismatch' ||
+          !afterDrift.ok || afterDrift.value.count !== 0) {
+          throw new Error('mutated Git metadata did not refuse the worktree add')
+        }
+        const third = findLinked(await discover(origin.value, fileBudget()))
+        if (!third) throw new Error('no third linked checkout proof')
+        const intent = { kind: 'add' as const, path: linked, access: 'read-write' as 'read-write' | 'read-only' }
+        const request = {
+          candidate: third,
+          committed: (addition: Parameters<WorktreeRequest['committed']>[0]) => { additions.push(addition) },
+        }
+        const pendingAdd = changeInstalledRoot(ctx, host, origin.value, await freshView(), intent, confirmRoots,
+          AbortSignal.timeout(30_000), request)
+        intent.access = 'read-only'
+        request.committed = () => { additions.push('swapped' as never) }
+        const added = await pendingAdd
+        if (!added.ok || additions.length !== 1) throw new Error('the worktree add was not committed')
+        const addition = additions[0]!
+        const managedView = await freshView()
+        const listed = await list()
+        const row = managedView.rows[0]
+        if (managedView.rows.length !== 1 || row?.member.id !== addition.memberId || row.path !== addition.path ||
+          row.incarnation !== addition.incarnation || row.addedAt !== addition.addedAt ||
+          row.member.access !== addition.access || addition.path !== linked || addition.access !== 'read-write' ||
+          !listed.ok || listed.value.count !== 1 || listed.value.roots[0]?.id !== addition.memberId) {
+          throw new Error('committed worktree addition does not match the management view')
+        }
+        if (discover.guard(origin.value, third).ok) throw new Error('a consumed worktree guard was reissued')
+        const removedLinked = await panel('remove', { sessionId: world.session.id, id: addition.memberId }, requestSignal())
+        const emptied = await list()
+        if (!removedLinked.ok || removedLinked.value.count !== 0 || !emptied.ok || emptied.value.count !== 0 ||
+          reviewed.join(',') !== 'add,add,add,add,access,remove,add,add,add,remove') {
+          throw new Error('linked worktree removal failed')
+        }
       }
       phase = 'complete'
     }
