@@ -699,7 +699,7 @@ export function stage6SourceTrace(root = REPO_ROOT) {
 function unnamedTests(input, rows) {
   const { root, byId, declarations, observed } = input
   const tables = read(root, 'scripts/stage6-trace/history.json',
-    '598a1e1faed540c7d3c2f4d92e039fdefb342f0d56ad0310d86430367b56e106')
+    '797f64981dabe4d68886f87100171fdc254e8210864b605ffc78ee8eed03aae3')
   const links = new Map()
   let declarationsReviewed = 0
   for (const [path, table] of Object.entries(tables)) {

@@ -724,7 +724,7 @@
   "tests/patch.spec.ts": {
     "associations": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0], "ACC-HOST-015": [], "ACC-HOST-016": []},
     "observations": [
-      {"title": "ships the remote-tools row inert behind the default-off live switch", "focus": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0]}, "seen": "远端行默认惰性且不注入 Broker", "checks": ["00ac61c41bf083674af482de7354247d317306ebda8dc77cf1b4274380c332af", "8fc2825583ff0e91b51f6c687fc29c8e6a3edb2fa71071fa22041361da8b656a", "e90c2a4fcb5d505e1dc08cb967d7a1d7a9ce7b536509a13476b1eadc4c307d72"]}
+      {"title": "ships the remote-tools row inert behind the default-off live switch", "focus": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0]}, "seen": "历史默认组合（仅非发布夹具，非当前 Native）：远端行默认惰性且不注入 Broker", "checks": ["00ac61c41bf083674af482de7354247d317306ebda8dc77cf1b4274380c332af", "8fc2825583ff0e91b51f6c687fc29c8e6a3edb2fa71071fa22041361da8b656a", "e90c2a4fcb5d505e1dc08cb967d7a1d7a9ce7b536509a13476b1eadc4c307d72"]}
     ]
   },
   "tests/plugin-detail.spec.ts": {
@@ -1007,7 +1007,7 @@
       {"title": "registers both tools only in a composition that mounts the row", "focus": {"ACC-REMOTE-001": [1], "ACC-REMOTE-004": [1]}, "seen": "工具注册依赖组合完整，缺失时不可用", "checks": ["b2af4620635c58ceab718ec8cee668d1b41c337e2a577313f3161d822f686fbe", "c8ab232dd72735d4e8d8319c33da6d3aca25ba7e14ebab903fa5afcb2bdce1e6"]},
       {"title": "stops new calls and reports interrupted staging before the tools row is removed", "focus": {"ACC-REMOTE-001": [2], "ACC-REMOTE-021": [1]}, "seen": "停新调用并区分在途暂存中断", "checks": ["aee3d48e5fd58697701b65228523d12fa97e48d149c2571d6a423db3a3bd9571", "ea8f28acaaa049f78d21eef514d0dd730e86ee49e97cbc8fba4ffef4f1651a67", "fb0e8867079ad69cc0c1abdc3b624ade38144e940c24abb22295640dc3c135f5"]},
       {"title": "refuses an enabled hardened profile before opening the plane", "focus": {"ACC-REMOTE-001": [3]}, "seen": "hardened 配置不打开个人控制面", "conditions": ["it.skipIf(process.platform === 'win32')"], "checks": ["358790c1f3bff93c5085738149b1ae7177f1e7ef4976c6866eedfc824c11a7cf", "905398027d0d6d716c93ad85cafad3239a6035570b9300d67e58740c61d9ad30"]},
-      {"title": "ships in the default patch behind the default-off live switch", "focus": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0], "ACC-OPS-011": [0], "ACC-OPS-012": [0]}, "seen": "默认补丁含未启用的远端行，不证明其余实验能力", "checks": ["c2c8507d2742d0ae32731bb8b20b1b581021e0c3009a060509fd117c079d308c", "d875a996a48120509b93e3a0e88fc6a130e38a720c47ec2a68bc6f75470f6abd"]}
+      {"title": "ships in the default patch behind the default-off live switch", "focus": {"ACC-REMOTE-004": [0], "ACC-REMOTE-013": [0], "ACC-OPS-011": [0], "ACC-OPS-012": [0]}, "seen": "历史默认组合（仅非发布夹具，非当前 Native）：默认补丁含未启用的远端行，不证明其余实验能力", "checks": ["c2c8507d2742d0ae32731bb8b20b1b581021e0c3009a060509fd117c079d308c", "d875a996a48120509b93e3a0e88fc6a130e38a720c47ec2a68bc6f75470f6abd"]}
     ]
   },
   "tests/roots.spec.ts": {

@@ -376,16 +376,19 @@ describe('the model-facing capability projection', () => {
       .toBe(renderRemoteCapabilities({ bindings, environments: manifest.environments, mode: 'workspace-write', status: { state: 'ready' } }))
   })
 
-  it('is absent from the cold Native default patch; the isolated historical fixture keeps it default-off', () => {
+  it('does not compose remote tooling or Registry settings on a cold Native install', () => {
     const patch = readFileSync(join(import.meta.dirname, '..', 'cordis.patch.yml'), 'utf8')
-    // The ordinary composition mounts no remote tooling, registry, or remote
-    // environment settings at all.
     expect(patch).not.toMatch(/remote-tools|remoteEnvironments|multi-root-registry/)
-    // HISTORICAL reference: the non-shipped fixture retains the row mounted
-    // for the plugin-detail switch with the inert default-off config.
-    const legacy = readFileSync(join(import.meta.dirname, 'support', 'legacy-composition.patch.yml'), 'utf8')
-    expect(legacy).toMatch(/id: multi-root-remote-tools\n\s+name: '@dsh-electron\/dsh-plugin-multi-root-workspace\/remote-tools'\n\s+config:\n(?:\s+#.*\n)*\s+enabled: false/)
-    expect(legacy).toMatch(/remoteEnvironments:\n\s+personalPath:/)
-    expect(legacy).not.toMatch(/remoteEnvironments:\n(?:\s+#.*\n)*\s+.*enabled/)
+  })
+
+  describe('historical default composition only (non-shipped fixture)', () => {
+    it('ships in the default patch behind the default-off live switch', () => {
+      const patch = readFileSync(join(import.meta.dirname, 'support', 'legacy-composition.patch.yml'), 'utf8')
+      // The row is mounted so the plugin-detail switch exists, but the shipped
+      // config keeps it inert.
+      expect(patch).toMatch(/id: multi-root-remote-tools\n\s+name: '@dsh-electron\/dsh-plugin-multi-root-workspace\/remote-tools'\n\s+config:\n(?:\s+#.*\n)*\s+enabled: false/)
+      expect(patch).toMatch(/remoteEnvironments:\n\s+personalPath:/)
+      expect(patch).not.toMatch(/remoteEnvironments:\n(?:\s+#.*\n)*\s+.*enabled/)
+    })
   })
 })
