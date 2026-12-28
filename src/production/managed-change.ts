@@ -50,12 +50,21 @@ export function cancelRootChange(ctx: Context, origin: OriginRef, plan: string):
 export async function changeInstalledRoot(
   ctx: Context, managed: ManagedHost, ref: OriginRef, view: ManagementView,
   intent: Intent, confirm: ConfirmRoots, external: AbortSignal, worktree?: WorktreeRequest,
+  cleanupGuard?: WorktreeGuard & { kind: 'remove' },
 ): Promise<Result<Receipt>> {
   intent = structuredClone(intent)
   const candidateInput = worktree?.candidate
   const committed = worktree?.committed
   if (worktree !== undefined && (!candidateInput || typeof committed !== 'function')) {
     return fail('invalid-ref', 'a worktree request requires a candidate and committed callback')
+  }
+  // A cleanup guard pins its frozen facts before any await: it only ever
+  // accompanies a bare remove, never a tracked add.
+  if (cleanupGuard !== undefined &&
+    (worktree !== undefined || intent.kind !== 'remove' || cleanupGuard.kind !== 'remove' ||
+     cleanupGuard.member !== intent.member || typeof cleanupGuard.current !== 'function' ||
+     typeof cleanupGuard.recheck !== 'function')) {
+    return fail('plan-mismatch', 'the worktree cleanup guard does not match the requested remove')
   }
   const root = productionRootContext(ctx)
   const startup = installedAuthority(root)
@@ -74,6 +83,9 @@ export async function changeInstalledRoot(
   const discover = controller.discoverWorktrees
   if (worktree !== undefined &&
     (intent.kind !== 'add' || !proposeWorktree || !takeWorktreeAddition || !discover)) {
+    return fail('authority-unavailable', 'the original worktree connection is unavailable')
+  }
+  if (cleanupGuard !== undefined && !proposeWorktree) {
     return fail('authority-unavailable', 'the original worktree connection is unavailable')
   }
   const current = host.captureConnection()
@@ -161,6 +173,16 @@ export async function changeInstalledRoot(
         const source = sessionProposalRef(host, ref)
         return source.ok ? propose(selection.value, source.value, budget) : source
       }
+    } else if (cleanupGuard !== undefined) {
+      // A guarded cleanup submits ONLY through proposeWorktree with the frozen
+      // remove guard — never through the ordinary remove path.
+      const member = intent.member
+      submitPlan = async () => {
+        const source = sessionProposalRef(host, ref)
+        return source.ok
+          ? proposeWorktree!({ kind: 'remove', member, origin: source.value }, cleanupGuard, budget)
+          : source
+      }
     } else submitPlan = () => api.propose({ ...intent, origin: ref }, budget)
     if (!valid()) return fail('cancelled', 'the request expired')
     const proposal = await submitPlan()
@@ -181,6 +203,9 @@ export async function changeInstalledRoot(
           : []),
         ...(candidateInput?.kind === 'B'
           ? ['This linked checkout shares Git metadata with the main checkout. The selected access applies to this linked checkout.']
+          : []),
+        ...(cleanupGuard !== undefined
+          ? ['This worktree is missing. Until cleanup, a new directory at the same path may inherit its authorization. Cleanup removes only the workspace registration.']
           : []),
       ] })
     const cancelled = new Promise<null>(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))

@@ -31,6 +31,7 @@ import { WorktreeError } from '../worktrees/errors.ts'
 import { installedAuthority } from './installed-authority.ts'
 import { productionPlatform } from './identity.ts'
 import { changeInstalledRoot } from './managed-change.ts'
+import { cleanupTarget } from './managed-worktree-tracker.ts'
 import { readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootOriginOf } from './root-gate.ts'
 
 const REQUEST_BUDGET_MS = 20_000
@@ -49,6 +50,26 @@ export function createManagedWorktreePanel(ctx: Context, discover: SupervisedWor
   const platform = productionPlatform()
 
   const stale = (message: string) => new WorktreeError('worktree/session-stale', message)
+
+  const unconfirmed = (code: string, correlation?: string, committed?: boolean) => ({
+    ok: false as const,
+    error: {
+      code,
+      message: 'Worktree change was not confirmed. Check the original receipt before retrying.',
+      details: {
+        ...(correlation === undefined ? {} : { correlation }),
+        ...(committed === true ? { committed: true } : {}),
+      },
+    },
+  })
+  const committedLost = (correlation: string) => ({
+    ok: false as const,
+    error: {
+      code: 'storage-unavailable',
+      message: 'Change committed. Refresh before any further changes.',
+      details: { committed: true, correlation },
+    },
+  })
 
   function begin(sessionId: string, signal?: AbortSignal) {
     const origin = rootOriginOf(ctx, sessionId)
@@ -185,28 +206,15 @@ export function createManagedWorktreePanel(ctx: Context, discover: SupervisedWor
     const { budget, valid, origin, live, state } = begin(sessionId, signal)
     const controller = owner.management
     const confirm = controller?.confirm
-    const unconfirmed = (code: string, correlation?: string, committed?: boolean): ConnectionRpcResult<WorktreeResolveAnswerView> => ({
-      ok: false,
-      error: {
-        code,
-        message: 'Worktree change was not confirmed. Check the original receipt before retrying.',
-        details: {
-          ...(correlation === undefined ? {} : { correlation }),
-          ...(committed === true ? { committed: true } : {}),
-        },
-      },
-    })
-    const committedLost = (correlation: string): ConnectionRpcResult<WorktreeResolveAnswerView> => ({
-      ok: false,
-      error: {
-        code: 'storage-unavailable',
-        message: 'Change committed. Refresh before any further changes.',
-        details: { committed: true, correlation },
-      },
-    })
     try {
       if (controller === undefined || confirm === undefined || !valid()) {
         return unconfirmed('confirmation-required')
+      }
+      // The switch check is captured ONCE at entry and checked at every
+      // iteration — a settings reopen can never silently re-admit the batch.
+      const enabled = discover.captureEnabled()
+      if (enabled === undefined || !enabled()) {
+        throw new WorktreeError('worktree/not-enabled', 'worktree root suggestions are not enabled')
       }
       const resolved: WorktreeResolvedView[] = []
       const skipped: WorktreeSkippedView[] = []
@@ -224,7 +232,7 @@ export function createManagedWorktreePanel(ctx: Context, discover: SupervisedWor
         state.records.delete(String(record.candidate.id))
         let view: Result<ManagementView> | undefined
         try { view = await readInstalledRoots(ctx, record.origin, budget, 'management') } catch { view = undefined }
-        if (!valid() || view === undefined || !view.ok || !discover.current(record.origin, record.candidate)) {
+        if (!valid() || !enabled() || view === undefined || !view.ok || !discover.current(record.origin, record.candidate)) {
           if (priorCommit !== undefined) return committedLost(priorCommit)
           throw stale('worktree suggestions changed before delivery')
         }
@@ -237,10 +245,10 @@ export function createManagedWorktreePanel(ctx: Context, discover: SupervisedWor
           if (member === undefined) return committedLost(result.value.request)
           resolved.push({ id, key: String(record.candidate.id), path: record.candidate.canonical, rootId: member })
           priorCommit = result.value.request
-          if (!valid()) return committedLost(priorCommit)
+          if (!valid() || !enabled()) return committedLost(priorCommit)
           continue
         }
-        if (!valid() && result.error.code === 'plan-mismatch') {
+        if ((!valid() || !enabled()) && result.error.code === 'plan-mismatch') {
           if (priorCommit !== undefined) return committedLost(priorCommit)
           throw stale('worktree request expired')
         }
@@ -257,7 +265,7 @@ export function createManagedWorktreePanel(ctx: Context, discover: SupervisedWor
       // Refresh the remaining offers on the same budget — not a second RPC.
       try {
         const next = await refresh({ budget, valid, origin, live, state })
-        if (!valid()) {
+        if (!valid() || !enabled()) {
           if (priorCommit !== undefined) return committedLost(priorCommit)
           throw stale('worktree suggestions changed before delivery')
         }
@@ -277,7 +285,84 @@ export function createManagedWorktreePanel(ctx: Context, discover: SupervisedWor
     }
   }
 
-  const panel = Object.freeze({ prompt, add })
+  /**
+   * Explicit supervised B cleanup (ADR-0039 §6.4/6.8, INV-WORKTREE-007): each
+   * id names a member that must still be `missing` in the serialized view
+   * AND still tracked by the durable sidecar; only then does the request go
+   * through the original Host confirmation into the guarded Owner remove.
+   * No path is accepted, nothing is auto-removed and nothing is retried.
+   */
+  async function cleanup(
+    sessionId: string, rootIds: readonly string[], signal?: AbortSignal,
+  ): Promise<ConnectionRpcResult<{
+    removed: string[]; skipped: WorktreeSkippedView[]
+    /** Private to the caller in this process — never projected onto the wire. */
+    correlation: string | undefined
+    signal: AbortSignal
+    current: () => boolean
+  }>> {
+    const requested = [...rootIds]
+    const { budget, valid, origin, state } = begin(sessionId, signal)
+    const controller = owner.management
+    const confirm = controller?.confirm
+    try {
+      if (controller === undefined || confirm === undefined || !valid()) {
+        return unconfirmed('confirmation-required')
+      }
+      // The switch check is captured ONCE at entry — a disabled switch
+      // refuses the call outright and a settings reopen can never silently
+      // re-admit the batch mid-flight.
+      const enabled = discover.captureEnabled()
+      if (enabled === undefined || !enabled()) {
+        throw new WorktreeError('worktree/not-enabled', 'worktree root suggestions are not enabled')
+      }
+      const removed: string[] = []
+      const skipped: WorktreeSkippedView[] = []
+      let priorCommit: string | undefined
+      for (const id of requested) {
+        // The target is reloaded and revalidated for every id — never a
+        // cached path, never a rediscovered one.
+        const target = await cleanupTarget(ctx, origin, id, budget)
+        if (!valid() || !enabled()) {
+          if (priorCommit !== undefined) return committedLost(priorCommit)
+          throw stale('worktree request expired')
+        }
+        if (target === undefined) {
+          skipped.push({ id, code: 'worktree/not-eligible' })
+          continue
+        }
+        const result = await changeInstalledRoot(ctx, controller.host, origin, target.view,
+          { kind: 'remove', member: target.guard.member }, confirm, budget.signal, undefined, target.guard)
+        if (result.ok) {
+          removed.push(id)
+          priorCommit = result.value.request
+          if (!valid() || !enabled()) return committedLost(priorCommit)
+          continue
+        }
+        if ((!valid() || !enabled()) && result.error.code === 'plan-mismatch') {
+          if (priorCommit !== undefined) return committedLost(priorCommit)
+          throw stale('worktree request expired')
+        }
+        if (result.error.code === 'plan-mismatch') {
+          // The guarded recheck refused the commit: this id is simply no
+          // longer eligible; later ids may still be.
+          skipped.push({ id, code: 'worktree/not-eligible' })
+          continue
+        }
+        // No blind replay: abort, controller drift, cancellation or any
+        // unknown failure stops the batch — nothing further is submitted.
+        return unconfirmed(result.error.code, result.error.correlation ?? priorCommit, priorCommit !== undefined)
+      }
+      return { ok: true, value: {
+        removed, skipped, correlation: priorCommit,
+        signal: budget.signal, current: () => valid() && enabled(),
+      } }
+    } finally {
+      state.busy = false
+    }
+  }
+
+  const panel = Object.freeze({ prompt, add, cleanup })
   return panel
 }
 

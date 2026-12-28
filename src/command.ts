@@ -89,6 +89,7 @@ import {
   type RootView,
   type RootsView,
   type WorktreeCleanupView,
+  type WorktreeRootView,
 } from './contract.ts'
 import type {} from './skills.ts'
 import type {} from './worktrees.ts'
@@ -998,24 +999,29 @@ async function rootsViewOf(ctx: Context, registry: MultiRootRegistry | undefined
   const scope = ctx.get('multiRootScope')
   // On the installed Host the legacy worktree service is never consulted;
   // durable sidecar reconciliation runs through the private snapshot port.
-  const worktreeInfo = managed ? undefined : await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
+  let worktreeInfo: { badges: ReadonlyMap<string, WorktreeRootView>; cleanupCount: number } | undefined =
+    managed ? undefined : await ctx.get('multiRootWorktrees')?.describeRoots(primaryRoot, detectWorktree)
   const currentGrants = new Set<string>()
   if (origin?.ok) {
     // Prune the durable worktree sidecar against the Owner's serialized
     // view BEFORE the projection read below, so the list never displays a
     // view taken before the prune's own queue turn. A sidecar failure can
     // never fail this list.
-    if (detectWorktree) {
-      await reconcileManagedWorktrees(ctx, origin.value, {
+    const projector = detectWorktree
+      ? await reconcileManagedWorktrees(ctx, origin.value, {
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
-      }).catch(() => {})
-    }
+      }).catch(() => undefined)
+      : undefined
     const result = await readInstalledRoots(ctx, origin.value, {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000,
     }, 'management')
     if (!result.ok || result.value.key.primarySpelling !== primaryRoot) {
       throw new RootValidationError('storage-unavailable', 'the management projection is unavailable')
     }
+    // The projector badges only while the final view is exactly the consumed
+    // one — a changed view means no badges.
+    const projected = projector?.(result.value)
+    if (projected !== undefined) worktreeInfo = projected
     for (const row of result.value.rows) if (row.restoreRequired === false) currentGrants.add(row.member.id)
     statuses.push(...managementStatuses(result.value))
   }
@@ -1284,6 +1290,48 @@ async function dispatchPanelRequest(
         const bridge = installedAuthority(ctx)?.management?.worktrees
         if (call.endpoint === 'worktreePromptResolve' && call.action === 'add' && bridge !== undefined) {
           return await bridge.add(call.sessionId, call.promptIds ?? [], call.accesses ?? [], signal)
+        }
+        if (call.endpoint === 'worktreeRootsCleanup' && bridge !== undefined) {
+          const answered = await bridge.cleanup(call.sessionId, call.rootIds ?? [], signal)
+          if (!answered.ok) return answered
+          // correlation, signal and current stay inside this process —
+          // they never reach the wire.
+          const { removed, skipped, correlation, signal: requestSignal, current } = answered.value
+          // The refreshed roots view rides the same request and the
+          // request's own bound signal: the managed list prunes the durable
+          // mapping of every removed member.
+          let refreshed: Awaited<ReturnType<typeof nativeRequest>> | undefined
+          if (current()) {
+            try {
+              refreshed = await nativeRequest(ctx, call.sessionId, requestSignal, () => undefined, 'panel')
+            } catch {
+              refreshed = undefined
+            }
+          }
+          if (refreshed === undefined || !refreshed.ok || !current()) {
+            if (removed.length !== 0) {
+              return {
+                ok: false,
+                error: {
+                  code: 'storage-unavailable',
+                  message: 'Change committed. Refresh before any further changes.',
+                  details: { committed: true, ...(correlation === undefined ? {} : { correlation }) },
+                },
+              }
+            }
+            if (refreshed !== undefined && !refreshed.ok) return refreshed
+            // The session was replaced mid-request: never deliver a list
+            // that no longer belongs to the caller.
+            return {
+              ok: false,
+              error: {
+                code: 'worktree/session-stale',
+                message: 'Worktree change was not confirmed. Check the original receipt before retrying.',
+                details: {},
+              },
+            }
+          }
+          return { ok: true, value: { removed, skipped, roots: refreshed.value } }
         }
         if (call.endpoint !== 'worktreePrompt' || call.fresh === true || bridge === undefined) {
           throw new WorktreeError('worktree/not-available', 'worktree root suggestions are not mounted in this composition')

@@ -14,9 +14,9 @@ import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/prod
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { worktreePromptAnswerSchema, worktreeResolveAnswerSchema } from '../../src/worktrees-contract.ts'
 import { primaryKey } from '../../src/roots.ts'
-import { readSidecar, SIDECAR_DIRECTORY } from '../../src/worktrees/sidecar.ts'
+import { readSidecar, SIDECAR_DIRECTORY, writeSidecar } from '../../src/worktrees/sidecar.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -96,6 +96,7 @@ export async function inheritedNativeFixture(base: string) {
     const reviewed: string[] = []
     const linked = process.argv[5] === 'native-worktree' ? realpathSync(join(base, 'linked')) : ''
     let worktreeAddReviews = 0
+    let worktreeCleanupReviews = 0
     const approvedFile = join(base, 'approved-lookup.json')
     let mismatch: Partial<ReceiptLookup> = {}
     let swapApproval = false
@@ -113,7 +114,7 @@ export async function inheritedNativeFixture(base: string) {
       if (process.argv[5] === 'native-worktree' && intent.kind === 'add' && intent.path === linked) {
         worktreeAddReviews += 1
         const attempt = worktreeAddReviews
-        if (view.rows.length !== 0 || intent.access !== (attempt === 4 ? 'read-only' : 'read-write') ||
+        if (view.rows.length !== 0 || intent.access !== (attempt >= 4 ? 'read-only' : 'read-write') ||
           !limitations.some(line => line.includes('Git metadata')) ||
           !limitations.some(line => line.includes('linked checkout'))) {
           throw new Error('worktree review scope changed')
@@ -125,6 +126,29 @@ export async function inheritedNativeFixture(base: string) {
           return null
         }
         if (attempt === 2) appendFileSync(join(primary, '.git', 'config'), '# fixture mutation\n')
+        return { id: plan.id, digest: plan.digest, request }
+      }
+      if (process.argv[5] === 'native-worktree' && intent.kind === 'remove' &&
+        limitations.some(line => line.includes('may inherit its authorization'))) {
+        worktreeCleanupReviews += 1
+        if (!limitations.includes('This worktree is missing. Until cleanup, a new directory at the same path may inherit its authorization. Cleanup removes only the workspace registration.')) {
+          throw new Error('the worktree cleanup risk text changed')
+        }
+        reviewed.push(intent.kind)
+        // The first cleanup approval restores the checkout while the plan is
+        // in flight: the guarded submit must then refuse and commit nothing.
+        if (worktreeCleanupReviews === 1) renameSync(linked + '-away', linked)
+        // The second drifts the durable mapping mid-approval: the submit-time
+        // recheck must see it no longer deep-equals the captured mapping.
+        if (worktreeCleanupReviews === 2) {
+          const dir = join(base, 'legacy', SIDECAR_DIRECTORY)
+          const stored = readSidecar(dir, primaryKey(primary), primary)
+          if (!stored.ok) throw new Error('cleanup drift sidecar unreadable')
+          writeSidecar(dir, primaryKey(primary), {
+            ...stored.document,
+            worktreeRoots: stored.document.worktreeRoots.map(entry => ({ ...entry, adminId: entry.adminId + '-drift' })),
+          })
+        }
         return { id: plan.id, digest: plan.digest, request }
       }
       reviewed.push(intent.kind)
@@ -1345,6 +1369,138 @@ export async function inheritedNativeFixture(base: string) {
         const recapturedEnabled = discover.captureEnabled()
         if (capturedEnabled() !== false || typeof recapturedEnabled !== 'function' || recapturedEnabled() !== true) {
           throw new Error('a captured worktree switch check outlived its epoch')
+        }
+        // Explicit supervised cleanup: re-add the checkout, refuse while it
+        // is present, refuse a path restored mid-approval, then remove only
+        // the registration — the checkout on disk is never touched.
+        const cleanupPrompt = await promptNow()
+        if (cleanupPrompt.prompts.length !== 1 || cleanupPrompt.prompts[0]!.path !== linked) {
+          throw new Error('a pruned checkout was not re-offered for cleanup')
+        }
+        const cleanupOffer = cleanupPrompt.prompts[0]!
+        const injectedCleanup = await panel('worktreeRootsCleanup',
+          { sessionId: world.session.id, rootIds: [cleanupOffer.id], path: linked }, requestSignal())
+        if (injectedCleanup.ok || injectedCleanup.error.code !== 'panel/bad-request') {
+          throw new Error('an injected path reached worktreeRootsCleanup')
+        }
+        const cleanupAdd = await panel('worktreePromptResolve',
+          { sessionId: world.session.id, promptIds: [cleanupOffer.id], action: 'add',
+            accesses: [{ id: cleanupOffer.id, access: 'read-only' }] }, requestSignal())
+        if (!cleanupAdd.ok) throw new Error(`worktreePromptResolve re-add refused: ${cleanupAdd.error.code}`)
+        const cleanupAnswer = worktreeResolveAnswerSchema.parse(cleanupAdd.value)
+        if (cleanupAnswer.resolved.length !== 1 || cleanupAnswer.skipped.length !== 0 ||
+          cleanupAnswer.prompts.length !== 0 || cleanupAnswer.resolved[0]!.path !== linked ||
+          typeof cleanupAnswer.resolved[0]!.rootId !== 'string') {
+          throw new Error('the worktree re-add for cleanup did not resolve')
+        }
+        const cleanupMember = cleanupAnswer.resolved[0]!.rootId!
+        const retrackedSidecar = readSidecar(sidecarDir, primaryKey(primary), primary)
+        if (!retrackedSidecar.ok || retrackedSidecar.document.revision !== 5 ||
+          retrackedSidecar.document.worktreeRoots.length !== 1 ||
+          retrackedSidecar.document.worktreeRoots[0]!.rootId !== cleanupMember) {
+          throw new Error('the re-added worktree was not tracked for cleanup')
+        }
+        const presentCleanup = await panel('worktreeRootsCleanup',
+          { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
+        if (!presentCleanup.ok || presentCleanup.value.removed.length !== 0 ||
+          presentCleanup.value.skipped.length !== 1 ||
+          presentCleanup.value.skipped[0]!.id !== cleanupMember ||
+          presentCleanup.value.skipped[0]!.code !== 'worktree/not-eligible' ||
+          presentCleanup.value.roots.count !== 1 || worktreeCleanupReviews !== 0 || worktreeAddReviews !== 5) {
+          throw new Error('a present checkout was cleaned up')
+        }
+        const presentList = await list()
+        if (!presentList.ok || (presentList.value.worktreeCleanupCount ?? 0) !== 0 ||
+          presentList.value.roots[0]!.worktree !== undefined) {
+          throw new Error('a present checkout was badged for cleanup')
+        }
+        const cleanupAway = linked + '-away'
+        renameSync(linked, cleanupAway)
+        try {
+          // A disabled switch refuses the cleanup outright against the
+          // missing row — no review, no re-admission on reopen.
+          installWorktreeSettings(ctx, () => false, () => {})
+          const disabledCleanup = await panel('worktreeRootsCleanup',
+            { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
+          const disabledList = await list()
+          installWorktreeSettings(ctx, () => true, () => {})
+          if (disabledCleanup.ok || disabledCleanup.error.code !== 'worktree/not-enabled' ||
+            worktreeCleanupReviews !== 0 || !disabledList.ok ||
+            (disabledList.value.worktreeCleanupCount ?? 0) !== 0 ||
+            disabledList.value.roots[0]!.worktree !== undefined) {
+            throw new Error('a disabled worktree switch allowed cleanup')
+          }
+          // Re-enabled and still missing: the list badges exactly the one
+          // tracked row as confirmed-missing and cleanup-eligible.
+          const missingList = await list()
+          const missingBadge = missingList.ok ? missingList.value.roots[0]!.worktree : undefined
+          if (!missingList.ok || missingList.value.count !== 1 ||
+            missingList.value.worktreeCleanupCount !== 1 ||
+            missingList.value.roots[0]!.id !== cleanupMember ||
+            missingBadge?.state !== 'directory-missing' || missingBadge.cleanupEligible !== true ||
+            missingBadge.adminId !== retrackedSidecar.document.worktreeRoots[0]!.adminId ||
+            missingBadge.path !== linked) {
+            throw new Error('the missing checkout was not badged for cleanup')
+          }
+          // The first approval restores the checkout inside confirmRoots:
+          // the submission must fail revision-conflict and commit nothing.
+          const staleCleanup = await panel('worktreeRootsCleanup',
+            { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
+          if (staleCleanup.ok || staleCleanup.error.code !== 'revision-conflict' ||
+            worktreeCleanupReviews !== 1) {
+            throw new Error('a restored checkout was cleaned up')
+          }
+          const stillListed = await list()
+          const kept = readSidecar(sidecarDir, primaryKey(primary), primary)
+          if (!stillListed.ok || stillListed.value.count !== 1 || !existsSync(linked) ||
+            (stillListed.value.worktreeCleanupCount ?? 0) !== 0 ||
+            stillListed.value.roots[0]!.worktree !== undefined ||
+            !kept.ok || kept.document.revision !== 5 || kept.document.worktreeRoots.length !== 1) {
+            throw new Error('the refused cleanup still committed')
+          }
+          renameSync(linked, cleanupAway)
+          // The second approval drifts the mapping's adminId mid-flight:
+          // the guard recheck maps it to a not-eligible skip, not a removal.
+          const driftOriginal = readSidecar(sidecarDir, primaryKey(primary), primary)
+          try {
+            const driftedCleanup = await panel('worktreeRootsCleanup',
+              { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
+            const driftedRow = await list()
+            if (!driftedCleanup.ok || driftedCleanup.value.removed.length !== 0 ||
+              driftedCleanup.value.skipped.length !== 1 ||
+              driftedCleanup.value.skipped[0]!.id !== cleanupMember ||
+              driftedCleanup.value.skipped[0]!.code !== 'worktree/not-eligible' ||
+              driftedCleanup.value.roots.count !== 1 || worktreeCleanupReviews !== 2 ||
+              !driftedRow.ok || driftedRow.value.count !== 1) {
+              throw new Error('a drifted cleanup mapping still removed the member')
+            }
+          } finally {
+            if (driftOriginal.ok) writeSidecar(sidecarDir, primaryKey(primary), driftOriginal.document)
+          }
+          const finalCleanup = await panel('worktreeRootsCleanup',
+            { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
+          const cleaned = readSidecar(sidecarDir, primaryKey(primary), primary)
+          if (!finalCleanup.ok || finalCleanup.value.removed.length !== 1 ||
+            finalCleanup.value.removed[0] !== cleanupMember || finalCleanup.value.skipped.length !== 0 ||
+            finalCleanup.value.roots.count !== 0 ||
+            (finalCleanup.value.roots.worktreeCleanupCount ?? 0) !== 0 ||
+            Reflect.get(finalCleanup.value, 'correlation') !== undefined ||
+            Reflect.get(finalCleanup.value, 'current') !== undefined ||
+            Reflect.get(finalCleanup.value, 'signal') !== undefined ||
+            worktreeCleanupReviews !== 3 ||
+            !cleaned.ok || cleaned.document.worktreeRoots.length !== 0) {
+            throw new Error('the missing worktree was not cleaned up')
+          }
+        } finally {
+          if (existsSync(cleanupAway)) renameSync(cleanupAway, linked)
+        }
+        const afterCleanup = await list()
+        const emptiedSidecar = readSidecar(sidecarDir, primaryKey(primary), primary)
+        if (!afterCleanup.ok || afterCleanup.value.count !== 0 || !existsSync(linked) ||
+          !emptiedSidecar.ok || emptiedSidecar.document.revision !== 6 ||
+          emptiedSidecar.document.worktreeRoots.length !== 0 ||
+          reviewed.join(',') !== 'add,add,add,add,access,remove,add,add,add,remove,add,remove,add,remove,remove,remove') {
+          throw new Error('the worktree cleanup did not leave an empty registration')
         }
       }
       phase = 'complete'

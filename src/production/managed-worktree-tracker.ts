@@ -17,10 +17,13 @@
 
 import { lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import type { Budget, ManagementView, OriginRef } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { confirmMissing } from '@dsh-plugin-multi-root-workspace/adapters/git'
+import { fail, ok, type Budget, type ManagementView, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { existingStoreIdentity } from '../authority/native.ts'
+import type { WorktreeRootView } from '../contract.ts'
 import { primaryKey, samePath } from '../roots.ts'
 import {
   readSidecar, sidecarPath, SIDECAR_DIRECTORY, writeSidecar,
@@ -36,9 +39,12 @@ const WARNING = 'multi-root worktrees: the durable worktree tracking sidecar cou
 
 type FileIdentity = Readonly<{ dev: bigint; ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint }>
 type AddGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1] & { kind: 'add' }
+type RemoveGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1] & { kind: 'remove' }
+type PrimaryProof = Readonly<{ current: () => boolean; recheck: (b: Budget) => Promise<Result<true>> }>
 type ManagedWorktreeTracker = Readonly<{
   track: (primary: string, candidate: WorktreeCandidate, addition: WorktreeAddition, rev: string) => void
   reconcile: (view: ManagementView, enabled: () => boolean) => void
+  lookup: (primary: string, member: string) => WorktreeMapping | undefined
 }>
 
 function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktreeTracker {
@@ -76,7 +82,8 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
    * turns the no-op into a refusal). With `create: false` an absent
    * directory or file returns silently — no mkdir, no empty write. */
   const update = (primary: string, create: boolean, gate: (() => boolean) | undefined,
-    change: (doc: WorktreeSidecarDocument) => WorktreeSidecarDocument | undefined): void => {
+    change: (doc: WorktreeSidecarDocument) => WorktreeSidecarDocument | undefined,
+    onStableRead?: () => void): void => {
     try {
       if (!sameMedium()) return warn()
       const key = primaryKey(primary)
@@ -108,10 +115,10 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
       const document = result.document
       if (!Number.isSafeInteger(document.revision) || document.revision < 0) return warn()
       const changed = change(document)
-      if (changed === undefined) return
-      // Recheck medium, directory and file identity before the write: the
-      // document just read must still be the same file in the same place,
-      // and the caller's original condition must still hold.
+      if (changed === undefined && onStableRead === undefined) return
+      // Recheck medium, directory and file identity before the write (or a
+      // stable read): the document just read must still be the same file in
+      // the same place, and the caller's original condition must still hold.
       if (!sameMedium() || (gate !== undefined && !gate())) return warn()
       const dirNow = stat(directory)
       if (dirNow === undefined || dirNow.dev !== dirId.dev || dirNow.ino !== dirId.ino) return warn()
@@ -120,6 +127,10 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
       if (pinned === undefined ? fileNow !== undefined
         : fileNow === undefined || !sameIdentity(pinned, fileIdentity(fileNow))) {
         return warn()
+      }
+      if (changed === undefined) {
+        if (result.exists) onStableRead!()
+        return
       }
       writeSidecar(directory, key, changed)
     } catch {
@@ -199,7 +210,33 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
     })
   }
 
-  return Object.freeze({ track, reconcile })
+  /**
+   * Read-only mapping lookup through the same guarded file access: exactly
+   * one matching mapping carrying a valid positive `mapRevision` inside the
+   * document revision, a nonempty `adminId` and the bound registry epoch.
+   * The document is published only after the medium, directory and file
+   * identity rechecks prove it still sits where it was read — anything
+   * else (absent, duplicated, malformed or unstable) returns `undefined`.
+   */
+  const lookup: ManagedWorktreeTracker['lookup'] = (primary, member) => {
+    let found: WorktreeMapping | undefined
+    let stable = false
+    update(primary, false, undefined, document => {
+      const matches = document.worktreeRoots.filter(entry => entry.rootId === member)
+      if (matches.length !== 1) return undefined
+      const entry = matches[0]!
+      if (!Number.isSafeInteger(entry.mapRevision) || entry.mapRevision <= 0 ||
+        entry.mapRevision > document.revision || typeof entry.adminId !== 'string' ||
+        entry.adminId.length === 0 || entry.registryEpoch !== gen) {
+        return undefined
+      }
+      found = entry
+      return undefined
+    }, () => { stable = true })
+    return stable && found !== undefined ? Object.freeze({ ...found }) : undefined
+  }
+
+  return Object.freeze({ track, reconcile, lookup })
 }
 
 const trackers = new WeakMap<AuthorityHost, ManagedWorktreeTracker>()
@@ -234,14 +271,19 @@ export function trackedWorktreeGuard(
 }
 
 /**
- * Prune the durable sidecar back to the Owner's own serialized management
- * view. Called only from the explicit managed `list` path — never from a
- * fresh worktreePrompt — and only while the original startup, host,
- * controller, connection, live session, proposal binding, switch and budget
- * all still hold. The management read succeeds whether or not the sidecar
- * is writable; nothing about the sidecar crosses back to the caller.
+ * Run `consume` on the Owner's own serialized management view, once, inside
+ * the private `worktreeSnapshot` consume port and ONLY while every original
+ * guard still holds: the same startup, host, controller, connection, live
+ * session, proposal binding, captured switch check, admitted primary proof
+ * and budget. Called from the explicit managed `list` path and from the
+ * supervised cleanup target lookup — never from a fresh worktreePrompt. The
+ * snapshot read succeeds whether or not the consume ran; nothing about the
+ * sidecar crosses back to the caller.
  */
-export async function reconcileManagedWorktrees(ctx: Context, ref: OriginRef, budget: Budget): Promise<void> {
+async function orderedWorktrees<T>(
+  ctx: Context, ref: OriginRef, budget: Budget,
+  consume: (view: ManagementView, tracker: ManagedWorktreeTracker, proof: PrimaryProof, held: () => boolean) => T,
+): Promise<T | undefined> {
   const startup = installedAuthority(ctx)
   const host = startup?.host
   const controller = startup?.management
@@ -267,18 +309,127 @@ export async function reconcileManagedWorktrees(ctx: Context, ref: OriginRef, bu
     recheckLiveSession(ctx, live.value).ok &&
     sessionProposalRef(host, ref).ok && !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
   if (!valid()) return
-  // Admit the primary checkout itself: pruning while the primary is
+  // Admit the primary checkout itself: consuming while the primary is
   // inactive would silently rewrite the durable record (ADR-0039 §6.8).
   const primary = await discover.primary(ref, budget)
-  if (!primary.ok || !valid() || !primary.value.current()) return
+  if (!primary.ok || !valid() || !primary.value.current()) return undefined
   const proof = primary.value
   try {
-    await snapshot(origin, budget, proof.recheck, view => {
+    let observed: T | undefined
+    const result = await snapshot(origin, budget, proof.recheck, view => {
       const held = () => valid() && proof.current()
-      if (held()) tracker.reconcile(view, held)
+      if (held()) observed = consume(view, tracker, proof, held)
     })
+    if (!result.ok || !valid() || !proof.current()) return undefined
+    return observed
   } catch {
-    // The sidecar is not authorization data: a reconciliation failure can
-    // never fail the management list that triggered it.
+    // The sidecar is not authorization data: a failed snapshot can never
+    // fail the management list that triggered it.
+    return undefined
   }
+}
+
+/**
+ * Prune the durable sidecar back to the Owner's own serialized management
+ * view, then project cleanup-eligible badges for the panel's list. Called
+ * only from the explicit managed `list` path — never from a fresh
+ * worktreePrompt — and only while every original guard still holds.
+ *
+ * Inside the snapshot consume the reconcile runs as before and only exact
+ * `missing` rows pay a stable `tracker.lookup` — path, `rootAddedAt` and
+ * bound epoch must all match. Outside the queue each candidate must still
+ * be observed missing (`confirmMissing`) under the original hold and
+ * budget before a badge is minted. The returned closure refuses unless the
+ * caller's final view deep-equals the consumed one and the hold still
+ * stands — it implies no path authority and no removal.
+ */
+export async function reconcileManagedWorktrees(
+  ctx: Context, ref: OriginRef, budget: Budget,
+): Promise<(
+  (final: ManagementView) => { badges: Map<string, WorktreeRootView>; cleanupCount: number } | undefined
+) | undefined> {
+  const observed = await orderedWorktrees(ctx, ref, budget, (view, tracker, _proof, held) => {
+    tracker.reconcile(view, held)
+    const rows: { row: ManagementView['rows'][number]; mapping: WorktreeMapping }[] = []
+    for (const row of view.rows) {
+      if (row.member.state !== 'missing') continue
+      const mapping = tracker.lookup(view.key.primarySpelling, row.member.id)
+      if (mapping === undefined || mapping.path !== row.path || mapping.rootAddedAt !== row.addedAt) continue
+      rows.push({ row, mapping })
+    }
+    return { view, held, rows }
+  })
+  if (observed === undefined) return undefined
+  const { view, held, rows } = observed
+  const badges = new Map<string, WorktreeRootView>()
+  const live = () => held() && !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
+  for (const { row, mapping } of rows) {
+    if (!live()) return undefined
+    let missing: Result<boolean>
+    try {
+      missing = await confirmMissing(row.path, { canonical: row.path })
+    } catch {
+      return undefined
+    }
+    if (!live()) return undefined
+    if (missing.ok && missing.value === true) {
+      badges.set(row.member.id, Object.freeze({
+        adminId: mapping.adminId, path: row.path,
+        state: 'directory-missing' as const, cleanupEligible: true,
+      }))
+    }
+  }
+  return (final: ManagementView) => {
+    if (!held() || !isDeepStrictEqual(final, view)) return undefined
+    return { badges, cleanupCount: badges.size }
+  }
+}
+
+/**
+ * Resolve one explicit supervised cleanup target for `member` (ADR-0039
+ * §6.4/6.8, INV-WORKTREE-007): the serialized management row must still
+ * name the exact member id as `missing`, and the durable mapping must still
+ * carry the same path and `rootAddedAt`. The returned frozen remove guard
+ * pins the row's path/addedAt/incarnation; its `current` is the consume's
+ * hold, and its `recheck` — run only inside the Owner queue at submit —
+ * requires the hold and the admitted primary proof, an observed-missing
+ * checkout path, and a sidecar mapping still deep-equal to the captured
+ * one. No row, no mapping, or any drift yields `undefined`.
+ */
+export async function cleanupTarget(
+  ctx: Context, ref: OriginRef, member: string, budget: Budget,
+): Promise<Readonly<{ view: ManagementView; guard: RemoveGuard }> | undefined> {
+  return await orderedWorktrees(ctx, ref, budget, (view, tracker, proof, held) => {
+    const row = view.rows.find(candidate => candidate.member.id === member && candidate.member.state === 'missing')
+    if (row === undefined) return undefined
+    const primary = view.key.primarySpelling
+    const captured = tracker.lookup(primary, member)
+    if (captured === undefined || captured.path !== row.path || captured.rootAddedAt !== row.addedAt) return undefined
+    const guard = Object.freeze({
+      kind: 'remove' as const,
+      member: row.member.id,
+      path: row.path,
+      addedAt: row.addedAt,
+      incarnation: row.incarnation,
+      current: held,
+      async recheck(b: Budget): Promise<Result<true>> {
+        const hold = () => held() && !b.signal.aborted && performance.now() < b.deadlineMonoMs
+        if (!hold()) return fail('plan-mismatch', 'the worktree cleanup guard expired')
+        const active = await proof.recheck(b)
+        if (!hold() || !active.ok || active.value !== true) {
+          return fail('plan-mismatch', 'the worktree cleanup primary proof is stale')
+        }
+        const missing = await confirmMissing(row.path, { canonical: row.path })
+        if (!hold() || !missing.ok || missing.value !== true) {
+          return fail('plan-mismatch', 'the tracked checkout is no longer missing')
+        }
+        const current = tracker.lookup(primary, member)
+        if (!hold() || current === undefined || !isDeepStrictEqual(current, captured)) {
+          return fail('plan-mismatch', 'the tracked cleanup mapping changed')
+        }
+        return ok(true as const)
+      },
+    })
+    return Object.freeze({ view, guard })
+  })
 }
