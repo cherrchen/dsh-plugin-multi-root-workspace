@@ -11,18 +11,18 @@ date: 2026-12-08
 
 ## 职责与边界
 
-本插件在本地工作区中承担四项职责：
+本插件在历史加宽组合（非默认，见下节）中承担四项职责：
 
 1. 把上游的单根 `fs` 与 `sandbox` provider 替换为多根实现，使文件工具、bash、PTY、PTC 等消费者共享同一份可写集合。
 2. 维护附加根注册表，并把“当前哪些目录属于 Workspace”发布为唯一授权源 `ctx.multiRootScope`。
 3. 把附加根拓扑、指令、Skills 与 LSP 路由接入模型和消费者。
 4. 在拒绝启动、外来 provider、失权 Registry 与平台能力不足时安全退化，绝不扩大授权。
 
-边界：插件不修改上游包，不新增工作区读写工具，不虚拟 cwd，不改变 `SandboxMode` 与 approval 语义。上游的 `sandbox-policy`、`tool-fs`、`tool-bash`、`terminal-bash` 等消费者保持不变，只改为从插件 provider 取能力。
+边界：插件不修改上游包，不新增工作区读写工具，不虚拟 cwd，不改变 `SandboxMode` 与 approval 语义。历史组合中上游的 `sandbox-policy`、`tool-fs`、`tool-bash`、`terminal-bash` 等消费者保持不变，只改为从插件 provider 取能力。
 
 ## 组件与依赖
 
-`cordis.patch.yml` 先禁用上游 `fs-sandbox` 与 `sandbox`，再插入以下行：
+发布的 `cordis.patch.yml` 是**冷 Native 默认**：它只插入三行——`multi-root-compat`、`multi-root-client`（裸包名锚点）、`multi-root-auto-review`（`disabled: true`、`required: true`）——不禁用任何上游行，因此普通安装保留宿主 `fs`/`sandbox` provider，不装载 Registry、scope、process-fence 或远端工具，也不会自动迁移旧 JSON。下表描述的是**历史加宽组合**（非默认）：`tests/support/legacy-composition.patch.yml` 是该组合的非发布测试夹具，仅供隔离回归使用；相关导出代码行尚未退役，受管运行进程仍保留 LC1-4 下的既有控制。历史组合先禁用上游 `fs-sandbox` 与 `sandbox`，再插入以下行：
 
 | 行 | 源码 | 职责 |
 | --- | --- | --- |
@@ -72,8 +72,9 @@ date: 2026-12-08
 - 未登记附加根时，provider 行为与上游逐项一致；这是核心兼容承诺。
 - macOS（Seatbelt）与 Linux（bwrap / Landlock）提供内核级多根；Windows 使用 root-set ACL runner，enforcement 为 partial，网络/设备路径不能成为根，已启动进程保留启动时快照。
 - 可选能力（Worktree、Auto Review、OPS、SSH）各自默认关闭，且不改变本地核心的默认行为。
+- 冷默认只影响全新启动：升级不得在已运行的受保护组合内热替换图；必须等待经过验证的交接或冷退出，不宣称热保护已获证明。
 - 私有受管路径的 [Owner](../../packages/authority/src/owner.ts) 仅在自用连接提供 proposeWorktree。提案、批准和提交在队列内复核原守卫及会话，事务内同步检查开关与目标。禁止复活，清理绑定成员、路径、登记时间与授权实例。Follower 无此入口；尚未接入受管 Host 的 Git 证明和交互确认。
-- 只读诊断命令 `workspace-folders-status` 由裸包入口在 `commands` 与 `multiRootCompat` 齐备时登记（[installation-status.ts](../../src/production/installation-status.ts)）。它仅报告固定状态词：存活受管启动优先于磁盘名；文件存在本身不能证明 Registry 活跃或 Native 干净，普通路径只对指定最终条目做 lstat 元数据检查（不打开文档或数据库、不读配置或环境变量，父级路径不在证明范围内）。状态不授予或撤销任何授权，不执行迁移或解除保护；patch 切换尚未接入。
+- 只读诊断命令 `workspace-folders-status` 由裸包入口在 `commands` 与 `multiRootCompat` 齐备时登记（[installation-status.ts](../../src/production/installation-status.ts)）。它仅报告固定状态词：存活受管启动优先于磁盘名；文件存在本身不能证明 Registry 活跃或 Native 干净，普通路径只对指定最终条目做 lstat 元数据检查（不打开文档或数据库、不读配置或环境变量，父级路径不在证明范围内）。状态不授予或撤销任何授权，不执行迁移或解除保护。
 - 详细历史设计与被否决方案见[历史归档索引](../reference/historical-archive.md)与相关 ADR；归档正文不再作为当前行为依据。
 
 ## 代码与验证入口

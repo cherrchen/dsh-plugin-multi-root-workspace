@@ -10,6 +10,7 @@ import { openTarGz } from './lib/tar.mjs'
 import { autoReviewBattery } from './lib/auto-review-battery.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from './lib/auto-review-development.mjs'
 import { bootProfile, composeProfile } from './lib/profile-boot.mjs'
+import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
 import { profileContextOverlays } from './lib/profile-context.mjs'
 import { removeBehaviorHome } from './lib/smoke-cleanup.mjs'
 import { loadAppBoot, loadRuntimeModule, resolveScratchHome, installPluginProfile, ensureProfileCopyImport, runtimeRequire } from './lib/dsh-runtime.mjs'
@@ -55,10 +56,17 @@ try {
     try {
       assert.equal(ctx.permissionPresets.names.includes('auto'),false)
       assert.equal(ctx.get('multiRootReviewContext'),undefined)
+      // The cold Native default mounts no Registry: the first boot is native.
+      assert.equal(ctx.get('multiRootRegistry'),undefined)
       const row = [...ctx.loader.entries()].find(row => row.id === entryId)
       assert.ok(row); assert.equal(row.disabled,true); assert.equal(row.fiber,undefined)
-      console.log(`[auto-review] ${name}: default entry visible and disabled; no owner or context`)
+      console.log(`[auto-review] ${name}: cold Native default boot — entry visible and disabled; no owner, context or registry`)
     } finally { await ctx.fiber.dispose() }
+    // HISTORICAL: the rest of this battery exercises the legacy Auto Review
+    // composition, so the non-shipped fixture is applied as a TEST profile
+    // patch inside this scratch home only, before the legacy row is enabled.
+    const legacyPatch = legacyCompositionFixture(home) + baselinePatch
+    writeFileSync(patch,legacyPatch)
     const manifest = app.readProfileManifest('probe',dir)
     const bundles = manifest.dsh.profile.bundles
     app.writeProfileBundles(dir,manifest,first ? [...bundles.slice(0,2),official,...bundles.slice(2)] : [...bundles,official])
@@ -79,7 +87,7 @@ try {
         assert.notEqual(result.application,'failed',JSON.stringify(result))
         if (result.application === 'restart-required') await recompose()
       } else {
-        writeFileSync(patch,`${baselinePatch}- id: multi-root-auto-review\n  disabled: ${!enabled}\n`)
+        writeFileSync(patch,`${legacyPatch}- id: multi-root-auto-review\n  disabled: ${!enabled}\n`)
         await recompose()
       }
     }

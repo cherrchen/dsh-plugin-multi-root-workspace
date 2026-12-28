@@ -45,6 +45,7 @@ import {
   resolveScratchHome,
 } from './lib/dsh-runtime.mjs'
 import { bootProfile } from './lib/profile-boot.mjs'
+import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
 import { chatCompletionFrames, messagesFrames } from './lib/scripted-model-frames.mjs'
 import { requireKernelRunner } from '../tests/support/kernel-runner.ts'
 
@@ -309,15 +310,20 @@ async function prepareProfile(profile) {
  * @param profile - the shipped profile the next leg boots.
  */
 function capShellTool(profile) {
-  writeFileSync(join(home, 'profiles', profile, 'cordis.patch.yml'), [
-    '# smoke override: the shell tool may never write an additional root.',
-    '- id: multi-root-scope',
-    '  config:',
-    '    toolAccess:',
-    '      bash: read-only',
-    '      pwsh: read-only',
-    '',
-  ].join('\n'))
+  // The journey exercises the HISTORICAL legacy composition: the non-shipped
+  // fixture is prepended as a TEST profile patch inside this scratch home
+  // only (never an operator profile or a production composition), then the
+  // smoke's own scope override follows it in the same layer.
+  writeFileSync(join(home, 'profiles', profile, 'cordis.patch.yml'),
+    legacyCompositionFixture(home) + [
+      '# smoke override: the shell tool may never write an additional root.',
+      '- id: multi-root-scope',
+      '  config:',
+      '    toolAccess:',
+      '      bash: read-only',
+      '      pwsh: read-only',
+      '',
+    ].join('\n'))
 }
 
 /** Write the registry store a fresh process reads at boot. */

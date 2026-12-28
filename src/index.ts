@@ -1,9 +1,16 @@
 /**
  * Barrel for the multi-root workspace bundle's host half.
  *
- * The loader mounts the plugin's responsibilities through the subpath entries
- * declared in `package.json` and `cordis.patch.yml` (`./fs`, `./sandbox`,
- * `./scope`, `./registry`, `./command`). The patch still inserts a row with
+ * The shipped patch is the cold Native default: `cordis.patch.yml` inserts
+ * exactly three rows — `/compat`, the bare package name below, and a disabled
+ * required `/auto-review` — and disables nothing upstream, so an ordinary
+ * install keeps the host's `ctx.fs`/`ctx.sandbox` providers and mounts no
+ * Registry, scope, or remote tooling. The widened-authority entries
+ * (`./fs`, `./sandbox`, `./scope`, `./registry`, `./command`, …) remain
+ * exported, but mounting them is a NON-DEFAULT historical composition kept
+ * only as an isolated test fixture (`tests/support/legacy-composition.patch.yml`);
+ * there is no automatic migration, and the rows are not retired. The patch
+ * still inserts a row with
  * THIS specifier (the bare package name) because the web client-module scan
  * reads a package's `dsh.client` declaration solely from a loader row mounted
  * at its package root — subpath rows are never client rows — so without that

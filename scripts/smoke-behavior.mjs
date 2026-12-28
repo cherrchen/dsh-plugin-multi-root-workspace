@@ -1,27 +1,28 @@
 /**
- * smoke:behavior — the empty-root pass-through acceptance test plus the
- * additional-root behavior matrix.
+ * smoke:behavior — the cold Native default pass-through acceptance test plus
+ * the additional-root behavior matrix as a HISTORICAL reference.
  *
- * It boots a real composed profile in-process (no model call, no credentials),
- * runs one battery of filesystem and bash operations against the mounted
- * services, and does so twice: once with `mr-plugin` (this bundle installed) and
- * once with `mr-baseline` (the same composition without it). Every recorded
- * outcome must be identical — that is what "installed plugin behaves exactly
- * like no plugin" means for the empty-root case — while the provider IDENTITY
- * must differ.
+ * It boots a real composed profile in-process (no model call, no credentials).
+ * The FIRST phase exercises the shipped cold Native composition — `mr-plugin`
+ * carrying only the compat gate, the client anchor, and the disabled Auto
+ * Review row — against `mr-baseline` (the same composition without the
+ * bundle): every recorded outcome and every provider IDENTITY must be
+ * identical, because the ordinary patch replaces nothing, mounts no
+ * `multiRootRegistry`/`multiRootScope`, and ships no remote settings. A
+ * seeded legacy `multi_root_workspace.json` carrying a real read-write grant
+ * on the extra root must stay inert: the write is still denied under
+ * workspace-write, the bytes are unchanged, and no lock or installer journal
+ * appears. `/workspace-folders-status` runs through the real commands service.
  *
- * It then repeats both batteries under `read-only`, which is the other half of
- * the requirement: the mode must keep denying writes through `ctx.fs` and
- * through `ctx.shell`, with the upstream denial facts intact.
- *
- * Finally it registers an additional root on the plugin's scope service and
- * asserts the multi-root behavior end to end: the fence grants that root, the
- * HOST dialect's own profile gains it (read straight out of `ctx.sandbox.confine`,
- * so the assertion holds even where a confined process cannot be spawned), the
- * denial names every allowed root, and — when this process can actually run a
- * confined command — bash writes the additional root while the outside tree
- * stays denied. `read-only` must leave the `inherit` additional root ungranted —
- * while the B9 fixed `read-write` root must stay writable under the same mode.
+ * The SECOND phase writes the non-shipped historical fixture
+ * (`tests/support/legacy-composition.patch.yml`) into the scratch profile's
+ * own patch layer — a TEST profile patch only, never an operator profile or a
+ * production composition — and re-runs the ENTIRE pre-switch battery
+ * unchanged as an explicitly labeled HISTORICAL reference: the pass-through
+ * outcomes still equal the baseline while the provider identity differs; the
+ * additional root, ambient Full-access, registry, restart, and shared-service
+ * assertions all run against the widened composition they were written for.
+ * None of it accepts or describes what an ordinary install boots today.
  *
  * The run is isolated: a scratch `$DSH_HOME` and a fixture tree under the
  * repository's ignored `.dsh-smoke/` directory (outside `/tmp`, so containment
@@ -42,8 +43,9 @@ import MultiRootSandboxProvider from '@dsh-electron/dsh-plugin-multi-root-worksp
 import { removeBehaviorHome, removeScratchTree } from './lib/smoke-cleanup.mjs'
 import { createChecker } from './lib/check.mjs'
 import { requireKernelRunner } from '../tests/support/kernel-runner.ts'
-import { assertIsolatedHome, ensureProfileCopyImport, installPluginProfile, pluginPackageDir, REPO_ROOT, resolveScratchHome, runDsh, runtimeRequire } from './lib/dsh-runtime.mjs'
+import { assertIsolatedHome, ensureProfileCopyImport, installPluginProfile, pluginPackageDir, REPO_ROOT, resolvePluginIdentity, resolveScratchHome, runDsh, runtimeRequire } from './lib/dsh-runtime.mjs'
 import { bootProfile } from './lib/profile-boot.mjs'
+import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
 import { runForeground } from './lib/shell-exec.mjs'
 
 const home = resolveScratchHome(`behavior-${process.pid}`)
@@ -796,31 +798,34 @@ async function runMultiRootProfile(profile, mode) {
   }
 }
 
-async function runProfile(profile, mode) {
+async function runProfile(profile, mode, widened = profile === PLUGIN_PROFILE) {
   process.env.DSH_PERMISSION_MODE = mode
   const { ctx } = await bootProfile(profile, home)
   try {
-    return { identities: identitiesOf(profile, ctx), outcomes: await battery(ctx) }
+    return { identities: identitiesOf(profile, ctx, widened), outcomes: await battery(ctx) }
   } finally {
     await ctx.fiber.dispose()
   }
 }
 
-function identitiesOf(profile, ctx) {
+function identitiesOf(profile, ctx, widened = profile === PLUGIN_PROFILE) {
   const names = {
     fs: ctx.get('fs')?.constructor?.name ?? 'undefined',
     sandbox: ctx.get('sandbox')?.constructor?.name ?? 'undefined',
     shell: ctx.get('shell')?.constructor?.name ?? 'undefined',
     scope: ctx.get('multiRootScope') === undefined ? 'undefined' : ctx.get('multiRootScope').constructor?.name,
   }
-  const plugin = profile === PLUGIN_PROFILE
-  check.equal(names.fs, plugin ? 'MultiRootFileSystem' : 'SandboxedFileSystem', `${profile}: ctx.fs provider identity`)
-  check.equal(names.sandbox, plugin ? 'MultiRootSandboxProvider' : 'LocalSandboxProvider', `${profile}: ctx.sandbox provider identity`)
+  check.equal(names.fs, widened ? 'MultiRootFileSystem' : 'SandboxedFileSystem', `${profile}: ctx.fs provider identity`)
+  check.equal(names.sandbox, widened ? 'MultiRootSandboxProvider' : 'LocalSandboxProvider', `${profile}: ctx.sandbox provider identity`)
   check.equal(names.shell, SHELL.executor, `${profile}: ctx.shell stays upstream`)
-  check.equal(names.scope, plugin ? 'MultiRootScopeService' : 'undefined', `${profile}: scope service presence`)
-  check.equal(ctx.get('multiRootWorktrees')?.compositionMounted, plugin ? true : undefined,
+  check.equal(names.scope, widened ? 'MultiRootScopeService' : 'undefined', `${profile}: scope service presence`)
+  check.equal(ctx.get('multiRootRegistry') === undefined, !widened,
+    `${profile}: registry service ${widened ? 'is mounted' : 'is absent under the cold Native default'}`)
+  check.equal(ctx.get('multiRootProviders') === undefined, !widened,
+    `${profile}: provider-conflict gate ${widened ? 'is mounted' : 'is absent under the cold Native default'}`)
+  check.equal(ctx.get('multiRootWorktrees')?.compositionMounted, widened ? true : undefined,
     `${profile}: live distribution composition is attached to the installed Worktrees row`)
-  if (plugin && PLUGIN_SOURCE === undefined) {
+  if (widened && PLUGIN_SOURCE === undefined) {
     check.ok(ctx.get('fs') instanceof MultiRootFileSystem, 'ctx.fs is this plugin\'s class')
     check.ok(ctx.get('sandbox') instanceof MultiRootSandboxProvider, 'ctx.sandbox is this plugin\'s class')
     check.ok(ctx.get('fs') instanceof FileSystem, 'ctx.fs shares the host filesystem seam identity')
@@ -858,8 +863,13 @@ try {
   ensureProfileCopyImport(home, BASELINE_PROFILE)
   const initCode = await runDsh(['plugin', '--profile', BASELINE_PROFILE, 'install'], { DSH_HOME: home })
   check.ok(initCode === 0, 'baseline profile initialized without the plugin', `exit ${initCode}`)
-  const addCode = await installPluginProfile(PLUGIN_PROFILE, home, PLUGIN_SOURCE ?? pluginPackageDir())
+  const pluginSource = PLUGIN_SOURCE ?? pluginPackageDir()
+  const addCode = await installPluginProfile(PLUGIN_PROFILE, home, pluginSource)
   check.ok(addCode === 0, 'plugin installed into a profile', `exit ${addCode}`)
+  // The installed artifact's declared name — the historical fixture's row
+  // names must resolve inside it, so an alias artifact gets the same prefix
+  // rewrite artifact-parity proves.
+  const { name: installedPackageName } = await resolvePluginIdentity(pluginSource)
 
   if (PLUGIN_SOURCE !== undefined) {
     // smoke:packed — the battery above must have run against the INSTALLED
@@ -877,6 +887,118 @@ try {
   // The composed `sandbox-policy` row pins the deployment root to process.cwd().
   process.chdir(primaryRoot)
   try {
+    // --- PHASE 1: the cold Native default -----------------------------------
+    // The shipped composition mounts no Registry, scope, or provider rows, so
+    // the plugin profile must be indistinguishable from the baseline: same
+    // upstream provider identities (asserted inside identitiesOf), same
+    // battery outcomes in both modes.
+    console.log('[smoke:behavior] COLD NATIVE DEFAULT phase — shipped composition')
+    for (const mode of ['workspace-write', 'read-only']) {
+      const plugin = await runProfile(PLUGIN_PROFILE, mode, /* widened */ false)
+      const baseline = await runProfile(BASELINE_PROFILE, mode)
+      compare(`${mode}: cold Native default vs baseline`, baseline.outcomes, plugin.outcomes)
+      const insideWrite = String(plugin.outcomes.get('fs writes inside the primary root'))
+      if (mode === 'workspace-write') {
+        check.ok(insideWrite.startsWith('undefined'), `${mode}: fs write inside the primary root succeeded`, insideWrite)
+        check.contains(String(plugin.outcomes.get('fs writes outside every root')), 'FS_SANDBOX_DENIED',
+          'workspace-write denies a write outside every root')
+      } else {
+        check.contains(insideWrite, 'FS_SANDBOX_DENIED', 'read-only denies the inside write too')
+      }
+    }
+
+    // A stored legacy Registry document is inert input to the cold Native
+    // composition: it is never opened, grants nothing, and leaves no lock or
+    // installer journal behind — whether it appears after boot or is already
+    // present when the profile opens.
+    process.env.DSH_PERMISSION_MODE = 'workspace-write'
+    {
+      const storagesDir = join(home, 'storages')
+      mkdirSync(storagesDir, { recursive: true })
+      const document = join(storagesDir, 'multi_root_workspace.json')
+      // The repository's old domain JSON format, carrying an actual
+      // read-write grant on the extra root. Exclusive-create: the scratch home
+      // starts empty and nothing else may own this seed.
+      const bytes = JSON.stringify({
+        unit: { name: 'multi_root_workspace', version: 1 },
+        global: null,
+        tables: { roots: { [canonical(primaryRoot)]: { roots: [{ id: 'legacy-extra', path: canonical(extraRoot), readWriteRecordedPath: canonical(extraRoot), addedAt: '2026-01-01T00:00:00.000Z' }] } } },
+      })
+      const openStatus = async (ctx, label) => {
+        const handle = await ctx.agents.create({ sessionId: `mr-smoke-native-${label}-${process.pid}`, meta: { cwd: primaryRoot } })
+        check.ok(ctx.commands.find(handle.agent, 'workspace-folders-status') !== undefined,
+          `native default ${label}: /workspace-folders-status is registered`)
+        return {
+          handle,
+          status: async () => (await ctx.commands.execute(handle.agent, '/workspace-folders-status', [], new AbortController().signal))?.result?.text,
+        }
+      }
+      const assertInert = async (ctx, label) => {
+        const policy = ctx.sandboxPolicy.resolve({})
+        const target = join(extraRoot, `native-denied-${label}.txt`)
+        let denial
+        try {
+          await ctx.fs.writeText(await ctx.fs.resolve(target), 'payload', undefined, undefined, policy)
+        } catch (error) {
+          denial = describe(error)
+        }
+        check.contains(String(denial), 'FS_SANDBOX_DENIED',
+          `native default ${label}: a stored legacy read-write grant is inert — the extra-root write is still denied`)
+        check.ok(!existsSync(target), `native default ${label}: the denied write left no file`)
+        check.equal(readFileSync(document, 'utf8'), bytes, `native default ${label}: the legacy document is byte-for-byte unchanged`)
+        check.ok(!existsSync(join(storagesDir, 'multi_root_workspace.lock')), `native default ${label}: no registry lock was created`)
+        check.ok(!existsSync(join(storagesDir, '.multi-root-installation-v1')), `native default ${label}: no installer journal was created`)
+      }
+
+      // 1. The seed appears AFTER a native boot: observed while the context is
+      // already running.
+      const { ctx } = await bootProfile(PLUGIN_PROFILE, home)
+      try {
+        const live = await openStatus(ctx, 'live')
+        try {
+          check.contains(String(await live.status()), 'initialization-required',
+            'native default live: a fresh home reports initialization-required')
+          writeFileSync(document, bytes, { flag: 'wx' })
+          check.contains(String(await live.status()), 'migration-required',
+            'native default live: a legacy document reports migration-required')
+        } finally {
+          await live.handle.dispose()
+        }
+        await assertInert(ctx, 'live')
+      } finally {
+        await ctx.fiber.dispose()
+      }
+
+      // 2. The seed is present BEFORE the installed profile opens: a cold
+      // re-open still mounts nothing and grants nothing.
+      const reopened = await bootProfile(PLUGIN_PROFILE, home)
+      try {
+        identitiesOf(PLUGIN_PROFILE, reopened.ctx, false)
+        const cold = await openStatus(reopened.ctx, 'reopened')
+        try {
+          check.contains(String(await cold.status()), 'migration-required',
+            'native default reopened: a pre-existing legacy document reports migration-required')
+        } finally {
+          await cold.handle.dispose()
+        }
+        await assertInert(reopened.ctx, 'reopened')
+      } finally {
+        await reopened.ctx.fiber.dispose()
+      }
+
+      // This seed is the test's own scratch file; remove it once BOTH contexts
+      // are disposed, before the historical composition boots a real Registry
+      // over the same medium.
+      unlinkSync(document)
+    }
+
+    // --- PHASE 2: HISTORICAL legacy composition (isolated reference) --------
+    // The non-shipped fixture is applied as a TEST profile patch inside this
+    // scratch home only. Everything below is the pre-switch battery,
+    // unchanged, as an explicit historical reference.
+    console.log('[smoke:behavior] HISTORICAL phase — legacy composition via test profile patch')
+    writeFileSync(join(home, 'profiles', PLUGIN_PROFILE, 'cordis.patch.yml'), legacyCompositionFixture(home, installedPackageName))
+
     for (const mode of ['workspace-write', 'read-only']) {
       const plugin = await runProfile(PLUGIN_PROFILE, mode)
       const baseline = await runProfile(BASELINE_PROFILE, mode)

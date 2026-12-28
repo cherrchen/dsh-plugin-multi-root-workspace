@@ -3,13 +3,14 @@
  *
  * It drives the real plugin install chain (`dsh plugin --profile <name> add`),
  * dumps two composed profiles with `dsh --dump-config` — one with the plugin
- * and one without — and asserts that the ONLY difference is the two disabled
- * provider rows plus the three inserted rows.
+ * and one without — and asserts the cold Native default: the ONLY difference
+ * is the three inserted rows; every upstream row, including both providers,
+ * stays byte-identical and enabled.
  *
- * This is the milestone's structural gate. The upstream patch semantics warn
- * and skip on an id that no longer matches, so "the replacement silently did
- * nothing" is a real failure mode; comparing a baseline dump against the patched
- * one is what turns it into a hard failure here instead of a surprise at runtime.
+ * It then applies the non-shipped historical fixture as a TEST profile patch
+ * inside the scratch home and repeats the original widened-composition
+ * comparison as an explicitly labeled HISTORICAL reference — preserving the
+ * validation without claiming the old composition is shipped.
  *
  * The run is always isolated: it uses a scratch `$DSH_HOME` and refuses to touch
  * the operator's real one.
@@ -17,56 +18,39 @@
  * @module scripts/smoke-compose
  */
 
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { createChecker } from './lib/check.mjs'
 import { assertIsolatedHome, captureDsh, ensureProfileCopyImport, installPluginProfile, REPO_ROOT, resolveScratchHome, runDsh } from './lib/dsh-runtime.mjs'
+import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
 
 const PLUGIN_NAME = '@dsh-electron/dsh-plugin-multi-root-workspace'
 const REPLACED = new Map([
   ['fs-sandbox', '@deepseek-ai/dsh-fs-sandbox'],
   ['sandbox', '@deepseek-ai/dsh-sandbox-local'],
 ])
-const INSERTED = [
-  // The compatibility gate comes first: every widened-authority row below
-  // injects `multiRootCompat`, so a harness whose DSH release is not on the
-  // allowlist mounts none of them.
-  'multi-root-compat',
-  // The two providers stay mounted on a refused gate by design — their
-  // widening is scope-driven and the gated registry can never populate the
-  // scope, so they degenerate to the upstream providers instead of taking
-  // ctx.fs/ctx.sandbox (and with them ctx.shell + permissionPresets) down.
+// The cold Native default inserts exactly these three rows: the compat gate,
+// the bare-name client anchor (which also carries the status command), and
+// the disabled-required Auto Review entry.
+const INSERTED = ['multi-root-compat', 'multi-root-client', 'multi-root-auto-review']
+// HISTORICAL: the widened rows the fixture adds on top of the shipped three,
+// in fixture order, as an isolated reference only.
+const LEGACY_INSERTED = [
   'multi-root-fs',
   'multi-root-sandbox',
-  // The provider-conflict gate: asserts the mounted ctx.fs/ctx.sandbox carry
-  // this bundle's brand, so a foreign provider leaves every widened-authority
-  // row below unmounted rather than granting on it.
   'multi-root-providers',
   'multi-root-scope',
   'multi-root-ops-compatibility',
   'multi-root-registry',
   'multi-root-skills',
-  // Worktree-aware suggestions: additive, compat-gated, and inert until a
-  // confirmation; it never writes a root on its own (ADR-0039).
   'multi-root-worktrees',
-  // SSH remote environments: mounted so the plugin-detail switch exists, but
-  // EXPERIMENTAL and inert while `multi-root-remote-tools.enabled` is off —
-  // no tool, verifier, projection, or remote plane is exposed (ADR-0030).
   'multi-root-remote-tools',
   'multi-root-instructions',
   'multi-root-lsp',
   'multi-root-workspace-files',
-  // The B9 process fence: wraps the public shell/PTC/PTY entries so
-  // `danger-full-access` cannot bypass an explicit read-only root.
   'multi-root-process-fence',
   'multi-root-command',
-  // The client-graph anchor: mounted at the bare package name so the web
-  // client-module scan reads this package's `dsh.client` declaration.
-  'multi-root-client',
-  // The optional Auto Review entry: ships disabled, so it is present in the
-  // composition metadata but mounts no reviewer, context or takeover hook.
-  'multi-root-auto-review',
 ]
 const UPSTREAM_STANDALONE = ['bash-sandbox', 'sandbox-policy', 'tool-fs', 'tool-bash', 'terminal-bash']
 
@@ -92,6 +76,13 @@ async function dump(profile) {
   check.ok(result.code === 0, `dsh --profile ${profile} --dump-config exits 0`, result.stderr.trim())
   check.ok(!result.stderr.includes('not found'), `dsh reports no unmatched patch rows for ${profile}`, result.stderr.trim())
   return { rows: parseDump(result.stdout, profile), stderr: result.stderr }
+}
+
+/** Rows carrying this plugin's id prefix, in applied order. */
+function pluginRows(rows) {
+  return rows
+    .filter(row => typeof row?.id === 'string' && row.id.startsWith('multi-root-'))
+    .map(row => row.id)
 }
 
 try {
@@ -120,6 +111,7 @@ try {
   const baselineRows = byId(baseline.rows)
   const composedRows = byId(composed.rows)
 
+  // --- the cold Native default composition -----------------------------------
   // 1. The baseline really is the untouched composition.
   for (const [id, name] of REPLACED) {
     const row = baselineRows.get(id)
@@ -128,11 +120,8 @@ try {
     check.ok(row?.disabled !== true, `baseline ${id} is enabled`)
   }
 
-  // 2. The plugin's rows are present, enabled, and point at this package.
-  const insertedIds = composed.rows
-    .filter(row => typeof row?.id === 'string' && row.id.startsWith('multi-root-'))
-    .map(row => row.id)
-  check.equal(insertedIds, INSERTED, `exactly the ${INSERTED.length} plugin rows were inserted, in order`)
+  // 2. Exactly the three default plugin rows were inserted, in order.
+  check.equal(pluginRows(composed.rows), INSERTED, 'exactly the three default plugin rows were inserted, in order')
   for (const id of INSERTED) {
     const row = composedRows.get(id)
     check.ok(
@@ -146,19 +135,13 @@ try {
       check.ok(row?.disabled !== true, `${id} is enabled`)
     }
   }
+  check.equal(composedRows.get('multi-root-client')?.name, PLUGIN_NAME,
+    'the client anchor mounts the bare package name')
 
-  // 3. The two replaced rows are disabled, and nothing else changed about them.
-  for (const [id] of REPLACED) {
-    const before = baselineRows.get(id)
-    const after = composedRows.get(id)
-    check.equal(after?.disabled, true, `${id} is disabled in the composed tree`)
-    const { disabled: _dropped, ...restAfter } = after ?? {}
-    check.equal(restAfter, before, `${id} is byte-identical apart from \`disabled\``)
-  }
-
-  // 4. Every other row is untouched, in the same order.
+  // 3. NO upstream row is disabled or changed: the ordinary patch replaces
+  // nothing, so the composed tree equals the baseline row for row.
   const composedWithoutInserted = composed.rows.filter(row => !(typeof row?.id === 'string' && row.id.startsWith('multi-root-')))
-  check.equal(composedWithoutInserted.length, baseline.rows.length, 'the composed tree adds no rows beyond the plugin rows')
+  check.equal(composedWithoutInserted.length, baseline.rows.length, 'the default composed tree adds no rows beyond the plugin rows')
   check.equal(
     composedWithoutInserted.map(row => row?.id),
     baseline.rows.map(row => row?.id),
@@ -169,14 +152,58 @@ try {
     const after = composedWithoutInserted[index]
     if (JSON.stringify(before) !== JSON.stringify(after)) changed.push(after?.id)
   }
-  check.equal(changed.sort(), [...REPLACED.keys()].sort(), 'only the two replaced rows differ')
+  check.equal(changed, [], 'every upstream row is byte-identical — no providers disabled, unchanged fs and sandbox')
 
-  // 5. The rows this plugin deliberately keeps upstream are still enabled.
+  // --- HISTORICAL: the isolated legacy composition -----------------------------
+  // Applied ONLY as a test profile patch inside this scratch home; nothing
+  // production reads it and it asserts nothing about the shipped default.
+  console.log('[smoke:compose] historical composition (isolated fixture):')
+  writeFileSync(join(home, 'profiles', pluginProfile, 'cordis.patch.yml'), legacyCompositionFixture(home))
+  const historical = await dump(pluginProfile)
+  const historicalRows = byId(historical.rows)
+
+  check.equal(pluginRows(historical.rows), [...INSERTED, ...LEGACY_INSERTED],
+    'historical: the full widened row set is applied in order')
+  for (const id of LEGACY_INSERTED) {
+    const row = historicalRows.get(id)
+    check.ok(
+      row?.name?.startsWith(`${PLUGIN_NAME}/`) === true,
+      `historical: ${id} resolves inside ${PLUGIN_NAME}`,
+      String(row?.name),
+    )
+    check.ok(row?.disabled !== true, `historical: ${id} is enabled`)
+  }
+
+  // The two replaced rows are disabled, and nothing else changed about them.
+  for (const [id] of REPLACED) {
+    const before = baselineRows.get(id)
+    const after = historicalRows.get(id)
+    check.equal(after?.disabled, true, `historical: ${id} is disabled in the composed tree`)
+    const { disabled: _dropped, ...restAfter } = after ?? {}
+    check.equal(restAfter, before, `historical: ${id} is byte-identical apart from \`disabled\``)
+  }
+
+  // Every other row is untouched, in the same order.
+  const historicalWithoutInserted = historical.rows.filter(row => !(typeof row?.id === 'string' && row.id.startsWith('multi-root-')))
+  check.equal(historicalWithoutInserted.length, baseline.rows.length, 'historical: the composed tree adds no rows beyond the plugin rows')
+  check.equal(
+    historicalWithoutInserted.map(row => row?.id),
+    baseline.rows.map(row => row?.id),
+    'historical: row order is unchanged',
+  )
+  const historicalChanged = []
+  for (const [index, before] of baseline.rows.entries()) {
+    const after = historicalWithoutInserted[index]
+    if (JSON.stringify(before) !== JSON.stringify(after)) historicalChanged.push(after?.id)
+  }
+  check.equal(historicalChanged.sort(), [...REPLACED.keys()].sort(), 'historical: only the two replaced rows differ')
+
+  // The rows this plugin deliberately keeps upstream are still enabled.
   for (const id of UPSTREAM_STANDALONE) {
     if (!baselineRows.has(id)) continue
     const before = baselineRows.get(id)
-    const after = composedRows.get(id)
-    check.equal(after?.disabled, before?.disabled, `${id} keeps its upstream enablement`)
+    const after = historicalRows.get(id)
+    check.equal(after?.disabled, before?.disabled, `historical: ${id} keeps its upstream enablement`)
   }
 
   check.finish()

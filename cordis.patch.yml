@@ -1,196 +1,25 @@
-# Multi-root Workspace bundle: replace the single-root fs and sandbox providers
-# with multi-root subclasses, and mount the plugin's scope service plus the
-# registry and user-facing surface that feed it.
+# Multi-root Workspace bundle — cold Native default composition.
 #
-# Disable-before-insert is mandatory: cordis throws when a second plugin
-# provides an already-registered service key, so the upstream rows must be gone
-# before ours activate (this is also the natural fail-loud signal if an upstream
-# row id ever stops matching — see docs/decisions/ADR-0001-provider-replacement-scope.md).
+# The ordinary patch inserts exactly three rows and disables nothing:
 #
-# `bash-sandbox` stays upstream: the bash executor and the PTY backend delegate
-# all confinement to ctx.sandbox, so they inherit multi-root grants from the
-# provider below without any plugin-side executor.
+# - `multi-root-compat` comes first: every widened-authority row a trusted
+#   composition may later add injects `multiRootCompat`, and a harness whose
+#   DSH release is not on the allowlist mounts none of them (ADR-0009).
+# - `multi-root-client` anchors the client graph at the bare package name:
+#   the web client-module scan reads `dsh.client` only from a loader row
+#   mounted at the package root, and this carrier row is also where the
+#   read-only `workspace-folders-status` command registers (see
+#   docs/troubleshooting/client-bundle-not-in-boot-graph.md).
+# - `multi-root-auto-review` ships disabled and required: present in the
+#   composition metadata, mounting no reviewer, context, or takeover hook.
 #
-# The last two rows are additive and self-softening: `multi-root-registry` waits
-# for the storage hub (absent only in compositions that mount no storage at
-# all) and takes a store-wide kernel lease beside the JSON document so two DSH
-# processes sharing $DSH_HOME cannot each grant a stale snapshot (ADR-0007);
-# `multi-root-command` registers the `/workspace-folders` command
-# wherever a command registry exists and the browser panel channel wherever a
-# host Connection and web server exist (see
-# docs/troubleshooting/panel-channel-http-405.md for why both must be declared
-# and the service read at the root) — a headless profile mounts it with no
-# visible effect.
-#
-# The final row is the client-graph anchor: the web client-module scan reads a
-# package's `dsh.client` declaration only from a loader row mounted at the bare
-# package name (subpath rows are never client rows), so this no-op carrier row
-# is what gets `lib/client.js` served to the browser. See
-# docs/troubleshooting/client-bundle-not-in-boot-graph.md.
-- id: fs-sandbox
-  disabled: true
-- id: sandbox
-  disabled: true
+# No upstream provider is replaced and no Registry, scope, fence, or
+# JSON-opening row mounts in this composition: an ordinary install boots the
+# unmodified Native host. The historical widened composition is retained only
+# as the non-shipped test fixture tests/support/legacy-composition.patch.yml.
 - insert:
-    # The compatibility gate comes first, and every widened-authority row
-    # below injects `multiRootCompat`. If the installed DSH release is not on
-    # this plugin's allowlist, this row throws and none of them start, rather
-    # than widening a sandbox profile whose shape was never verified (ADR-0009).
     - id: multi-root-compat
       name: '@dsh-electron/dsh-plugin-multi-root-workspace/compat'
-    # The two PROVIDER rows deliberately do NOT inject the gate: their widening
-    # is scope-driven, and the gated registry can never populate the scope on a
-    # refused installation, so they degenerate to the upstream providers. They
-    # MUST keep serving: upstream `fs-sandbox`/`sandbox` are already disabled
-    # above, so holding `ctx.fs`/`ctx.sandbox` back would take `ctx.shell`,
-    # `permissionPresets` and every confining tool down with them — a refused
-    # gate would brick the profile instead of degrading to "plugin not
-    # installed" (ADR-0009).
-    - id: multi-root-fs
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/fs'
-    - id: multi-root-sandbox
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/sandbox'
-    # The provider-conflict gate: `ctx.fs` and `ctx.sandbox` must be THIS
-    # bundle's branded providers — verified by a well-known symbol, not
-    # instanceof, so duplicated installs still count. If another plugin's
-    # provider took either key (or took it over later — cordis restarts an
-    # injecting fiber when an injected service changes, so this row re-checks),
-    # the row logs which service is foreign and throws. Every widened-authority
-    # row below injects `multiRootProviders`, so a conflicted composition keeps
-    # the registry unmounted, the scope empty, and nothing granted, regardless
-    # of patch order — fail loud, never a widened grant on an unverified
-    # provider.
-    - id: multi-root-providers
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/providers'
-    - id: multi-root-scope
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/scope'
-      config:
-        # Per-tool write caps: a tool listed here may never write ANY
-        # additional root (the primary root is unaffected). `read-only` is the
-        # only legal value; anything else fails closed — every additional-root
-        # write is refused for the session. Empty map: no cap at all.
-        toolAccess: {}
-        # The harness home holds the store, the lease file, and the user's
-        # profiles — nothing an ambient Full-access process may touch. While
-        # ANY deny boundary exists under danger-full-access (a restricted root
-        # or an unavailable registry authority), the scope appends this path
-        # to the deny set, so fs writes and spawned processes refuse it.
-        dshHome: !!js dshHomePath()
-    - id: multi-root-ops-compatibility
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/ops-compatibility'
-      config:
-        enabled: false
-    - id: multi-root-registry
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/registry'
-      config:
-        # Shared authority owns this explicit JSON medium; followers use IPC.
-        # Change both paths together for a custom Registry store (ADR-0025).
-        sharedStorageRoot: !!js dshHomePath('storages')
-        leasePath: !!js dshHomePath('storages/multi_root_workspace.lock')
-        # The worktree prompt/ignore sidecar: one file per workspace key, written
-        # only by the Registry owner. Losing it only loses suggestions and
-        # cleanup tracking, never authorization (ADR-0039 §5).
-        promptsRoot: !!js dshHomePath('storages/multi_root_workspace.worktree-prompts')
-        # Cap on stored additional-root records per primary root (integer,
-        # 1..64; the count covers every state, so it is stable). A store that
-        # already exceeds it keeps granting — only new adds are refused. Bench
-        # evidence for the default: docs/reference/bench-root-scale-*.json.
-        maxAdditionalRoots: 16
-        # Bounded background recovery of a degraded authority (contended,
-        # follower reconnect, retryable storage failure); on by default.
-        # Set false for on-demand recovery only (refresh still works).
-        backgroundRecovery: true
-        # Personal SSH stores. The live remote-tools switch opens the plane;
-        # this row leaves it disabled at boot.
-        #
-        # The shared `storages` directory is upstream-owned: DSH creates it with
-        # a normal inherited ACL, and the protected-store contract never adopts
-        # or repairs an existing directory. On Windows the personal config
-        # therefore lives in a plugin-owned protected subdirectory that the
-        # plugin creates on first write; POSIX keeps its historical layout.
-        remoteEnvironments:
-          personalPath: !!js "process.platform === 'win32' ? dshHomePath('storages/multi_root_workspace.remote/personal.json') : dshHomePath('storages/multi_root_workspace.remote-personal.json')"
-          credentialRoot: !!js dshHomePath('storages/multi_root_workspace.ssh')
-          # Windows only: the previous default personal-config path, a one-time
-          # migration source. It is never a fallback when the new store exists.
-          legacyPersonalPath: !!js dshHomePath('storages/multi_root_workspace.remote-personal.json')
-    # Upstream `agent-instructions` only discovers instruction files from the
-    # session cwd upward, so an additional root's own AGENTS.md is invisible to
-    # the model. This row closes that gap for the additional roots only; the
-    # primary root and the user-global file stay upstream's. The budget is the
-    # total for ALL additional roots, not per root.
-    - id: multi-root-skills
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/skills'
-      config:
-        enabled: true
-    # Worktree-aware suggestions (ADR-0039), EXPERIMENTAL and off by default.
-    # Additive and compat-gated: this row never registers a root on its own,
-    # and it stays inert until the operator turns the plugin-detail switch on.
-    - id: multi-root-worktrees
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/worktrees'
-      config:
-        # The global switch the plugin-detail card also edits (default off;
-        # a persisted Settings value overrides this loader default).
-        enabled: false
-        # Long-poll budget for worktreePromptWait (bounded to 20s by default).
-        waitTimeoutMs: 20000
-        # fs.watch debounce for the shared inventory watchers.
-        debounceMs: 150
-        # Per-workspace admin/parent watcher cap; beyond it the workspace is
-        # marked degraded and only timeout reconciliation remains.
-        maxAdminWatchers: 128
-    # SSH remote environments (ADR-0030, Issue #32), EXPERIMENTAL and off by
-    # default. The row is mounted so the plugin-detail switch exists, but it is
-    # inert while `enabled` is false: no remote tool, verifier, capability
-    # projection, or profile guard is registered, and the registry's remote
-    # control plane stays `disabled` — nothing is model-visible until the
-    # operator turns the plugin-detail switch on (the settings card asks for a
-    # risk confirmation first). The tools use personal SSH custody and every
-    # call goes through Registry admission.
-    - id: multi-root-remote-tools
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/remote-tools'
-      config:
-        # The live switch the plugin-detail card also edits (default off;
-        # a persisted Settings value overrides this loader default).
-        enabled: false
-    - id: multi-root-instructions
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/instructions'
-      config:
-        maxBytes: 65536
-    - id: multi-root-lsp
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/lsp'
-    - id: multi-root-workspace-files
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/workspace-files'
-    # The B9 consumer seam for `danger-full-access`: the shell executor, the
-    # PTC runtime, and the PTY backend all skip `ctx.sandbox.confine` in that
-    # mode, so an explicit `read-only` additional root would silently stay
-    # writable. This row wraps `ctx.subprocess.spawn` / `spawnTerminal`,
-    # `ctx.shell.execute` (and `run` / `start` where a release still exposes
-    # them), and `ctx.ptcRuntime.run` at their public methods — under
-    # Full-access with restricted roots it asks `ctx.sandbox` for a restricted
-    # profile prefix and runs the call inside it, and while the registry
-    # authority is unavailable (contended, storage-failed, config-invalid) it
-    # limits the same calls to primary-root-only writes (no shared temp) instead of
-    # trusting the empty deny set. `spawnTerminal` only confines agent PTYs:
-    # every supported `dsh-terminal-bash` backend stamps `DSH_PTY_SESSION_ID`
-    # into the spawn env; a spec without it — the panel's terminal controller
-    # calls `spawnTerminal` directly — is a USER terminal and passes through
-    # in every mode (`ctx.terminals` is `isolate`d on the web profile, so the
-    # registry entry itself is not a reachable seam). The marker is a load
-    # contract, not an assumption: `multi-root-compat` probes the installed
-    # `dsh-terminal-bash` build for `DSH_PTY_SESSION_ID` at startup and refuses
-    # to load when an installed backend no longer stamps it. A dialect that
-    # cannot express "ambient minus subtree" (Landlock, Windows ACL) fails
-    # closed before the process starts.
-    - id: multi-root-process-fence
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/process-fence'
-    - id: multi-root-command
-      name: '@dsh-electron/dsh-plugin-multi-root-workspace/command'
-      config:
-        # `/workspace-folders isolate-profiles` inspects the same canonical
-        # home the scope protects; spelled exactly like the scope row so the
-        # two can never disagree about which home was checked.
-        dshHome: !!js dshHomePath()
     - id: multi-root-client
       name: '@dsh-electron/dsh-plugin-multi-root-workspace'
     # One optional row owns its context service and review owner. It remains
