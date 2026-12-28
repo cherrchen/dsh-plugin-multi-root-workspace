@@ -143,13 +143,25 @@ export async function manageInstalledProfile(deployment, action, budget) {
         return false
       }
       const same = media.current() && isDeepStrictEqual(inspect.call(deployment), approved)
-      valid = same && attached()
+      // Monotone latch: a reentrant callback may already have observed loss.
+      if (!same || !attached()) valid = false
     } catch { valid = false }
     return valid
   }
   if (signal.aborted || !current()) refuse()
   const api = await import(media.entry)
   if (signal.aborted || !current()) refuse()
+  // Invoke a pinned management method once on the original receiver. A throw
+  // during the call latches the handoff closed, and the returned value is only
+  // honoured while continuity still holds after the call — a callback that
+  // reintroduces the original port afterwards never reopens it.
+  const pinnedCall = (method, ...args) => {
+    if (!current() || typeof method !== 'function') return
+    try {
+      const value = method.call(deployment, ...args)
+      return current() ? value : undefined
+    } catch { valid = false; return undefined }
+  }
   // The first verified read fixes the catalog for the whole handoff. A reader
   // that returns different bytes, throws or is swapped latches the loss.
   let stable
@@ -158,7 +170,7 @@ export async function manageInstalledProfile(deployment, action, budget) {
     try {
       if (!attached() || typeof readVerifiedCatalog !== 'function') refuse()
       const value = readVerifiedCatalog.call(deployment)
-      if (!attached() || (stable !== undefined && value !== stable)) refuse()
+      if (!valid || !attached() || (stable !== undefined && value !== stable)) refuse()
       if (stable === undefined && typeof value === 'string') stable = value
       return value
     } catch {
@@ -171,17 +183,23 @@ export async function manageInstalledProfile(deployment, action, budget) {
   if (typeof catalog !== 'string' || !current()) refuse()
   api.verifyInstalledModes(evidencePin, enhancedEvidencePin, catalog, { host, artifact, coreDigest })
   if (signal.aborted || !current()) refuse()
-  const reinspect = () => current() && api.inspectHostProgram(entry, args, execArgv) === program && readCatalog() === catalog
-    ? { program, evidencePin, enhancedEvidencePin, install, artifact, coreDigest, overlayDigest, exclusion } : undefined
+  // A transient program or catalog change, a throwing callback or any other
+  // continuity failure latches the whole handoff closed — not just this call.
+  const reinspect = () => {
+    if (!current()) return undefined
+    try {
+      if (api.inspectHostProgram(entry, args, execArgv) !== program || readCatalog() !== catalog || !current()) {
+        valid = false
+        return undefined
+      }
+      return { program, evidencePin, enhancedEvidencePin, install, artifact, coreDigest, overlayDigest, exclusion }
+    } catch { valid = false; return undefined }
+  }
   const common = { host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots, inspect: reinspect, budget }
   const openSupervisor = () => api.openInstalledSupervisor({ ...common, dir, entry, args, execArgv,
     readVerifiedCatalog: readCatalog,
     ...(enhancedEvidencePin && {
-      desiredEnhancedVersion: () => {
-        if (!current() || typeof desiredEnhancedVersion !== 'function') return
-        const version = desiredEnhancedVersion.call(deployment, dir, host)
-        return current() ? version : undefined
-      },
+      desiredEnhancedVersion: () => pinnedCall(desiredEnhancedVersion, dir, host),
       confirmRestart: async ({ profile, version, expires, mode }) => current() && await confirmTerminal('restart',
         { host, install, profile: profile.id, run: profile.run, mode, version, expires, overlayDigest, notice: lc1Notice },
         AbortSignal.timeout(120_000)) && current(),
@@ -210,7 +228,7 @@ export async function manageInstalledProfile(deployment, action, budget) {
   if (action.kind === 'open') return openSupervisor()
   const authorizeApproval = async (plan, expected) => {
     if (!current() || signal.aborted || typeof authorize !== 'function') return
-    const supplied = authorize.call(deployment, structuredClone(plan))
+    const supplied = pinnedCall(authorize, structuredClone(plan))
     if (!current() || !supplied || typeof supplied !== 'object') return
     // Snapshot the approval before the operator await. The caller-owned
     // object stays mutable, so copy the exact fields and bind each callback
@@ -369,9 +387,9 @@ export async function manageCertifiedProfile(root, deployment, action, budget) {
       if (readVerifiedCatalog.call(deployment) !== bytes || !isDeepStrictEqual(inspect.call(deployment), approved)) refuse()
       if (evidence) evidence.port.inspectManagedEvidence()
       else if (Object.hasOwn(deployment, 'managedSource') && deployment.managedSource !== undefined) refuse()
-      valid = deployment.inspect === inspect && deployment.readVerifiedCatalog === readVerifiedCatalog &&
+      if (!(deployment.inspect === inspect && deployment.readVerifiedCatalog === readVerifiedCatalog &&
         deployment.authorize === authorize && deployment.desiredEnhancedVersion === desiredEnhancedVersion &&
-        readBounded(file) === bytes && identity(file, false) === stamp
+        readBounded(file) === bytes && identity(file, false) === stamp)) valid = false
     } catch { valid = false }
     return valid
   }

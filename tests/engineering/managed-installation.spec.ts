@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { release, tmpdir, type } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as formal from '../../scripts/check-formal-certification.mjs'
 import * as product from '../../scripts/check-stage6-product.mjs'
@@ -227,7 +228,9 @@ function simulatedHandoff() {
   const members = [
     { path: 'package.json', text: JSON.stringify({ name, version, type: 'module' }) },
     { path: 'lib/authority-launcher.js', text: [
-      'export function inspectHostProgram(entry) { return entry }',
+      'let programFlip = false',
+      'export function setProgramFlip(value) { programFlip = value === true }',
+      'export function inspectHostProgram(entry) { return programFlip ? "other" : entry }',
       'export function verifyInstalledModes() {}',
       'export function openInstalledSupervisor(input) { return input }',
       'export function installProfile(_ctx, input) { return input }',
@@ -537,6 +540,98 @@ describe('continuity across simulated management handoffs', () => {
       await expect(input.confirm('uninstall', 'unit')).resolves.toBe(false)
       await expect(input.confirmRestart({})).resolves.toBe(false)
     })
+
+  it.each(['authorize', 'desiredEnhancedVersion'] as const)(
+    'latches the certified adapter after a throwing %s call, even once the provider recovers', async port => {
+      fakeTty(true)
+      const { run, service } = simulatedHandoff()
+      const input = await run(port === 'authorize' ? 'install' : 'open')
+      const method = service[port]
+      method.mockClear()
+      let receiver: unknown
+      method.mockImplementationOnce(function (this: unknown) { receiver = this; throw new Error('offline') })
+      const plan = { operation: 'unit', profile: { id: 'p', store: 's' } }
+      const invoke = () => port === 'authorize' ? input.authorize(plan) : input.desiredEnhancedVersion()
+      if (port === 'authorize') await expect(invoke()).resolves.toBeUndefined()
+      else expect(invoke()).toBeUndefined()
+      expect(receiver).toBe(service)
+      expect(method).toHaveBeenCalledOnce()
+      // A recovered provider is never recalled: the latch is permanent.
+      if (port === 'authorize') await expect(invoke()).resolves.toBeUndefined()
+      else expect(invoke()).toBeUndefined()
+      expect(method).toHaveBeenCalledOnce()
+      expect(input.inspect()).toBeUndefined()
+    })
+
+  it.each(['authorize', 'desiredEnhancedVersion'] as const)(
+    'latches the direct adapter after a throwing %s call, even once the provider recovers', async port => {
+      fakeTty(true)
+      const { service, snapshot } = simulatedHandoff()
+      const direct = {
+        inspect: vi.fn(() => snapshot),
+        readVerifiedCatalog: service.readVerifiedCatalog,
+        authorize: service.authorize,
+        desiredEnhancedVersion: service.desiredEnhancedVersion,
+      }
+      const input = await manageInstalledProfile(direct, port === 'authorize'
+        ? { kind: 'install', operation: 'unit', ctx: { get: () => ({ dir: snapshot.dir }) } }
+        : { kind: 'open' }, budget())
+      const method = direct[port]
+      method.mockClear()
+      let receiver: unknown
+      method.mockImplementationOnce(function (this: unknown) { receiver = this; throw new Error('offline') })
+      const plan = { operation: 'unit', profile: { id: 'p', store: 's' } }
+      const invoke = () => port === 'authorize' ? input.authorize(plan) : input.desiredEnhancedVersion()
+      if (port === 'authorize') await expect(invoke()).resolves.toBeUndefined()
+      else expect(invoke()).toBeUndefined()
+      expect(receiver).toBe(direct)
+      expect(method).toHaveBeenCalledOnce()
+      if (port === 'authorize') await expect(invoke()).resolves.toBeUndefined()
+      else expect(invoke()).toBeUndefined()
+      expect(method).toHaveBeenCalledOnce()
+      expect(input.inspect()).toBeUndefined()
+    })
+
+  it('keeps the latch a reentrant failing catalog read sets during inspect', async () => {
+    const { service, snapshot } = simulatedHandoff()
+    const direct = {
+      inspect: vi.fn(() => snapshot),
+      readVerifiedCatalog: service.readVerifiedCatalog,
+      authorize: service.authorize,
+      desiredEnhancedVersion: service.desiredEnhancedVersion,
+    }
+    const input = await manageInstalledProfile(direct, { kind: 'open' }, budget())
+    // The nested read fails inside the inspect callback; the result is
+    // captured and asserted outside the swallowed callback path.
+    let nested: unknown = 'not-run'
+    direct.inspect.mockImplementationOnce(() => {
+      service.readVerifiedCatalog.mockImplementationOnce(() => { throw new Error('offline') })
+      nested = input.readVerifiedCatalog()
+      return snapshot
+    })
+    expect(input.inspect()).toBeUndefined()
+    expect(nested).toBeUndefined()
+    // The latch set inside the nested read survives the outer re-check and
+    // a restored provider is never recalled.
+    expect(input.inspect()).toBeUndefined()
+    expect(input.readVerifiedCatalog()).toBeUndefined()
+  })
+
+  it('latches reinspect on a transient program change and stays closed after it restores', async () => {
+    const { run, snapshot } = simulatedHandoff()
+    const input = await run()
+    expect(input.inspect()).toMatchObject({ install: snapshot.install })
+    const api = await import(pathToFileURL(join(snapshot.directory, 'lib/authority-launcher.js')).href) as
+      { setProgramFlip(value: boolean): void }
+    api.setProgramFlip(true)
+    try {
+      expect(input.inspect()).toBeUndefined()
+    } finally { api.setProgramFlip(false) }
+    expect(input.inspect()).toBeUndefined()
+    expect(input.readVerifiedCatalog()).toBeUndefined()
+    expect(input.desiredEnhancedVersion()).toBeUndefined()
+    await expect(input.confirm('uninstall', 'unit')).resolves.toBe(false)
+  })
 })
 
 describe('management console handoff', () => {
