@@ -6,6 +6,7 @@ import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/appli
 import type { AuthorityHost, ManagedHost, SupervisedWorktreeDiscovery } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
 import { sessionProposalRef } from './managed-session-ids.ts'
+import { trackedWorktreeGuard } from './managed-worktree-tracker.ts'
 import { productionRootContext } from './root-context.ts'
 import { managedSessionOrigin, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootHostSessions } from './root-gate.ts'
 
@@ -26,7 +27,7 @@ function receiptScope(managed: ManagedHost, key: ManagementView['key']) {
 
 export type WorktreeCandidate = Parameters<SupervisedWorktreeDiscovery['guard']>[1]
 type WorktreeGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1]
-type WorktreeAddition = Extract<ReturnType<NonNullable<AuthorityHost['takeWorktreeAddition']>>, { ok: true }>['value']
+export type WorktreeAddition = Extract<ReturnType<NonNullable<AuthorityHost['takeWorktreeAddition']>>, { ok: true }>['value']
 export type WorktreeRequest = Readonly<{ candidate: WorktreeCandidate; committed: (addition: WorktreeAddition) => void }>
 
 export type ConfirmRoots = (review: {
@@ -121,7 +122,15 @@ export async function changeInstalledRoot(
         if (issued.value.kind !== 'add' || issued.value.path !== path) {
           return fail('plan-mismatch', 'the issued worktree guard does not match the requested add')
         }
-        guard = issued.value
+        // Only a linked checkout (kind 'B') gets durable tracking, through the
+        // privately bound tracker — never a controller-reachable callback.
+        // The frozen wrapped guard carries it once; inside the Owner queue
+        // after the receipt's high-water mark it fires only while the request
+        // attachment and the ORIGINAL guard's currency both hold.
+        guard = candidateInput!.kind === 'B'
+          ? trackedWorktreeGuard(host, origin.key.primarySpelling, candidateInput!, issued.value, attached)
+          : issued.value
+        if (guard === undefined) return fail('authority-unavailable', 'worktree tracking unavailable')
       }
       const candidate = await api.bindCandidate(path, budget)
       if (!candidate.ok) return candidate

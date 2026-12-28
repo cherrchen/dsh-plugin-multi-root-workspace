@@ -11,7 +11,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** One discovery decision the operator made ("do not suggest this again"). */
@@ -311,14 +311,14 @@ export function writeSidecar(promptsRoot: string, primaryKey: string, document: 
   mkdirSync(promptsRoot, { recursive: true, mode: 0o700 })
   const target = sidecarPath(promptsRoot, primaryKey)
   const temporary = target + '.' + process.pid + '.' + randomUUID() + '.tmp'
-  const fd = openSync(temporary, 'w', 0o600)
+  const fd = openSync(temporary, 'wx', 0o600)
   try {
-    writeSync(fd, JSON.stringify(document, null, 2) + '\n')
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-  try {
+    try {
+      writeFileSync(fd, JSON.stringify(document, null, 2) + '\n')
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
     renameSync(temporary, target)
   } catch (error) {
     try { unlinkSync(temporary) } catch { /* best effort */ }

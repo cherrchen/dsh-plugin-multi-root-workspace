@@ -13,6 +13,8 @@ import { fail, type Invocation } from '@dsh-plugin-multi-root-workspace/applicat
 import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { worktreePromptAnswerSchema } from '../../src/worktrees-contract.ts'
+import { primaryKey } from '../../src/roots.ts'
+import { readSidecar, SIDECAR_DIRECTORY } from '../../src/worktrees/sidecar.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -1098,6 +1100,9 @@ export async function inheritedNativeFixture(base: string) {
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised worktree origin')
         const discover = installedAuthority(ctx)!.management!.discoverWorktrees!
+        if ('trackWorktree' in installedAuthority(ctx)!.management!) {
+          throw new Error('the durable worktree tracker is reachable through the controller')
+        }
         const promptNow = worktreePrompt
         const additions: Array<Parameters<WorktreeRequest['committed']>[0]> = []
         const freshView = async () => {
@@ -1121,6 +1126,9 @@ export async function inheritedNativeFixture(base: string) {
           !afterCancel.ok || afterCancel.value.count !== 0) {
           throw new Error('a cancelled worktree add left a member')
         }
+        if (existsSync(join(base, 'legacy', SIDECAR_DIRECTORY))) {
+          throw new Error('a cancelled worktree add wrote a tracking sidecar')
+        }
         const second = findLinked(await discover(origin.value, fileBudget()))
         if (!second) throw new Error('no second linked checkout proof')
         const drifted = await addLinked(origin.value, second)
@@ -1128,6 +1136,9 @@ export async function inheritedNativeFixture(base: string) {
         if (drifted.ok || drifted.error.code !== 'plan-mismatch' ||
           !afterDrift.ok || afterDrift.value.count !== 0) {
           throw new Error('mutated Git metadata did not refuse the worktree add')
+        }
+        if (existsSync(join(base, 'legacy', SIDECAR_DIRECTORY))) {
+          throw new Error('a drifted worktree add wrote a tracking sidecar')
         }
         const third = findLinked(await discover(origin.value, fileBudget()))
         if (!third) throw new Error('no third linked checkout proof')
@@ -1162,6 +1173,9 @@ export async function inheritedNativeFixture(base: string) {
           afterIndex.value.count !== 0 || !sameProof || sameProof.proof !== third.proof) {
           throw new Error('primary index drift did not refuse the worktree add')
         }
+        if (existsSync(join(base, 'legacy', SIDECAR_DIRECTORY))) {
+          throw new Error('an index-drifted worktree add wrote a tracking sidecar')
+        }
         if (discover.current(origin.value, sameProof) !== true ||
           discover.current({ ...origin.value }, sameProof) !== false ||
           discover.current(origin.value, { ...sameProof }) !== false) {
@@ -1188,6 +1202,18 @@ export async function inheritedNativeFixture(base: string) {
           row.member.access !== addition.access || addition.path !== linked || addition.access !== 'read-write' ||
           !listed.ok || listed.value.count !== 1 || listed.value.roots[0]?.id !== addition.memberId) {
           throw new Error('committed worktree addition does not match the management view')
+        }
+        const tracked = readSidecar(join(base, 'legacy', SIDECAR_DIRECTORY), primaryKey(primary), primary)
+        const mapping = tracked.ok ? tracked.document.worktreeRoots[0] : undefined
+        if (!tracked.ok || !tracked.exists || tracked.document.worktreeRoots.length !== 1 ||
+          tracked.document.revision !== 1 || mapping?.rootId !== addition.memberId ||
+          mapping.adminId !== sameProof.adminId || mapping.common !== sameProof.commonDir ||
+          mapping.path !== addition.path || mapping.rootAddedAt !== addition.addedAt ||
+          mapping.mapRevision !== tracked.document.revision ||
+          mapping.registryRevision !== Number(added.value.rev) ||
+          mapping.registryEpoch !== installedAuthority(ctx)!.host!.generation ||
+          primaryKey(tracked.document.primaryRoot) !== primaryKey(primary)) {
+          throw new Error('the committed worktree addition was not tracked durably')
         }
         if (discover.guard(origin.value, sameProof).ok) throw new Error('a consumed worktree guard was reissued')
         const whileRegistered = await promptNow()

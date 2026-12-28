@@ -13,6 +13,7 @@ import { takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distrib
 import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
 import { createManagedSkillsPanel } from './managed-skills-panel.ts'
 import { createManagedWorktreePanel } from './managed-worktree-panel.ts'
+import { bindManagedWorktreeTracker } from './managed-worktree-tracker.ts'
 export { stageAuthorityLaunch }
 
 export function stageInheritedAuthority(ctx: Context): void {
@@ -75,8 +76,9 @@ export async function serveInheritedHost(load: LoadWorld) {
     if (!launch.evidencePin || !launch.authorityAddress) throw new Error('private-launch-required')
     const world = await load(launch.mode)
     let instance: Awaited<ReturnType<typeof openInheritedHost>>
+    const legacyRoot = world.legacyRoot
     try {
-      instance = await openInheritedHost(world.ctx, world.legacyRoot)
+      instance = await openInheritedHost(world.ctx, legacyRoot)
     } catch (error) {
       await world.release()
       throw error
@@ -107,6 +109,11 @@ export async function serveInheritedHost(load: LoadWorld) {
           })
           const { apply } = await import('../command.ts')
           await world.ctx.plugin({ name: 'managed-supervised-roots', inject: ['commands', 'sandboxPolicy'], apply })
+          // The durable B tracker is reachable only through the private guard
+          // wrap in managed-change — never through the controller, panel, Host
+          // facade or any discovery result. It keys on startup.host, the exact
+          // AuthorityHost managed-change resolves — not instance.host.
+          if (instance.discoverWorktrees && startup.host) bindManagedWorktreeTracker(startup.host, legacyRoot)
         }
         await world.start(instance.host, instance.originOf, instance.files, instance.skills)
       },

@@ -273,7 +273,12 @@ export type WorktreeGuard = Readonly<{
   current: () => boolean
   recheck: (budget: Budget) => Promise<Result<true>>
 } & (
-  | { kind: 'add'; path: string }
+  | {
+    kind: 'add'
+    path: string
+    /** Optional post-commit callback run once inside the queue, after the high-water mark, only while the guard is still live; it can never roll back the committed root. */
+    track?: (addition: WorktreeAddition, rev: Receipt['rev']) => void
+  }
   | { kind: 'remove'; member: Id; path: string; addedAt: string; incarnation: ManagementView['rows'][number]['incarnation'] }
 )>
 
@@ -568,10 +573,17 @@ function snapshotWorktreeGuard(guard: WorktreeGuard): Result<WorktreeGuard> {
   }
   const { current, recheck } = guard
   if (guard.kind === 'add') {
-    if (typeof guard.path !== 'string' || guard.path.length === 0) {
+    const { path, track } = guard
+    if (typeof path !== 'string' || path.length === 0) {
       return fail('invalid-ref', 'a Worktree add guard requires a non-empty path')
     }
-    return ok({ kind: 'add', path: guard.path, current, recheck })
+    if (track !== undefined && typeof track !== 'function') {
+      return fail('invalid-ref', 'a Worktree add guard track must be a function')
+    }
+    return ok({
+      kind: 'add', path, current, recheck,
+      ...(track === undefined ? {} : { track }),
+    })
   }
   if (guard.kind === 'remove') {
     if (typeof guard.member !== 'string' || typeof guard.path !== 'string'
@@ -2476,6 +2488,21 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     } catch { return pendingAnchor(request) }
     unanchored = false
     for (const barrier of verified) committedClosures.set(barrier, { actor: common.actor, receipt: { ...receipt } })
+    if (connection === o.selfConnection
+      && committedPlan.worktree !== undefined
+      && submittingGuard?.kind === 'add'
+      && submittingGuard.track !== undefined) {
+      // Optional durable tracking runs here, inside the queue and after the
+      // high-water mark, only while the exact origin still holds. It can
+      // never roll back the committed root or block the receipt.
+      try {
+        if (worktreeGuardHold(submittingGuard).ok && lease.assertHeld().ok
+          && !connection.closed
+          && connection.origins.get(bound.value.session)?.origin === bound.value) {
+          submittingGuard.track(committedPlan.worktree.addition, receipt.rev)
+        }
+      } catch { /* optional tracking can never roll back the committed root */ }
+    }
     return ok(receipt)
   }
 
