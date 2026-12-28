@@ -203,6 +203,24 @@ describe('node Git metadata inventory', () => {
     expect(await inventory.recheckWorktree(linkedCandidate!.canonical, linkedCandidate!)).toEqual({ ok: true, value: 'stale' })
     // An anchored primary plus id and proof takes the normal primary lookup.
     expect(await inventory.recheck({ canonical: main }, linkedCandidate!.id, linkedCandidate!.proof)).toEqual({ ok: true, value: 'same' })
+    // Supplied identity metadata must equal the rediscovered candidate exactly.
+    expect(await inventory.recheckWorktree(primary, { ...mainCandidate!, ambiguousPath: false })).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheckWorktree(primary, { ...linkedCandidate!, kind: 'A' })).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheckWorktree(primary, { ...linkedCandidate!, common: foreign, commonDir: foreign })).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheckWorktree(primary, { ...linkedCandidate!, adminId: 'forged', adminGitdir: join(base, 'forged') })).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheckWorktree(primary, { ...linkedCandidate!, branch: 'forged' })).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheckWorktree(primary, { ...linkedCandidate!, adminHead: 'ref: refs/heads/forged' })).toEqual({ ok: true, value: 'stale' })
+    // Mutating a forged candidate after the call cannot rewrite the identity
+    // snapshot taken before the first await.
+    const forged = { ...linkedCandidate!, kind: 'A' as 'A' | 'B' }
+    const pending = inventory.recheckWorktree(primary, forged)
+    forged.kind = 'B'
+    expect(await pending).toEqual({ ok: true, value: 'stale' })
+    // Identity metadata is also enforced for id/proof-only candidate objects
+    // with no path, while non-identity fields such as access stay user data.
+    expect(await inventory.recheck(primary, { id: linkedCandidate!.id, proof: linkedCandidate!.proof, kind: 'A' })).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheck(primary, { proof: linkedCandidate!.proof, kind: 'A' })).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheck(primary, { id: linkedCandidate!.id, proof: linkedCandidate!.proof, access: 'read-only' })).toEqual({ ok: true, value: 'same' })
     git(main, ['worktree', 'move', primary, join(base, 'moved')])
     addWorktree(foreign, primary, 'reassigned')
     // The untouched B candidate still belongs to main but not to the reassigned path.

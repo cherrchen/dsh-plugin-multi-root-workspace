@@ -313,6 +313,20 @@ function parseExpectation(first: unknown, second: unknown, third: unknown): Rech
   }
 }
 
+const identityKeys = [
+  'kind',
+  'common',
+  'commonDir',
+  'adminDir',
+  'adminId',
+  'adminGitdir',
+  'adminHead',
+  'commonHead',
+  'branch',
+  'ambiguousPath',
+  'ambiguousLabel',
+] as const
+
 async function recheckInternal(
   primaryOrKey: unknown,
   idOrCandidate?: unknown,
@@ -322,6 +336,18 @@ async function recheckInternal(
   const budget = isBudget(proofOrBudget) ? proofOrBudget : undefined
   const denied = budgetDenial(budget)
   if (denied !== undefined) return denied
+  // Snapshot supplied identity metadata before the first await so a caller
+  // mutating the candidate record cannot rewrite what is being re-proven.
+  // Non-identity fields such as access, label and reason stay user data and
+  // are never part of the rediscovery match.
+  const identity: Array<readonly [(typeof identityKeys)[number], unknown]> = []
+  if (typeof idOrCandidate === 'object' && idOrCandidate !== null) {
+    const record = idOrCandidate as Record<string, unknown>
+    for (const key of identityKeys) {
+      if (Object.hasOwn(record, key)) identity.push([key, record[key]])
+    }
+  }
+  const matchesIdentity = (candidate: GitWorktreeCandidate): boolean => identity.every(([key, value]) => candidate[key] === value)
   if (expectation.path !== undefined && typeof idOrCandidate === 'object' && idOrCandidate !== null) {
     const record = idOrCandidate as Record<string, unknown>
     if (['canonical', 'canonicalPath', 'path', 'rootPath'].some(key => Object.hasOwn(record, key) && record[key] !== expectation.path)) {
@@ -349,7 +375,8 @@ async function recheckInternal(
     if (!current.ok) return current
     const same = current.value.some(candidate => candidate.canonical === expectation.path
       && (expectation.id === undefined || candidate.id === expectation.id)
-      && (expectation.proof === undefined || candidate.proof === expectation.proof))
+      && (expectation.proof === undefined || candidate.proof === expectation.proof)
+      && matchesIdentity(candidate))
     return ok(same ? 'same' : 'stale')
   }
 
@@ -399,13 +426,14 @@ async function recheckInternal(
   if (expectation.id !== undefined) {
     const matched = candidates.find(candidate => candidate.id === expectation.id)
     if (matched === undefined) return ok('missing')
+    if (!matchesIdentity(matched)) return ok('stale')
     if (expectation.proof !== undefined) {
       return ok(matched.proof === expectation.proof ? 'same' : 'stale')
     }
     return ok('same')
   }
   if (expectation.proof !== undefined) {
-    const matched = candidates.find(candidate => candidate.proof === expectation.proof)
+    const matched = candidates.find(candidate => candidate.proof === expectation.proof && matchesIdentity(candidate))
     return ok(matched === undefined ? 'stale' : 'same')
   }
   return fail('invalid-input', 'the Git recheck requires a candidate id or proof')
