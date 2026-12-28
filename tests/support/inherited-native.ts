@@ -12,7 +12,7 @@ import { installedAuthority } from '../../src/production/installed-authority.ts'
 import { fail, type Invocation } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
-import { worktreePromptAnswerSchema } from '../../src/worktrees-contract.ts'
+import { worktreePromptAnswerSchema, worktreeResolveAnswerSchema } from '../../src/worktrees-contract.ts'
 import { primaryKey } from '../../src/roots.ts'
 import { readSidecar, SIDECAR_DIRECTORY } from '../../src/worktrees/sidecar.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
@@ -113,7 +113,7 @@ export async function inheritedNativeFixture(base: string) {
       if (process.argv[5] === 'native-worktree' && intent.kind === 'add' && intent.path === linked) {
         worktreeAddReviews += 1
         const attempt = worktreeAddReviews
-        if (view.rows.length !== 0 || intent.access !== 'read-write' ||
+        if (view.rows.length !== 0 || intent.access !== (attempt === 4 ? 'read-only' : 'read-write') ||
           !limitations.some(line => line.includes('Git metadata')) ||
           !limitations.some(line => line.includes('linked checkout'))) {
           throw new Error('worktree review scope changed')
@@ -1229,6 +1229,66 @@ export async function inheritedNativeFixture(base: string) {
         const reOffered = await promptNow()
         if (reOffered.prompts.length !== 1 || reOffered.prompts[0]!.path !== linked) {
           throw new Error('a removed checkout was not re-offered')
+        }
+        const reOffer = reOffered.prompts[0]!
+        const injectedResolve = await panel('worktreePromptResolve',
+          { sessionId: world.session.id, promptIds: [reOffer.id], action: 'add', path: linked }, requestSignal())
+        if (injectedResolve.ok || injectedResolve.error.code !== 'panel/bad-request') {
+          throw new Error('an injected path reached worktreePromptResolve')
+        }
+        const unknownResolve = await panel('worktreePromptResolve',
+          { sessionId: world.session.id, promptIds: ['bogus'], action: 'add' }, requestSignal())
+        if (!unknownResolve.ok) throw new Error('an unknown prompt id refused the whole batch')
+        const unknownAnswer = worktreeResolveAnswerSchema.parse(unknownResolve.value)
+        if (unknownAnswer.resolved.length !== 0 || unknownAnswer.skipped.length !== 1 ||
+          unknownAnswer.skipped[0]!.id !== 'bogus' || unknownAnswer.skipped[0]!.code !== 'worktree/prompt-stale' ||
+          worktreeAddReviews !== 3) {
+          throw new Error('an unknown prompt id was not skipped without a review')
+        }
+        const resolveAdd = await panel('worktreePromptResolve',
+          { sessionId: world.session.id, promptIds: ['missing', reOffer.id], action: 'add',
+            accesses: [{ id: reOffer.id, access: 'read-only' }] }, requestSignal())
+        if (!resolveAdd.ok) throw new Error(`worktreePromptResolve add refused: ${resolveAdd.error.code}`)
+        const resolvedAnswer = worktreeResolveAnswerSchema.parse(resolveAdd.value)
+        if (resolvedAnswer.resolved.length !== 1 || resolvedAnswer.skipped.length !== 1 ||
+          resolvedAnswer.skipped[0]!.id !== 'missing' ||
+          resolvedAnswer.skipped[0]!.code !== 'worktree/prompt-stale' ||
+          resolvedAnswer.prompts.length !== 0 || resolvedAnswer.resolved[0]!.id !== reOffer.id ||
+          resolvedAnswer.resolved[0]!.path !== linked || typeof resolvedAnswer.resolved[0]!.rootId !== 'string') {
+          throw new Error('worktreePromptResolve did not resolve the offered checkout')
+        }
+        const resolveMember = resolvedAnswer.resolved[0]!.rootId!
+        const resolvedView = await freshView()
+        const resolvedList = await list()
+        if (resolvedView.rows.length !== 1 || resolvedView.rows[0]!.member.id !== resolveMember ||
+          resolvedView.rows[0]!.path !== linked || resolvedView.rows[0]!.member.access !== 'read-only' ||
+          !resolvedList.ok || resolvedList.value.count !== 1 || resolvedList.value.roots[0]?.id !== resolveMember) {
+          throw new Error('the panel worktree add does not match the management view')
+        }
+        const retracked = readSidecar(join(base, 'legacy', SIDECAR_DIRECTORY), primaryKey(primary), primary)
+        const reMapping = retracked.ok ? retracked.document.worktreeRoots[1] : undefined
+        if (!retracked.ok || !retracked.exists || retracked.document.revision !== 2 ||
+          retracked.document.worktreeRoots.length !== 2 || reMapping?.rootId !== resolveMember ||
+          reMapping.path !== linked || reMapping.mapRevision !== retracked.document.revision ||
+          !Number.isSafeInteger(reMapping.registryRevision) ||
+          reMapping.registryEpoch !== installedAuthority(ctx)!.host!.generation) {
+          throw new Error('the panel worktree add was not tracked durably')
+        }
+        const replayResolve = await panel('worktreePromptResolve',
+          { sessionId: world.session.id, promptIds: [reOffer.id], action: 'add' }, requestSignal())
+        if (!replayResolve.ok) throw new Error('a replayed prompt id refused the batch')
+        const replayAnswer = worktreeResolveAnswerSchema.parse(replayResolve.value)
+        const replayList = await list()
+        if (replayAnswer.resolved.length !== 0 || replayAnswer.skipped.length !== 1 ||
+          replayAnswer.skipped[0]!.id !== reOffer.id || replayAnswer.skipped[0]!.code !== 'worktree/prompt-stale' ||
+          worktreeAddReviews !== 4 || !replayList.ok || replayList.value.count !== 1) {
+          throw new Error('a consumed prompt id was resolved again')
+        }
+        const removedResolved = await panel('remove', { sessionId: world.session.id, id: resolveMember }, requestSignal())
+        const finalList = await list()
+        if (!removedResolved.ok || removedResolved.value.count !== 0 || !finalList.ok || finalList.value.count !== 0 ||
+          reviewed.join(',') !== 'add,add,add,add,access,remove,add,add,add,remove,add,remove') {
+          throw new Error('the panel worktree root was not removed')
         }
       }
       phase = 'complete'

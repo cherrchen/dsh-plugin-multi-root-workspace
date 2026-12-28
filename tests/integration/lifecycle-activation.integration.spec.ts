@@ -1060,8 +1060,8 @@ describe('S6-4 real activation and migration', () => {
         expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')
         expect(await child.stop(), 'Native child did not retire cleanly').toBe(true)
         expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 },
-          counts: { rev: variant === 'native-skills' || variant === 'native-worktree' ? 5 : 3, grants: 0,
-            receipts: variant === 'native-skills' || variant === 'native-worktree' ? 5 : 3 } })
+          counts: { rev: variant === 'native-worktree' ? 7 : variant === 'native-skills' ? 5 : 3, grants: 0,
+            receipts: variant === 'native-worktree' ? 7 : variant === 'native-skills' ? 5 : 3 } })
       } else {
         expect(await child.ready).toBe(false)
         expect(await child.exited).toBe(false)

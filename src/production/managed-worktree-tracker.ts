@@ -67,6 +67,7 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
       const key = primaryKey(primary)
       const target = sidecarPath(directory, key)
       let dirInfo = stat(directory)
+      if (dirInfo === undefined && pinnedDirectory !== undefined) return warn()
       if (dirInfo === undefined) {
         // A racing creator (EEXIST) is not trusted: the directory identity is
         // pinned on first sight and every later call must observe the SAME
