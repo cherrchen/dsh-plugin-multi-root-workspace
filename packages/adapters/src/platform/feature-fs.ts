@@ -564,9 +564,14 @@ async function featureStat(path: string, signal?: AbortSignal): Promise<Result<F
   })
 }
 
-async function readHeadText(path: string, maxBytes: number, options: { readonly followSymlinks: boolean; readonly maxAllowed: number }): Promise<Result<string>> {
+async function readHeadText(
+  path: string,
+  maxBytes: number,
+  options: { readonly followSymlinks: boolean; readonly maxAllowed: number; readonly expectedCanonical?: string },
+): Promise<Result<string>> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return fail(LOCAL_FS_ERROR_CODES.invalidContent, 'the head byte ceiling is invalid')
-  const bytes = await readRangeBounded(path, 0, maxBytes, Math.min(maxBytes, options.maxAllowed), { followSymlinks: options.followSymlinks })
+  const bytes = await readRangeBounded(path, 0, maxBytes, Math.min(maxBytes, options.maxAllowed),
+    { followSymlinks: options.followSymlinks, ...(options.expectedCanonical === undefined ? {} : { expectedCanonical: options.expectedCanonical }) })
   if (!bytes.ok) return bytes
   try {
     return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.value))
@@ -1936,16 +1941,28 @@ export function createNodeContextFsPort(options: LocalFilesPortOptions = {}): No
   const maxListEntries = options.maxListEntries ?? options.maxEntries ?? DEFAULT_MAX_LIST_ENTRIES
   const maxReadLimit = options.maxReadBytes ?? DEFAULT_MAX_READ_BYTES
   const followSymlinks = options.followSymlinks ?? true
+  const inspect = async <T>(path: string, directoryOnly: boolean, read: () => Promise<Result<T>>): Promise<Result<T>> => {
+    if (followSymlinks) return read()
+    const bound = await boundEntry(path, directoryOnly)
+    if (!bound.ok) return bound
+    const result = await read()
+    if (!result.ok) return result
+    return await stillBound(path, bound.value.info, path, bound.value.kind)
+      ? result
+      : fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted context path changed')
+  }
   return {
     canonicalize: async (path: string) => await canonicalizePath(path),
-    stat: async (path: string) => await contextStat(path),
-    readDir: async (path: string) => await contextReadDir(path, maxListEntries),
+    stat: async (path: string) => await inspect(path, false, () => contextStat(path)),
+    readDir: async (path: string) => await inspect(path, true, () => contextReadDir(path, maxListEntries)),
     readText: async (path: string, readOptionsArg?: Readonly<{ maxBytes?: number }>) => {
       const maxBytes = readOptionsArg?.maxBytes ?? maxReadLimit
-      const read = await readTextBounded(path, maxBytes, { followSymlinks, maxAllowed: maxReadLimit })
+      const read = await readTextBounded(path, maxBytes,
+        { followSymlinks, maxAllowed: maxReadLimit, ...(!followSymlinks ? { expectedCanonical: path } : {}) })
       if (!read.ok) return read
       return ok(read.value.content)
     },
-    readHead: async (path: string, maxBytes: number) => await readHeadText(path, maxBytes, { followSymlinks, maxAllowed: maxReadLimit }),
+    readHead: async (path: string, maxBytes: number) => await readHeadText(path, maxBytes,
+      { followSymlinks, maxAllowed: maxReadLimit, ...(!followSymlinks ? { expectedCanonical: path } : {}) }),
   }
 }

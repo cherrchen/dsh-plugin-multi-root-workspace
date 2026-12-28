@@ -41,10 +41,12 @@ import {
   createLspRouter,
   createSkillsFeature,
   type ContextFeature,
+  type ContextFsPort,
   type LspQueryPort,
   type LspRouter,
   type SkillsFeature,
 } from '@dsh-plugin-multi-root-workspace/features/context'
+import { createNodeContextFsPort } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import {
   createFilesFeature,
   type FilesFeature,
@@ -537,7 +539,7 @@ export async function createFeatureComposition(
   })
   const skills = createSkillsFeature({
     gate,
-    fs: contextFs,
+    fs: featureAdmissionRequired(options.host) ? createNodeContextFsPort({ followSymlinks: false }) as unknown as ContextFsPort : contextFs,
     ...(options.context?.nowMonoMs === undefined ? {} : { nowMonoMs: options.context.nowMonoMs }),
     ...(options.context?.defaultTimeoutMs === undefined ? {} : { defaultTimeoutMs: options.context.defaultTimeoutMs }),
     globalEnabled: () => currentSettings.values.skillsGlobal !== false,

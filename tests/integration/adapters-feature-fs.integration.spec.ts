@@ -459,4 +459,31 @@ describe('node local files port', () => {
     }
     expect(readdirSync(base)).toEqual([])
   })
+
+  it('supervised Skills context reads only the admitted canonical spelling', async () => {
+    const base = realpathSync(makeBase())
+    const real = join(base, 'real')
+    mkdirSync(join(real, 'sub'), { recursive: true })
+    const skill = join(real, 'SKILL.md')
+    const text = '---\nname: demo\n---\nSkill body\n'
+    writeFileSync(skill, text)
+    const alias = join(base, 'linked')
+    symlinkSync(real, alias, 'junction')
+    const strict = createNodeContextFsPort({ followSymlinks: false })
+    expect(await strict.canonicalize(join(alias, 'SKILL.md'))).toEqual({ ok: true, value: realpathSync(skill) })
+    expect(await strict.readHead(skill, 16)).toEqual({ ok: true, value: '---\nname: demo\n-' })
+    expect(await strict.readText(skill)).toEqual({ ok: true, value: text })
+    expect(await strict.stat(skill)).toMatchObject({ ok: true, value: { kind: 'file' } })
+    expect(await strict.readDir(real)).toMatchObject({
+      ok: true,
+      value: expect.arrayContaining([{ name: 'SKILL.md', kind: 'file' }]),
+    })
+    const aliasSkill = join(alias, 'SKILL.md')
+    expect.soft(await strict.readHead(aliasSkill, 16)).toMatchObject({ ok: false, error: { code: LOCAL_FS_ERROR_CODES.invalidPath } })
+    expect.soft(await strict.readText(aliasSkill)).toMatchObject({ ok: false, error: { code: LOCAL_FS_ERROR_CODES.invalidPath } })
+    expect.soft(await strict.stat(aliasSkill)).toMatchObject({ ok: false, error: { code: LOCAL_FS_ERROR_CODES.invalidPath } })
+    expect.soft(await strict.readDir(join(alias, 'sub'))).toMatchObject({ ok: false, error: { code: LOCAL_FS_ERROR_CODES.invalidPath } })
+    const ordinary = createNodeContextFsPort()
+    expect(await ordinary.readText(aliasSkill)).toEqual({ ok: true, value: text })
+  })
 })
