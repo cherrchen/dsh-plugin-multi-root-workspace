@@ -7,9 +7,12 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   addRootCommand,
   approveRootPlan,
+  getRootReceipt,
+  listRoots,
   proposeRootCommand,
   removeRootCommand,
   submitRootPlan,
@@ -1526,13 +1529,29 @@ export function createApplicationWorktreeRegistryPort(options: ApplicationWorktr
     if (!interaction.ok) return interaction
     const token = await approveRootPlan(deps, { planId: plan.id, interaction: interaction.value, budget })
     if (!token.ok) return token
-    return await submitRootPlan(deps, { planId: plan.id, token: token.value, request: newRequestId(), budget })
+    const request = newRequestId()
+    const receipt = await submitRootPlan(deps, { planId: plan.id, token: token.value, request, budget })
+    if (!receipt.ok) return receipt
+    if (receipt.value.request !== request || receipt.value.digest !== plan.digest
+      || receipt.value.rev !== (BigInt(plan.version.rev) + 1n).toString()) {
+      return fail('outcome-unknown', 'the worktree receipt did not match the plan', { correlation: request })
+    }
+    return receipt
   }
   return {
     list: options.list,
     async addNew(origin, candidate, budget) {
       const session = await options.sessionFor(origin, budget)
       if (!session.ok) return session
+      const before = await listRoots(deps, session.value)
+      if (!before.ok) return before
+      const source = options.host.origin(session.value.live, session.value.sessionId)
+      if (!source.ok) return source
+      if (source.value.session !== origin.session || source.value.epoch !== origin.epoch
+        || source.value.hostRun !== origin.hostRun
+        || !isDeepStrictEqual(source.value.key, before.value.key)) {
+        return fail('session-stale', 'the worktree source changed')
+      }
       const bound = await options.authority.bindCandidate(candidate.path, budget)
       if (!bound.ok) return bound
       const plan = await proposeRootCommand(deps, {
@@ -1545,6 +1564,10 @@ export function createApplicationWorktreeRegistryPort(options: ApplicationWorktr
         }
         return plan
       }
+      if (!isDeepStrictEqual(plan.value.version, before.value.version)) {
+        await options.authority.cancel(plan.value.id, budget)
+        return ok({ status: 'prompt-stale', reason: 'the registry changed before the worktree plan was confirmed' })
+      }
       const receipt = await confirmAndSubmit(session.value, plan.value, budget)
       if (!receipt.ok) {
         if (receipt.error.code === 'already-committed' || receipt.error.code === 'revision-conflict') {
@@ -1552,17 +1575,49 @@ export function createApplicationWorktreeRegistryPort(options: ApplicationWorktr
         }
         return receipt
       }
-      const members = await options.list(origin, budget)
-      if (!members.ok) return members
-      const added = members.value.find(member => member.path === candidate.path)
-      if (added === undefined) {
-        return ok({ status: 'not-eligible', reason: 'the added root did not resolve in the current view' })
+      const unknown = () => fail<never>('outcome-unknown', 'the committed worktree membership could not be verified', { correlation: receipt.value.request })
+      try {
+        const stored = await getRootReceipt(deps, { ...session.value, request: receipt.value.request })
+        if (!stored.ok || stored.value === null || !isDeepStrictEqual(stored.value, receipt.value)) return unknown()
+        const after = await options.authority.management(source.value, budget)
+        if (!after.ok) return unknown()
+        const view = after.value
+        const stamp = plan.value.version
+        if (!isDeepStrictEqual(view.key, source.value.key)
+          || view.version.hostRun !== stamp.hostRun
+          || view.version.gen !== stamp.gen
+          || view.version.composition !== stamp.composition
+          || view.version.compositionEpoch !== stamp.compositionEpoch
+          || view.version.capabilityEpoch !== stamp.capabilityEpoch
+          || view.version.registration !== stamp.registration
+          || view.version.rev !== receipt.value.rev) {
+          return unknown()
+        }
+        const prior = before.value
+        if (prior.version.incarnations.length !== prior.rows.length
+          || view.version.incarnations.length !== view.rows.length
+          || view.rows.length !== prior.rows.length + 1
+          || !prior.rows.every((row, index) => view.rows[index]!.member.id === row.id
+            && view.rows[index]!.incarnation === prior.version.incarnations[index])
+          || !prior.version.incarnations.every((incarnation, index) => view.version.incarnations[index] === incarnation)) {
+          return unknown()
+        }
+        const added = view.rows[prior.rows.length]!
+        if (prior.rows.some(row => row.id === added.member.id)
+          || prior.version.incarnations.includes(added.incarnation)
+          || added.path !== candidate.path
+          || added.member.access !== candidate.access
+          || added.member.state !== 'available'
+          || added.addedAt.length === 0
+          || view.version.incarnations[prior.rows.length] !== added.incarnation) {
+          return unknown()
+        }
+        const again = options.host.origin(session.value.live, session.value.sessionId)
+        if (!again.ok || !isDeepStrictEqual(again.value, source.value)) return unknown()
+        return ok({ status: 'added', memberId: added.member.id, rootAddedAt: added.addedAt })
+      } catch {
+        return unknown()
       }
-      return ok({
-        status: 'added',
-        memberId: added.id,
-        ...(added.addedAt === undefined ? {} : { rootAddedAt: added.addedAt }),
-      })
     },
     async removeTracked(origin, memberId, expected, budget) {
       const session = await options.sessionFor(origin, budget)

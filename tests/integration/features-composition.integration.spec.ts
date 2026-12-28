@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  createApplicationWorktreeRegistryPort,
   createFileWindowsInitiatorDeploymentStore,
   createFileWindowsInitiatorStore,
 } from '../../packages/distribution/src/internal/feature-adapters.ts'
@@ -11,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWindowsInitiatorPorts } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import { createWindowsInitiatorManager, type RemoteToolDefinition } from '@dsh-plugin-multi-root-workspace/features/remote'
 import { digestValue } from '../../packages/features/src/internal/contracts.ts'
-import { fail, ok, type Id, type Protection, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type AuthorityControlFacade, type Id, type Protection, type Receipt, type Result, type U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createStoreId, type ClassifiedRoot, type StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import { createRootsView, type RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -464,33 +465,23 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const liveEpoch = auth.origin.epoch
     const liveSession: HostSession = { id: liveId, epoch: liveEpoch, header: { cwd: canonicalLinked }, live: true }
     const sessions = () => [liveSession]
-    const pathById = new Map<Id, string>()
-    const pendingPaths: string[] = []
     const rootsView = async (): Promise<Result<RootsView>> => {
-      const current = await auth.facade.list(auth.origin, auth.budget)
+      const current = await auth.facade.management(auth.origin, auth.budget)
       if (!current.ok) return current
-      for (const row of current.value.rows) {
-        if (pathById.has(row.id)) continue
-        const next = pendingPaths.shift()
-        if (next !== undefined) pathById.set(row.id, next)
-      }
-      const rows: ClassifiedRoot[] = current.value.rows.map((row, index) => {
-        const path = pathById.get(row.id) ?? canonicalLinked
-        return {
-          key: auth.key,
-          rootRef: row.id,
-          id: row.id,
-          access: row.access,
-          recordedPath: path,
-          canonical: path,
-          state: row.state,
-          ...(row.reason === undefined ? {} : { reason: row.reason }),
-          denyBoundary: path,
-          addedAt: '2026-01-01T00:00:00.000Z',
-          skillsEnabled: true,
-          position: index,
-        }
-      })
+      const rows: ClassifiedRoot[] = current.value.rows.map((row, index) => ({
+        key: auth.key,
+        rootRef: row.member.id,
+        id: row.member.id,
+        access: row.member.access,
+        recordedPath: row.path,
+        canonical: row.path,
+        state: row.member.state,
+        ...(row.member.reason === undefined ? {} : { reason: row.member.reason }),
+        denyBoundary: row.path,
+        addedAt: row.addedAt,
+        skillsEnabled: row.skillsEnabled,
+        position: index,
+      }))
       const scope = testScope({
         key: auth.key,
         primary: canonicalLinked,
@@ -563,7 +554,6 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const bPrompt = view?.prompts.find(prompt => prompt.kind === 'B')
     expect(bPrompt, JSON.stringify(view?.prompts)).toBeDefined()
     expect(bPrompt!.path).toBe(canonicalOther)
-    pendingPaths.push(canonicalOther)
     const resolved = await call('worktreePromptResolve', { promptIds: [bPrompt!.id], action: 'add', access: 'read-write' })
     expect(resolved.ok, resolved.ok ? '' : resolved.error.message).toBe(true)
     const answer = resolved.ok ? resolved.value as { resolved: readonly { status: string }[]; skipped: readonly unknown[] } : undefined
@@ -578,8 +568,10 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const listedView = listed.ok ? listed.value as { prompts: readonly { kind: string }[] } : undefined
     expect(listedView?.prompts).toHaveLength(1)
     expect(listedView?.prompts[0]?.kind).toBe('A')
-    const bMemberId = Array.from(pathById.entries()).find(([, path]) => path === canonicalOther)?.[0]
-    const bMember = authList.rows.find(row => row.id === bMemberId) ?? authList.rows[0]!
+    const managedAfter = must(await auth.facade.management(auth.origin, auth.budget))
+    const bRow = managedAfter.rows.find(row => row.path === canonicalOther)
+    expect(bRow, 'the added worktree must appear as a real management row').toBeDefined()
+    const bMember = bRow!.member
     rmSync(canonicalOther, { recursive: true, force: true })
     const cleaned = await call('worktreeCleanup', { rootIds: [bMember.id] })
     expect(cleaned.ok, cleaned.ok ? '' : cleaned.error.message).toBe(true)
@@ -589,6 +581,94 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     expect(afterCleanup.rows.some(row => row.id === bMember.id)).toBe(false)
     await composition.dispose()
   }, 45_000)
+
+
+  it.each(['same-path replacement', 'receipt unavailable', 'management rejected'] as const)(
+    'keeps the original worktree request after %s',
+    async fault => {
+      const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-comp-wr-')))
+      cleanup.push(() => rmSync(base, { recursive: true, force: true }))
+      const primary = join(base, 'primary')
+      const other = join(base, 'other')
+      mkdirSync(primary, { recursive: true, mode: 0o700 })
+      mkdirSync(other, { recursive: true, mode: 0o700 })
+      const canonicalPrimary = realpathSync.native(primary)
+      const canonicalOther = realpathSync.native(other)
+      const auth = await startLifecycleAuthority({
+        root: join(base, 'authority'),
+        endpointDirectory: join(base, 'endpoints'),
+        primaryRoot: canonicalPrimary,
+        store: storeId(),
+        fakePhysicalPaths: [canonicalPrimary, canonicalOther],
+      })
+      hosts.push(auth)
+      must(await auth.bindOrigin())
+      must(await auth.register())
+      let first: Receipt | undefined
+      let original: Id | undefined
+      let replacement: Id | undefined
+      const authority: AuthorityControlFacade = {
+        ...auth.facade,
+        submit: async (...args: Parameters<AuthorityControlFacade['submit']>) => {
+          const committed = await auth.facade.submit(...args)
+          if (!committed.ok) return committed
+          first = committed.value
+          original = must(await auth.facade.list(auth.origin, auth.budget)).rows[0]!.id
+          if (fault !== 'same-path replacement') return committed
+          must(await auth.removeRoot(original))
+          must(await auth.addRoot(canonicalOther, 'read-only'))
+          replacement = must(await auth.facade.list(auth.origin, auth.budget)).rows[0]!.id
+          expect(replacement).not.toBe(original)
+          return committed
+        },
+        receipt: async (...args: Parameters<AuthorityControlFacade['receipt']>) => {
+          if (fault === 'receipt unavailable') return fail('authority-unavailable', 'receipt unavailable')
+          return await auth.facade.receipt(...args)
+        },
+        management: async (...args: Parameters<AuthorityControlFacade['management']>) => {
+          if (fault === 'management rejected') throw new Error('management rejected')
+          return await auth.facade.management(...args)
+        },
+      }
+      const port = createApplicationWorktreeRegistryPort({
+        authority,
+        host: auth.hostContext,
+        sessionFor: async () => ok(auth.session()),
+        list: async (_origin, budget) => {
+          const view = await auth.facade.management(auth.origin, budget)
+          if (!view.ok) return view
+          return ok(view.value.rows.map(row => ({
+            id: row.member.id,
+            access: row.member.access,
+            path: row.path,
+            addedAt: row.addedAt,
+          })))
+        },
+      })
+      const result = await port.addNew(auth.origin, { path: canonicalOther, access: 'read-only', proof: sha256Hex('proof') }, auth.budget)
+      expect(first, 'the wrapped submit must observe the original commit').toBeDefined()
+      expect(original, 'the committed member must be listed').toBeDefined()
+      expect(result).toEqual({
+        ok: false,
+        error: {
+          code: 'outcome-unknown',
+          message: 'the committed worktree membership could not be verified',
+          correlation: first!.request,
+        },
+      })
+      const after = must(await auth.facade.list(auth.origin, auth.budget))
+      expect(after.rows).toHaveLength(1)
+      if (fault === 'same-path replacement') {
+        expect(replacement, 'the replacement member must be registered').toBeDefined()
+        expect(after.rows[0]!.id).toBe(replacement)
+        expect(after.version.rev).toBe(String(BigInt(first!.rev) + 2n) as U64)
+      } else {
+        expect(after.rows[0]!.id).toBe(original)
+        expect(after.version.rev).toBe(first!.rev)
+      }
+      const kept = must(await auth.facade.receipt(auth.origin, first!.request, auth.budget))
+      expect(kept).toEqual(first)
+    })
 
 
   async function remoteFixture() {
