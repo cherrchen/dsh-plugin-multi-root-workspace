@@ -29,6 +29,7 @@ jobs:
               tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/authority-protocol.spec.ts
               tests/contracts/managed-ssh-stage6.spec.ts
+              tests/contracts/managed-ops-stage6.spec.ts
               tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/managed-dispatch-stage6.spec.ts
               tests/integration/lifecycle-hosts.integration.spec.ts
@@ -64,6 +65,7 @@ jobs:
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/managed-ssh-stage6.spec.ts
+              tests/contracts/managed-ops-stage6.spec.ts
               tests/integration/installed-session-ids-stage6.integration.spec.ts
           - lane: activation-macos
             os: macos-latest
@@ -84,6 +86,8 @@ jobs:
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/managed-ssh-stage6.spec.ts
+              tests/contracts/managed-ops-stage6.spec.ts
+              tests/ops-compat.spec.ts
           - lane: management
             os: ubuntu-latest
             files: >-
@@ -286,6 +290,8 @@ jobs:
           const managedCalls = casePaths('tests/contracts/managed-call-ids-stage6.spec.ts')
           const authorityProtocol = casePaths('tests/contracts/authority-protocol.spec.ts')
           const managedSsh = casePaths('tests/contracts/managed-ssh-stage6.spec.ts')
+          const managedOps = casePaths('tests/contracts/managed-ops-stage6.spec.ts')
+          const windowsOps = casePaths('tests/ops-compat.spec.ts')
           const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
@@ -320,7 +326,7 @@ jobs:
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
-            authorityProtocol, managedSsh,
+            authorityProtocol, managedSsh, managedOps, windowsOps,
             managedNeeds, managedDispatch, hostDispatch, certification: false,
             retirementContinuity,
             installerContinuity,
@@ -393,6 +399,9 @@ jobs:
             assert.equal(managedSsh?.length, 121)
             assert.equal(caseDigest(managedSsh),
               'af03f0ee294c48fff9de57ff96b1ed512f7c64de966dac2c4aef3cec3cc0e83b', 'installed SSH verification cases changed')
+            assert.equal(managedOps?.length, 176)
+            assert.equal(caseDigest(managedOps),
+              '3c6cc809aedccab558bc9a8b77bcde7a3929d736e51bc8af9306c510fa21d519', 'installed OPS cases changed')
           }
           if (LANE === 'native-macos') {
             assert.equal(installedSessions?.length, 2)
@@ -422,6 +431,7 @@ jobs:
               ['tests/contracts/managed-session-ids-stage6.spec.ts', 36],
               ['tests/contracts/managed-call-ids-stage6.spec.ts', 69],
               ['tests/contracts/managed-ssh-stage6.spec.ts', 121],
+              ['tests/contracts/managed-ops-stage6.spec.ts', 176],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 103],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
@@ -437,6 +447,12 @@ jobs:
             assert.equal(panel?.length, 4)
             assert.equal(ssh?.length, 1)
             for (const test of [...panel, ...ssh]) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
+          if (LANE === 'authority-windows') {
+            const refusals = windowsOps?.filter(test => test.ancestorTitles[0] === 'Windows OPS preparation refusal')
+            assert.equal(refusals?.length, 9)
+            assert.equal(caseDigest(refusals),
+              'f19e7843b557fb975607420bdd51eec44d1a3b30491dee70bcd3a9f7ba12624c', 'Windows OPS refusal cases changed')
           }
           if (LANE === 'authority-windows' || LANE === 'drivers') {
             assert.equal(cleanup?.length, 3)

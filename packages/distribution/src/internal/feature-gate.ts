@@ -9,6 +9,7 @@
  * never an authorization ticket.
  */
 
+import { opsProjection } from './managed-ops.ts'
 import { randomUUID } from 'node:crypto'
 import type {
   Admission,
@@ -369,6 +370,10 @@ export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGa
     body: (context: FeatureGateContext) => Promise<Result<T>>,
   ): Promise<Result<T>> => {
     if (budget.signal.aborted) return fail('cancelled', 'the feature invocation was cancelled')
+    if (admissionOnly.has(host)) {
+      const projection = opsProjection(gate, request, budget, body)
+      if (projection) return await projection
+    }
     const loaded = await loadView(request.origin, 'run')
     if (!loaded.ok) return loaded
     if (loaded.value.context.session.epoch !== request.origin.epoch) {
@@ -420,7 +425,8 @@ export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGa
     })
   }
 
-  return { run, probe }
+  const gate: FeatureGate = { run, probe }
+  return gate
 }
 
 /** Return a denial result unchanged, preserving all structured fields. */

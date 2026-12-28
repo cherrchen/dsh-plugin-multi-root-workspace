@@ -31,8 +31,8 @@ function releaseOf(ctx: Context): string | undefined {
 
 /**
  * Return the one OpsFeature for this root Context, creating it over the live
- * root FeatureGate on first use. Initial state is inert; the root service's
- * Settings sync and the package composition's own settings update drive it.
+ * root FeatureGate on first use. Initial state is inert; the
+ * root service's Settings sync alone drives the shared instance.
  */
 export function getSharedOpsFeature(ctx: Context): SharedOpsFeature {
   const root = productionRootContext(ctx)

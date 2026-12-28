@@ -21,8 +21,10 @@ import { childExitPort } from './internal/managed-exit.ts'
 import { sshHostPlatform, supervisedSshSource } from './internal/managed-ssh.ts'
 import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
+import type { FeatureComposition } from './internal/feature-composition.ts'
+import type { ManagedOpsSource } from './internal/managed-ops.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
-import { authorizeLaunch, claimEvidence, mandatory, type issueEvidence } from './internal/launch-evidence.ts'
+import { authorizeLaunch, claimEvidence, mandatory, matchesEvidence, type issueEvidence } from './internal/launch-evidence.ts'
 import type {
   AuthorityControlFacade,
   AuthorityStore,
@@ -1545,6 +1547,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   if (attested && ticket) {
     certifiedDispatch.set(hostObject, Object.freeze({
       requirements: attested.requirements, release: attested.release, run: runManaged,
+      ops: () => supervisedOps.get(hostObject),
     }))
     requireFeatureAdmission(hostObject)
     attested.attach(hostObject)
@@ -1601,6 +1604,34 @@ export async function authorizeEnhancedDispatch(ticket: ReturnType<typeof issueE
 }
 
 const certifiedDispatch = new WeakMap<ManagedHost, InstalledDispatch>()
+const supervisedOps = new WeakMap<ManagedHost, ManagedOpsSource>()
+
+/** Only the approved, installed Host can bind its composition to the
+ * private tool path. Retirement cannot be followed by a second attachment. */
+export function attachSupervisedOps(
+  ticket: ReturnType<typeof issueEvidence>, host: ManagedHost, composition: FeatureComposition,
+  live: () => boolean, observe: ManagedOpsSource['observe'],
+): Result<true> {
+  const dispatch = supervisedDispatch.get(ticket)
+  const guard = host.opsDispatchGuard()
+  if (!dispatch || !guard || !certifiedDispatch.has(host) || supervisedOps.has(host) ||
+    !matchesEvidence(ticket, host) || dispatch.binding !== host.binding || dispatch.phase() !== 'serving') {
+    return fail('authority-unavailable', 'the installed OPS composition is unavailable')
+  }
+  const { ops: feature, gate } = composition
+  const guardMethod = feature.runGuarded
+  const gateMethod = gate.run
+  const source: ManagedOpsSource = Object.freeze({
+    feature, guard, gate, observe,
+    current: () => !composition.disposed && composition.ops === feature && composition.gate === gate &&
+      feature.runGuarded === guardMethod && gate.run === gateMethod && host.opsDispatchGuard() === guard &&
+      supervisedDispatch.get(ticket) === dispatch && matchesEvidence(ticket, host) &&
+      dispatch.binding === host.binding && dispatch.phase() === 'serving' && live(),
+  })
+  supervisedOps.set(host, source)
+  host.ownDispatch(() => { supervisedOps.delete(host) })
+  return ok(true)
+}
 
 // Reserve only for an original, still-serving Host. The remote adapter
 // receives no allocator, installation ticket or authority result.

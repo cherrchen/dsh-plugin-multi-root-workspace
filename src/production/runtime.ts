@@ -16,7 +16,7 @@ import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/do
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { authorizeEnhancedDispatch, authorizeNativeDispatch, createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { attachSupervisedOps, authorizeEnhancedDispatch, authorizeNativeDispatch, createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { PROVIDER_BRAND, PROVIDER_META } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import type { ReviewForkGatePort, ReviewLoaderPort } from '@dsh-plugin-multi-root-workspace/features/review'
 import type { OpsFeature } from '@dsh-plugin-multi-root-workspace/features/ops'
@@ -40,6 +40,7 @@ import {
   rootOriginOf,
   rootRootsView,
   rootScopeAuthorityAvailable,
+  takeInstalledOps,
   type FeatureGate,
   type RootAuthorityFacade,
 } from './root-gate.ts'
@@ -293,6 +294,19 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     return compositionResult
   }
   const composition = compositionResult.value
+  if (ticket && installed?.launch.supervisedEntry) {
+    const attachedOps = attachSupervisedOps(ticket, managedHost, composition, () => {
+      if (!active() || !registration || !authorityConnectedNow() || installed.launch.ticket !== ticket ||
+        !installed.launch.supervisedEntry || root.get('multiRootCompat')?.release !== ticket.release) return false
+      const settings = root.get('multiRootOpsCompatibility')
+      const token = settings?.token
+      return token === sharedOps.feature.captureToken() && (!token || !!root.get('settings'))
+    }, (frame, limit) => takeInstalledOps(managedHost, frame, limit))
+    if (!attachedOps.ok) {
+      try { await composition.dispose() } finally { await managedHost.dispose() }
+      return attachedOps
+    }
+  }
   const releaseWorktreeGate = publishWorktreeFeatureGate(root, () => composition.worktrees.isEnabled())
   const unsubscribers: Array<() => void> = []
   if (installed?.host) {

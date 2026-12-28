@@ -221,6 +221,9 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       dataDirectory: data,
       files: { viewerCandidates: { canOpen: () => true, hasFloatController: () => true } },
       review: { loader: reviewLoader, forkGate: reviewForkGate },
+      // This positive control supplies the modern Settings prerequisite
+      // separately from both the release and the user's preference.
+      ops: { settingsAvailable: true },
       applyInitialSettings: true,
     })
     const composition = must(created)

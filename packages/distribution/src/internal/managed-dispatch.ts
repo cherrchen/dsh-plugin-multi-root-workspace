@@ -4,6 +4,7 @@ import { fail, ok, type Budget, type Id, type Invocation, type Result } from '@d
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { CapabilityNeed } from '@dsh-plugin-multi-root-workspace/domain'
 import { activeOperationFrame } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { captureOps, inOpsProjection, runManagedOps, type ManagedOpsSource } from './managed-ops.ts'
 import { dispatchCallId, inFileDispatch, withFileDispatch } from './managed-call-ids.ts'
 import type { DispatchBinding, DispatchExecution, ManagedHost, ManagedHostCallOptions } from '../bootstrap.ts'
 
@@ -17,6 +18,7 @@ export type InstalledDispatch = Readonly<{
   requirements: readonly CapabilityNeed[]
   release: string
   run: ManagedHost['runManaged']
+  ops?: () => ManagedOpsSource | undefined
 }>
 
 const stale = 'stale-authorization'
@@ -103,7 +105,7 @@ export function toolRequirements(
   return ok([row])
 }
 
-type Guarded = { source: Source; call?: Prepared } | { denied: string }
+type Guarded = { source: Source; call?: Prepared; ops?: ReturnType<typeof captureOps> } | { denied: string }
 
 export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, installed?: InstalledDispatch) {
   // Set before invoking any adapter. A failed or abandoned attempt is never
@@ -180,7 +182,7 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
         return stale
       }
       seen.add(exec)
-      if (installed && inFileDispatch()) return stale
+      if (installed && (inFileDispatch() || inOpsProjection())) return stale
       if (preserveRead(exec)) {
         guards.set(exec, { source: identify(exec) })
         return
@@ -190,7 +192,12 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
         guards.set(exec, { denied: call.error.code })
         return call.error.code
       }
-      guards.set(exec, { source: identify(exec), call: call.value })
+      const ops = installed?.ops && captureOps(host, installed.ops, installed.requirements, call.value.call)
+      if (ops && !ops.ok) {
+        guards.set(exec, { denied: ops.error.code })
+        return ops.error.code
+      }
+      guards.set(exec, { source: identify(exec), call: call.value, ...(ops ? { ops } : {}) })
     } catch { return 'invalid-composition' }
   }
 
@@ -201,12 +208,14 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
       unwrap(live(exec))
       throw new Error(initial.denied)
     }
-    if (installed && inFileDispatch()) throw new Error(stale)
+    if (installed && (inFileDispatch() || inOpsProjection())) throw new Error(stale)
     if (initial && !initial.call && preserveRead(exec) && sameSource(initial.source, identify(exec))) return await next()
     unwrap(live(exec))
     if (!initial?.call || !sameSource(initial.source, identify(exec))) throw new Error(stale)
     unwrap(timely(initial.call.budget))
     if (installed && initial.call.binding !== host.binding) throw new Error(stale)
+    const capture = initial.ops && unwrap(initial.ops)
+    if (capture) unwrap(capture.current())
     if (installed) await prepare!.call(port, exec)
     const prepared = unwrap(resolve(exec, initial.source, initial.call))
     if (!matches(initial.call, prepared, !!installed)) throw new Error(stale)
@@ -215,19 +224,35 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
     // separate wire invocation enters enforcement, admission and its frame.
     const invocation = installed ? Object.freeze({ ...prepared.invocation, call: prepared.call }) : prepared.invocation
     unwrap(timely(budget))
+    if (capture) unwrap(capture.current())
     const ops = host.opsDispatchGuard()
+    let handoff: (() => Result<true>) | undefined
     const result = await run(invocation, budget, async handle => {
       const accepted = host.enforcement.operation(handle)
       if (!accepted || host.opsDispatchGuard() !== ops || accepted.invocation !== invocation ||
         accepted.admission.call !== invocation.call || activeOperationFrame()?.handle !== handle) return changed()
       const admission = canonicalJson(accepted.admission)
-      const current = () => {
+      // The file adapter retires its preparation when around returns.
+      // Check its exact execution identity without preparing a new operation.
+      const stillActive = () => {
         const frame = host.enforcement.operation(handle)
         if (!frame || host.opsDispatchGuard() !== ops || activeOperationFrame()?.handle !== handle ||
           frame.invocation !== invocation || frame.scope !== accepted.scope || frame.admission !== accepted.admission ||
           canonicalJson(frame.admission) !== admission) return changed()
         const now = timely(budget)
         if (!now.ok) return now
+        if (capture) {
+          if (host.binding !== prepared.binding || !sameSource(initial.source, identify(exec))) return changed()
+          const checked = capture.current()
+          if (!checked.ok) return checked
+          const tool = host.precheck(check)
+          if (!tool.ok) return tool
+        }
+        return ok(true as const)
+      }
+      const current = () => {
+        const active = stillActive()
+        if (!active.ok) return active
         const final = resolve(exec, initial.source, prepared)
         if (!final.ok) return final
         if (!matches(prepared, final.value, false) || (installed &&
@@ -250,13 +275,25 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
             () => sameSource(initial.source, identify(exec)) && host.opsDispatchGuard() === ops, next)
         }))
       }
-      if (!ops) return await enter()
+      if (capture?.enabled) {
+        return await runManagedOps(capture, accepted, budget, stillActive, enter, check => { handoff = check })
+      }
+      if (!ops || capture) return await enter()
       return await ops({
         trustedDispatch: true, origin: invocation.origin, operation: invocation.tool,
         tool: invocation.tool, kind: invocation.kind, argsHash: invocation.args, targets: invocation.targets,
         callId: invocation.call, protectionReady: host.precheck(check).ok, capabilityProven: true,
       }, budget, enter)
     }, check)
+    if (result.ok && handoff && capture) {
+      // The active frame has expired. Only veto the pending successful
+      // waterfall delivery. There is no authority to run the body again.
+      unwrap(timely(budget))
+      if (host.binding !== prepared.binding || !sameSource(initial.source, identify(exec))) throw new Error(stale)
+      unwrap(capture.current())
+      unwrap(host.precheck(check))
+      unwrap(handoff())
+    }
     return unwrap(result)
   }
   return { guard, execute }

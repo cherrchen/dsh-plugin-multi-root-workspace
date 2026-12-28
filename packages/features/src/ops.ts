@@ -463,6 +463,12 @@ function settingsFingerprint(input: OpsSettingsInput): string {
   return `${enabledKind}:${String(input.enabled)}|${String(input.release)}|${input.settingsAvailable === true ? '1' : '0'}`
 }
 
+// Independent live Sessions can use the same protection generation. The
+// full Session identity is retained separately on each entered operation.
+function protectionIdentityOf(scope: FeatureScope): string {
+  return JSON.stringify([scope.hostRun, scope.mode, scope.sessionMode, scope.opsGeneration ?? null])
+}
+
 function scopeIdentityOf(scope: FeatureScope): string {
   return JSON.stringify([
     scope.session,
@@ -592,8 +598,8 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
   let disposed = false
   let generation = 0
   let token: OpsProtectionToken | undefined
-  let tokenScopeIdentity: string | undefined
-  const activeCalls = new Map<string, OpsEnteredCall>()
+  let protectionIdentity: string | undefined
+  const activeCalls = new Map<string, { handle: OpsEnteredCall; origin: OriginRef; replaced: boolean }>()
   let callSequence = 0
 
   function nextTokenId(): string {
@@ -616,27 +622,48 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
   function rotateToken(identity: string | undefined): void {
     generation += 1
     token = Object.freeze({ id: nextTokenId(), generation })
-    tokenScopeIdentity = identity
+    protectionIdentity = identity
   }
 
   function invalidateToken(): void {
     if (token !== undefined) generation += 1
     token = undefined
-    tokenScopeIdentity = undefined
+    protectionIdentity = undefined
+  }
+
+  function currentOrigin(origin: OriginRef): boolean {
+    for (const call of activeCalls.values()) {
+      if (call.replaced && sameOrigin(call.origin, origin)) return false
+    }
+    return true
+  }
+
+  function currentScope(scope: FeatureScope, origin?: OriginRef): boolean {
+    return scope.origin.session === scope.session && scope.origin.epoch === scope.sessionEpoch &&
+      scope.origin.hostRun === scope.hostRun && (!origin || sameOrigin(origin, scope.origin)) && currentOrigin(scope.origin)
+  }
+
+  function retirePrevious(scope: FeatureScope): void {
+    // A replacement retires only the prior incarnation of this Session.
+    // Keep the entered call counted until its original finally drains it.
+    for (const call of activeCalls.values()) {
+      if (call.origin.hostRun === scope.hostRun && call.origin.session === scope.session &&
+        call.origin.epoch !== scope.sessionEpoch) call.replaced = true
+    }
   }
 
   function syncScope(scope: FeatureScope): void {
     if (!enabledNow) return
-    const identity = scopeIdentityOf(scope)
+    const identity = protectionIdentityOf(scope)
     if (token === undefined) {
       rotateToken(identity)
       return
     }
-    if (tokenScopeIdentity === undefined) {
-      tokenScopeIdentity = identity
+    if (protectionIdentity === undefined) {
+      protectionIdentity = identity
       return
     }
-    if (tokenScopeIdentity !== identity) rotateToken(identity)
+    if (protectionIdentity !== identity) rotateToken(identity)
   }
 
   if (enabledNow) {
@@ -660,7 +687,8 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
     if (token === undefined) return false
     if (handle.token === undefined || handle.token !== token) return false
     if (handle.tokenId !== token.id || handle.generation !== token.generation) return false
-    return activeCalls.get(handle.callId) === handle
+    const call = activeCalls.get(handle.callId)
+    return call?.handle === handle && !call.replaced
   }
 
   function status(): OpsCompatibilityState {
@@ -704,6 +732,10 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
       return deny(OPS_ERROR_CODES.invalidArguments, conflict, token?.id)
     }
 
+    if (!currentScope(scope, input.origin)) {
+      return deny(OPS_ERROR_CODES.generationStale, 'the OPS Session is no longer current')
+    }
+    retirePrevious(scope)
     syncScope(scope)
 
     if (scope.authority === 'unavailable') {
@@ -739,7 +771,7 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
     }
 
     if (token === undefined) {
-      rotateToken(scopeIdentityOf(scope))
+      rotateToken(protectionIdentityOf(scope))
     }
     if (token === undefined) return allowNoAdaptation()
     return allowAdapted(token.id)
@@ -771,6 +803,7 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
         scopeIdentity: undefined,
       }))
     }
+    if (!input.scope) return fail(OPS_ERROR_CODES.dispatchUntrusted, 'the OPS call lost its admitted scope')
     const callId = nextCallId(input.callId)
     const handle: OpsEnteredCall = Object.freeze({
       callId,
@@ -778,15 +811,15 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
       token,
       tokenId: token.id,
       generation: token.generation,
-      scopeIdentity: tokenScopeIdentity,
+      scopeIdentity: scopeIdentityOf(input.scope),
     })
-    activeCalls.set(callId, handle)
+    activeCalls.set(callId, { handle, origin: { ...input.scope.origin }, replaced: false })
     return ok(handle)
   }
 
   function completeCall(handle: OpsEnteredCall): void {
     if (!isRecord(handle) || typeof handle.callId !== 'string') return
-    if (activeCalls.get(handle.callId) === handle) activeCalls.delete(handle.callId)
+    if (activeCalls.get(handle.callId)?.handle === handle) activeCalls.delete(handle.callId)
   }
 
   function beforeResultStore(handle: OpsEnteredCall, scope?: FeatureScope): Result<true> {
@@ -794,7 +827,18 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
     if (closed || !enabledNow || token === undefined) {
       return fail(OPS_ERROR_CODES.generationStale, 'the OPS protection generation changed before the result could be stored')
     }
-    if (scope !== undefined) syncScope(scope)
+    if (!handleCurrent(handle) || (scope && !currentScope(scope))) {
+      return fail(OPS_ERROR_CODES.generationStale, 'the OPS Session changed before the result could be stored')
+    }
+    if (scope !== undefined) {
+      const origin = activeCalls.get(handle.callId)?.origin
+      if (!origin || origin.hostRun !== scope.hostRun || origin.session !== scope.session) {
+        return fail(OPS_ERROR_CODES.generationStale, 'the OPS result belongs to a different Session')
+      }
+      // The result check can be the first admitted observation of a new epoch.
+      if (origin.epoch !== scope.sessionEpoch) retirePrevious(scope)
+      syncScope(scope)
+    }
     if (token === undefined || !handleCurrent(handle)) {
       return fail(OPS_ERROR_CODES.generationStale, 'the OPS protection generation changed before the result could be stored')
     }
@@ -926,8 +970,10 @@ export function createOpsCompatibilityFeature(options: OpsFeatureOptions): OpsFe
     if (closed) return inactive(OPS_ERROR_CODES.disabled)
     if (!enabledNow) return inactive(disabledReasonOf(settings) ?? OPS_ERROR_CODES.disabled)
 
-    if (input.scope !== undefined) syncScope(input.scope)
-    if (input.token !== undefined && !tokenMatches(input.token)) {
+    const eligibleOrigin = input.scope ? currentScope(input.scope, input.origin) :
+      input.origin === undefined || currentOrigin(input.origin)
+    if (eligibleOrigin && input.scope !== undefined) syncScope(input.scope)
+    if (!eligibleOrigin || (input.token !== undefined && !tokenMatches(input.token))) {
       return base(true, {
         complete: false,
         incomplete: true,

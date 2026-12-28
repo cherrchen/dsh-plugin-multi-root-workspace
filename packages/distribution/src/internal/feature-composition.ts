@@ -64,8 +64,8 @@ import {
   type ReviewLoaderPort,
 } from '@dsh-plugin-multi-root-workspace/features/review'
 import {
+  OPS_ERROR_CODES,
   createOpsCompatibilityFeature,
-  opsCompatibilityRelease,
   type OpsFeature,
   type OpsGuardInput,
 } from '@dsh-plugin-multi-root-workspace/features/ops'
@@ -496,11 +496,15 @@ export async function createFeatureComposition(
 
   const opsOptions = options.ops ?? {}
   const opsRelease = opsOptions.release ?? release
-  const opsSettingsAvailable = opsOptions.settingsAvailable ?? opsCompatibilityRelease(opsRelease)
+  // The root Settings service owns its shared instance. An unrelated
+  // preference update or rollback must not replace that live generation.
+  // A service availability flag does not transfer configuration ownership.
+  const missingOpsWriter = () => fail<never>(OPS_ERROR_CODES.settingsUnavailable, 'edit OPS through its independent Settings service')
+  const opsSettingsAvailable = () => opsOptions.settingsAvailable === true
   opsFeature = prebuiltOps ?? createOpsCompatibilityFeature({
     gate,
     ...(opsRelease === undefined ? {} : { release: opsRelease }),
-    settingsAvailable: opsSettingsAvailable,
+    settingsAvailable: opsSettingsAvailable(),
     enabled: currentSettings.values.opsCompatibility === true,
     ...(opsOptions.newId === undefined ? {} : { newId: opsOptions.newId }),
     ...(opsOptions.newToken === undefined ? {} : { newToken: opsOptions.newToken }),
@@ -979,16 +983,17 @@ export async function createFeatureComposition(
     if (state.values.remoteEnvironments === true && !remoteStoreAvailable) {
       return fail('storage-failed', 'remote environments are enabled but no protected remote metadata store is configured')
     }
+    if (!ownsOpsFeature && state.values.opsCompatibility !== currentSettings.values.opsCompatibility) return missingOpsWriter()
     const previousSettings = currentSettings
     const previousReview = reviewSettingsFrom(previousSettings, reviewOptions)
     const opsInput = (settings: SettingsState) => ({
       enabled: settings.values.opsCompatibility === true,
-      settingsAvailable: opsSettingsAvailable,
+      settingsAvailable: opsSettingsAvailable(),
       ...((opsOptions.release ?? release) === undefined ? {} : { release: (opsOptions.release ?? release) as string }),
     })
     const rollback = async (): Promise<void> => {
       currentSettings = previousSettings
-      opsFeature!.updateSettings(opsInput(previousSettings))
+      if (ownsOpsFeature) opsFeature!.updateSettings(opsInput(previousSettings))
       try { await review.applySettings(previousReview, reviewRelease) } catch { /* previous failure is surfaced */ }
       if (remoteStoreAvailable) {
         try {
@@ -1000,7 +1005,7 @@ export async function createFeatureComposition(
         try { await remoteFeature.refresh() } catch { /* previous failure is surfaced */ }
       }
     }
-    opsFeature!.updateSettings(opsInput(state))
+    if (ownsOpsFeature) opsFeature!.updateSettings(opsInput(state))
     const reviewSettings = reviewSettingsFrom(state, reviewOptions)
     const reviewResult = await review.applySettings(reviewSettings, reviewRelease)
     if (!reviewResult.ok) {
@@ -1616,6 +1621,10 @@ export async function createFeatureComposition(
     if (input.op === 'settings.apply') {
       const applied = applySettingsPatch(currentSettings, input.body)
       if (!applied.ok) return applied
+      // A shared Settings service can differ from the desired-state view.
+      // Even an explicit same-value patch must reach its actual owner.
+      if (!ownsOpsFeature && plainRecord(input.body) && plainRecord(input.body.values) &&
+        Object.hasOwn(input.body.values, 'opsCompatibility')) return missingOpsWriter()
       const saved = await applySettings(applied.value.state)
       if (!saved.ok) return saved
       return ok({ requiresRestart: applied.value.requiresRestart, view: createSettingsView(saved.value) })

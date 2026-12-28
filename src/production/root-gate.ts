@@ -60,7 +60,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { createRootsView, type RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
-import { createExecutionScope, type ExecutionScope } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { activeOperationFrame, createExecutionScope, type ExecutionScope, type OperationView } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import type { HostRequestContext, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
 import { effectiveDirectory } from '../compat/session-directory.ts'
 import type { RegistryOperationKind } from '../registry-operation.ts'
@@ -1169,6 +1169,39 @@ function prepareInstalledSsh(
   })
 }
 
+/** Observe only the exact admission already consumed by the local frame.
+ * A subsequent management read can veto delivery; no display field grants
+ * permissions and the captured authority request cannot be replayed. */
+type OpsObservation = {
+  effectiveCwd: string
+  current(): Result<true>
+  review(): Promise<Result<true>>
+}
+const installedOps = new WeakMap<Admission,
+  (host: ManagedHost, frame: OperationView, budget: Budget) => Result<OpsObservation>>()
+const changedOps = () => fail<never>('stale-authorization', 'the installed OPS projection changed')
+
+export function takeInstalledOps(host: ManagedHost, frame: OperationView, budget: Budget): Result<OpsObservation> {
+  const take = installedOps.get(frame.admission)
+  installedOps.delete(frame.admission)
+  if (!take || activeOperationFrame()?.handle !== frame.handle || frame.deadlineMonoMs !== budget.deadlineMonoMs ||
+    host.enforcement.operation(frame.handle)?.admission !== frame.admission) return changedOps()
+  return take(host, frame, budget)
+}
+
+function matchesOpsReview(view: ManagementView, projection: ExecutionProjection, stamp: Stamp) {
+  if (view.kind !== 'management' || !isDeepStrictEqual(view.key, projection.origin.key) ||
+    !isDeepStrictEqual(view.version, stamp) || view.rows.length !== projection.rows.length ||
+    stamp.incarnations.length !== view.rows.length) return false
+  return view.rows.every(({ member, path, incarnation, restoreRequired }, index) => {
+    const original = projection.rows[index]
+    return original && original.member === member.id && original.canonical === path &&
+      original.state === member.state && original.access === member.access &&
+      original.incarnation === incarnation && stamp.incarnations[index] === incarnation &&
+      (!restoreRequired || !projection.admission.rights.some(r => r.target.member === member.id && r.access === 'write'))
+  })
+}
+
 /**
  * Project the root scope snapshot into the package Runtime Authority facade
  * used by the ManagedHost composition. It has no independent state: every
@@ -1182,7 +1215,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
     const channel = installedChannel(root, managed, host, managed.identity)
     const { facade, capture } = channel
     const pending = new WeakMap<Admission, {
-      request: Invocation; invocation: Invocation; projection: ExecutionProjection
+      request: Invocation; invocation: Invocation; projection: ExecutionProjection; budget: Budget
       live: RootLiveSession; currentHost: () => Result<true>
     }>()
     const control: RootAuthorityFacade = {
@@ -1247,7 +1280,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
           return fail('authority-changed', 'the execution projection no longer matches the Host')
         }
         const admission = structuredClone(projection.admission)
-        pending.set(admission, { request, invocation, projection: structuredClone(projection), live: live.value, currentHost })
+        pending.set(admission, { request, invocation, projection: structuredClone(projection), live: live.value, currentHost, budget })
         // Only the immediate await continuation may consume this admission.
         queueMicrotask(() => queueMicrotask(() => pending.delete(admission)))
         return ok(admission)
@@ -1269,7 +1302,49 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
         if (!guard) return fail('authority-unavailable', 'the managed lifecycle guard is required')
         const ready = guard.check(captured.projection)
         if (!ready.ok) return ready
-        return installedExecutionScope(root, live.value, captured.projection)
+        const result = installedExecutionScope(root, live.value, captured.projection)
+        const registration = managed.currentRegistration
+        if (!result.ok || !registration || !managed.launch.supervisedEntry) return result
+        const { projection } = captured
+        const { origin } = projection
+        const stamps = projection.admission.stamps.filter(stamp => stamp.hostRun === origin.hostRun)
+        const stamp = stamps[0]
+        const read = facade.management
+        installedOps.set(admission, (owner, frame, budget) => {
+          if (!stamp || stamps.length !== 1 || frame.invocation !== invocation || captured.budget !== budget ||
+            owner.authority !== control || !isDeepStrictEqual(frame.scope, result.value)) return changedOps()
+          const current = (): Result<true> => {
+            const present = captured.currentHost()
+            if (!present.ok) return present
+            const fresh = recheckLiveSession(root, captured.live)
+            if (!fresh.ok) return fresh
+            if (managed.currentRegistration !== registration || owner.authority !== control || !host.businessReady ||
+              !managed.launch.supervisedEntry || facade.management !== read || !registration(owner, origin.key, stamp) ||
+              !isDeepStrictEqual(invocation, captured.invocation) || !isDeepStrictEqual(projection.admission, admission) ||
+              !isDeepStrictEqual(managedSessionOrigin(root, fresh.value), origin)) return changedOps()
+            const verified = guard.check(projection)
+            if (!verified.ok) return verified
+            const freshScope = installedExecutionScope(root, fresh.value, projection)
+            return freshScope.ok && isDeepStrictEqual(freshScope.value, frame.scope) ? ok(true) : changedOps()
+          }
+          let reviewed = false
+          return ok({
+            current, effectiveCwd: live.value.effectiveCwd,
+            async review() {
+              if (reviewed || !read || activeOperationFrame()?.handle !== frame.handle) return changedOps()
+              reviewed = true
+              const before = current()
+              if (!before.ok) return before
+              const response = await read.call(facade, structuredClone(origin), budget)
+              const after = current()
+              if (!after.ok) return after
+              return response.ok && matchesOpsReview(response.value, projection, stamp) ? ok(true) : changedOps()
+            },
+          })
+        })
+        // The tool guard must take the association before yielding control.
+        queueMicrotask(() => installedOps.delete(admission))
+        return result
       },
     }
     if (guard) prepareInstalledSsh(root, control, managed, host, guard, channel)

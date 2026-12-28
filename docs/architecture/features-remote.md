@@ -46,9 +46,9 @@ Host panel feature request (feature, endpoint, sessionId, body)
   -> delivery revalidation / second ordered admission where required
 ```
 
-- 每次受管操作在 `FeatureGate.run` 内重新向 Authority 申请准入并从活 Session/Registry 视图派生只读 `FeatureScope`；`Ready`、`health`、缓存投影和客户端 body 不能充当授权票。Files 远端操作、Context/Skills/LSP 交付、Worktree 解析与 OPS 守卫按各自合同使用双阶段准入或交付前复验。Worktree 公开操作均经 `gate.run` 并以准入 scope 执行，等待器在交付前复核 scope/incarnation/epoch/mode/sessionMode/authority，失去当前 scope 时以 lost 结束；OPS `runGuarded` 在异步正文返回后再次准入并向 `beforeResultStore` 传入 fresh scope；`context.reviewSnapshot` 在扫描后第二次准入并比较 `sameScopeIdentity`，Review 路由以准入 scope 构造上下文并在交付前比较完整 scope 投影。
+- 独立业务调用通过 `FeatureGate.run` 申请 Authority 准入，按活 Session 和 Registry 视图派生只读 `FeatureScope`。`Ready`、`health`、缓存投影和客户端 body 均不能授权。Files 远端操作、Context/Skills/LSP 交付与 Worktree 解析按各自合同执行双阶段准入或交付前复验。Worktree 等待器复核范围、成员代次、会话、模式和授权状态，发现失效时以 `lost` 结束。`context.reviewSnapshot` 在扫描后第二次准入并比较 `sameScopeIdentity`。Review 路由在交付前比较完整的范围投影。
 - Host feature 路由拒绝 `origin`、`sessionId`、`budget`、`interaction` 等 Host 绑定字段注入；`review` 上下文的 mode/sessionMode/effectiveCwd 从当前 `FeatureScope` 派生，不从客户端覆盖，`maxBytes` 仅接受 0..65536 的整数上限。Host feature request 超时由组合根预算限制，不能绕过 `ManagedHost` 生命周期。
-- `createFeatureComposition.applySettings(state)` 是功能配置的单一更新入口：更新 OPS 状态机、调用 Auto Review 设置回环、将 Remote 设置与非启用环境条件写入受保护 store 后 refresh、同步 Worktree 设置并使 Skills 缓存失效；`instructionsBudget` 通过动态预算 getter 进入 Context，修改设置后下一次准备即生效。默认关闭、显式启用与失败关闭语义保持不变。未配置受保护目录时启用 Remote 会失败关闭；Auto Review 启用缺少 loader/fork gate 时 `applySettings` 失败。
+- `createFeatureComposition.applySettings(state)` 负责组合内的配置更新。它调用 Auto Review 设置回环，将 Remote 设置和非启用条件写入受保护存储后刷新，同步 Worktree 设置并使 Skills 缓存失效。Context 在下次准备时读取新 `instructionsBudget`。启用 Remote 需要受保护目录，启用 Auto Review 需要 loader 和 fork gate。组合自己管理的 OPS 实例还需要明确的 Settings 可用性，单凭版本无法启用。
 
 ### 域间独立性与远端预览
 
@@ -62,11 +62,18 @@ Host panel feature request (feature, endpoint, sessionId, body)
 - Windows C 的选择管理器要求显式启用 WSL、确认部署并具备 Bridge 支持。私有组合根还要求 Windows x64、受保护部署日志和 Host 的 `windows.resolveGuestAlias`。Host 按当前连接及发行版查找受信别名，客户端不能提供别名或部署证据。缺少接线时保持 deferred。受信行按字段覆盖已记录的 Node、OpenSSH 路径和 Bridge pin。准备、确认、挂载复验都检查运行时、部署树和清单应答。
 - C 每次打开连接都经[来宾通道](../../packages/adapters/src/internal/wsl-channel.ts)重新核对清单摘要、一次性随机值和别名对应的主机、端口、账号及指纹。扫描使用来宾的扫描能力和目标校验。[文件通道](../../packages/adapters/src/internal/wsl-files.ts)复用路径边界与无覆盖发布。[Helper 通道](../../packages/adapters/src/internal/wsl-helper.ts)只消费同代次完整限制的单次票据。切换后旧句柄、下载流、暂存写入、发布和执行失效，C 失败不能转用本机 OpenSSH。Host 保留本地 I/O 和授权。验证边界见[整改候选复审](../reviews/2026-12-20-stage-6-features-remote-recheck.md)。
 - [Desktop Host](../../packages/hosts/src/desktop.ts)分别探测选择目录、显示文件、外部打开、原生保存和窗口能力。缺失、失败或 Host 已释放时对应项为 `NOT_RUN`。探测结果不授权路径操作，Web 下载不计为原生保存。
-- Auto Review 默认关闭、仅精确联合发布与 fork gate/loader 满足时启用；关闭或失败释放 owner，不改写 OPS/Worktree/Remote 状态或设置。OPS 仅显式 `opsCompatibility=true` 且 `0.2.*` + 现代 Settings 时启用；组合根把守卫绑定到真实 `tools/execute` 并在本地正文返回前复验结果存储能力，其守卫不改写 S6-3/S6-4 原生围栏。
+- Auto Review 默认关闭，仅在精确联合发布与 fork gate、loader 条件满足时启用。关闭或失败时释放 owner，保留 OPS、Worktree 和 Remote 的独立状态及设置。
+
+### 受监督安装中的 OPS 守卫
+
+- [生产组合根](../../src/production/runtime.ts) 用原安装票据、原 Host 和当前派发绑定调用私有 `attachSupervisedOps`。同一根的 Settings 服务维护共享实例，开关遵循 [OPS 合同](../contracts/ops-compatibility.md)。显式报告服务可用或不可用均不转交共享实例的写入权。无写入端的通用设置路由先检查参数和版本，含 `opsCompatibility` 的补丁即使同值也整次拒绝并返回 `ops-settings-unavailable`。更新或回滚其他设置时保留共享实例的实际代次。
+- 同一根上、保护条件相同的多个活会话共用[开关代次](../../packages/features/src/ops.ts)。每个已进入的调用分别固定会话、会话代次和完整的调用身份。切换会话本身不轮换开关。与已替换会话关联的旧调用仍计入排空，原结果不得重新取得交付资格。
+- [原工具派发](../../packages/distribution/src/internal/managed-dispatch.ts) 在准备前固定守卫、保护代次与能力解析器。开启时还要满足 `TGT-OPS` 的 `ops.guard`。关闭时保留原工具的准入和原生围栏。[OPS 投影](../../packages/distribution/src/internal/managed-ops.ts) 仅在原工具已获准入的活帧内按顺序提供正文前和结果交付前两次观察。两次共享原始来源、操作、目标、参数摘要和预算。业务正文在投影回调的上下文之外运行。两次观察均不创建新执行帧。原工具的独立子操作仍须各自准入。
+- `runGuarded` 在正文返回后调用结果检查。已安装的原工具通过[根适配器](../../src/production/root-gate.ts)复查同一注册、连接、会话、完整版本和成员代次，再将原执行范围交给 `beforeResultStore`。管理视图只可否决交付。保护代次变化、授权失效或重入时拒绝。交还 DSH 后的后处理和最终存储仍由宿主负责。
 
 ## 失败与安全边界
 
-- 会话替换、Host 销毁、Provider 撤换、Registry 撤权/换根、远端 grant 撤权/租约变化、OPS 代次变化或异步等待期间 incarnation 变化时，迟到结果丢弃或资源过期；拒绝路径不产生文件、网络或工具副作用。本地原子/无覆盖写入在取消或错误后关闭句柄并清理临时/部分文件。Worktree 与 Review 的迟到回调在交付前复核当前 scope；Remote 授权列表/撤销与 Windows 选择确认均要求活 origin 准入。
+- 会话替换、Host 销毁、Provider 撤换、Registry 撤权或换根、远端 grant 撤销或租约变更、OPS 代次或成员身份变化时，迟到结果丢弃或资源过期。正文前的拒绝阻止业务副作用。交付复验失败时拒绝仍待交付的结果，已执行的正文不重放，已完成的效果不保证回滚。本地原子写入和无覆盖写入在取消或错误后关闭句柄并清理临时或部分文件。Worktree 与 Review 在迟到回调交付前复核当前范围。Remote 授权列表、撤销与 Windows 选择确认均要求活 origin 准入。
 - 所有外部错误映射到固定词表，不泄漏原始 SSH stderr、凭据、路径凭据或内部诊断；错误分类区分权限/撤销终止类与连接/超时/取消等非终止类。
 - Windows 专有端口在 POSIX 覆盖率车道外由条件原生测试/Windows CI 覆盖；未运行的 Windows B/C 部署、真实远端凭据、完整 DSH Host 制品和跨版本组合不得由本地/共享逻辑结果外推。S6-5 本地阶段退出结果与正式验收分开记录，保持 `certification: false`；后续映射见 [S6-6 关闭复核](../reports/2026-12-25-stage-6-distribution-certification-closure.md)。
 
