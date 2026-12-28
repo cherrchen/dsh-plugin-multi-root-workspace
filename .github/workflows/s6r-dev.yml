@@ -248,6 +248,7 @@ jobs:
           const nativeJourneys = observe('tests/integration/lifecycle-activation.integration.spec.ts', [
             'binds the inspected catalog to the inherited Host (native-fixture)',
             'binds the inspected catalog to the inherited Host (native-files)',
+            'binds the inspected catalog to the inherited Host (native-skills)',
           ])
           const retirementContinuity = observe('tests/integration/lifecycle-activation.integration.spec.ts', [
             'binds the inspected catalog to the inherited Host (reinstall-restore)',
@@ -365,9 +366,9 @@ jobs:
             assert.equal(retirementContinuity?.length, 14)
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')
-            assert.equal(nativeJourneys?.length, 2)
+            assert.equal(nativeJourneys?.length, 3)
             for (const test of nativeJourneys) assert.deepEqual(test.statuses, ['passed'], test.title)
-            assert.ok(row && row.passed === row.total && row.passed >= 69, 'retirementContinuity')
+            assert.ok(row && row.passed === row.total && row.passed >= 70, 'retirementContinuity')
           }
           if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(installerContinuity?.length, 7)

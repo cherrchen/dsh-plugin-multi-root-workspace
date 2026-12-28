@@ -37,7 +37,7 @@ export async function inheritedNativeFixture(base: string) {
   const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
-    if (['native-fixture', 'native-files', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
+    if (['native-fixture', 'native-files', 'native-skills', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && originals.some(([key, method]) => Reflect.get(world.fs!, key) !== method)) throw new Error('patch delegate was not restored')
@@ -93,7 +93,7 @@ export async function inheritedNativeFixture(base: string) {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
       reviewed.push(intent.kind)
-      if (process.argv[5] === 'native-files' && intent.kind === 'skills' && !intent.skillsEnabled) return null
+      if (process.argv[5] === 'native-skills' && intent.kind === 'skills' && !intent.skillsEnabled) return null
       if ((process.argv[5] === 'index-fault' && reviewed.length === 4) || process.argv[5] === 'shared-owner-crash') {
         writeFileSync(approvedFile, JSON.stringify(lookup), { flag: 'wx', mode: 0o600 })
       }
@@ -690,7 +690,7 @@ export async function inheritedNativeFixture(base: string) {
       type SkillsReply = { ok: boolean; value?: unknown; error?: { code?: string } }
       const skillsPanel = async (endpoint: string, payload: Record<string, unknown>, signal = requestSignal()): Promise<SkillsReply> =>
         (await panel(endpoint, payload, signal)) as SkillsReply
-      if (fault === 'native-files') {
+      if (fault === 'native-skills') {
         const named = await command('alias-id 1 docs-root')
         if (named?.kind !== 'success' || !named.text.includes('docs-root')) throw new Error('alias-id change failed')
         const enabled = await panel('setSkillsEnabled', { sessionId: world.session.id, id: member, skillsEnabled: true }, requestSignal())
@@ -805,6 +805,8 @@ export async function inheritedNativeFixture(base: string) {
         const injected = await skillsPanel('skillsList', { sessionId: world.session.id, primaryRoot: 'injected' })
         const abortedChanges = await skillsPanel('skillsChanges', { sessionId: world.session.id, generation: panelGeneration }, AbortSignal.abort())
         if (injected.ok || abortedChanges.ok) throw new Error('skills panel accepted an injected or aborted request')
+      }
+      if (fault === 'native-files') {
         const searching = originOf(world.session.id)
         if (!searching.ok) throw new Error('missing supervised file origin')
         const admitSearch = api.admitExecution!
@@ -860,7 +862,7 @@ export async function inheritedNativeFixture(base: string) {
       } else {
         removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
       }
-      const expectedReviewed = fault === 'native-files' ? 'add,add,add,add,access,alias-id,skills,skills,remove' : 'add,add,add,add,access,remove'
+      const expectedReviewed = fault === 'native-skills' ? 'add,add,add,add,access,alias-id,skills,skills,remove' : 'add,add,add,add,access,remove'
       if (!removed.ok || removed.value.count || reviewed.join() !== expectedReviewed) throw new Error('remove failed')
       await independent(retained)
       await checkRevoked?.()
@@ -877,11 +879,17 @@ export async function inheritedNativeFixture(base: string) {
         const removedStat = await files.stat(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
         const removedBytes = await files.readBytes(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget(), 0, 2)
         const removedSearch = await files.search(origin.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'once.txt')
+        if (removedList.ok || 'value' in removedList || removedStat.ok || 'value' in removedStat ||
+          removedBytes.ok || 'value' in removedBytes || removedSearch.ok || 'value' in removedSearch) {
+          throw new Error('removed member operation delivered a value')
+        }
+      }
+      if (fault === 'native-skills') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised file origin')
         const removedCatalog = await skills.listCatalog(origin.value, fileBudget())
         const removedInvoke = await skills.getInvocation(origin.value, fileBudget(), '/docs-root:review')
-        if (removedList.ok || 'value' in removedList || removedStat.ok || 'value' in removedStat ||
-          removedBytes.ok || 'value' in removedBytes || removedSearch.ok || 'value' in removedSearch ||
-          removedInvoke.ok || 'value' in removedInvoke ||
+        if (removedInvoke.ok || 'value' in removedInvoke ||
           (removedCatalog.ok && removedCatalog.value.skills.length !== 0)) {
           throw new Error('removed member operation delivered a value')
         }
