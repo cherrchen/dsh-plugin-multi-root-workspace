@@ -271,9 +271,9 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-skills', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
-    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
       'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
@@ -298,8 +298,8 @@ describe('S6-4 real activation and migration', () => {
     const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
       (['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) ||
-        (['native-fixture', 'native-files', 'switch-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
-        (['native-skills', 'switch-mode'].includes(variant) && r.operation === 'skills') ||
+        (['native-fixture', 'native-files', 'files-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
+        (['native-skills', 'skills-mode'].includes(variant) && r.operation === 'skills') ||
         (variant === 'peer-release-loss' && r.operation === 'files')) &&
       r.operation !== (variant === 'no-delete' ? 'delete' : variant === 'no-patch' ? 'apply_patch' : variant.replace('no-', 'write.')))
     const requirement = requirements.find((r: { operation: string }) => r.operation === 'write')
@@ -625,7 +625,8 @@ describe('S6-4 real activation and migration', () => {
           expect(await successor.stop()).toBe(true)
           expect(run.get(successor.run)?.phase).toBe('retired')
         } finally { db.close() }
-        expect(observe().counts).toEqual({ rev: 4, grants: 0, receipts: 4 })
+        const committed = variant === 'skills-mode' ? 4 : 2
+        expect(observe().counts).toEqual({ rev: committed, grants: 0, receipts: committed })
         return
       }
       if (cold && (variant === 'cold-restore' || variant === 'reinstall-restore')) {

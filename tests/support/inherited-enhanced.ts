@@ -80,55 +80,72 @@ export async function inheritedEnhancedFixture(base: string) {
       const view = await host.authority!.management(ref.value, fileBudget())
       const member = view.ok ? view.value.rows[0]?.member.id : undefined
       if (!view.ok || typeof member !== 'string') throw new Error('missing managed member')
-      const enhancedRead = await readFile(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
-      if (!enhancedRead.ok || enhancedRead.value.text !== 'enhanced') throw new Error('supervised enhanced read failed')
-      mkdirSync(join(extra, 'sub'))
-      await exerciseSupervisedFiles(files, ref.value, { kind: 'additional', rootId: member }, { file: 'enhanced.txt', text: 'enhanced', dir: ['sub'] }, fileBudget)
-      const named = await command('alias-id 1 extra-root')
-      if (named?.kind !== 'success') throw new Error('alias-id change failed')
-      mkdirSync(join(extra, '.agents', 'skills', 'review'), { recursive: true })
-      writeFileSync(join(extra, '.agents', 'skills', 'review', 'SKILL.md'),
-        '---\nname: review\ndescription: review changes\n---\nenhanced body\n')
-      const enhancedCatalog = await skills.listCatalog(ref.value, fileBudget())
-      const enhancedInvoke = await skills.getInvocation(ref.value, fileBudget(), '/extra-root:review')
-      if (!enhancedCatalog.ok || enhancedCatalog.value.skills.length !== 1 ||
-        enhancedCatalog.value.skills[0]!.aliasId !== 'extra-root' || enhancedCatalog.value.skills[0]!.rootId !== member ||
-        !enhancedInvoke.ok || enhancedInvoke.value.content !== 'enhanced body\n') {
-        throw new Error('supervised skills catalog failed')
+      if (process.argv[5] === 'files-mode') {
+        const enhancedRead = await readFile(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
+        if (!enhancedRead.ok || enhancedRead.value.text !== 'enhanced') throw new Error('supervised enhanced read failed')
+        mkdirSync(join(extra, 'sub'))
+        await exerciseSupervisedFiles(files, ref.value, { kind: 'additional', rootId: member }, { file: 'enhanced.txt', text: 'enhanced', dir: ['sub'] }, fileBudget)
       }
-      const skilled = await command('skills 1 off')
-      if (skilled?.kind !== 'success') throw new Error('skills management failed')
-      const emptyCatalog = await skills.listCatalog(ref.value, fileBudget())
-      const deniedInvoke = await skills.getInvocation(ref.value, fileBudget(), '/extra-root:review')
-      if (!emptyCatalog.ok || emptyCatalog.value.skills.length !== 0 || deniedInvoke.ok) {
-        throw new Error('disabled skills were still served')
+      if (process.argv[5] === 'skills-mode') {
+        const named = await command('alias-id 1 extra-root')
+        if (named?.kind !== 'success') throw new Error('alias-id change failed')
+        mkdirSync(join(extra, '.agents', 'skills', 'review'), { recursive: true })
+        writeFileSync(join(extra, '.agents', 'skills', 'review', 'SKILL.md'),
+          '---\nname: review\ndescription: review changes\n---\nenhanced body\n')
+        const enhancedCatalog = await skills.listCatalog(ref.value, fileBudget())
+        const enhancedInvoke = await skills.getInvocation(ref.value, fileBudget(), '/extra-root:review')
+        if (!enhancedCatalog.ok || enhancedCatalog.value.skills.length !== 1 ||
+          enhancedCatalog.value.skills[0]!.aliasId !== 'extra-root' || enhancedCatalog.value.skills[0]!.rootId !== member ||
+          !enhancedInvoke.ok || enhancedInvoke.value.content !== 'enhanced body\n') {
+          throw new Error('supervised skills catalog failed')
+        }
+        const skilled = await command('skills 1 off')
+        if (skilled?.kind !== 'success') throw new Error('skills management failed')
+        const emptyCatalog = await skills.listCatalog(ref.value, fileBudget())
+        const deniedInvoke = await skills.getInvocation(ref.value, fileBudget(), '/extra-root:review')
+        if (!emptyCatalog.ok || emptyCatalog.value.skills.length !== 0 || deniedInvoke.ok) {
+          throw new Error('disabled skills were still served')
+        }
+        const managedView = await host.authority!.management(ref.value, fileBudget())
+        const managedRow = managedView.ok ? managedView.value.rows[0] : undefined
+        if (!managedView.ok || managedRow?.member.id !== member || managedRow.aliasId !== 'extra-root' ||
+          managedRow.skillsEnabled !== false || managedRow.member.access !== 'read-write') throw new Error('management view missed the edits')
       }
-      const managedView = await host.authority!.management(ref.value, fileBudget())
-      const managedRow = managedView.ok ? managedView.value.rows[0] : undefined
-      if (!managedView.ok || managedRow?.member.id !== member || managedRow.aliasId !== 'extra-root' ||
-        managedRow.skillsEnabled !== false || managedRow.member.access !== 'read-write') throw new Error('management view missed the edits')
-      await checkWriteParents(ctx, extra, (file, content) => write(content, file))
-      const checkRevoked = await checkEdits(ctx, extra, session, (file, content) => write(content, file))
+      let checkRevoked: Awaited<ReturnType<typeof checkEdits>> | undefined
+      if (process.argv[5] === 'switch-mode') {
+        await checkWriteParents(ctx, extra, (file, content) => write(content, file))
+        checkRevoked = await checkEdits(ctx, extra, session, (file, content) => write(content, file))
+      }
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
-      const revokedRead = await readFile(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
-      if (revokedRead.ok) throw new Error('revoked member read was not refused')
-      const revokedList = await files.list(ref.value, { kind: 'additional', rootId: member }, [], fileBudget())
-      const revokedStat = await files.stat(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
-      const revokedBytes = await files.readBytes(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget(), 0, 2)
-      const revokedSearch = await files.search(ref.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'enhanced.txt')
-      const revokedCatalog = await skills.listCatalog(ref.value, fileBudget())
-      if (revokedList.ok || 'value' in revokedList || revokedStat.ok || 'value' in revokedStat ||
-        revokedBytes.ok || 'value' in revokedBytes || revokedSearch.ok || 'value' in revokedSearch ||
-        (revokedCatalog.ok && revokedCatalog.value.skills.length !== 0)) {
-        throw new Error('revoked member operation delivered a value')
+      if (process.argv[5] === 'files-mode') {
+        const revokedRead = await readFile(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
+        if (revokedRead.ok) throw new Error('revoked member read was not refused')
+        const revokedList = await files.list(ref.value, { kind: 'additional', rootId: member }, [], fileBudget())
+        const revokedStat = await files.stat(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
+        const revokedBytes = await files.readBytes(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget(), 0, 2)
+        const revokedSearch = await files.search(ref.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'enhanced.txt')
+        if (revokedList.ok || 'value' in revokedList || revokedStat.ok || 'value' in revokedStat ||
+          revokedBytes.ok || 'value' in revokedBytes || revokedSearch.ok || 'value' in revokedSearch) {
+          throw new Error('revoked member operation delivered a value')
+        }
       }
-      await checkRevoked()
+      if (process.argv[5] === 'skills-mode') {
+        const revokedCatalog = await skills.listCatalog(ref.value, fileBudget())
+        const revokedInvoke = await skills.getInvocation(ref.value, fileBudget(), '/extra-root:review')
+        if ((revokedCatalog.ok && revokedCatalog.value.skills.length !== 0) ||
+          revokedInvoke.ok || 'value' in revokedInvoke) {
+          throw new Error('revoked member operation delivered a value')
+        }
+      }
+      await checkRevoked?.()
     }
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files, skills: Skills) {
       try { await exercise(host, originOf, files, skills) }
       catch (error) {
         const known = ['pair', 'before', 'unexpected sandbox capability', 'add', 'direct', 'write', 'revoke',
+          'alias-id change failed', 'supervised skills catalog failed', 'skills management failed',
+          'disabled skills were still served', 'management view missed the edits',
           'missing supervised file origin', 'missing managed member', 'supervised enhanced read failed',
           'revoked member read was not refused', 'revoked member operation delivered a value',
           'supervised list missed the fixture file', 'supervised stat returned the wrong file attributes',
