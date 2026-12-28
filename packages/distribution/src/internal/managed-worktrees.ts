@@ -20,7 +20,7 @@ import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/appli
 import type { CapabilityId } from '@dsh-plugin-multi-root-workspace/domain'
 import { activeOperationFrame, type OperationView } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import { WORKTREE_ERROR_CODES, worktreeEpoch } from '@dsh-plugin-multi-root-workspace/features/worktrees'
-import { createNodeGitInventory, type GitWorktreeCandidate } from '@dsh-plugin-multi-root-workspace/adapters/git'
+import { createNodeGitInventory, checkoutProof, type GitWorktreeCandidate } from '@dsh-plugin-multi-root-workspace/adapters/git'
 import { dispatchCallId, inFileDispatch } from './managed-call-ids.ts'
 import { inOpsProjection } from './managed-ops.ts'
 import type { InstalledDispatch } from './managed-dispatch.ts'
@@ -36,6 +36,7 @@ export type SupervisedWorktreeDiscovery = ((
   parent: Budget,
 ) => Promise<Result<readonly GitWorktreeCandidate[]>>) & {
   readonly guard: (origin: OriginRef, candidate: GitWorktreeCandidate) => Result<WorktreeAddGuard>
+  readonly current: (origin: OriginRef, candidate: GitWorktreeCandidate) => boolean
 }
 
 const stale = () => fail<never>('stale-authorization', 'the supervised worktree dispatch is stale')
@@ -126,12 +127,29 @@ export function managedWorktreeDiscovery(
       const before = observed.value.current()
       if (!before.ok) return before
       if (!current() || activeOperationFrame()?.handle !== frame.handle) return stale()
-      const discovered = await git.discover(execution.primaryRoot, budget)
+      const primaryRoot = execution.primaryRoot
+      const primary = await git.inspectLayout(primaryRoot)
+      if (!current() || activeOperationFrame()?.handle !== frame.handle || !observed.value.current().ok) {
+        return stale()
+      }
+      if (!primary.active) return ok(Object.freeze([]))
+      if (primary.checkout.canonical !== primaryRoot) return stale()
+      const proof = checkoutProof(primary.checkout)
+      const samePrimary = async () => {
+        const seen = await git.inspectLayout(primaryRoot)
+        return seen.active && checkoutProof(seen.checkout) === proof
+      }
+      const discovered = await git.discover(primaryRoot, budget)
       if (!current() || activeOperationFrame()?.handle !== frame.handle) return stale()
       const after = observed.value.current()
       if (!after.ok) return after
       if (!discovered.ok) return discovered
-      const primaryRoot = execution.primaryRoot
+      if (discovered.value.length !== 0) {
+        const held = await samePrimary()
+        if (!current() || activeOperationFrame()?.handle !== frame.handle || !observed.value.current().ok || !held) {
+          return stale()
+        }
+      }
       return ok(Object.freeze(discovered.value
         .filter(candidate => execution.sessionMode !== 'read-only' || candidate.kind === 'B')
         .map(candidate => {
@@ -143,9 +161,12 @@ export function managedWorktreeDiscovery(
               path: candidate.canonical,
               current: live,
               async recheck(budget: Budget) {
-                if (!live()) return stale()
+                const held = () => live() && !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
+                if (!held() || !await samePrimary() || !held()) return stale()
                 const checked = await git.recheck(primaryRoot, frozen, budget)
-                return checked.ok && checked.value === 'same' && live() ? ok(true as const) : stale()
+                if (!held() || !checked.ok || checked.value !== 'same') return stale()
+                if (!await samePrimary() || !held()) return stale()
+                return ok(true as const)
               },
             }),
           })
@@ -172,6 +193,15 @@ export function managedWorktreeDiscovery(
         return issued.guard.current() ? ok(issued.guard) : stale()
       } catch {
         return stale()
+      }
+    },
+    current(origin: OriginRef, candidate: GitWorktreeCandidate): boolean {
+      const issued = guards.get(candidate)
+      if (!issued || issued.origin !== origin) return false
+      try {
+        return issued.guard.current() === true && guards.get(candidate) === issued
+      } catch {
+        return false
       }
     },
   }))

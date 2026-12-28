@@ -1,7 +1,7 @@
 /** Isolated real DSH services. The supervised plugin owns all admission and dispatch. */
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { rootOriginOf } from '../../src/production/root-gate.ts'
 import { readInstalledRoots } from '../../src/production/root-gate.ts'
 import { changeInstalledRoot, type WorktreeRequest } from '../../src/production/managed-change.ts'
@@ -13,7 +13,7 @@ import { fail, type Invocation } from '@dsh-plugin-multi-root-workspace/applicat
 import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -1077,9 +1077,38 @@ export async function inheritedNativeFixture(base: string) {
         }
         const third = findLinked(await discover(origin.value, fileBudget()))
         if (!third) throw new Error('no third linked checkout proof')
+        const indexFile = join(primary, '.git', 'index')
+        const originalIndex = existsSync(indexFile) ? readFileSync(indexFile) : undefined
+        let driftedIndex: Awaited<ReturnType<typeof addLinked>>
+        try {
+          const header = Buffer.alloc(12)
+          header.write('DIRC', 0, 'ascii')
+          header.writeUInt32BE(originalIndex?.readUInt32BE(4) === 3 ? 2 : 3, 4)
+          header.writeUInt32BE(0, 8)
+          writeFileSync(indexFile, Buffer.concat([header, createHash('sha1').update(header).digest()]))
+          const sameDuring = findLinked(await discover(origin.value, fileBudget()))
+          if (!sameDuring || sameDuring.proof !== third.proof) {
+            throw new Error('candidate proof changed with primary index')
+          }
+          driftedIndex = await addLinked(origin.value, third)
+        } finally {
+          if (originalIndex === undefined) rmSync(indexFile, { force: true })
+          else writeFileSync(indexFile, originalIndex)
+        }
+        const sameProof = findLinked(await discover(origin.value, fileBudget()))
+        const afterIndex = await list()
+        if (driftedIndex.ok || driftedIndex.error.code !== 'plan-mismatch' || !afterIndex.ok ||
+          afterIndex.value.count !== 0 || !sameProof || sameProof.proof !== third.proof) {
+          throw new Error('primary index drift did not refuse the worktree add')
+        }
+        if (discover.current(origin.value, sameProof) !== true ||
+          discover.current({ ...origin.value }, sameProof) !== false ||
+          discover.current(origin.value, { ...sameProof }) !== false) {
+          throw new Error('worktree guard current check mismatched')
+        }
         const intent = { kind: 'add' as const, path: linked, access: 'read-write' as 'read-write' | 'read-only' }
         const request = {
-          candidate: third,
+          candidate: sameProof,
           committed: (addition: Parameters<WorktreeRequest['committed']>[0]) => { additions.push(addition) },
         }
         const pendingAdd = changeInstalledRoot(ctx, host, origin.value, await freshView(), intent, confirmRoots,
@@ -1088,6 +1117,7 @@ export async function inheritedNativeFixture(base: string) {
         request.committed = () => { additions.push('swapped' as never) }
         const added = await pendingAdd
         if (!added.ok || additions.length !== 1) throw new Error('the worktree add was not committed')
+        if (discover.current(origin.value, sameProof) !== false) throw new Error('a consumed guard stayed current')
         const addition = additions[0]!
         const managedView = await freshView()
         const listed = await list()
@@ -1098,7 +1128,7 @@ export async function inheritedNativeFixture(base: string) {
           !listed.ok || listed.value.count !== 1 || listed.value.roots[0]?.id !== addition.memberId) {
           throw new Error('committed worktree addition does not match the management view')
         }
-        if (discover.guard(origin.value, third).ok) throw new Error('a consumed worktree guard was reissued')
+        if (discover.guard(origin.value, sameProof).ok) throw new Error('a consumed worktree guard was reissued')
         const removedLinked = await panel('remove', { sessionId: world.session.id, id: addition.memberId }, requestSignal())
         const emptied = await list()
         if (!removedLinked.ok || removedLinked.value.count !== 0 || !emptied.ok || emptied.value.count !== 0 ||
