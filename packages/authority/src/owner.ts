@@ -277,6 +277,20 @@ export type WorktreeGuard = Readonly<{
   | { kind: 'remove'; member: Id; path: string; addedAt: string; incarnation: ManagementView['rows'][number]['incarnation'] }
 )>
 
+/**
+ * The committed facts of one guarded Worktree add. Captured at commit time
+ * from the executed mutation — never inferred by diffing rows afterwards —
+ * and handed out once, to the same live session that submitted the plan.
+ * Possession of the addition confers no authority of its own.
+ */
+export type WorktreeAddition = Readonly<{
+  memberId: Id
+  path: string
+  addedAt: string
+  incarnation: Id
+  access: Access
+}>
+
 /** Running Authority Owner handle. */
 export type AuthorityOwner = Owned & {
   readonly facade: AuthorityControlFacade
@@ -284,12 +298,24 @@ export type AuthorityOwner = Owned & {
   proposeMigration(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
   /** Private self-connection only port; not part of the facade or Follower surface. */
   proposeWorktree(change: Change & { kind: 'add' | 'remove' }, guard: WorktreeGuard, b: Budget): Task<Plan>
+  /**
+   * Private self-connection only port, mirroring `proposeWorktree`: returns
+   * the committed addition attributed to a guarded fresh Worktree add, once,
+   * on proof of the exact submitted plan, receipt and still-live origin.
+   */
+  takeWorktreeAddition(plan: Id, receipt: Receipt, origin: Origin, b: Budget): Result<WorktreeAddition>
   /** Business readiness is independent of transport availability for receipt queries. */
   readonly businessReady: boolean
   readonly connected: boolean
   captureConnection(): () => boolean
   readonly generation: U64
   start(b: Budget): Task<{ gen: U64 }>
+}
+
+type CommittedPlan = {
+  request: Id
+  receipt: Receipt
+  worktree?: { origin: Origin; addition: WorktreeAddition }
 }
 
 type OwnerRuntime = {
@@ -305,7 +331,7 @@ type OwnerRuntime = {
   readonly physical: PhysicalIdentity
   readonly platform: Platform
   readonly queue: StoreQueue
-  readonly committedPlans: Map<Id, { request: Id; receipt: Receipt }>
+  readonly committedPlans: Map<Id, CommittedPlan>
   readonly channels: Map<Channel, ConnectionState>
   readonly channelList: Set<Channel>
   readonly connections: Set<ConnectionState>
@@ -661,7 +687,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     physical: options.physical,
     platform,
     queue: createStoreQueue(),
-    committedPlans: new Map<Id, { request: Id; receipt: Receipt }>(),
+    committedPlans: new Map<Id, CommittedPlan>(),
     channels: new Map<Channel, ConnectionState>(),
     channelList: new Set<Channel>(),
     connections: new Set<ConnectionState>(),
@@ -2415,7 +2441,23 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     const receipt = committed.value
     recordCommitEffects(reconstruction, { gen: o.generation, kind: record.change.kind, document: toParsedDocument(document) })
     markBarrierCommitted(o.barriers, record.plan.id, request, receipt.rev)
-    o.committedPlans.set(record.plan.id, { request, receipt })
+    const committedPlan: CommittedPlan = { request, receipt: { ...receipt } }
+    if (connection === o.selfConnection
+      && submittingGuard?.kind === 'add'
+      && mutation.kind === 'add'
+      && mutation.reviveMemberId === null) {
+      committedPlan.worktree = {
+        origin: bound.value,
+        addition: Object.freeze({
+          memberId: mutation.memberId,
+          path: mutation.candidatePath,
+          addedAt: mutation.addedAt,
+          incarnation: mutation.incarnation,
+          access: mutation.access,
+        }),
+      }
+    }
+    o.committedPlans.set(record.plan.id, committedPlan)
     while (o.committedPlans.size > MAX_COMMITTED_PLANS) {
       const oldest = o.committedPlans.keys().next()
       if (oldest.done) break
@@ -3783,6 +3825,32 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return Promise.resolve(fail('plan-mismatch', 'the Worktree guard target does not match the change'))
       }
       return doPropose(o.selfConnection, structuredClone(change), null, b, snapshot.value)
+    },
+    takeWorktreeAddition(plan, receipt, origin, b) {
+      const saved = o.committedPlans.get(plan)
+      const original = saved?.worktree
+      if (!saved || !original || !receipt
+        || saved.request !== receipt.request
+        || saved.receipt.id !== receipt.id
+        || saved.receipt.digest !== receipt.digest
+        || saved.receipt.rev !== receipt.rev) {
+        return fail('plan-mismatch', 'original Worktree addition unavailable')
+      }
+      const live = liveBoundOrigin(o.selfConnection, origin)
+      if (!live.ok || live.value !== original.origin) {
+        return fail('session-stale', 'original Worktree session unavailable')
+      }
+      const valid = recheckBinding(o.selfConnection, original.origin, b)
+      if (!valid.ok) return valid
+      if (!o.lease?.assertHeld().ok) return fail('authority-unavailable', 'Owner lease unavailable')
+      if (o.committedPlans.get(plan) !== saved
+        || saved.worktree !== original
+        || o.selfConnection.closed
+        || o.selfConnection.origins.get(original.origin.session)?.origin !== original.origin) {
+        return fail('plan-mismatch', 'original Worktree addition unavailable')
+      }
+      delete saved.worktree
+      return ok(original.addition)
     },
     captureConnection() {
       const connection = o.selfConnection

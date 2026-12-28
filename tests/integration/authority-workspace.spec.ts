@@ -1,14 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, realpathSync, writeFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { parseExecutionProjection } from '../../packages/authority/src/protocol.ts'
-import type { WorktreeGuard } from '../../packages/authority/src/owner.ts'
+import type { WorktreeAddition, WorktreeGuard } from '../../packages/authority/src/owner.ts'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { nativeTransportAvailability } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
 import { createPlatformLeaseProvider, prepareProtectedStore, createPhysicalIdentity } from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import { fail, ok, type Result, type Profile, type Id, type U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { sha256Hex, setRootAccessCommand } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { fail, ok, type Result, type Profile, type Id, type U64, type Origin } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { sha256Hex, setRootAccessCommand, addRootCommand } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { createNodeGitInventory } from '@dsh-plugin-multi-root-workspace/adapters/git'
 import { encodeAdmissionDomains, openSqliteIdentityIndex } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import { attachInstalledAuthority, authorityStorePaths, planProfileInstallation, provisionAuthorityStore, startAuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -865,4 +865,121 @@ it.each(['propose', 'approve', 'submit'] as const)('rejects a guarded Worktree %
   expect(calls).toBe(unbindAt)
   expect(snapshot()).toEqual(before)
   expect((await host.list()).ok).toBe(false)
+})
+
+it('hands the committed guarded Worktree addition to the submitting session once', async () => {
+  const primary = realpathSync.native(directory('primary'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: primary, stdio: 'ignore' })
+  git('init', '-q', '-b', 'main')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'initial')
+  git('worktree', 'add', '-q', '-b', 'linked', join(base, 'extra'))
+  const extra = realpathSync.native(join(base, 'extra'))
+  const host = await start(primary)
+  const follower = await start(directory('peer'), host)
+  const take = host.authorityHost.takeWorktreeAddition
+  expect(take).toBeTypeOf('function')
+  expect(follower.authorityHost.takeWorktreeAddition).toBeUndefined()
+
+  const propose = host.authorityHost.proposeWorktree!
+  const inventory = createNodeGitInventory()
+  const discovered = must(await inventory.discover(primary, host.budget))
+  const item = discovered.find(d => d.kind === 'B' && d.canonical === extra)
+  expect(item).toBeDefined()
+  const recheck = async () => {
+    const result = await inventory.recheck(primary, item, host.budget)
+    return result.ok && result.value === 'same' ? ok(true as const) : fail<true>('plan-mismatch', 'stale Git identity')
+  }
+  const bound = must(await host.facade.bindCandidate(extra, host.budget))
+  const plan = must(await propose(
+    { kind: 'add', candidate: bound, access: 'read-write', origin: worktreeOrigin(host) },
+    worktreeAddGuard(extra, () => true, recheck), host.budget))
+  const receipt = must(await host.submit(plan, must(await host.approve(plan))))
+  const row = must(await host.facade.management(host.origin, host.budget)).rows[0]!
+
+  // Plan, receipt and live origin must all match the submitted commit exactly.
+  expect(take!('other-plan' as Id, receipt, host.origin, host.budget))
+    .toMatchObject({ error: { code: 'plan-mismatch' } })
+  for (const patched of [
+    { request: 'other-request' as Id },
+    { id: 'other-receipt' as Id },
+    { digest: sha256Hex('other-receipt') },
+    { rev: '9' as U64 },
+  ]) {
+    expect(take!(plan.id, { ...receipt, ...patched }, host.origin, host.budget))
+      .toMatchObject({ error: { code: 'plan-mismatch' } })
+  }
+  expect(take!(plan.id, receipt, { ...host.origin, session: 'other-session' as Id } as Origin, host.budget))
+    .toMatchObject({ error: { code: 'session-stale' } })
+
+  // The stored proof is a copy: tampering with the returned receipt object
+  // cannot rewrite what the commit recorded.
+  const realId = receipt.id
+  ;(receipt as { id: Id }).id = 'tampered' as Id
+  expect(take!(plan.id, receipt, host.origin, host.budget))
+    .toMatchObject({ error: { code: 'plan-mismatch' } })
+  ;(receipt as { id: Id }).id = realId
+
+  // Exact match under re-entry: a receipt whose `id` read consumes the
+  // addition first must make the outer take fail — no double-consume.
+  let nested: Result<WorktreeAddition> | undefined
+  const reentrant = {
+    ...receipt,
+    get id() {
+      nested = take!(plan.id, receipt, host.origin, host.budget)
+      return receipt.id
+    },
+  }
+  const outer = take!(plan.id, reentrant, host.origin, host.budget)
+  expect(outer).toMatchObject({ error: { code: 'plan-mismatch' } })
+  const addition = must(nested!)
+  expect(Object.isFrozen(addition)).toBe(true)
+  expect(addition).toEqual({
+    memberId: row.member.id,
+    path: extra,
+    addedAt: row.addedAt,
+    incarnation: row.incarnation,
+    access: 'read-write',
+  })
+  // Once only — no replay.
+  expect(take!(plan.id, receipt, host.origin, host.budget))
+    .toMatchObject({ error: { code: 'plan-mismatch' } })
+})
+
+it('refuses Worktree attribution for unguarded adds and after the origin is lost or rebound', async () => {
+  const host = await start(directory('primary'))
+  const take = host.authorityHost.takeWorktreeAddition!
+  const propose = host.authorityHost.proposeWorktree!
+
+  // An unguarded add commits, but there is no attributed Worktree addition.
+  const plainPath = directory('plain')
+  const plainPlan = must(await host.propose(addRootCommand(host.references.candidates.bind(plainPath), 'read-write')))
+  const plainReceipt = must(await host.submit(plainPlan, must(await host.approve(plainPlan))))
+  expect(take(plainPlan.id, plainReceipt, host.origin, host.budget))
+    .toMatchObject({ error: { code: 'plan-mismatch' } })
+
+  const extra = directory('extra')
+  const bound = must(await host.facade.bindCandidate(extra, host.budget))
+  const plan = must(await propose(
+    { kind: 'add', candidate: bound, access: 'read-write', origin: worktreeOrigin(host) },
+    worktreeAddGuard(extra, () => true), host.budget))
+  const receipt = must(await host.submit(plan, must(await host.approve(plan))))
+
+  // The attribution dies with the session; a rebound origin cannot recover it.
+  must(await host.facade.unbindOrigin(host.origin, host.budget))
+  expect(take(plan.id, receipt, host.origin, host.budget))
+    .toMatchObject({ error: { code: 'session-stale' } })
+  const rebound: Origin = { ...host.origin, epoch: 'rebound-epoch' as Id }
+  must(await host.facade.bindOrigin(rebound, host.budget))
+  expect(take(plan.id, receipt, host.origin, host.budget))
+    .toMatchObject({ error: { code: 'session-stale' } })
+  expect(take(plan.id, receipt, rebound, host.budget))
+    .toMatchObject({ error: { code: 'session-stale' } })
+
+  // Disconnect drops the whole self connection; rebinding afterwards cannot
+  // hand the committed addition over either.
+  await host.facade.disconnect()
+  must(await host.bindOrigin())
+  expect(take(plan.id, receipt, host.origin, host.budget))
+    .toMatchObject({ error: { code: 'session-stale' } })
 })
