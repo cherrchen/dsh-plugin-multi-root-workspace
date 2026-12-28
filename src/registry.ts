@@ -1072,7 +1072,7 @@ export class MultiRootRegistry extends Service {
     throw new RootValidationError(
       'storage-unavailable',
       `the root registry store is unavailable (${reason}); `
-      + 'remove or repair $DSH_HOME/storages/' + DOMAIN_NAME + '.json and restart dsh',
+      + 'use the trusted installation status and recovery controls; preserve legacy data',
     )
   }
 

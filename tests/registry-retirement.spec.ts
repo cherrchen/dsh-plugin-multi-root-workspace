@@ -160,8 +160,11 @@ describe('the retired public registry row', () => {
           .rejects.toThrowError(WorktreeError)
         await expect(registry.remoteList(fixture.workspace)).rejects.toThrowError(RemoteAdmissionError)
       }
-      await expect(registry.add(fixture.workspace, { path: fixture.outside }))
-        .rejects.toMatchObject({ code: 'storage-unavailable' })
+      const addRefusal = registry.add(fixture.workspace, { path: fixture.outside })
+      await expect(addRefusal).rejects.toMatchObject({
+        code: 'storage-unavailable', message: expect.stringContaining('preserve legacy data'),
+      })
+      await expect(addRefusal).rejects.not.toThrow(/remove|delete|repair/iu)
 
       // No live remote enumeration or settings-file access without an owned
       // trusted startup: both answers are the static empty/config-derived set.

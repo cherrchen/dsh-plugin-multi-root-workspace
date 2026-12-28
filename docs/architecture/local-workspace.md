@@ -45,7 +45,7 @@ date: 2026-12-08
 
 ## 数据流与生命周期
 
-本节描述**历史加宽组合**的多进程 JSON authority 生命周期；它已从生产退役，仅由上述测试夹具复现。发布的瘦身 `multi-root-registry` 服务只在已暂存 installed-authority 的受管启动中消费并激活该 authority，随后通过 `getProductionRuntime` 装配生产运行时；普通冷 Native 组合不装载此行，也无存储、lease、IPC 或 scope 写路径。未获 owned startup 时服务只校验配置并稳定报告 `storage-failed`/`config-invalid`，拒绝一切 mutation（保留结构化结果），不触碰域、lease 或远端平面。
+本节描述**历史加宽组合**的多进程 JSON authority 生命周期；它已从生产退役，仅由上述测试夹具复现。发布的瘦身 `multi-root-registry` 服务只在已暂存 installed-authority 的受管启动中消费并激活该 authority，随后通过 `getProductionRuntime` 装配生产运行时；普通冷 Native 组合不装载此行，也无存储、lease、IPC 或 scope 写路径。未获 owned startup 时服务只校验配置并稳定报告 `storage-failed`/`config-invalid`，拒绝一切 mutation（保留结构化结果），不触碰域、lease 或远端平面；`storage-unavailable` 拒绝文案指引使用受信安装状态与恢复控制并保留旧数据，绝不指示删除或修复旧 JSON。
 
 **登记。** 命令或面板到达 registry；registry 在按主根串行的队列内读取存储、重分类、校验候选、写入新记录，然后重新发布 scope。候选 canonical 路径必须等于授予目标；主根身份按原始拼写键控。
 
