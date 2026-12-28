@@ -24,6 +24,10 @@ import { activeOperationFrame, type OperationView } from '@dsh-plugin-multi-root
 import {
   normalizeRootRef,
   parseFileRelativeComponents,
+  type LocalByteContent,
+  type LocalListing,
+  type LocalReadBytesInput,
+  type LocalStat,
   type LocalTextContent,
 } from '@dsh-plugin-multi-root-workspace/features/files'
 import { dispatchCallId, inFileDispatch } from './managed-call-ids.ts'
@@ -39,12 +43,27 @@ import type {
   FeatureScope,
 } from './feature-gate.ts'
 
-export type LocalRead = (
+type Root = 'primary' | Readonly<{ kind: 'additional'; rootId: string }>
+type Endpoint<T> = (
   origin: OriginRef,
-  root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
+  root: Root,
   components: readonly string[],
   budget: Budget,
-) => Promise<Result<LocalTextContent>>
+) => Promise<Result<T>>
+
+export type SupervisedFiles = Readonly<{
+  read: Endpoint<LocalTextContent>
+  list: Endpoint<LocalListing>
+  stat: Endpoint<LocalStat>
+  readBytes: (
+    origin: OriginRef,
+    root: Root,
+    components: readonly string[],
+    budget: Budget,
+    offset: number,
+    length: number,
+  ) => Promise<Result<LocalByteContent>>
+}>
 
 type Slot = { gate: FeatureGate; origin: OriginRef; run: FeatureGate['run'] }
 const reads = new AsyncLocalStorage<Slot>()
@@ -77,30 +96,39 @@ export type ManagedFileObservation = Readonly<{
   effectiveCwd: string
 }>
 
-/** One supervised local read = one slot, at most two dispatch turns. The
+/** One supervised local operation = one slot, at most two dispatch turns. The
  * original OriginRef and the real composition methods are captured before
  * the first await; a missing installed `files` requirement merely refuses
  * the operation, it never removes the attachment. */
-export function managedFileReader(
+export function managedFiles(
   host: ManagedHost,
   composition: FeatureComposition,
   dispatch: InstalledDispatch,
   serving: () => boolean,
   resolve: (ref: OriginRef) => Result<ManagedFileSource>,
   observe: (frame: OperationView, budget: Budget) => Result<ManagedFileObservation>,
-): LocalRead {
+): SupervisedFiles {
   const files = composition.files
-  const method = files.read
   const gate = composition.gate
   const binding = host.binding
   const resolver = host.capabilityResolver
   const need = dispatch.requirements.find(row => row.operation === 'files')
 
-  return async (origin, root, components, parent) => {
+  const bind = <T>(
+    action: 'read' | 'readBytes' | 'list' | 'stat',
+    method: (input: LocalReadBytesInput, budget: Budget) => Promise<Result<T>>,
+  ) => async (
+    origin: OriginRef,
+    root: Root,
+    components: readonly string[],
+    parent: Budget,
+    range?: Readonly<{ offset: number; length: number }>,
+  ): Promise<Result<T>> => {
     if (!origin || reads.getStore() !== undefined || activeOperationFrame() !== undefined ||
       inFileDispatch() || inOpsProjection()) {
       return stale()
     }
+    if (!serving()) return stale()
     if (parent.signal.aborted) return fail('cancelled', 'the file read was cancelled')
     if (!Number.isFinite(parent.deadlineMonoMs) || !(performance.now() < parent.deadlineMonoMs)) {
       return fail('timeout', 'the file read deadline elapsed')
@@ -110,12 +138,20 @@ export function managedFileReader(
     if (!need || !need.all.includes('files.local' as CapabilityId)) {
       return fail('capability-condition-unavailable', 'the installed Host has no local files requirement')
     }
+    if ((action === 'readBytes') !== (range !== undefined)) return stale()
+    if (range !== undefined &&
+      (!Number.isSafeInteger(range.offset) || !Number.isSafeInteger(range.length) ||
+        range.offset < 0 || range.length < 0 || !Number.isSafeInteger(range.offset + range.length))) {
+      return fail('invalid-ref', 'the byte range is invalid')
+    }
+    const span = range === undefined ? undefined : { offset: range.offset, length: range.length }
     const selected = normalizeRootRef(root)
     if (!selected.ok) return selected
     if (selected.value !== 'primary' && selected.value.kind === 'remote') {
-      return fail('invalid-ref', 'a remote root is not a local file read')
+      return fail('invalid-ref', 'a remote root is not a local file operation')
     }
-    if (!Array.isArray(components) || components.length === 0) {
+    if (!Array.isArray(components) ||
+      ((action === 'read' || action === 'readBytes') && components.length === 0)) {
       return fail('invalid-ref', 'the file components must be a nonempty array')
     }
     const parsed = parseFileRelativeComponents(components)
@@ -132,11 +168,16 @@ export function managedFileReader(
     const targets: Relative[] = member === undefined ? [] : [{ member, components: parts }]
     const expected = {
       origin,
-      operation: 'files.local.read',
-      kind: 'read',
+      operation: `files.local.${action}`,
+      kind: action === 'readBytes' ? 'read' : action,
       ...(targets.length ? { targets } : {}),
     }
-    const args = sha256Hex(canonicalJson({ operation: expected.operation, root: selected.value, components: parts }))
+    const args = sha256Hex(canonicalJson({
+      operation: expected.operation,
+      root: selected.value,
+      components: parts,
+      ...span,
+    }))
 
     let turns = 0
     let open = true
@@ -145,17 +186,17 @@ export function managedFileReader(
     let firstRequest: FeatureAdmissionRequest | undefined
     let firstIncarnation: Id | undefined
     const current = (): boolean => open && source.current() && serving() && !composition.disposed &&
-      composition.files === files && files.read === method && composition.gate === gate &&
+      composition.files === files && files[action] === method && composition.gate === gate &&
       host.binding === binding && host.capabilityResolver === resolver &&
       parent.signal === parentSignal && parent.deadlineMonoMs === parentDeadline &&
       !parentSignal.aborted && performance.now() < parentDeadline &&
       host.precheck({ need }).ok
 
-    const run: FeatureGate['run'] = async <T>(
+    const run: FeatureGate['run'] = async <U>(
       request: FeatureAdmissionRequest,
       budget: Budget,
-      body: (context: FeatureGateContext) => Promise<Result<T>>,
-    ): Promise<Result<T>> => {
+      body: (context: FeatureGateContext) => Promise<Result<U>>,
+    ): Promise<Result<U>> => {
       if (busy || !current() || request.origin !== origin || !isDeepStrictEqual(request, expected)) return stale()
       if (firstRequest === undefined) firstRequest = request
       if (request !== firstRequest) return stale()
@@ -165,20 +206,20 @@ export function managedFileReader(
       turns += 1
       busy = true
       try {
-        const call = dispatchCallId(host, 'files.local.read' as Id)
+        const call = dispatchCallId(host, expected.operation as Id)
         if (!call.ok) return call
         const invocation: Invocation = {
           call: call.value,
           origin,
           tool: 'files',
-          kind: 'read',
+          kind: expected.kind,
           env: { kind: 'local', namespace: source.namespace },
           policy: source.policy,
           limits: source.limits,
           args,
           targets,
         }
-        return await dispatch.run<T>(invocation, budget, async handle => {
+        return await dispatch.run<U>(invocation, budget, async handle => {
           const frame = host.enforcement.operation(handle)
           if (!frame || activeOperationFrame()?.handle !== frame.handle || frame.invocation !== invocation ||
             frame.admission.call !== invocation.call ||
@@ -274,7 +315,7 @@ export function managedFileReader(
     }
 
     try {
-      const input = { origin, root: selected.value, components: parts }
+      const input = { origin, root: selected.value, components: parts, ...span }
       const budget = Object.freeze({ signal: parentSignal, deadlineMonoMs: parentDeadline })
       const result = await reads.run({ gate, origin, run }, () => method.call(files, input, budget))
       return result.ok && (turns !== 2 || !current()) ? stale() : result
@@ -282,4 +323,13 @@ export function managedFileReader(
       open = false
     }
   }
+
+  const bytes = bind('readBytes', files.readBytes)
+  return Object.freeze({
+    read: bind('read', files.read),
+    list: bind('list', files.list),
+    stat: bind('stat', files.stat),
+    readBytes: (origin, root, components, budget, offset, length) =>
+      bytes(origin, root, components, budget, { offset, length }),
+  } satisfies SupervisedFiles)
 }

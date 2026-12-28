@@ -7,14 +7,15 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { SessionStore, createTestSession } from './session.ts'
 import { mountCompat } from './compat.ts'
 import { checkWriteParents, checkEdits } from './write-parents.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 import { loadRuntimeModule } from '../../scripts/lib/dsh-runtime.mjs'
 import Scope from '../../src/scope.ts'
-import type { ManagedHost, supervisedFileReader } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import type { ManagedHost, supervisedFiles } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { exerciseSupervisedFiles } from './supervised-files.ts'
 import type { rootOriginOf } from '../../src/production/root-gate.ts'
 import type { ConfirmRoots } from '../../src/production/managed-change.ts'
 import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
@@ -37,9 +38,10 @@ export async function inheritedEnhancedFixture(base: string) {
     ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
     await ctx.plugin(Commands)
     const confirmRoots: ConfirmRoots = async ({ plan, request }) => ({ id: plan.id, digest: plan.digest, request })
-    type ReadFile = NonNullable<ReturnType<typeof supervisedFileReader>>
+    type Files = NonNullable<ReturnType<typeof supervisedFiles>>
     const fileBudget = () => ({ signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 })
-    async function exercise(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, readFile: ReadFile) {
+    async function exercise(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files) {
+      const readFile = files.read
       const raw = (o: object) => Reflect.get(o, symbols.original) ?? o
       const fs = raw(ctx.fs)
       const sandbox = raw(ctx.sandbox)
@@ -79,20 +81,34 @@ export async function inheritedEnhancedFixture(base: string) {
       if (!view.ok || typeof member !== 'string') throw new Error('missing managed member')
       const enhancedRead = await readFile(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
       if (!enhancedRead.ok || enhancedRead.value.text !== 'enhanced') throw new Error('supervised enhanced read failed')
+      mkdirSync(join(extra, 'sub'))
+      await exerciseSupervisedFiles(files, ref.value, { kind: 'additional', rootId: member }, { file: 'enhanced.txt', text: 'enhanced', dir: ['sub'] }, fileBudget)
       await checkWriteParents(ctx, extra, (file, content) => write(content, file))
       const checkRevoked = await checkEdits(ctx, extra, session, (file, content) => write(content, file))
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
       const revokedRead = await readFile(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
       if (revokedRead.ok) throw new Error('revoked member read was not refused')
+      const revokedList = await files.list(ref.value, { kind: 'additional', rootId: member }, [], fileBudget())
+      const revokedStat = await files.stat(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
+      const revokedBytes = await files.readBytes(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget(), 0, 2)
+      if (revokedList.ok || 'value' in revokedList || revokedStat.ok || 'value' in revokedStat ||
+        revokedBytes.ok || 'value' in revokedBytes) {
+        throw new Error('revoked member operation delivered a value')
+      }
       await checkRevoked()
     }
-    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, readFile: ReadFile) {
-      try { await exercise(host, originOf, readFile) }
+    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files) {
+      try { await exercise(host, originOf, files) }
       catch (error) {
         const known = ['pair', 'before', 'unexpected sandbox capability', 'add', 'direct', 'write', 'revoke',
           'missing supervised file origin', 'missing managed member', 'supervised enhanced read failed',
-          'revoked member read was not refused',
+          'revoked member read was not refused', 'revoked member operation delivered a value',
+          'supervised list missed the fixture file', 'supervised stat returned the wrong file attributes',
+          'a root stat without components was not refused', 'supervised stat returned the wrong directory attributes',
+          'supervised readBytes returned the wrong slice', 'supervised readBytes past EOF was not empty',
+          'a negative byte range was accepted', 'a parent escape component was accepted',
+          'a copied origin reached readBytes',
           'parent publication failed', 'parent replacement not refused', 'exclusive write contention',
           'edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit', 'replace-all', 'revoked edit']
         const phase = error instanceof Error && known.includes(error.message) ? error.message : 'unexpected-error'

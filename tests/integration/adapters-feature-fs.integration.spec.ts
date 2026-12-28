@@ -132,7 +132,8 @@ describe('node local files port', () => {
 
   it('binds a no-follow object read to the admitted canonical file', async () => {
     const base = makeBase()
-    const real = join(base, 'real')
+    const canonicalBase = realpathSync(base)
+    const real = join(canonicalBase, 'real')
     mkdirSync(real)
     const file = join(real, 'bound.txt')
     writeFileSync(file, 'bound content\n')
@@ -145,15 +146,54 @@ describe('node local files port', () => {
       relative: ['bound.txt'],
     })
     expect(direct).toMatchObject({ ok: true, value: { text: 'bound content\n' } })
+    const realRequest = { path: real, rootPath: real, requestedPath: real, relative: [] as string[] }
+    expect(await noFollow.list(realRequest)).toMatchObject({
+      ok: true,
+      value: { entries: [{ name: 'bound.txt', type: 'file' }] },
+    })
+    expect(await noFollow.stat({ ...realRequest })).toMatchObject({ ok: true, value: { kind: 'directory' } })
     const ordinary = createNodeLocalFilesPort()
-    symlinkSync(real, join(base, 'linked'), 'junction')
-    const linked = join(base, 'linked', 'bound.txt')
-    const request = { path: linked, rootPath: join(base, 'linked'), requestedPath: linked, relative: ['bound.txt'] }
+    symlinkSync(real, join(canonicalBase, 'linked'), 'junction')
+    mkdirSync(join(real, 'sub'))
+    const linked = join(canonicalBase, 'linked', 'bound.txt')
+    const request = { path: linked, rootPath: join(canonicalBase, 'linked'), requestedPath: linked, relative: ['bound.txt'] }
     expect(await noFollow.read(request)).toMatchObject({
       ok: false,
       error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
     })
     expect(await ordinary.read(request)).toMatchObject({ ok: true, value: { text: 'bound content\n' } })
+    const linkedDir = join(canonicalBase, 'linked')
+    const dirRequest = { path: linkedDir, rootPath: linkedDir, requestedPath: linkedDir, relative: [] as string[] }
+    const sub = join(canonicalBase, 'linked', 'sub')
+    const nested = { path: sub, rootPath: real, requestedPath: sub, relative: ['sub'] }
+    expect.soft(await noFollow.list(nested)).toMatchObject({
+      ok: false,
+      error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
+    })
+    expect.soft(await noFollow.stat(request)).toMatchObject({
+      ok: false,
+      error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
+    })
+    expect(await noFollow.list(dirRequest)).toMatchObject({
+      ok: false,
+      error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
+    })
+    expect(await noFollow.stat({ ...dirRequest })).toMatchObject({
+      ok: false,
+      error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
+    })
+    expect(await noFollow.readBytes({ ...request, offset: 1, length: 3 })).toMatchObject({
+      ok: false,
+      error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
+    })
+    expect(await ordinary.list(dirRequest)).toMatchObject({
+      ok: true,
+      value: { entries: [{ name: 'bound.txt', type: 'file' }, { name: 'sub', type: 'directory' }] },
+    })
+    expect(await ordinary.stat(request)).toMatchObject({ ok: true, value: { kind: 'file' } })
+    const ranged = await ordinary.readBytes({ ...request, offset: 1, length: 3 })
+    expect(ranged.ok).toBe(true)
+    if (ranged.ok) expect(Buffer.from(ranged.value.bytes).toString('utf8')).toBe('oun')
   })
 
   it('searches with independent truncated/incomplete flags, root-only ignore files and symlink skipping', async () => {

@@ -22,7 +22,7 @@ import { sshHostPlatform, supervisedSshSource } from './internal/managed-ssh.ts'
 import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import type { FeatureComposition } from './internal/feature-composition.ts'
-import { managedFileReader, type LocalRead } from './internal/managed-files.ts'
+import { managedFiles, type SupervisedFiles } from './internal/managed-files.ts'
 import type { ManagedOpsSource } from './internal/managed-ops.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, matchesEvidence, type issueEvidence } from './internal/launch-evidence.ts'
@@ -1637,15 +1637,15 @@ export function attachSupervisedOps(
   return ok(true)
 }
 
-/** Only the original supervised Host exposes one narrow local text read. It
- * returns the reader or undefined and never hands the raw run to a caller. */
-export function supervisedFileReader(
+/** Only the original supervised Host exposes one narrow local Files port. It
+ * returns the port or undefined and never hands the raw run to a caller. */
+export function supervisedFiles(
   ticket: ReturnType<typeof issueEvidence>,
   host: ManagedHost,
   composition: FeatureComposition,
-  resolve: Parameters<typeof managedFileReader>[4],
-  observe: Parameters<typeof managedFileReader>[5],
-): LocalRead | undefined {
+  resolve: Parameters<typeof managedFiles>[4],
+  observe: Parameters<typeof managedFiles>[5],
+): SupervisedFiles | undefined {
   const dispatch = supervisedDispatch.get(ticket)
   const certified = certifiedDispatch.get(host)
   const ops = supervisedOps.get(host)
@@ -1661,11 +1661,7 @@ export function supervisedFileReader(
     composition.managedHost === host && supervisedOps.get(host) === ops &&
     matchesEvidence(ticket, host) &&
     dispatch.binding === host.binding && dispatch.phase() === 'serving'
-  const reader = managedFileReader(host, composition, certified, serving, resolve, observe)
-  return async (origin, root, components, budget) => {
-    if (!serving()) return fail('stale-authorization', 'the supervised files dispatch is stale')
-    return await reader(origin, root, components, budget)
-  }
+  return managedFiles(host, composition, certified, serving, resolve, observe)
 }
 
 // Reserve only for an original, still-serving Host. The remote adapter

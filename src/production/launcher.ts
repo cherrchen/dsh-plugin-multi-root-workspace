@@ -62,7 +62,7 @@ type LoadWorld = (mode: 'native' | 'enhanced') => Promise<{
   start(
     host: Awaited<ReturnType<typeof openInheritedHost>>['host'],
     originOf: Awaited<ReturnType<typeof openInheritedHost>>['originOf'],
-    readFile: Awaited<ReturnType<typeof openInheritedHost>>['readFile'],
+    files: Awaited<ReturnType<typeof openInheritedHost>>['files'],
   ): Promise<void>
   release(): Promise<void>
 }>
@@ -89,7 +89,7 @@ export async function serveInheritedHost(load: LoadWorld) {
           const { apply } = await import('../command.ts')
           await world.ctx.plugin({ name: 'managed-supervised-roots', inject: ['commands', 'sandboxPolicy'], apply })
         }
-        await world.start(instance.host, instance.originOf, instance.readFile)
+        await world.start(instance.host, instance.originOf, instance.files)
       },
       async release() {
         try { await instance.release() } finally { await world.release() }

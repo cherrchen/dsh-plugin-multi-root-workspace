@@ -455,12 +455,40 @@ function isPathRequest(value: unknown): value is FeatureLocalPathRequest {
   return typeof value === 'object' && value !== null && typeof (value as { path?: unknown }).path === 'string'
 }
 
+/** The opened object is still the admitted path entry: same device, inode and
+ * live canonical spelling. A swapped or rebound target fails closed. */
+async function stillBound(path: string, info: BigIntStats, expectedCanonical: string, kind: 'file' | 'directory'): Promise<boolean> {
+  try {
+    const entry = await lstat(path, { bigint: true })
+    return (kind === 'file' ? entry.isFile() : entry.isDirectory()) && info.ino !== 0n &&
+      entry.dev === info.dev && entry.ino === info.ino && await realpath(path) === expectedCanonical
+  } catch {
+    return false
+  }
+}
+
+/** Capture the live entry identity of an admitted directory or file before a
+ * bounded operation; the caller re-checks stillBound against the same
+ * admitted spelling before returning, never a fresh realpath. */
+async function boundEntry(path: string, directoryOnly: boolean): Promise<Result<Readonly<{ info: BigIntStats; kind: 'file' | 'directory' }>>> {
+  try {
+    const info = await lstat(path, { bigint: true })
+    const kind = info.isDirectory() ? 'directory' as const : 'file' as const
+    if ((directoryOnly && kind !== 'directory') || !await stillBound(path, info, path, kind)) {
+      return fail<never>(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted path changed')
+    }
+    return ok({ info, kind })
+  } catch (error) {
+    return mapFsFailure(error, 'lstat')
+  }
+}
+
 async function readRangeBounded(
   path: string,
   offset: number,
   length: number,
   maxAllowed: number,
-  options: { readonly followSymlinks: boolean; readonly signal?: AbortSignal },
+  options: { readonly followSymlinks: boolean; readonly signal?: AbortSignal; readonly expectedCanonical?: string },
 ): Promise<Result<Uint8Array>> {
   const valid = validatePath(path)
   if (!valid.ok) return valid
@@ -470,17 +498,31 @@ async function readRangeBounded(
   if (offset + length > maxAllowed || offset > maxAllowed) {
     return fail(LOCAL_FS_ERROR_CODES.resourceBudget, 'the byte range exceeds the adapter ceiling')
   }
-  if (length === 0) return ok(new Uint8Array(0))
+  if (length === 0 && options.expectedCanonical === undefined) return ok(new Uint8Array(0))
   const cancelled = cancelledResult<Uint8Array>(options.signal)
   if (cancelled !== undefined) return cancelled
   let handle: FileHandle | undefined
   try {
-    const flags = fsConstants.O_RDONLY | (options.followSymlinks ? 0 : NO_FOLLOW)
+    if (options.expectedCanonical !== undefined && await realpath(path) !== options.expectedCanonical) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
+    }
+    const flags = fsConstants.O_RDONLY | (options.followSymlinks ? 0 : NO_FOLLOW) |
+      (options.expectedCanonical === undefined ? 0 : NONBLOCK)
     handle = await open(path, flags)
     const info = await handle.stat({ bigint: true })
     if (!info.isFile()) return fail(LOCAL_FS_ERROR_CODES.notAFile, 'the path is not a regular file')
+    if (options.expectedCanonical !== undefined &&
+      !await stillBound(path, info, options.expectedCanonical, 'file')) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
+    }
     const size = Number(info.size)
-    if (offset >= size) return ok(new Uint8Array(0))
+    if (offset >= size) {
+      if (options.expectedCanonical !== undefined &&
+        !await stillBound(path, info, options.expectedCanonical, 'file')) {
+        return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
+      }
+      return ok(new Uint8Array(0))
+    }
     const wanted = Math.min(length, size - offset)
     const buffer = Buffer.allocUnsafe(wanted)
     let readOffset = 0
@@ -490,6 +532,10 @@ async function readRangeBounded(
       const read = await handle.read(buffer, readOffset, wanted - readOffset, offset + readOffset)
       if (read.bytesRead === 0) break
       readOffset += read.bytesRead
+    }
+    if (options.expectedCanonical !== undefined &&
+      !await stillBound(path, info, options.expectedCanonical, 'file')) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
     }
     return ok(new Uint8Array(buffer.buffer, buffer.byteOffset, readOffset).slice())
   } catch (error) {
@@ -587,13 +633,8 @@ async function readBoundedBytes(
     if (!info.isFile()) {
       return fail(LOCAL_FS_ERROR_CODES.notAFile, 'the path is not a regular file')
     }
-    const stillBound = async () => {
-      if (options.expectedCanonical === undefined) return true
-      const entry = await lstat(path, { bigint: true })
-      return entry.isFile() && info.ino !== 0n && entry.dev === info.dev && entry.ino === info.ino &&
-        await realpath(path) === options.expectedCanonical
-    }
-    if (options.expectedCanonical !== undefined && !await stillBound()) {
+    if (options.expectedCanonical !== undefined &&
+      !await stillBound(path, info, options.expectedCanonical, 'file')) {
       return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
     }
     if (info.size > BigInt(maxBytes)) {
@@ -625,7 +666,8 @@ async function readBoundedBytes(
     }
     const after = cancelledResult<Uint8Array>(options.signal)
     if (after !== undefined) return after
-    if (options.expectedCanonical !== undefined && !await stillBound()) {
+    if (options.expectedCanonical !== undefined &&
+      !await stillBound(path, info, options.expectedCanonical, 'file')) {
       return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
     }
     return ok(new Uint8Array(buffer.buffer, buffer.byteOffset, offset).slice())
@@ -1611,8 +1653,14 @@ export function createNodeLocalFilesPort(options: LocalFilesPortOptions = {}): L
     if (!isPathRequest(input)) return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the local listing path is invalid')
     const context = signalOrBudgetDenial(budgetOrSignal, 'list')
     if (context.denial !== undefined) return context.denial
-    const detailed = await listPathDetailed(input.path, maxListEntries, context.signal)
+    const path = input.path
+    const before = !followSymlinks ? await boundEntry(path, true) : undefined
+    if (before !== undefined && !before.ok) return before
+    const detailed = await listPathDetailed(path, maxListEntries, context.signal)
     if (!detailed.ok) return detailed
+    if (before !== undefined && !await stillBound(path, before.value.info, path, 'directory')) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted directory changed')
+    }
     return ok({
       entries: detailed.value.map(entry => ({ name: entry.name, type: entry.type })),
       truncated: false,
@@ -1628,7 +1676,15 @@ export function createNodeLocalFilesPort(options: LocalFilesPortOptions = {}): L
     if (!isPathRequest(input)) return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the local stat path is invalid')
     const context = signalOrBudgetDenial(budgetOrSignal, 'stat')
     if (context.denial !== undefined) return context.denial
-    return await featureStat(input.path, context.signal)
+    const path = input.path
+    const bound = !followSymlinks ? await boundEntry(path, false) : undefined
+    if (bound !== undefined && !bound.ok) return bound
+    const stated = await featureStat(path, context.signal)
+    if (!stated.ok) return stated
+    if (bound !== undefined && !await stillBound(path, bound.value.info, path, bound.value.kind)) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted path changed')
+    }
+    return stated
   }
 
   const readTextFile = async (path: string, maxBytes: number, signal?: AbortSignal): Promise<Result<LocalTextFile>> =>
@@ -1688,6 +1744,7 @@ export function createNodeLocalFilesPort(options: LocalFilesPortOptions = {}): L
     const bytes = await readRangeBounded(input.path, offset, length, maxReadLimit, {
       followSymlinks,
       ...(context.signal === undefined ? {} : { signal: context.signal }),
+      ...(!followSymlinks ? { expectedCanonical: input.path } : {}),
     })
     if (!bytes.ok) return bytes
     return ok({ bytes: bytes.value, size: bytes.value.byteLength })

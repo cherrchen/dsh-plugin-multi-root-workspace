@@ -11,8 +11,8 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { fail, ok, type Id, type Invocation, type Budget, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { mountManagedDispatch, supervisedFileReader, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import type { LocalTextContent } from '@dsh-plugin-multi-root-workspace/features/files'
+import { mountManagedDispatch, supervisedFiles, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import type { LocalByteContent, LocalListing, LocalStat, LocalTextContent } from '@dsh-plugin-multi-root-workspace/features/files'
 import { MultiRootProviders, isMultiRootProvider } from '../providers.ts'
 import { installedFileSource, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootOriginOf, takeInstalledOperation, type RootLiveSession } from './root-gate.ts'
 import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
@@ -556,6 +556,19 @@ export function enhancedBinding(ctx: Context, release: string) {
   return { options, mount }
 }
 
+/** Private supervised local Files port shape. Declared from exported surface
+ * types only so declaration emit never names the internal module. */
+type SupervisedFiles = Readonly<{
+  read: (origin: OriginRef, root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
+    components: readonly string[], budget: Budget) => Promise<Result<LocalTextContent>>
+  list: (origin: OriginRef, root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
+    components: readonly string[], budget: Budget) => Promise<Result<LocalListing>>
+  stat: (origin: OriginRef, root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
+    components: readonly string[], budget: Budget) => Promise<Result<LocalStat>>
+  readBytes: (origin: OriginRef, root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
+    components: readonly string[], budget: Budget, offset: number, length: number) => Promise<Result<LocalByteContent>>
+}>
+
 export async function openSupervised(ctx: Context, legacyRoot: string) {
   const startup = installedAuthority(ctx)
   if (!startup?.launch.ticket || startup.consumed || !startup.launch.supervisedEntry) throw new Error('private-launch-required')
@@ -570,16 +583,15 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
     if (!result.ok) throw new Error(result.error.code)
     const host = result.value.managedHost
     if (!host.currentState().ready) throw new Error('capability-missing')
-    const readFile: ((origin: OriginRef, root: 'primary' | Readonly<{ kind: 'additional'; rootId: string }>,
-      components: readonly string[], budget: Budget) => Promise<Result<LocalTextContent>>) | undefined = supervisedFileReader(
+    const files: SupervisedFiles | undefined = supervisedFiles(
       startup.launch.ticket, host, result.value.composition,
       ref => installedFileSource(ctx, ref),
       (frame, budget) => takeInstalledOperation(host, frame, budget),
     )
-    if (readFile === undefined) throw new Error('authority-unavailable')
+    if (files === undefined) throw new Error('authority-unavailable')
     return {
       host,
-      readFile,
+      files,
       canOfferWrite(sessionId: string) {
         const ref = rootOriginOf(ctx, sessionId)
         if (!ref.ok) return false

@@ -13,11 +13,12 @@ import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { loadRuntimeModule } from '../../scripts/lib/dsh-runtime.mjs'
-import { authorityStorePaths, type ManagedHost, type supervisedFileReader } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { authorityStorePaths, type ManagedHost, type supervisedFiles } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import Scope from '../../src/scope.ts'
 import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
 import { checkWriteParents, checkEdits, checkNativePatch } from './write-parents.ts'
+import { exerciseSupervisedFiles } from './supervised-files.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 
 export async function inheritedNativeFixture(base: string) {
@@ -109,9 +110,10 @@ export async function inheritedNativeFixture(base: string) {
       return { id: plan.id, digest: plan.digest, request: reviewed.length === 2 ? randomUUID() as typeof request : request }
     }
     phase = 'attach-authority'
-    type ReadFile = NonNullable<ReturnType<typeof supervisedFileReader>>
+    type Files = NonNullable<ReturnType<typeof supervisedFiles>>
     const fileBudget = () => ({ signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 })
-    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, readFile: ReadFile) {
+    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files) {
+      const readFile = files.read
       const fault = process.argv[5]
       if (recoveringReceipt) {
         const { request } = JSON.parse(readFileSync(approvedFile, 'utf8'))
@@ -487,6 +489,18 @@ export async function inheritedNativeFixture(base: string) {
         if (!primaryRead.ok || primaryRead.value.text !== 'isolated') throw new Error('supervised primary read failed')
         const memberRead = await readFile(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
         if (!memberRead.ok || memberRead.value.text !== 'one-shot') throw new Error('supervised member read failed')
+        writeFileSync(join(primary, 'blob.bin'), Buffer.from([0xff, 0xfe, 0xff]))
+        mkdirSync(join(primary, 'sub'))
+        mkdirSync(join(extra, 'sub'))
+        const binaryRead = await readFile(origin.value, 'primary', ['blob.bin'], fileBudget())
+        if (binaryRead.ok || 'value' in binaryRead) throw new Error('invalid UTF-8 text was accepted')
+        const binarySlice = await files.readBytes(origin.value, 'primary', ['blob.bin'], fileBudget(), 0, 2)
+        if (!binarySlice.ok || binarySlice.value.bytes.length !== 2 ||
+          binarySlice.value.bytes[0] !== 0xff || binarySlice.value.bytes[1] !== 0xfe) {
+          throw new Error('supervised readBytes of binary file failed')
+        }
+        await exerciseSupervisedFiles(files, origin.value, 'primary', { file: 'dispatch.txt', text: 'isolated', dir: ['sub'] }, fileBudget)
+        await exerciseSupervisedFiles(files, origin.value, { kind: 'additional', rootId: member }, { file: 'once.txt', text: 'one-shot', dir: ['sub'] }, fileBudget)
         const admitExecution = api.admitExecution!
         let calls = 0
         const seen: Invocation[] = []
@@ -688,6 +702,13 @@ export async function inheritedNativeFixture(base: string) {
         if (!origin.ok) throw new Error('missing supervised file origin')
         const removedRead = await readFile(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
         if (removedRead.ok) throw new Error('removed member read was not refused')
+        const removedList = await files.list(origin.value, { kind: 'additional', rootId: member }, [], fileBudget())
+        const removedStat = await files.stat(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
+        const removedBytes = await files.readBytes(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget(), 0, 2)
+        if (removedList.ok || 'value' in removedList || removedStat.ok || 'value' in removedStat ||
+          removedBytes.ok || 'value' in removedBytes) {
+          throw new Error('removed member operation delivered a value')
+        }
       }
       phase = 'complete'
     }
