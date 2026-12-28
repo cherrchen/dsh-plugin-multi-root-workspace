@@ -37,6 +37,7 @@ export type SupervisedWorktreeDiscovery = ((
 ) => Promise<Result<readonly GitWorktreeCandidate[]>>) & {
   readonly guard: (origin: OriginRef, candidate: GitWorktreeCandidate) => Result<WorktreeAddGuard>
   readonly current: (origin: OriginRef, candidate: GitWorktreeCandidate) => boolean
+  readonly samePrimary: (left: GitWorktreeCandidate, right: GitWorktreeCandidate) => boolean
 }
 
 const stale = () => fail<never>('stale-authorization', 'the supervised worktree dispatch is stale')
@@ -61,7 +62,7 @@ export function managedWorktreeDiscovery(
   const binding = host.binding
   const resolver = host.capabilityResolver
   const need = dispatch.requirements.find(row => row.operation === 'worktree')
-  const guards = new WeakMap<GitWorktreeCandidate, { origin: OriginRef; guard: WorktreeAddGuard }>()
+  const guards = new WeakMap<GitWorktreeCandidate, { origin: OriginRef; guard: WorktreeAddGuard; primaryProof: string }>()
 
   const discover = async (origin: OriginRef, parent: Budget): Promise<Result<readonly GitWorktreeCandidate[]>> => {
     if (!origin || activeOperationFrame() !== undefined || inFileDispatch() || inOpsProjection()) {
@@ -156,6 +157,7 @@ export function managedWorktreeDiscovery(
           const frozen = Object.freeze({ ...candidate })
           guards.set(frozen, {
             origin,
+            primaryProof: proof,
             guard: Object.freeze({
               kind: 'add' as const,
               path: candidate.canonical,
@@ -203,6 +205,15 @@ export function managedWorktreeDiscovery(
       } catch {
         return false
       }
+    },
+    /** Candidate proofs exclude the primary admin/index identity, so a deep
+     * equal alone cannot tell whether two candidates were issued under the
+     * same primary checkout. Issued entries carry the captured primary
+     * proof; equal proofs mean the panel may keep its opaque prompt id. */
+    samePrimary(left: GitWorktreeCandidate, right: GitWorktreeCandidate): boolean {
+      const a = guards.get(left)
+      const b = guards.get(right)
+      return !!a && !!b && a.primaryProof === b.primaryProof
     },
   }))
 }

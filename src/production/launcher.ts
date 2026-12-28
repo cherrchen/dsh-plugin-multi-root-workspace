@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
 import { createManagedSkillsPanel } from './managed-skills-panel.ts'
+import { createManagedWorktreePanel } from './managed-worktree-panel.ts'
 export { stageAuthorityLaunch }
 
 export function stageInheritedAuthority(ctx: Context): void {
@@ -92,7 +93,10 @@ export async function serveInheritedHost(load: LoadWorld) {
             canOfferWrite: instance.canOfferWrite,
             ...(confirmRoots && { confirm: confirmRoots }),
             skills: createManagedSkillsPanel(world.ctx, instance.skills),
-            ...(instance.discoverWorktrees && { discoverWorktrees: instance.discoverWorktrees }),
+            ...(instance.discoverWorktrees && {
+              discoverWorktrees: instance.discoverWorktrees,
+              worktrees: createManagedWorktreePanel(world.ctx, instance.discoverWorktrees),
+            }),
             ...(lookupApproved && { lookupApproved }),
           })
           Object.defineProperty(startup, 'management', {

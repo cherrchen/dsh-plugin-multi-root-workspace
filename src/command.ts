@@ -1261,6 +1261,23 @@ async function dispatchPanelRequest(
       return { ok: true, value }
     }
     if (installedAuthority(ctx)?.launch.supervisedEntry) {
+      // The supervised worktree bridge answers only the explicit read-only
+      // prompt; every other operation — including `fresh` — is refused on the
+      // installed Host and NEVER falls through to the legacy service
+      // (ADR-0039 §6.3: no auto offers before shared reminder state exists).
+      if ((WORKTREE_ENDPOINTS as readonly string[]).includes(endpoint)) {
+        const parsedWorktree = parseWorktreeCall(endpoint, payload)
+        if (!parsedWorktree.ok) {
+          return { ok: false, error: { code: 'panel/bad-request', message: parsedWorktree.message, details: {} } }
+        }
+        const call = parsedWorktree.value
+        panelSessionId = call.sessionId
+        const bridge = installedAuthority(ctx)?.management?.worktrees
+        if (call.endpoint !== 'worktreePrompt' || call.fresh === true || bridge === undefined) {
+          throw new WorktreeError('worktree/not-available', 'worktree root suggestions are not mounted in this composition')
+        }
+        return { ok: true, value: await bridge.prompt(call.sessionId, signal) }
+      }
       const parsed = parsePanelCall(endpoint, payload)
       if (!parsed.ok) return panelParseFailure(endpoint, payload, parsed.message)
       const call = parsed.value

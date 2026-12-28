@@ -12,6 +12,7 @@ import { installedAuthority } from '../../src/production/installed-authority.ts'
 import { fail, type Invocation } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
+import { worktreePromptAnswerSchema } from '../../src/worktrees-contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -412,6 +413,11 @@ export async function inheritedNativeFixture(base: string) {
       const requestSignal = () => AbortSignal.timeout(20_000)
       const panel = panels.get(PANEL_CHANNEL)!
       const list = (signal = requestSignal()) => panel('list', { sessionId: world.session.id }, signal)
+      const worktreePrompt = async (signal?: AbortSignal) => {
+        const reply = await panel('worktreePrompt', { sessionId: world.session.id }, signal ?? requestSignal())
+        if (!reply.ok) throw new Error(`worktreePrompt refused: ${reply.error.code}`)
+        return worktreePromptAnswerSchema.parse(reply.value)
+      }
       if (!originOf(world.session.id).ok || !panel) throw new Error('missing management Host')
       if (process.argv[5] === 'installed') {
         const origin = originOf(world.session.id)
@@ -504,6 +510,53 @@ export async function inheritedNativeFixture(base: string) {
           }
         } finally {
           api.admitExecution = admitWorktree
+        }
+        const promptView = worktreePrompt
+        const firstPrompt = await promptView()
+        if (firstPrompt.prompts.length !== 1 || firstPrompt.viewRevision.length === 0) {
+          throw new Error('worktreePrompt did not list exactly the linked checkout')
+        }
+        const offer = firstPrompt.prompts[0]!
+        const offerKeys = ['access', 'branch', 'effectiveAccess', 'id', 'key', 'kind', 'path', 'primaryRoot', 'remaining', 'viewRevision']
+        if (!isDeepStrictEqual(Object.keys(offer).sort(), offerKeys.slice().sort()) ||
+          offer.key.length === 0 || offer.id === offer.key || offer.kind !== 'worktree' ||
+          offer.path !== linked || offer.primaryRoot !== realpathSync(primary) ||
+          offer.access !== 'inherit' || offer.effectiveAccess !== 'read-write' ||
+          offer.branch !== 'linked' || offer.remaining !== 1 ||
+          offer.viewRevision !== firstPrompt.viewRevision) {
+          throw new Error('worktreePrompt leaked private data or lost the offer shape')
+        }
+        const secondPrompt = await promptView()
+        if (secondPrompt.prompts.length !== 1 || secondPrompt.prompts[0]!.id !== offer.id ||
+          secondPrompt.viewRevision !== firstPrompt.viewRevision) {
+          throw new Error('a repeated worktreePrompt renewed a live offer id')
+        }
+        const stalePrompt = await panel('worktreePrompt', { sessionId: 'bogus' }, requestSignal())
+        if (stalePrompt.ok || stalePrompt.error.code !== 'worktree/session-stale') {
+          throw new Error('a stale session received worktree offers')
+        }
+        const abortedPrompt = await panel('worktreePrompt', { sessionId: world.session.id }, AbortSignal.abort())
+        if (abortedPrompt.ok) throw new Error('an aborted request received worktree offers')
+        const injectedPath = await panel('worktreePrompt',
+          { sessionId: world.session.id, path: linked }, requestSignal())
+        if (injectedPath.ok || injectedPath.error.code !== 'panel/bad-request') {
+          throw new Error('an injected path reached worktreePrompt')
+        }
+        const freshPrompt = await panel('worktreePrompt', { sessionId: world.session.id, fresh: true }, requestSignal())
+        if (freshPrompt.ok || freshPrompt.error.code !== 'worktree/not-available') {
+          throw new Error('a fresh worktree probe was offered on the installed Host')
+        }
+        const unseen = await panel('worktreePromptSeen',
+          { sessionId: world.session.id, promptIds: [offer.id] }, requestSignal())
+        if (unseen.ok || unseen.error.code !== 'worktree/not-available') {
+          throw new Error('an unimplemented worktree operation was offered')
+        }
+        installWorktreeSettings(ctx, () => false, () => {})
+        installWorktreeSettings(ctx, () => true, () => {})
+        const rotatedPrompt = await promptView()
+        if (rotatedPrompt.prompts.length !== 1 || rotatedPrompt.prompts[0]!.id === offer.id ||
+          rotatedPrompt.viewRevision === firstPrompt.viewRevision) {
+          throw new Error('a settings rotation kept a stale offer id')
         }
       }
       if (process.argv[5] === 'peer-release-loss') {
@@ -1045,6 +1098,7 @@ export async function inheritedNativeFixture(base: string) {
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised worktree origin')
         const discover = installedAuthority(ctx)!.management!.discoverWorktrees!
+        const promptNow = worktreePrompt
         const additions: Array<Parameters<WorktreeRequest['committed']>[0]> = []
         const freshView = async () => {
           const view = await readInstalledRoots(ctx, origin.value, fileBudget(), 'management')
@@ -1080,6 +1134,7 @@ export async function inheritedNativeFixture(base: string) {
         const indexFile = join(primary, '.git', 'index')
         const originalIndex = existsSync(indexFile) ? readFileSync(indexFile) : undefined
         let driftedIndex: Awaited<ReturnType<typeof addLinked>>
+        const beforeDriftPrompt = await promptNow()
         try {
           const header = Buffer.alloc(12)
           header.write('DIRC', 0, 'ascii')
@@ -1089,6 +1144,12 @@ export async function inheritedNativeFixture(base: string) {
           const sameDuring = findLinked(await discover(origin.value, fileBudget()))
           if (!sameDuring || sameDuring.proof !== third.proof) {
             throw new Error('candidate proof changed with primary index')
+          }
+          const duringDriftPrompt = await promptNow()
+          if (duringDriftPrompt.prompts.length !== 1 || beforeDriftPrompt.prompts.length !== 1 ||
+            duringDriftPrompt.prompts[0]!.id === beforeDriftPrompt.prompts[0]!.id ||
+            duringDriftPrompt.viewRevision === beforeDriftPrompt.viewRevision) {
+            throw new Error('primary index drift kept a stale offer id')
           }
           driftedIndex = await addLinked(origin.value, third)
         } finally {
@@ -1129,11 +1190,19 @@ export async function inheritedNativeFixture(base: string) {
           throw new Error('committed worktree addition does not match the management view')
         }
         if (discover.guard(origin.value, sameProof).ok) throw new Error('a consumed worktree guard was reissued')
+        const whileRegistered = await promptNow()
+        if (whileRegistered.prompts.length !== 0) {
+          throw new Error('a registered checkout stayed visible as an offer')
+        }
         const removedLinked = await panel('remove', { sessionId: world.session.id, id: addition.memberId }, requestSignal())
         const emptied = await list()
         if (!removedLinked.ok || removedLinked.value.count !== 0 || !emptied.ok || emptied.value.count !== 0 ||
           reviewed.join(',') !== 'add,add,add,add,access,remove,add,add,add,remove') {
           throw new Error('linked worktree removal failed')
+        }
+        const reOffered = await promptNow()
+        if (reOffered.prompts.length !== 1 || reOffered.prompts[0]!.path !== linked) {
+          throw new Error('a removed checkout was not re-offered')
         }
       }
       phase = 'complete'
