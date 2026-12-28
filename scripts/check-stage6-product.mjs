@@ -28,11 +28,17 @@ export function authorityGraph(meta) {
     'adapters/src/sqlite/store', 'distribution/src/bootstrap'].map(id => 'packages/' + id + '.ts')
   required.push('src/production/installed-authority.ts', 'src/production/launcher.ts', 'src/production/installer.ts')
   if (!meta) return { status: 'NOT_RUN', missing: required }
-  const roots = ['registry', 'index', 'authority-launcher']
+  const facades = { registry: 'src/registry.ts', index: 'src/index.ts', 'authority-launcher': 'src/production/launcher.ts' }
+  const roots = Object.keys(facades)
   if (meta.face !== 'host' || meta.schema !== 1 || roots.some(name => !meta.entries?.[name]?.file)) throw new Error('invalid host graph')
   if (typeof meta.digest !== 'string' || computeMetafileDigest(meta) !== meta.digest) throw new Error('invalid host graph digest')
   const paths = roots.map(name => {
-    const reachable = new Set([meta.entries[name].file])
+    const fileName = meta.entries[name].file
+    const entry = meta.chunks[fileName]
+    if (fileName !== `lib/${name}.js` || entry?.isEntry !== true || entry.facadeModuleId !== facades[name]) {
+      throw new Error('invalid host entry identity')
+    }
+    const reachable = new Set([fileName])
     for (const file of reachable) {
       const chunk = meta.chunks[file]
       if (!chunk) throw new Error('missing host chunk')

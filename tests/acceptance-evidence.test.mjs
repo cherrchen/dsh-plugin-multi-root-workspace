@@ -809,18 +809,30 @@ test('a distribution barrel, a tree-shaken Owner and unreachable IPC cannot sati
   const ids = authorityGraph(null).missing
   const chunk = { imports: [], dynamicImports: [] }
   const graph = { schema: 1, digest: 'a'.repeat(64), face: 'host', entries: {
-    registry: { file: 'registry.js' }, index: { file: 'index.js' }, 'authority-launcher': { file: 'launcher.js' }, unrelated: { file: 'unused.js' },
+    registry: { file: 'lib/registry.js' }, index: { file: 'lib/index.js' }, 'authority-launcher': { file: 'lib/authority-launcher.js' }, unrelated: { file: 'unused.js' },
   },
-    chunks: { 'registry.js': { imports: [], dynamicImports: ['boot.js'] }, 'boot.js': { ...chunk, moduleIds: ids }, 'unused.js': chunk,
-      'index.js': { imports: ['registry.js'], dynamicImports: [] }, 'launcher.js': { imports: ['boot.js'], dynamicImports: [] } },
+    chunks: { 'boot.js': { ...chunk, moduleIds: ids }, 'unused.js': chunk,
+      'lib/registry.js': { ...chunk, isEntry: true, facadeModuleId: 'src/registry.ts', dynamicImports: ['boot.js'] },
+      'lib/index.js': { ...chunk, isEntry: true, facadeModuleId: 'src/index.ts', imports: ['lib/registry.js'] },
+      'lib/authority-launcher.js': { ...chunk, isEntry: true, facadeModuleId: 'src/production/launcher.ts', imports: ['boot.js'] } },
     modules: ids.map(id => ({ id, chunk: 'boot.js', renderedLength: 100 })) }
   assert.throws(() => authorityGraph({ ...graph, digest: undefined }), /digest/)
   assert.throws(() => authorityGraph(graph), /digest/)
   graph.digest = computeMetafileDigest(graph)
   assert.equal(authorityGraph(graph).status, 'PASS')
-  for (const [entry, file] of [['index', 'index.js'], ['authority-launcher', 'launcher.js']]) {
+  for (const mutate of [
+    meta => { meta.entries.index.file = meta.entries.registry.file },
+    meta => { meta.chunks['lib/registry.js'].isEntry = false },
+    meta => { meta.chunks['lib/authority-launcher.js'].facadeModuleId = 'src/index.ts' },
+  ]) {
+    const swapped = structuredClone(graph)
+    mutate(swapped)
+    swapped.digest = computeMetafileDigest(swapped)
+    assert.throws(() => authorityGraph(swapped), /entry identity/)
+  }
+  for (const entry of ['index', 'authority-launcher']) {
     const detached = structuredClone(graph)
-    detached.chunks[file] = chunk
+    detached.chunks[detached.entries[entry].file].imports = []
     detached.digest = computeMetafileDigest(detached)
     const result = authorityGraph(detached)
     assert.equal(result.status, 'FAIL')
