@@ -108,7 +108,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import type { FeatureGate } from './feature-gate.ts'
 import { createManagedFeatureGate, featureAdmissionRequired } from './feature-gate.ts'
-import { filesOnlyGate } from './managed-files.ts'
+import { supervisedReadGate } from './managed-files.ts'
 import {
   createDefaultOpenSshHelper,
   toTrustedSshHelperEndpoint,
@@ -538,7 +538,7 @@ export async function createFeatureComposition(
     ...(options.context?.defaultTimeoutMs === undefined ? {} : { defaultTimeoutMs: options.context.defaultTimeoutMs }),
   })
   const skills = createSkillsFeature({
-    gate,
+    gate: featureAdmissionRequired(options.host) ? supervisedReadGate(gate, 'skills') : gate,
     fs: featureAdmissionRequired(options.host) ? createNodeContextFsPort({ followSymlinks: false }) as unknown as ContextFsPort : contextFs,
     ...(options.context?.nowMonoMs === undefined ? {} : { nowMonoMs: options.context.nowMonoMs }),
     ...(options.context?.defaultTimeoutMs === undefined ? {} : { defaultTimeoutMs: options.context.defaultTimeoutMs }),
@@ -847,7 +847,7 @@ export async function createFeatureComposition(
   const files = createFilesFeature({
     // Only the installed composition narrows its Files gate to the private
     // supervised slot; every other path keeps the ordinary gate identity.
-    gate: featureAdmissionRequired(options.host) ? filesOnlyGate(gate) : gate,
+    gate: featureAdmissionRequired(options.host) ? supervisedReadGate(gate) : gate,
     local: filesLocal,
     remote: filesRemoteIo,
     authorization: filesAuthorization,

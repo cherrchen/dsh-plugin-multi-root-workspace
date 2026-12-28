@@ -22,7 +22,7 @@ import { sshHostPlatform, supervisedSshSource } from './internal/managed-ssh.ts'
 import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import type { FeatureComposition } from './internal/feature-composition.ts'
-import { managedFiles, type SupervisedFiles } from './internal/managed-files.ts'
+import { managedFiles, type SupervisedFiles, type SupervisedSkills } from './internal/managed-files.ts'
 import type { ManagedOpsSource } from './internal/managed-ops.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, matchesEvidence, type issueEvidence } from './internal/launch-evidence.ts'
@@ -1645,7 +1645,7 @@ export function supervisedFiles(
   composition: FeatureComposition,
   resolve: Parameters<typeof managedFiles>[4],
   observe: Parameters<typeof managedFiles>[5],
-): SupervisedFiles | undefined {
+): (SupervisedFiles & Readonly<{ skills: SupervisedSkills }>) | undefined {
   const dispatch = supervisedDispatch.get(ticket)
   const certified = certifiedDispatch.get(host)
   const ops = supervisedOps.get(host)

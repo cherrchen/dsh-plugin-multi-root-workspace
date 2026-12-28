@@ -1177,7 +1177,7 @@ type OpsObservation = {
   effectiveCwd: string
   readonly rows: readonly ExecutionRow[]
   current(): Result<true>
-  review(): Promise<Result<true>>
+  review(expected?: ManagementView): Promise<Result<true>>
 }
 const installedOps = new WeakMap<Admission,
   (host: ManagedHost, frame: OperationView, budget: Budget) => Result<OpsObservation>>()
@@ -1222,7 +1222,7 @@ export function installedFileSource(ctx: Context, ref: OriginRef) {
       sha256Hex(canonicalJson(fresh.value.policy)) === policy &&
       sha256Hex(canonicalJson(['files', fresh.value.effectiveCwd, service.dshHomeConfig])) === limits
   }
-  return ok({ policy, limits, namespace, current })
+  return ok({ policy, limits, namespace, current, management: (budget: Budget) => readInstalledRoots(root, ref, budget, 'management') })
 }
 
 function matchesOpsReview(view: ManagementView, projection: ExecutionProjection, stamp: Stamp) {
@@ -1367,7 +1367,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
           return ok({
             current, effectiveCwd: live.value.effectiveCwd,
             rows: structuredClone(projection.rows),
-            async review() {
+            async review(expected?: ManagementView) {
               if (reviewed || !read || activeOperationFrame()?.handle !== frame.handle) return changedOps()
               reviewed = true
               const before = current()
@@ -1375,7 +1375,8 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
               const response = await read.call(facade, structuredClone(origin), budget)
               const after = current()
               if (!after.ok) return after
-              return response.ok && matchesOpsReview(response.value, projection, stamp) ? ok(true) : changedOps()
+              return response.ok && (expected === undefined || isDeepStrictEqual(expected, response.value)) &&
+                matchesOpsReview(response.value, projection, stamp) ? ok(true) : changedOps()
             },
           })
         })

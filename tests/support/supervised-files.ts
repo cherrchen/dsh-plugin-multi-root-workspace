@@ -4,7 +4,7 @@
 import type { Budget, OriginRef } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { supervisedFiles } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 
-export type SupervisedFilesPort = NonNullable<ReturnType<typeof supervisedFiles>>
+export type SupervisedFilesPort = Omit<NonNullable<ReturnType<typeof supervisedFiles>>, 'skills'>
 export type SupervisedRoot = 'primary' | Readonly<{ kind: 'additional'; rootId: string }>
 
 /** Exercise list/stat/read/readBytes against one admitted root holding a

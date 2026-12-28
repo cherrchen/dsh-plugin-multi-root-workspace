@@ -38,9 +38,10 @@ export async function inheritedEnhancedFixture(base: string) {
     ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
     await ctx.plugin(Commands)
     const confirmRoots: ConfirmRoots = async ({ plan, request }) => ({ id: plan.id, digest: plan.digest, request })
-    type Files = NonNullable<ReturnType<typeof supervisedFiles>>
+    type Files = Omit<NonNullable<ReturnType<typeof supervisedFiles>>, 'skills'>
+    type Skills = NonNullable<ReturnType<typeof supervisedFiles>>['skills']
     const fileBudget = () => ({ signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 })
-    async function exercise(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files) {
+    async function exercise(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files, skills: Skills) {
       const readFile = files.read
       const raw = (o: object) => Reflect.get(o, symbols.original) ?? o
       const fs = raw(ctx.fs)
@@ -84,8 +85,24 @@ export async function inheritedEnhancedFixture(base: string) {
       mkdirSync(join(extra, 'sub'))
       await exerciseSupervisedFiles(files, ref.value, { kind: 'additional', rootId: member }, { file: 'enhanced.txt', text: 'enhanced', dir: ['sub'] }, fileBudget)
       const named = await command('alias-id 1 extra-root')
+      if (named?.kind !== 'success') throw new Error('alias-id change failed')
+      mkdirSync(join(extra, '.agents', 'skills', 'review'), { recursive: true })
+      writeFileSync(join(extra, '.agents', 'skills', 'review', 'SKILL.md'),
+        '---\nname: review\ndescription: review changes\n---\nenhanced body\n')
+      const enhancedCatalog = await skills.listCatalog(ref.value, fileBudget())
+      const enhancedInvoke = await skills.getInvocation(ref.value, fileBudget(), '/extra-root:review')
+      if (!enhancedCatalog.ok || enhancedCatalog.value.skills.length !== 1 ||
+        enhancedCatalog.value.skills[0]!.aliasId !== 'extra-root' || enhancedCatalog.value.skills[0]!.rootId !== member ||
+        !enhancedInvoke.ok || enhancedInvoke.value.content !== 'enhanced body\n') {
+        throw new Error('supervised skills catalog failed')
+      }
       const skilled = await command('skills 1 off')
-      if (named?.kind !== 'success' || skilled?.kind !== 'success') throw new Error('skills management failed')
+      if (skilled?.kind !== 'success') throw new Error('skills management failed')
+      const emptyCatalog = await skills.listCatalog(ref.value, fileBudget())
+      const deniedInvoke = await skills.getInvocation(ref.value, fileBudget(), '/extra-root:review')
+      if (!emptyCatalog.ok || emptyCatalog.value.skills.length !== 0 || deniedInvoke.ok) {
+        throw new Error('disabled skills were still served')
+      }
       const managedView = await host.authority!.management(ref.value, fileBudget())
       const managedRow = managedView.ok ? managedView.value.rows[0] : undefined
       if (!managedView.ok || managedRow?.member.id !== member || managedRow.aliasId !== 'extra-root' ||
@@ -100,14 +117,16 @@ export async function inheritedEnhancedFixture(base: string) {
       const revokedStat = await files.stat(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
       const revokedBytes = await files.readBytes(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget(), 0, 2)
       const revokedSearch = await files.search(ref.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'enhanced.txt')
+      const revokedCatalog = await skills.listCatalog(ref.value, fileBudget())
       if (revokedList.ok || 'value' in revokedList || revokedStat.ok || 'value' in revokedStat ||
-        revokedBytes.ok || 'value' in revokedBytes || revokedSearch.ok || 'value' in revokedSearch) {
+        revokedBytes.ok || 'value' in revokedBytes || revokedSearch.ok || 'value' in revokedSearch ||
+        (revokedCatalog.ok && revokedCatalog.value.skills.length !== 0)) {
         throw new Error('revoked member operation delivered a value')
       }
       await checkRevoked()
     }
-    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files) {
-      try { await exercise(host, originOf, files) }
+    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files, skills: Skills) {
+      try { await exercise(host, originOf, files, skills) }
       catch (error) {
         const known = ['pair', 'before', 'unexpected sandbox capability', 'add', 'direct', 'write', 'revoke',
           'missing supervised file origin', 'missing managed member', 'supervised enhanced read failed',

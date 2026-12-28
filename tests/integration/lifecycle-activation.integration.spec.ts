@@ -299,6 +299,7 @@ describe('S6-4 real activation and migration', () => {
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
       (['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) ||
         (['native-fixture', 'native-files', 'switch-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
+        (['native-files', 'switch-mode'].includes(variant) && r.operation === 'skills') ||
         (variant === 'peer-release-loss' && r.operation === 'files')) &&
       r.operation !== (variant === 'no-delete' ? 'delete' : variant === 'no-patch' ? 'apply_patch' : variant.replace('no-', 'write.')))
     const requirement = requirements.find((r: { operation: string }) => r.operation === 'write')

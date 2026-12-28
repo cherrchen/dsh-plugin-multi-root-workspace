@@ -111,9 +111,10 @@ export async function inheritedNativeFixture(base: string) {
       return { id: plan.id, digest: plan.digest, request: reviewed.length === 2 ? randomUUID() as typeof request : request }
     }
     phase = 'attach-authority'
-    type Files = NonNullable<ReturnType<typeof supervisedFiles>>
+    type Files = Omit<NonNullable<ReturnType<typeof supervisedFiles>>, 'skills'>
+    type Skills = NonNullable<ReturnType<typeof supervisedFiles>>['skills']
     const fileBudget = () => ({ signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 })
-    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files) {
+    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files, skills: Skills) {
       const readFile = files.read
       const fault = process.argv[5]
       if (recoveringReceipt) {
@@ -389,6 +390,10 @@ export async function inheritedNativeFixture(base: string) {
         const refusedSearch = await files.search(origin.value, 'primary', [], fileBudget(), 'dispatch')
         if (refusedSearch.ok || refusedSearch.error.code !== 'capability-condition-unavailable') {
           throw new Error('uninstalled search requirement was not refused')
+        }
+        const refusedSkills = await skills.listCatalog(origin.value, fileBudget())
+        if (refusedSkills.ok || refusedSkills.error.code !== 'capability-condition-unavailable') {
+          throw new Error('uninstalled skills requirement was not refused')
         }
       }
       if (process.argv[5] === 'peer-release-loss') {
@@ -694,6 +699,72 @@ export async function inheritedNativeFixture(base: string) {
         if (!unchanged.ok || unchanged.value.roots[0]?.skillsEnabled !== true || unchanged.value.roots[0]?.aliasId !== 'docs-root') {
           throw new Error('cancelled skills change was committed')
         }
+        const skillsDir = join(extra, '.dsh', 'skills', 'review')
+        mkdirSync(skillsDir, { recursive: true })
+        const skillFile = join(skillsDir, 'SKILL.md')
+        writeFileSync(skillFile, '---\nname: review\ndescription: review changes\n---\nbody v1\n')
+        const skillsOrigin = originOf(world.session.id)
+        if (!skillsOrigin.ok) throw new Error('missing supervised file origin')
+        const admitSkills = api.admitExecution!
+        const skillAdmissions: Invocation[] = []
+        api.admitExecution = (async (invocation, budget) => {
+          if (invocation.tool === 'skills') skillAdmissions.push(invocation)
+          return await admitSkills(invocation, budget)
+        }) as typeof api.admitExecution
+        try {
+          const catalog = await skills.listCatalog(skillsOrigin.value, fileBudget())
+          if (!catalog.ok || catalog.value.skills.length !== 1 || catalog.value.skills[0]!.aliasId !== 'docs-root' ||
+            catalog.value.skills[0]!.skillName !== 'review' || catalog.value.skills[0]!.rootId !== member ||
+            catalog.value.skills[0]!.description !== 'review changes' || 'content' in catalog.value.skills[0]!) {
+            throw new Error('supervised skills catalog failed')
+          }
+          writeFileSync(skillFile, '---\nname: review\ndescription: review changes\n---\nbody v2\n')
+          const invoked = await skills.getInvocation(skillsOrigin.value, fileBudget(), '/docs-root:review')
+          if (!invoked.ok || invoked.value.content !== 'body v2\n' || invoked.value.rootId !== member) {
+            throw new Error('supervised skills invocation failed')
+          }
+          if (skillAdmissions.length !== 4 || new Set(skillAdmissions.map(row => row.call)).size !== 4 ||
+            skillAdmissions.some(row => row.kind !== 'read' ||
+              row.targets.length !== 1 || row.targets[0]?.member !== member)) {
+            throw new Error('supervised skills admission shape changed')
+          }
+          const cloned = await skills.listCatalog({ ...skillsOrigin.value }, fileBudget())
+          if (cloned.ok) throw new Error('cloned origin listed the skills catalog')
+          const aborted = await skills.listCatalog(skillsOrigin.value,
+            { signal: AbortSignal.abort(), deadlineMonoMs: performance.now() + 20_000 })
+          if (aborted.ok || aborted.error.code !== 'cancelled') {
+            throw new Error('aborted budget listed the skills catalog')
+          }
+          if (skillAdmissions.length !== 4) throw new Error('refused skills requests consumed admissions')
+          const wrong = await skills.getInvocation(skillsOrigin.value, fileBudget(), '/other-root:review')
+          if (wrong.ok) throw new Error('a wrong alias invocation was served')
+        } finally {
+          api.admitExecution = admitSkills
+        }
+        const managementApi = api.management!
+        let managementReads = 0
+        api.management = (async (...args: Parameters<typeof managementApi>) => {
+          const response = await managementApi(...args)
+          if (!response.ok) return response
+          managementReads += 1
+          if (managementReads !== 3) return response
+          const drifted = structuredClone(response.value)
+          return {
+            ...response,
+            value: {
+              ...drifted,
+              rows: drifted.rows.map(row => row.member.id === member ? { ...row, skillsEnabled: false } : row),
+            },
+          }
+        }) as typeof api.management
+        try {
+          const changed = await skills.getInvocation(skillsOrigin.value, fileBudget(), '/docs-root:review')
+          if (managementReads !== 3 || changed.ok || 'value' in changed || changed.error.code !== 'stale-authorization') {
+            throw new Error('same-version skills metadata drift was delivered')
+          }
+        } finally {
+          api.management = managementApi
+        }
         const searching = originOf(world.session.id)
         if (!searching.ok) throw new Error('missing supervised file origin')
         const admitSearch = api.admitExecution!
@@ -766,8 +837,12 @@ export async function inheritedNativeFixture(base: string) {
         const removedStat = await files.stat(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
         const removedBytes = await files.readBytes(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget(), 0, 2)
         const removedSearch = await files.search(origin.value, { kind: 'additional', rootId: member }, [], fileBudget(), 'once.txt')
+        const removedCatalog = await skills.listCatalog(origin.value, fileBudget())
+        const removedInvoke = await skills.getInvocation(origin.value, fileBudget(), '/docs-root:review')
         if (removedList.ok || 'value' in removedList || removedStat.ok || 'value' in removedStat ||
-          removedBytes.ok || 'value' in removedBytes || removedSearch.ok || 'value' in removedSearch) {
+          removedBytes.ok || 'value' in removedBytes || removedSearch.ok || 'value' in removedSearch ||
+          removedInvoke.ok || 'value' in removedInvoke ||
+          (removedCatalog.ok && removedCatalog.value.skills.length !== 0)) {
           throw new Error('removed member operation delivered a value')
         }
       }

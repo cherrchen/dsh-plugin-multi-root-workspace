@@ -1,8 +1,9 @@
 /**
- * Private supervised local Files read for the installed composition only.
- * One AsyncLocalStorage slot narrows this exact composition's Files gate to
- * the certified dispatch for the lifetime of a single read; it is not a
- * public gate and no other callback can reach the service through it.
+ * Private supervised local Files and Skills reads for the installed
+ * composition only. One AsyncLocalStorage slot narrows this exact
+ * composition's Files or Skills gate to the certified dispatch for the
+ * lifetime of a single read; it is not a public gate and no other callback
+ * can reach either service through it.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -14,12 +15,13 @@ import {
   type Hash,
   type Id,
   type Invocation,
+  type ManagementView,
   type OriginRef,
   type Relative,
   type Result,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import type { CapabilityId } from '@dsh-plugin-multi-root-workspace/domain'
+import { pathRelation, type CapabilityId } from '@dsh-plugin-multi-root-workspace/domain'
 import { activeOperationFrame, type OperationView } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import {
   normalizeRootRef,
@@ -30,6 +32,7 @@ import {
   type LocalStat,
   type LocalTextContent,
 } from '@dsh-plugin-multi-root-workspace/features/files'
+import { parseSkillInvocation, type SkillInvocation, type SkillsCatalog } from '@dsh-plugin-multi-root-workspace/features/context'
 import { dispatchCallId, inFileDispatch } from './managed-call-ids.ts'
 import { inOpsProjection } from './managed-ops.ts'
 import type { InstalledDispatch } from './managed-dispatch.ts'
@@ -72,18 +75,24 @@ export type SupervisedFiles = Readonly<{
   ) => Promise<Result<LocalSearchResult>>
 }>
 
-type Slot = { gate: FeatureGate; origin: OriginRef; run: FeatureGate['run'] }
+export type SupervisedSkills = Readonly<{
+  listCatalog(origin: OriginRef, budget: Budget): Promise<Result<SkillsCatalog>>
+  getInvocation(origin: OriginRef, budget: Budget, name: string): Promise<Result<SkillInvocation>>
+}>
+
+type Slot = { gate: FeatureGate; origin: OriginRef; run: FeatureGate['run']; service: 'files' | 'skills' }
 const reads = new AsyncLocalStorage<Slot>()
 
 const stale = () => fail<never>('stale-authorization', 'the supervised files dispatch is stale')
 
-/** Wrap the real gate only for this composition's installed Files feature. */
-export function filesOnlyGate(gate: FeatureGate): FeatureGate {
+/** Wrap the real gate only for this composition's installed Files or Skills read. */
+export function supervisedReadGate(gate: FeatureGate, service: 'files' | 'skills' = 'files'): FeatureGate {
   return {
     probe: origin => gate.probe(origin),
     run(request, budget, body) {
       const slot = reads.getStore()
       if (!slot || slot.gate !== gate) return gate.run(request, budget, body)
+      if (slot.service !== service) return Promise.resolve(stale())
       if (request.origin !== slot.origin) return Promise.resolve(stale())
       return reads.exit(() => slot.run(request, budget, body))
     },
@@ -95,12 +104,14 @@ export type ManagedFileSource = Readonly<{
   policy: Hash
   limits: Hash
   current(): boolean
+  management(budget: Budget): Promise<Result<ManagementView>>
 }>
 
 export type ManagedFileObservation = Readonly<{
   current(): Result<true>
   readonly rows: readonly ExecutionRow[]
   effectiveCwd: string
+  review(expected?: ManagementView): Promise<Result<true>>
 }>
 
 /** One supervised local operation = one slot, at most two dispatch turns. The
@@ -114,13 +125,17 @@ export function managedFiles(
   serving: () => boolean,
   resolve: (ref: OriginRef) => Result<ManagedFileSource>,
   observe: (frame: OperationView, budget: Budget) => Result<ManagedFileObservation>,
-): SupervisedFiles {
+): SupervisedFiles & Readonly<{ skills: SupervisedSkills }> {
   const files = composition.files
+  const skillsFeature = composition.skills
+  const skillsList = skillsFeature.listCatalog
+  const skillsGet = skillsFeature.getInvocation
   const gate = composition.gate
   const binding = host.binding
   const resolver = host.capabilityResolver
   const filesNeed = dispatch.requirements.find(row => row.operation === 'files')
   const searchNeed = dispatch.requirements.find(row => row.operation === 'search')
+  const skillsNeed = dispatch.requirements.find(row => row.operation === 'skills')
 
   const bind = <T, I>(
     action: 'read' | 'readBytes' | 'list' | 'stat' | 'search',
@@ -142,8 +157,6 @@ export function managedFiles(
     if (!Number.isFinite(parent.deadlineMonoMs) || !(performance.now() < parent.deadlineMonoMs)) {
       return fail('timeout', 'the file read deadline elapsed')
     }
-    const parentSignal = parent.signal
-    const parentDeadline = parent.deadlineMonoMs
     const need = action === 'search' ? searchNeed : filesNeed
     if (!need || !need.all.includes('files.local' as CapabilityId)) {
       return fail('capability-condition-unavailable', 'the installed Host has no local files requirement')
@@ -181,7 +194,7 @@ export function managedFiles(
 
     const member = selected.value === 'primary' ? undefined : selected.value.rootId as Id
     const targets: Relative[] = member === undefined ? [] : [{ member, components: parts }]
-    const expected = {
+    const expected: FeatureAdmissionRequest & { kind: string } = {
       origin,
       operation: `files.local.${action}`,
       kind: action === 'readBytes' ? 'read' : action,
@@ -194,6 +207,95 @@ export function managedFiles(
       ...span,
       ...(needle === undefined ? {} : { query: needle }),
     }))
+    const input = {
+      origin, root: selected.value, components: parts, ...span,
+      ...(needle === undefined ? {} : { query: needle }),
+    }
+    return deliver(origin, parent, source, need, targets, expected, args,
+      () => composition.files === files && files[action] === method,
+      budget => method.call(files, input as I, budget))
+  }
+
+  const skill = async <T>(
+    origin: OriginRef,
+    parent: Budget,
+    operation: 'skills.listCatalog' | 'skills.getInvocation',
+    name: string | undefined,
+    invoke: (budget: Budget) => Promise<Result<T>>,
+  ): Promise<Result<T>> => {
+    if (!origin || reads.getStore() !== undefined || activeOperationFrame() !== undefined ||
+      inFileDispatch() || inOpsProjection()) {
+      return stale()
+    }
+    if (!serving()) return stale()
+    if (parent.signal.aborted) return fail('cancelled', 'the skills request was cancelled')
+    if (!Number.isFinite(parent.deadlineMonoMs) || !(performance.now() < parent.deadlineMonoMs)) {
+      return fail('timeout', 'the skills request deadline elapsed')
+    }
+    const parentSignal = parent.signal
+    const parentDeadline = parent.deadlineMonoMs
+    const parsed = typeof name === 'string' ? parseSkillInvocation(name) : undefined
+    if (operation === 'skills.getInvocation' && (parsed?.kind !== 'additional' || name !== name?.trim())) {
+      return fail('invalid-ref', 'the skill invocation name is invalid')
+    }
+    const alias = parsed?.kind === 'additional' ? parsed.aliasId : undefined
+    const resolved = resolve(origin)
+    if (!resolved.ok) return resolved
+    const source = resolved.value
+    if (!skillsNeed || !skillsNeed.all.includes('skills.route' as CapabilityId)) {
+      return fail('capability-condition-unavailable', 'the installed Host has no skills route requirement')
+    }
+    const enabled = composition.settings().values.skillsGlobal !== false
+    const ready = host.precheck({ need: skillsNeed })
+    if (!ready.ok) return ready
+    const snapshot = await source.management(Object.freeze({ signal: parentSignal, deadlineMonoMs: parentDeadline }))
+    if (!snapshot.ok) return snapshot
+    const view = structuredClone(snapshot.value)
+    if (!serving() || composition.disposed || !source.current() ||
+      parent.signal !== parentSignal || parent.deadlineMonoMs !== parentDeadline ||
+      parentSignal.aborted || performance.now() >= parentDeadline ||
+      composition.settings().values.skillsGlobal !== enabled ||
+      host.binding !== binding || host.capabilityResolver !== resolver ||
+      composition.skills !== skillsFeature || skillsFeature.listCatalog !== skillsList ||
+      skillsFeature.getInvocation !== skillsGet) {
+      return stale()
+    }
+    const targets: Relative[] = (enabled ? view.rows : [])
+      .filter(row => row.member.state === 'available' && row.skillsEnabled === true &&
+        typeof row.aliasId === 'string' &&
+        view.rows.every(other => other === row || other.aliasId !== row.aliasId) &&
+        (alias === undefined || row.aliasId === alias))
+      .map(row => ({ member: row.member.id, components: [] as string[] }))
+    const expected: FeatureAdmissionRequest & { kind: string } = { origin, operation, kind: 'read' }
+    const args = sha256Hex(canonicalJson({
+      operation,
+      targets,
+      version: view.version,
+      ...(name === undefined ? {} : { name }),
+    }))
+    return deliver(origin, parent, source, skillsNeed, targets, expected, args,
+      () => composition.skills === skillsFeature && skillsFeature.listCatalog === skillsList &&
+        skillsFeature.getInvocation === skillsGet &&
+        composition.settings().values.skillsGlobal === enabled,
+      invoke, view)
+  }
+
+  async function deliver<T>(
+    origin: OriginRef,
+    parent: Budget,
+    source: ManagedFileSource,
+    need: InstalledDispatch['requirements'][number],
+    targets: Relative[],
+    expected: FeatureAdmissionRequest & { kind: string },
+    args: Hash,
+    methodCurrent: () => boolean,
+    invoke: (budget: Budget) => Promise<Result<T>>,
+    view?: ManagementView,
+  ): Promise<Result<T>> {
+    const parentSignal = parent.signal
+    const parentDeadline = parent.deadlineMonoMs
+    const deliverRequest = view === undefined ? undefined
+      : { ...expected, operation: `${expected.operation}.deliver` }
 
     let turns = 0
     let open = true
@@ -202,7 +304,7 @@ export function managedFiles(
     let firstRequest: FeatureAdmissionRequest | undefined
     let firstIncarnation: Id | undefined
     const current = (): boolean => open && source.current() && serving() && !composition.disposed &&
-      composition.files === files && files[action] === method && composition.gate === gate &&
+      methodCurrent() && composition.gate === gate &&
       host.binding === binding && host.capabilityResolver === resolver &&
       parent.signal === parentSignal && parent.deadlineMonoMs === parentDeadline &&
       !parentSignal.aborted && performance.now() < parentDeadline &&
@@ -213,22 +315,29 @@ export function managedFiles(
       budget: Budget,
       body: (context: FeatureGateContext) => Promise<Result<U>>,
     ): Promise<Result<U>> => {
-      if (busy || !current() || request.origin !== origin || !isDeepStrictEqual(request, expected)) return stale()
-      if (firstRequest === undefined) firstRequest = request
-      if (request !== firstRequest) return stale()
+      if (busy || !current() || request.origin !== origin) return stale()
+      if (view === undefined) {
+        if (!isDeepStrictEqual(request, expected)) return stale()
+        if (firstRequest === undefined) firstRequest = request
+        if (request !== firstRequest) return stale()
+      } else {
+        const wanted = turns === 0 ? expected : deliverRequest
+        if (!isDeepStrictEqual(request, wanted)) return stale()
+        if (firstRequest === undefined) firstRequest = request
+      }
       if (firstBudget === undefined) firstBudget = budget
       if (budget !== firstBudget || budget.deadlineMonoMs !== parentDeadline ||
         budget.signal.aborted || parentSignal.aborted || turns >= 2) return stale()
       turns += 1
       busy = true
       try {
-        const call = dispatchCallId(host, expected.operation as Id)
+        const call = dispatchCallId(host, request.operation as Id)
         if (!call.ok) return call
         const invocation: Invocation = {
           call: call.value,
           origin,
           tool: need.operation,
-          kind: action === 'search' ? 'read' : expected.kind,
+          kind: expected.kind === 'search' ? 'read' : expected.kind,
           env: { kind: 'local', namespace: source.namespace },
           policy: source.policy,
           limits: source.limits,
@@ -259,6 +368,16 @@ export function managedFiles(
           const own = frame.admission.stamps.filter(stamp => stamp.hostRun === origin.hostRun)
           if (own.length !== 1) return stale()
           const stamp = own[0]!
+          if (view !== undefined) {
+            if (!isDeepStrictEqual(view.version, stamp) || !isDeepStrictEqual(view.key, execution.key) ||
+              view.rows.length !== observed.value.rows.length || stamp.incarnations.length !== view.rows.length ||
+              view.rows.some((row, index) => {
+                const original = observed.value.rows[index]
+                return !original || row.member.id !== original.member || row.path !== original.canonical ||
+                  row.incarnation !== original.incarnation || row.member.state !== original.state ||
+                  row.member.access !== original.access || stamp.incarnations[index] !== row.incarnation
+              })) return stale()
+          }
           const before = observed.value.current()
           if (!before.ok) return before
           if (!current()) return stale()
@@ -267,6 +386,7 @@ export function managedFiles(
             rows: observed.value.rows,
             policy: source.policy,
             limits: source.limits,
+            ...(view === undefined ? {} : { view }),
           })) as unknown as Id
           if (firstIncarnation === undefined) firstIncarnation = incarnation
           if (incarnation !== firstIncarnation) return stale()
@@ -291,6 +411,16 @@ export function managedFiles(
               state: 'withheld',
             })
           }
+          if (view !== undefined) {
+            for (const row of execution.roots) {
+              if (execution.protectedHome !== undefined &&
+                pathRelation(row.path, execution.protectedHome, execution.platform) !== 'disjoint') return stale()
+              for (const candidate of observed.value.rows) {
+                if (candidate.boundary !== undefined &&
+                  pathRelation(row.path, candidate.boundary, execution.platform) !== 'disjoint') return stale()
+              }
+            }
+          }
           const scope: FeatureScope = {
             origin,
             session: origin.session,
@@ -305,13 +435,18 @@ export function managedFiles(
             authority: execution.authority,
             revision: stamp.rev,
             incarnation,
-            roots: execution.roots.map(row => ({
-              id: row.id,
-              path: row.path,
-              access: row.access,
-              effective: row.effective,
-              ...(row.incarnation === undefined ? {} : { incarnation: row.incarnation }),
-            })),
+            roots: execution.roots.map(row => {
+              const managed = view?.rows.find(candidate => candidate.member.id === row.id)
+              return {
+                id: row.id,
+                path: row.path,
+                access: row.access,
+                effective: row.effective,
+                ...(row.incarnation === undefined ? {} : { incarnation: row.incarnation }),
+                ...(managed?.aliasId === undefined ? {} : { aliasId: managed.aliasId }),
+                ...(view === undefined || managed === undefined ? {} : { skillsEnabled: managed.skillsEnabled }),
+              }
+            }),
             registered,
             writableRoots: [...execution.writableRoots],
             deniedRoots: [...execution.deniedRoots],
@@ -319,6 +454,11 @@ export function managedFiles(
             ...(execution.protectedHome === undefined ? {} : { protectedHome: execution.protectedHome }),
             ...(execution.toolAccess === undefined ? {} : { toolAccess: execution.toolAccess }),
             ...(execution.toolAccessInvalid === undefined ? {} : { toolAccessInvalid: execution.toolAccessInvalid }),
+          }
+          if (view !== undefined) {
+            const reviewed = await observed.value.review(view)
+            if (!reviewed.ok || !current() || !observed.value.current().ok ||
+              activeOperationFrame()?.handle !== frame.handle) return stale()
           }
           const result = await body({ origin, admission: structuredClone(frame.admission), scope })
           if (!result.ok) return result
@@ -332,12 +472,9 @@ export function managedFiles(
     }
 
     try {
-      const input = {
-        origin, root: selected.value, components: parts, ...span,
-        ...(needle === undefined ? {} : { query: needle }),
-      }
       const budget = Object.freeze({ signal: parentSignal, deadlineMonoMs: parentDeadline })
-      const result = await reads.run({ gate, origin, run }, () => method.call(files, input as I, budget))
+      const slot: Slot = { gate, origin, run, service: view === undefined ? 'files' : 'skills' }
+      const result = await reads.run(slot, () => invoke(budget))
       return result.ok && (turns !== 2 || !current()) ? stale() : result
     } finally {
       open = false
@@ -346,6 +483,12 @@ export function managedFiles(
 
   const bytes = bind('readBytes', files.readBytes)
   const found = bind('search', files.search)
+  const skills: SupervisedSkills = Object.freeze({
+    listCatalog: (origin, budget) => skill(origin, budget, 'skills.listCatalog', undefined,
+      b => skillsList.call(skillsFeature, { origin, budget: b })),
+    getInvocation: (origin, budget, name) => skill(origin, budget, 'skills.getInvocation', name,
+      b => skillsGet.call(skillsFeature, { origin, budget: b, name })),
+  })
   return Object.freeze({
     read: bind('read', files.read),
     list: bind('list', files.list),
@@ -354,5 +497,6 @@ export function managedFiles(
       bytes(origin, root, components, budget, { offset, length }),
     search: (origin, root, components, budget, query) =>
       found(origin, root, components, budget, undefined, query),
-  } satisfies SupervisedFiles)
+    skills,
+  } satisfies SupervisedFiles & Readonly<{ skills: SupervisedSkills }>)
 }

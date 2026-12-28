@@ -13,6 +13,7 @@ import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/appli
 import { fail, ok, type Id, type Invocation, type Budget, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { mountManagedDispatch, supervisedFiles, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import type { LocalByteContent, LocalListing, LocalSearchResult, LocalStat, LocalTextContent } from '@dsh-plugin-multi-root-workspace/features/files'
+import type { SkillInvocation, SkillsCatalog } from '@dsh-plugin-multi-root-workspace/features/context'
 import { MultiRootProviders, isMultiRootProvider } from '../providers.ts'
 import { installedFileSource, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootOriginOf, takeInstalledOperation, type RootLiveSession } from './root-gate.ts'
 import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
@@ -571,6 +572,12 @@ type SupervisedFiles = Readonly<{
     components: readonly string[], budget: Budget, query: string) => Promise<Result<LocalSearchResult>>
 }>
 
+/** Private supervised Skills port shape, declared from exported types only. */
+type SupervisedSkills = Readonly<{
+  listCatalog(origin: OriginRef, budget: Budget): Promise<Result<SkillsCatalog>>
+  getInvocation(origin: OriginRef, budget: Budget, name: string): Promise<Result<SkillInvocation>>
+}>
+
 export async function openSupervised(ctx: Context, legacyRoot: string) {
   const startup = installedAuthority(ctx)
   if (!startup?.launch.ticket || startup.consumed || !startup.launch.supervisedEntry) throw new Error('private-launch-required')
@@ -585,15 +592,19 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
     if (!result.ok) throw new Error(result.error.code)
     const host = result.value.managedHost
     if (!host.currentState().ready) throw new Error('capability-missing')
-    const files: SupervisedFiles | undefined = supervisedFiles(
+    const supervised = supervisedFiles(
       startup.launch.ticket, host, result.value.composition,
       ref => installedFileSource(ctx, ref),
       (frame, budget) => takeInstalledOperation(host, frame, budget),
     )
-    if (files === undefined) throw new Error('authority-unavailable')
+    if (supervised === undefined) throw new Error('authority-unavailable')
+    const { skills: skillsPort, ...fileMethods } = supervised
+    const skills: SupervisedSkills = skillsPort
+    const files: SupervisedFiles = Object.freeze(fileMethods)
     return {
       host,
       files,
+      skills,
       canOfferWrite(sessionId: string) {
         const ref = rootOriginOf(ctx, sessionId)
         if (!ref.ok) return false
