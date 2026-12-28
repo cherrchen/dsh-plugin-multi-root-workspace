@@ -194,6 +194,7 @@ export const fr = {
   'worktree.pathReuseMany': 'Ces worktrees n’existent plus. Tant qu’ils ne sont pas nettoyés, un nouveau répertoire au même chemin peut hériter de l’enregistrement correspondant.',
   'worktree.pathReused': 'Cet enregistrement suit toujours le chemin. Un répertoire de remplacement peut hériter de ses autorisations.',
   'error.worktree/not-enabled': 'Les suggestions de racines Worktree sont désactivées.',
+  'error.worktree/session-stale': 'La session ou les suggestions Worktree ne sont plus valides. Rouvrez le panneau des dossiers de l’espace de travail.',
   'error.worktree/not-available': 'Cette composition ne monte pas les suggestions Worktree.',
   'error.worktree/bad-request': 'La requête n’est pas valide. Veuillez réessayer.',
   'error.worktree/session-not-found': 'La session n’est pas disponible ; la suggestion Worktree ne peut pas être traitée.',

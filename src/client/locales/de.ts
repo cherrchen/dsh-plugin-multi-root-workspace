@@ -194,6 +194,7 @@ export const de = {
   'worktree.pathReuseMany': 'Diese Worktrees existieren nicht mehr. Bis sie bereinigt sind, kann ein neues Verzeichnis am selben Pfad die entsprechende Registrierung erben.',
   'worktree.pathReused': 'Diese Registrierung folgt weiterhin dem Pfad. Ein Ersatzverzeichnis kann ihre Berechtigungen erben.',
   'error.worktree/not-enabled': 'Worktree-Vorschläge sind deaktiviert.',
+  'error.worktree/session-stale': 'Die Sitzung oder die Worktree-Vorschläge sind nicht mehr gültig. Öffnen Sie den Bereich für Arbeitsbereichsordner erneut.',
   'error.worktree/not-available': 'In dieser Komposition sind Worktree-Vorschläge nicht eingebunden.',
   'error.worktree/bad-request': 'Die Anfrage ist ungültig. Versuchen Sie es erneut.',
   'error.worktree/session-not-found': 'Die Sitzung ist nicht verfügbar; der Worktree-Vorschlag kann daher nicht bearbeitet werden.',

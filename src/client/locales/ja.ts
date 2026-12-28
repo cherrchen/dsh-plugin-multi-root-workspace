@@ -194,6 +194,7 @@ export const ja = {
   'worktree.pathReuseMany': 'これらの worktree はすでに存在しません。クリーンアップするまで、同じパスの新しいディレクトリがそれぞれの登録の権限を継承する可能性があります。',
   'worktree.pathReused': 'この登録は引き続きパスに基づいて有効です。パスが新しいディレクトリに置き換わっている場合、そのディレクトリがこの権限を継承する可能性があります。',
   'error.worktree/not-enabled': 'Worktree の追加ルート提案は無効になっています。',
+  'error.worktree/session-stale': 'セッションまたは Worktree の提案が無効になりました。ワークスペースフォルダーのパネルを開き直してください。',
   'error.worktree/not-available': 'この構成では Worktree の提案機能がマウントされていません。',
   'error.worktree/bad-request': 'リクエストが無効です。再試行してください。',
   'error.worktree/session-not-found': 'セッションを利用できないため、Worktree の提案を処理できません。',

@@ -194,6 +194,7 @@ export const en = {
   'worktree.pathReuseMany': 'These worktrees no longer exist. Until they are cleaned up, a new directory at the same path can inherit the corresponding registration.',
   'worktree.pathReused': 'This registration still follows the path. A replacement directory may inherit its permissions.',
   'error.worktree/not-enabled': 'Worktree root suggestions are turned off.',
+  'error.worktree/session-stale': 'The session or Worktree suggestions are stale. Reopen the Workspace Folders panel.',
   'error.worktree/not-available': 'This composition does not mount worktree suggestions.',
   'error.worktree/bad-request': 'The request is not valid. Please retry.',
   'error.worktree/session-not-found': 'The session is not available, so the worktree suggestion cannot be handled.',

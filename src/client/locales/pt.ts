@@ -194,6 +194,7 @@ export const pt = {
   'worktree.pathReuseMany': 'Estes worktrees não existem mais. Até serem limpos, um novo diretório no mesmo caminho pode herdar o registro correspondente.',
   'worktree.pathReused': 'Este registro ainda segue o caminho. Um diretório substituto pode herdar suas permissões.',
   'error.worktree/not-enabled': 'As sugestões de raízes de worktree estão desativadas.',
+  'error.worktree/session-stale': 'A sessão ou as sugestões de Worktree não são mais válidas. Reabra o painel de pastas do espaço de trabalho.',
   'error.worktree/not-available': 'Esta composição não monta as sugestões de worktree.',
   'error.worktree/bad-request': 'A solicitação não é válida. Tente novamente.',
   'error.worktree/session-not-found': 'A sessão não está disponível, então a sugestão de worktree não pode ser tratada.',

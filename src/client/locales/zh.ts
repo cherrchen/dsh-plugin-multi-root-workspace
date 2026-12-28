@@ -193,6 +193,7 @@ export const zh = {
   'worktree.pathReuseMany': '这些 worktree 已不存在。清理前，同一路径出现的新目录可能继承相应授权。',
   'worktree.pathReused': '此登记仍按路径生效。如果该路径已换成新目录，新目录可能继承此授权。',
   'error.worktree/not-enabled': 'Worktree 附加根建议已关闭。',
+  'error.worktree/session-stale': '当前会话或 Worktree 建议已失效，请重新打开工作区文件夹面板。',
   'error.worktree/not-available': '当前组合未挂载 Worktree 建议功能。',
   'error.worktree/bad-request': '请求无效，请重试。',
   'error.worktree/session-not-found': '当前会话不可用，无法处理 Worktree 建议。',
