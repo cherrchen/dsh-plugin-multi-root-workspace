@@ -380,17 +380,34 @@ describe('CLI command output evaluator', () => {
     expect(evaluateEnglishCommandText('', { expectEmpty: true, home }).ok).toBe(false)
   })
 
-  it('still verifies composed dump-config rows with exact artifact names', () => {
+  it('requires the cold Native composition, not a historical patch or matching text', () => {
     const dump = [
+      '- { id: sandbox, name: "@deepseek-ai/dsh-sandbox-local" }',
+      '- { id: fs-sandbox, name: "@deepseek-ai/dsh-fs-sandbox" }',
       '- id: multi-root-compat',
       "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/compat'",
-      '- id: multi-root-registry',
-      "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/registry'",
       '- id: multi-root-client',
       "  name: '@dsh-electron/dsh-plugin-multi-root-workspace'",
+      '- id: multi-root-auto-review',
+      "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/auto-review'",
+      '  disabled: true',
+      '  required: true',
     ].join('\n')
     expect(evaluateDumpConfig(PLUGIN, dump)).toEqual({ ok: true, missing: [] })
     expect(evaluateDumpConfig('other-plugin', dump).ok).toBe(false)
+    for (const invalid of [
+      `${dump}\n- { id: multi-root-registry, name: '${PLUGIN}/registry' }`,
+      `${dump}\n- { id: renamed, name: 'dsh-plugin-multi-root-workspace/registry' }`,
+      `${dump}\n- { id: multi-root-client, name: '${PLUGIN}' }`,
+      dump.replace('disabled: true', 'disabled: false'),
+      dump.replace('required: true', 'required: false'),
+      dump.replace('id: sandbox', 'id: sandbox, disabled: true'),
+      dump.replace('dsh-fs-sandbox', 'other'),
+      dump.replace('multi-root-client', 'wrong # multi-root-client'),
+      dump.replace('/compat', '/registry'),
+      dump.replace('id: multi-root-client', 'id: multi-root-client\n  disabled: true'),
+      dump + '\n- [',
+    ]) expect(evaluateDumpConfig(PLUGIN, invalid).ok).toBe(false)
   })
 })
 

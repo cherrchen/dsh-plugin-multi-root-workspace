@@ -769,16 +769,19 @@ describe('certification driver helpers', () => {
       expect(verify(profileDir, { name, version: VERSION }).ok).toBe(false)
     }
     const dump = [
+      '- { id: sandbox, name: "@deepseek-ai/dsh-sandbox-local" }',
+      '- { id: fs-sandbox, name: "@deepseek-ai/dsh-fs-sandbox" }',
       '- id: multi-root-compat',
       "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/compat'",
-      '- id: multi-root-registry',
-      "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/registry'",
       '- id: multi-root-client',
       "  name: '@dsh-electron/dsh-plugin-multi-root-workspace'",
+      `- { id: multi-root-auto-review, name: '${SCOPED}/auto-review', disabled: true, required: true }`,
     ].join('\n')
     expect(evaluateDumpConfig(SCOPED, dump)).toEqual({ ok: true, missing: [] })
     expect(evaluateDumpConfig(ALIAS, dump).ok).toBe(false)
-    expect(evaluateDumpConfig(SCOPED, dump.replace('multi-root-registry', 'other')).ok).toBe(false)
+    expect(evaluateDumpConfig(ALIAS, dump.replaceAll(SCOPED, ALIAS)).ok).toBe(true)
+    expect(evaluateDumpConfig(SCOPED, dump.replace(SCOPED, ALIAS)).ok).toBe(false)
+    expect(evaluateDumpConfig(SCOPED, dump.replace('multi-root-auto-review', 'other')).ok).toBe(false)
   })
 
   it('rejects an artifact whose tarball digest differs from the manifest', async () => {

@@ -26,22 +26,32 @@ const profile = 'dsh-0.2.2-rc.5'
 export function authorityGraph(meta) {
   const required = ['authority/src/owner', 'authority/src/follower', 'adapters/src/ipc/transport',
     'adapters/src/sqlite/store', 'distribution/src/bootstrap'].map(id => 'packages/' + id + '.ts')
+  required.push('src/production/installed-authority.ts', 'src/production/launcher.ts', 'src/production/installer.ts')
   if (!meta) return { status: 'NOT_RUN', missing: required }
-  if (meta.face !== 'host' || meta.schema !== 1 || !meta.entries.registry) throw new Error('invalid host graph')
+  const roots = ['registry', 'index', 'authority-launcher']
+  if (meta.face !== 'host' || meta.schema !== 1 || roots.some(name => !meta.entries?.[name]?.file)) throw new Error('invalid host graph')
   if (typeof meta.digest !== 'string' || computeMetafileDigest(meta) !== meta.digest) throw new Error('invalid host graph digest')
-  const reachable = new Set([meta.entries.registry.file])
-  for (const file of reachable) {
-    const chunk = meta.chunks[file]
-    if (!chunk) throw new Error('missing host chunk')
-    for (const edge of [...chunk.imports, ...chunk.dynamicImports]) {
-      if (Object.hasOwn(meta.chunks, edge)) reachable.add(edge)
+  const paths = roots.map(name => {
+    const reachable = new Set([meta.entries[name].file])
+    for (const file of reachable) {
+      const chunk = meta.chunks[file]
+      if (!chunk) throw new Error('missing host chunk')
+      for (const edge of [...chunk.imports, ...chunk.dynamicImports]) {
+        if (Object.hasOwn(meta.chunks, edge)) reachable.add(edge)
+      }
     }
-  }
-  const modules = required.map(id => ({ id, chunks: meta.modules
-    .filter(row => row.id === id && row.renderedLength > 0 && reachable.has(row.chunk))
-    .map(row => row.chunk) }))
-  const missing = modules.filter(row => !row.chunks.length).map(row => row.id)
-  return { status: missing.length ? 'FAIL' : 'PASS', digest: meta.digest, modules, missing }
+    return reachable
+  })
+  const modules = required.map(id => {
+    const chunks = meta.modules.filter(row => row.id === id && row.renderedLength > 0).map(row => row.chunk)
+    const absentFrom = roots.filter((_, i) => !chunks.some(file => paths[i].has(file)))
+    return { id, chunks, absentFrom }
+  })
+  const missing = modules.filter(row => row.absentFrom.length).map(row => row.id)
+  // A historical implementation in ANY shipped chunk is a leak, even if
+  // neither the default patch nor the supervised launcher imports that chunk.
+  const fixtures = meta.modules.filter(row => row.id.startsWith('tests/') && row.renderedLength > 0).map(row => row.id)
+  return { status: missing.length || fixtures.length ? 'FAIL' : 'PASS', digest: meta.digest, modules, missing, fixtures }
 }
 
 export function partition(cases) {

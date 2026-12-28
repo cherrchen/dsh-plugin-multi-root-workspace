@@ -67,6 +67,10 @@ Linux CI 的 Authority 正向样本使用新建 ext4 卷，避免将宿主镜像
 
 ### S6-6 双制品与阶段退出车道
 
+[产品对账](../../scripts/check-stage6-product.mjs)从裸包、Registry 兼容行和私有启动器分别遍历 Host 静态与动态导入，逐入口核对安装桥接、启动器、安装器、组合根、Owner、Follower、IPC 和 SQLite 的非空输出。任何 Host 块含测试夹具代码均阻断。图可达不证明实际调用、旧写入方停用或保护交接。
+
+[CLI 驱动](../../scripts/lib/certification-drivers/cli.mjs)在普通安装后解析 `headless --dump-config` 的 YAML 行，按[冷启动组合](../architecture/local-workspace.md#组件与依赖)核对双原生 Provider、当前制品的行序、裸包锚点与禁用的 Auto Review。历史 Registry、混装或重复行均拒绝。这一步只证明普通安装，不为受管命令、迁移、激活或执行准入提供运行证据。
+
 `releases` 在干净的 Linux 检出上用 `build-artifacts.mjs --fresh` 构建一次，封存两个原包、清单、构建输出、`builder.json` 与 metafile。三个 `s66` 作业下载同一尝试的 `s66-candidate`，由 [shared-pair.mjs](../../scripts/ci/shared-pair.mjs) 核对提交、树和包字节后在本机暂存。
 
 `s66` 在 darwin、linux、win32 原生 runner 上使用 Node `24.22.3`，运行 `workspace:build`、`check:artifact-parity`、`check:production-isolation`、`smoke:packed:dual`、`smoke:packed:dual:behavior`、`verify:packed:lifecycle`、`certification:run --lane artifact`、`certification:run --lane lanes`、`verify-tui-provenance.mjs`、`run-native-certification.mjs`（重构分支 dispatch：Playwright、pinned TUI、官方 Desktop rc.5 制品与 Windows disposable guest 下的 Web/Desktop/TUI 真实 Host native/Enhanced 证据）、`check-capabilities.mjs generate --allow-not-run`、`capabilities:check`、`certification:check`、`certification:gate` 与 `acceptance:stage-exit --stage S6-6`，并把真实 tgz、归一清单、溯源/隔离报告、packed 行为与生命周期报告、阶段退出、可执行认证车道、能力生成/六关与正式门禁报告写入 `s66-evidence-<platform>`。共享 `gate` 将 `s66` 纳入 `needs`，下载三份证据后执行 `node scripts/ci/verify-s66-evidence.mjs s66-evidence --aggregate s66-coverage.json`：校验同一 `GITHUB_SHA`/Git tree、三平台齐全、41/41 迁移与真实运行义务通过、双制品摘要/归一清单/provenance/隔离摘要/三平台依赖图一致、artifact-parity/packed-dual/production-isolation/packed-dual-behavior/packed-lifecycle 报告与必需 artifact checks 全部通过、认证车道/覆盖/能力/正式门禁报告诚实一致；main/未知 ref 允许带真实封存记录引用的部分认证目标，重构 profile 传入 `--require-certified` 并合并三平台封存记录重算能力六关与 aggregate formal certification，拒绝伪造 `certification=true`、跨提交/缺失/过期证据或能力门禁失败时声明 `SUPPORTED`。

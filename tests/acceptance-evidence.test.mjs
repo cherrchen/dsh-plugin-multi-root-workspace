@@ -808,13 +808,28 @@ test('a distribution barrel, a tree-shaken Owner and unreachable IPC cannot sati
   const { computeMetafileDigest } = await import('../scripts/lib/build-metafile.mjs')
   const ids = authorityGraph(null).missing
   const chunk = { imports: [], dynamicImports: [] }
-  const graph = { schema: 1, digest: 'a'.repeat(64), face: 'host', entries: { registry: { file: 'registry.js' }, unrelated: { file: 'unused.js' } },
-    chunks: { 'registry.js': { imports: [], dynamicImports: ['boot.js'] }, 'boot.js': chunk, 'unused.js': chunk },
+  const graph = { schema: 1, digest: 'a'.repeat(64), face: 'host', entries: {
+    registry: { file: 'registry.js' }, index: { file: 'index.js' }, 'authority-launcher': { file: 'launcher.js' }, unrelated: { file: 'unused.js' },
+  },
+    chunks: { 'registry.js': { imports: [], dynamicImports: ['boot.js'] }, 'boot.js': chunk, 'unused.js': chunk,
+      'index.js': { imports: ['registry.js'], dynamicImports: [] }, 'launcher.js': { imports: ['boot.js'], dynamicImports: [] } },
     modules: ids.map(id => ({ id, chunk: 'boot.js', renderedLength: 100 })) }
   assert.throws(() => authorityGraph({ ...graph, digest: undefined }), /digest/)
   assert.throws(() => authorityGraph(graph), /digest/)
   graph.digest = computeMetafileDigest(graph)
   assert.equal(authorityGraph(graph).status, 'PASS')
+  for (const [entry, file] of [['index', 'index.js'], ['authority-launcher', 'launcher.js']]) {
+    const detached = structuredClone(graph)
+    detached.chunks[file] = chunk
+    detached.digest = computeMetafileDigest(detached)
+    const result = authorityGraph(detached)
+    assert.equal(result.status, 'FAIL')
+    assert.deepEqual(result.modules.find(row => row.id.endsWith('/owner.ts')).absentFrom, [entry])
+  }
+  const contaminated = structuredClone(graph)
+  contaminated.modules.push({ id: 'tests/support/historical-registry.ts', chunk: 'unused.js', renderedLength: 1 })
+  contaminated.digest = computeMetafileDigest(contaminated)
+  assert.equal(authorityGraph(contaminated).status, 'FAIL')
   graph.modules.find(m => m.id.endsWith('/owner.ts')).renderedLength = 0
   graph.modules.find(m => m.id.endsWith('/transport.ts')).chunk = 'unused.js'
   assert.throws(() => authorityGraph(graph), /digest/)

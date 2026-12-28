@@ -37,6 +37,8 @@ import { homedir, release as osRelease, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
+import { parse } from 'yaml'
+import { ALIAS_PACKAGE_NAME, SCOPED_PACKAGE_NAME } from '../artifact-parity.mjs'
 import { ensureProfileCopyImport } from '../dsh-runtime.mjs'
 import {
   boundedText,
@@ -446,16 +448,29 @@ export function verifyCliInstalledPlugin(profileDir, expected) {
   }
 }
 
-/** Verify the composed profile config dump contains the plugin rows for the exact artifact. */
+/** Check the ordinary install only. This is not evidence of supervised activation. */
 export function evaluateDumpConfig(artifactName, dumpText) {
-  const text = typeof dumpText === 'string' ? dumpText : ''
-  const requiredRows = ['multi-root-compat', 'multi-root-registry', 'multi-root-client']
-  const missing = []
-  for (const row of requiredRows) if (!text.includes(row)) missing.push(row)
-  const escaped = artifactName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-  const exactPackage = new RegExp(`(?:^|[\\s'"])${escaped}(?:/[A-Za-z0-9_-]+)?(?=['"\\s]|$)`, 'u')
-  if (!exactPackage.test(text)) missing.push(artifactName)
-  return { ok: missing.length === 0, missing }
+  const invalid = reason => ({ ok: false, missing: [reason] })
+  const names = [SCOPED_PACKAGE_NAME, ALIAS_PACKAGE_NAME]
+  if (!names.includes(artifactName) || typeof dumpText !== 'string') return invalid('artifact or dump')
+  let rows
+  try { rows = parse(dumpText, { logLevel: 'silent' }) } catch { return invalid('valid YAML') }
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) return invalid('loader rows')
+  const enabled = row => row.disabled === undefined || row.disabled === false
+  for (const [id, name] of [['fs-sandbox', '@deepseek-ai/dsh-fs-sandbox'], ['sandbox', '@deepseek-ai/dsh-sandbox-local']]) {
+    const providers = rows.filter(row => row.id === id || row.name === name)
+    if (providers.length !== 1 || providers[0].id !== id || providers[0].name !== name || !enabled(providers[0])) return invalid(id)
+  }
+  const plugin = rows.filter(row => (typeof row.id === 'string' && row.id.startsWith('multi-root-')) ||
+    (typeof row.name === 'string' && names.some(name => row.name === name || row.name.startsWith(`${name}/`))))
+  const expected = [['multi-root-compat', '/compat'], ['multi-root-client', ''], ['multi-root-auto-review', '/auto-review']]
+  if (plugin.length !== expected.length) return invalid('exact cold Native row set')
+  for (const [index, [id, suffix]] of expected.entries()) {
+    const row = plugin[index]
+    if (row.id !== id || row.name !== artifactName + suffix ||
+      (id === 'multi-root-auto-review' ? row.disabled !== true || row.required !== true : !enabled(row))) return invalid(id)
+  }
+  return { ok: true, missing: [] }
 }
 
 /** Extract exact runtime CLI entry for one context version. */
@@ -785,15 +800,18 @@ async function installPackedArtifact(context, runtimeEntry, policy, events) {
       maxBytes: Math.min(policy.maxLogBytes, 16 * 1024 * 1024),
     })
     const dumpEvaluation = evaluateDumpConfig(context.artifact.name, dump.stdout)
-    events.push(event('config', 'headless --dump-config composes the plugin rows', dumpEvaluation.ok ? 'plugin rows present' : `missing ${dumpEvaluation.missing.join(', ')}`,
-      dump.code === 0 && dumpEvaluation.ok ? 'pass' : 'fail', `${dump.stdoutTail}\n${dump.stderrTail}`))
+    const composed = dump.code === 0 && !dump.timedOut && dumpEvaluation.ok
+    const observed = dump.timedOut ? 'timeout' : dump.code !== 0 ? `exit ${dump.code}` :
+      dumpEvaluation.ok ? 'cold Native composition' : `invalid: ${dumpEvaluation.missing.join(', ')}`
+    events.push(event('config', 'headless --dump-config composes the cold Native rows', observed,
+      composed ? 'pass' : 'fail', `${dump.stdoutTail}\n${dump.stderrTail}`))
     const dumpCheck = check(
       'dump-config-plugin-rows',
       'allow',
       'real dsh --profile headless --dump-config includes the installed plugin composed rows',
-      'exit 0 with multi-root rows and exact artifact name',
-      dump.code !== 0 ? `exit ${dump.code}` : dumpEvaluation.ok ? 'plugin rows present' : `missing ${dumpEvaluation.missing.join(', ')}`,
-      dump.code === 0 && dumpEvaluation.ok ? 'pass' : 'fail',
+      'exit 0 with both native providers and exactly the three cold rows of this artifact',
+      observed,
+      composed ? 'pass' : 'fail',
     )
     const versionCheckRun = await runExactCliVersion(cli, context, policy)
     events.push(event('runtime', 'exact target DSH CLI reports context.version', versionCheckRun.found ?? versionCheckRun.run.stdoutTail,
