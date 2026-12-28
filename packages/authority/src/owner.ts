@@ -315,7 +315,7 @@ export type AuthorityOwner = Owned & {
    * serialized turn, on proof of the live bound origin, a held lease and an
    * unchanged revision — never from the wire, never on Follower.
    */
-  worktreeSnapshot(origin: Origin, b: Budget, consume: (view: ManagementView) => void): Task<ManagementView>
+  worktreeSnapshot(origin: Origin, b: Budget, recheck: (b: Budget) => Task<true>, consume: (view: ManagementView) => void): Task<ManagementView>
   /** Business readiness is independent of transport availability for receipt queries. */
   readonly businessReady: boolean
   readonly connected: boolean
@@ -1635,9 +1635,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget): Promise<Result<View>>
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true): Promise<Result<ManagementView>>
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true,
-    consume: (view: ManagementView) => void): Promise<Result<ManagementView>>
+    recheck: (b: Budget) => Task<true>, consume: (view: ManagementView) => void): Promise<Result<ManagementView>>
   async function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management = false,
-    consume?: (view: ManagementView) => void): Promise<Result<View | ManagementView>> {
+    recheck?: (b: Budget) => Task<true>, consume?: (view: ManagementView) => void): Promise<Result<View | ManagementView>> {
     const started = ready()
     if (!started.ok) return started
     const bound = liveBoundOrigin(connection, origin)
@@ -1695,6 +1695,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       const parsed = parseManagementView({ kind: 'management', key, version: stamp, rows })
       if (!parsed.ok || consume === undefined) return parsed
+      if (recheck === undefined) return fail('invalid-ref', 'the management consumer requires an activity proof')
+      // The caller's own liveness proof (the admitted primary checkout) is
+      // re-admitted here — still inside the queued turn, never inside a
+      // Store transaction.
+      const active = await recheck(b)
+      if (!active.ok) return active
+      if (active.value !== true) return fail('authority-changed', 'the primary proof is stale')
       // The synchronous consumer runs inside this queued turn, on a cloned
       // view, and only for the Owner's own self connection — no callback
       // ever arrives over the wire.
@@ -3913,7 +3920,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       delete saved.worktree
       return ok(original.addition)
     },
-    worktreeSnapshot: (origin, b, consume) => doReadView(o.selfConnection, origin, b, true, consume),
+    worktreeSnapshot: (origin, b, recheck, consume) => doReadView(o.selfConnection, origin, b, true, recheck, consume),
     captureConnection() {
       const connection = o.selfConnection
       return () => o.selfConnection === connection && !connection.closed

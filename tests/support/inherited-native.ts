@@ -1116,6 +1116,12 @@ export async function inheritedNativeFixture(base: string) {
             AbortSignal.timeout(30_000), { candidate, committed: addition => additions.push(addition) })
         const findLinked = (result: Awaited<ReturnType<typeof discover>>) =>
           result.ok ? result.value.find(entry => entry.kind === 'B' && entry.canonical === linked) : undefined
+        let leaked = false
+        const directDiscovery = await Reflect.apply(discover, undefined,
+          [origin.value, fileBudget(), () => { leaked = true }])
+        if (leaked || !directDiscovery.ok || findLinked(directDiscovery) === undefined) {
+          throw new Error('an extra argument reached the discovery port')
+        }
         const first = findLinked(await discover(origin.value, fileBudget()))
         if (!first) throw new Error('no fresh linked checkout proof')
         if ((await addLinked(origin.value, { ...first })).ok) throw new Error('a cloned candidate reached the Owner')
@@ -1306,6 +1312,20 @@ export async function inheritedNativeFixture(base: string) {
           throw new Error('a disabled reconciliation pruned the sidecar')
         }
         installWorktreeSettings(ctx, () => true, () => {})
+        const gitConfig = join(primary, '.git', 'config')
+        const originalConfig = readFileSync(gitConfig)
+        let inactiveList: Awaited<ReturnType<typeof list>> | undefined
+        try {
+          appendFileSync(gitConfig, '[include]\n\tpath = inactive.conf\n')
+          inactiveList = await list()
+        } finally {
+          writeFileSync(gitConfig, originalConfig)
+        }
+        const retained = readSidecar(sidecarDir, primaryKey(primary), primary)
+        if (!inactiveList?.ok || inactiveList.value.count !== 0 ||
+          !retained.ok || retained.document.revision !== 3 || retained.document.worktreeRoots.length !== 1) {
+          throw new Error('an inactive primary checkout pruned the sidecar')
+        }
         const finalList = await list()
         const pruned = readSidecar(sidecarDir, primaryKey(primary), primary)
         if (!finalList.ok || finalList.value.count !== 0 || !existsSync(linked) ||

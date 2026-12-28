@@ -30,6 +30,7 @@ import type { FeatureComposition } from './feature-composition.ts'
 
 type WorktreeGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1]
 type WorktreeAddGuard = WorktreeGuard & { kind: 'add' }
+type PrimaryGuard = Readonly<{ current: () => boolean; recheck: (budget: Budget) => Promise<Result<true>> }>
 
 export type SupervisedWorktreeDiscovery = ((
   origin: OriginRef,
@@ -42,6 +43,9 @@ export type SupervisedWorktreeDiscovery = ((
    * `undefined` when suggestions are off or undispatchable right now. A
    * captured check never outlives an epoch change. */
   readonly captureEnabled: () => (() => boolean) | undefined
+  /** Admit the primary checkout only: returns a live PrimaryGuard bound to
+   * this call's context, or stale — never the linked inventory. */
+  readonly primary: (origin: OriginRef, parent: Budget) => Promise<Result<PrimaryGuard>>
 }
 
 const stale = () => fail<never>('stale-authorization', 'the supervised worktree dispatch is stale')
@@ -68,7 +72,10 @@ export function managedWorktreeDiscovery(
   const need = dispatch.requirements.find(row => row.operation === 'worktree')
   const guards = new WeakMap<GitWorktreeCandidate, { origin: OriginRef; guard: WorktreeAddGuard; primaryProof: string }>()
 
-  const discover = async (origin: OriginRef, parent: Budget): Promise<Result<readonly GitWorktreeCandidate[]>> => {
+  const discover = async (
+    origin: OriginRef, parent: Budget,
+    capture?: (guard: PrimaryGuard) => void,
+  ): Promise<Result<readonly GitWorktreeCandidate[]>> => {
     if (!origin || activeOperationFrame() !== undefined || inFileDispatch() || inOpsProjection()) {
       return stale()
     }
@@ -143,6 +150,16 @@ export function managedWorktreeDiscovery(
       const samePrimary = async () => {
         const seen = await git.inspectLayout(primaryRoot)
         return seen.active && checkoutProof(seen.checkout) === proof
+      }
+      if (capture) {
+        capture(Object.freeze({
+          current: live,
+          async recheck(b: Budget) {
+            const held = () => live() && !b.signal.aborted && performance.now() < b.deadlineMonoMs
+            return held() && await samePrimary() && held() ? ok(true as const) : stale()
+          },
+        }))
+        return ok(Object.freeze([]))
       }
       const discovered = await git.discover(primaryRoot, budget)
       if (!current() || activeOperationFrame()?.handle !== frame.handle) return stale()
@@ -238,6 +255,17 @@ export function managedWorktreeDiscovery(
         }
       } catch {
         return undefined
+      }
+    },
+    async primary(origin: OriginRef, parent: Budget): Promise<Result<PrimaryGuard>> {
+      try {
+        let captured: PrimaryGuard | undefined
+        const result = await discover(origin, parent, guard => { captured = guard })
+        const guard = captured
+        if (!result.ok || guard === undefined || !guard.current()) return stale()
+        return ok(guard)
+      } catch {
+        return stale()
       }
     },
   }))

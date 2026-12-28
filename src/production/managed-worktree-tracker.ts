@@ -267,9 +267,15 @@ export async function reconcileManagedWorktrees(ctx: Context, ref: OriginRef, bu
     recheckLiveSession(ctx, live.value).ok &&
     sessionProposalRef(host, ref).ok && !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
   if (!valid()) return
+  // Admit the primary checkout itself: pruning while the primary is
+  // inactive would silently rewrite the durable record (ADR-0039 §6.8).
+  const primary = await discover.primary(ref, budget)
+  if (!primary.ok || !valid() || !primary.value.current()) return
+  const proof = primary.value
   try {
-    await snapshot(origin, budget, view => {
-      if (valid()) tracker.reconcile(view, valid)
+    await snapshot(origin, budget, proof.recheck, view => {
+      const held = () => valid() && proof.current()
+      if (held()) tracker.reconcile(view, held)
     })
   } catch {
     // The sidecar is not authorization data: a reconciliation failure can
