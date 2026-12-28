@@ -102,3 +102,4 @@ export async function serveInheritedHost(load: LoadWorld) {
 }
 
 export { installProfile, openInstalledSupervisor } from './installer.ts'
+export { runInstallationConsole } from './installation-console.ts'

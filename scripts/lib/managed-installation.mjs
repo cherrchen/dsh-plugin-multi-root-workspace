@@ -21,6 +21,14 @@ const names = ['@dsh-electron/dsh-plugin-multi-root-workspace', 'dsh-plugin-mult
 const digest = /^[0-9a-f]{64}$/u
 function refuse() { throw new Error('installation-continuity-unknown') }
 
+// Neutral LC-1 disclosure for every trusted operator confirmation: standing
+// exceptions regardless of which action is being confirmed. The removal
+// prompts prepend the action-specific scope sentence below.
+const lc1Notice = '本 Host 保护未生效或被宿主强制全部撤除后，独立原生 Full 可能写入仍登记为只读的目录，其他 Host 的保护不变。' +
+  '已准入操作可稍后完成，已启动进程和旧终端后续命令保留原权限，回收需结束或重建。'
+const lc1RemovalNotice = '卸载范围为此 Profile 与 Store 的关联运行；须先停止新准入并核验退役，不删除共享授权。' + lc1Notice
+const lc1ReinstallNotice = '重装不会自动恢复授权。' + lc1Notice
+
 function identity(path, directory) {
   const entry = lstatSync(path, { bigint: true })
   if (directory ? !entry.isDirectory() : !entry.isFile() || entry.nlink !== 1n) refuse()
@@ -107,67 +115,156 @@ async function confirmTerminal(action, details, signal) {
 export async function manageInstalledProfile(deployment, action, budget) {
   action = Object.freeze({ ...action })
   budget = Object.freeze({ ...budget })
-  if (!['install', 'recover', 'open'].includes(action.kind) || budget.signal.aborted) refuse()
+  if (!['install', 'recover', 'open', 'console'].includes(action.kind) || budget.signal.aborted) refuse()
   const remaining = Math.ceil(budget.deadlineMonoMs - performance.now())
   if (!Number.isSafeInteger(remaining) || remaining <= 0) refuse()
   const signal = AbortSignal.any([budget.signal, AbortSignal.timeout(Math.min(remaining, 2147483647))])
-  const approved = structuredClone(deployment.inspect())
-  if (!approved || !approved.evidencePin || ![approved.exclusion, approved.install, approved.artifact,
+  // Pin the four management ports before the first await, including absence.
+  // A swapped method is never invoked; each captured identity keeps the
+  // original receiver for the whole handoff.
+  const { inspect, readVerifiedCatalog, authorize, desiredEnhancedVersion } = deployment
+  const attached = () => deployment.inspect === inspect && deployment.readVerifiedCatalog === readVerifiedCatalog &&
+    deployment.authorize === authorize && deployment.desiredEnhancedVersion === desiredEnhancedVersion
+  if (!attached()) refuse()
+  const approved = structuredClone(inspect.call(deployment))
+  if (!attached() || !approved || !approved.evidencePin || ![approved.exclusion, approved.install, approved.artifact,
     approved.program, approved.coreDigest, approved.overlayDigest].every(v => typeof v === 'string' && digest.test(v))) refuse()
   const { dir, host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots,
     entry, args = [], execArgv = [], program, evidencePin, enhancedEvidencePin, install, artifact, coreDigest, overlayDigest, exclusion } = approved
   const media = await verifyInstalledDistribution(approved)
-  const current = () => media.current() && isDeepStrictEqual(deployment.inspect(), approved)
+  // Loss of continuity is sticky: once a swap or drift is observed this
+  // management call never trusts the deployment again, even if it returns.
+  let valid = true
+  const current = () => {
+    if (!valid) return false
+    try {
+      if (!attached()) {
+        valid = false
+        return false
+      }
+      const same = media.current() && isDeepStrictEqual(inspect.call(deployment), approved)
+      valid = same && attached()
+    } catch { valid = false }
+    return valid
+  }
   if (signal.aborted || !current()) refuse()
   const api = await import(media.entry)
   if (signal.aborted || !current()) refuse()
-  const readVerifiedCatalog = () => deployment.readVerifiedCatalog()
+  // The first verified read fixes the catalog for the whole handoff. A reader
+  // that returns different bytes, throws or is swapped latches the loss.
+  let stable
+  const readCatalog = () => {
+    if (!valid) return undefined
+    try {
+      if (!attached() || typeof readVerifiedCatalog !== 'function') refuse()
+      const value = readVerifiedCatalog.call(deployment)
+      if (!attached() || (stable !== undefined && value !== stable)) refuse()
+      if (stable === undefined && typeof value === 'string') stable = value
+      return value
+    } catch {
+      valid = false
+      return undefined
+    }
+  }
   if (api.inspectHostProgram(entry, args, execArgv) !== program || !current()) refuse()
-  const catalog = readVerifiedCatalog()
+  const catalog = readCatalog()
   if (typeof catalog !== 'string' || !current()) refuse()
   api.verifyInstalledModes(evidencePin, enhancedEvidencePin, catalog, { host, artifact, coreDigest })
   if (signal.aborted || !current()) refuse()
-  const inspect = () => current() && api.inspectHostProgram(entry, args, execArgv) === program && readVerifiedCatalog() === catalog
+  const reinspect = () => current() && api.inspectHostProgram(entry, args, execArgv) === program && readCatalog() === catalog
     ? { program, evidencePin, enhancedEvidencePin, install, artifact, coreDigest, overlayDigest, exclusion } : undefined
-  const common = { host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots, inspect, budget }
-  if (action.kind === 'open') {
-    return api.openInstalledSupervisor({ ...common, dir, entry, args, execArgv, readVerifiedCatalog,
-      ...(enhancedEvidencePin && {
-        desiredEnhancedVersion: () => {
-          if (!current()) return
-          const version = deployment.desiredEnhancedVersion?.(dir, host)
-          return current() ? version : undefined
-        },
-        confirmRestart: async ({ profile, version, expires, mode }) => current() && await confirmTerminal('restart',
-          { host, install, profile: profile.id, run: profile.run, mode, version, expires, overlayDigest },
-          AbortSignal.timeout(120_000)) && current(),
-      }),
-      confirm: async (operation, plan) => current() && await confirmTerminal(operation,
-        { host, install, plan }, AbortSignal.timeout(120_000)) && current() })
+  const common = { host, root, legacyRoot, endpointDirectory, config, health, maxAdditionalRoots, inspect: reinspect, budget }
+  const openSupervisor = () => api.openInstalledSupervisor({ ...common, dir, entry, args, execArgv,
+    readVerifiedCatalog: readCatalog,
+    ...(enhancedEvidencePin && {
+      desiredEnhancedVersion: () => {
+        if (!current() || typeof desiredEnhancedVersion !== 'function') return
+        const version = desiredEnhancedVersion.call(deployment, dir, host)
+        return current() ? version : undefined
+      },
+      confirmRestart: async ({ profile, version, expires, mode }) => current() && await confirmTerminal('restart',
+        { host, install, profile: profile.id, run: profile.run, mode, version, expires, overlayDigest, notice: lc1Notice },
+        AbortSignal.timeout(120_000)) && current(),
+    }),
+    // The supervisor commits to a frozen LC-1 scope. Fail closed before the
+    // prompt on a missing or malformed projection: the phase must match the
+    // requested action, Profile fields must be present, and a reinstall
+    // must name the prior plan plus the digest of its receipt.
+    confirm: async (operation, plan, scope) => {
+      const phases = operation === 'uninstall' ? ['uninstall', 'resume-uninstall']
+        : operation === 'reinstall' ? ['reinstall'] : undefined
+      if (!current() || typeof scope !== 'object' || scope === null || !phases?.includes(scope.phase) ||
+        scope.host !== host || typeof scope.profile !== 'string' || !scope.profile ||
+        typeof scope.store !== 'string' || !scope.store ||
+        typeof scope.bindingEpoch !== 'string' || !scope.bindingEpoch) return false
+      const { priorPlan, priorReceiptSha256 } = scope
+      if (scope.phase === 'reinstall'
+        ? typeof priorPlan !== 'string' || !priorPlan || typeof priorReceiptSha256 !== 'string' || !digest.test(priorReceiptSha256)
+        : priorPlan !== undefined || priorReceiptSha256 !== undefined) return false
+      return await confirmTerminal(operation, { host, install, plan,
+        profile: scope.profile, store: scope.store, bindingEpoch: scope.bindingEpoch,
+        phase: scope.phase, priorPlan, priorReceiptSha256,
+        notice: scope.phase === 'reinstall' ? lc1ReinstallNotice : lc1RemovalNotice },
+        AbortSignal.timeout(120_000)) && current()
+    } })
+  if (action.kind === 'open') return openSupervisor()
+  const authorizeApproval = async (plan, expected) => {
+    if (!current() || signal.aborted || typeof authorize !== 'function') return
+    const supplied = authorize.call(deployment, structuredClone(plan))
+    if (!current() || !supplied || typeof supplied !== 'object') return
+    // Snapshot the approval before the operator await. The caller-owned
+    // object stays mutable, so copy the exact fields and bind each callback
+    // to the supplied receiver once; a malformed approval fails closed.
+    const kind = supplied.kind
+    let approval
+    if (kind === 'fresh') {
+      const { operation: approvedOperation, verifyNoLegacy } = supplied
+      if (typeof verifyNoLegacy !== 'function') return
+      approval = { kind: 'fresh', operation: approvedOperation, verifyNoLegacy: verifyNoLegacy.bind(supplied) }
+    } else if (kind === 'legacy') {
+      const { claim, verify } = supplied
+      if (typeof verify !== 'function') return
+      approval = { kind: 'legacy', claim: structuredClone(claim), verify: verify.bind(supplied) }
+    } else return
+    // The console's init/migrate split is enforced before any operator
+    // approval: a fresh verb never accepts a legacy approval and back.
+    if (expected !== undefined && approval.kind !== expected) return
+    // A legacy approval under the console requires the pinned installer
+    // session to be live before the operator is asked, including recover of a
+    // legacy operation; the installer's own live() re-checks it afterwards.
+    if (action.kind === 'console' && approval.kind === 'legacy' &&
+      (typeof action.sessionId !== 'string' || !action.ctx?.get ||
+       action.ctx.get('sessions')?.get(action.sessionId) === undefined)) return
+    if (!current()) return
+    const { operation, profile } = plan
+    const details = { host, install, operation, profile: profile.id, store: profile.store,
+      kind: approval.kind, source: approval.claim?.isolation.sourceDigest, claims: approval.claim?.claims.length,
+      notice: lc1Notice }
+    if (!await confirmTerminal(action.kind, details, signal) || !current()) return
+    if (approval.kind === 'fresh') return approval
+    return { ...approval, async confirm(decision, live) {
+      const { plan, digest, request, source, session } = decision
+      if (source !== details.source || decision.operation !== operation || !current()) return null
+      return await confirmTerminal('seal', { ...details, plan, digest, request, session }, live) && current()
+        ? { plan, digest, request } : null
+    } }
   }
   const recover = action.kind === 'recover' ? action.operation : undefined
   if (action.kind === 'recover' && !recover) refuse()
   const { ctx, sessionId } = action
   if (ctx.get('profileContext')?.dir !== dir || !current()) refuse()
-  return api.installProfile(ctx, { ...common, recover, sessionId,
-    async authorize(plan) {
-      if (!current() || signal.aborted) return
-      const supplied = deployment.authorize(structuredClone(plan))
-      if (!supplied || !['fresh', 'legacy'].includes(supplied.kind) || !current()) return
-      const approval = supplied.kind === 'fresh' ? { ...supplied } : { ...supplied, claim: structuredClone(supplied.claim) }
-      const { operation, profile } = plan
-      const details = { host, install, operation, profile: profile.id, store: profile.store,
-        kind: approval.kind, source: approval.claim?.isolation.sourceDigest, claims: approval.claim?.claims.length }
-      if (!await confirmTerminal(action.kind, details, signal) || !current()) return
-      if (approval.kind === 'fresh') return approval
-      return { ...approval, async confirm(decision, live) {
-        const { plan, digest, request, source, session } = decision
-        if (source !== details.source || decision.operation !== operation || !current()) return null
-        return await confirmTerminal('seal', { ...details, plan, digest, request, session }, live) && current()
-          ? { plan, digest, request } : null
-      } }
-    },
-  })
+  if (action.kind === 'console') {
+    // The verified entry gets only trusted closures; the console selects at
+    // most one bounded verb on the real TTY and owns no authority itself.
+    return api.runInstallationConsole(ctx, { dir, legacyRoot, host, install, signal, sessionId, current,
+      installProfile: (kind, operation) => {
+        if (kind === 'recover' ? typeof operation !== 'string' || !operation : operation !== undefined) refuse()
+        return api.installProfile(ctx, { ...common, recover: kind === 'recover' ? operation : undefined, sessionId,
+          authorize: plan => authorizeApproval(plan, kind === 'recover' ? undefined : kind) })
+      },
+      openSupervisor })
+  }
+  return api.installProfile(ctx, { ...common, recover, sessionId, authorize: plan => authorizeApproval(plan) })
 }
 
 /**
@@ -249,7 +346,7 @@ export async function manageCertifiedProfile(root, deployment, action, budget) {
   if (!live()) refuse()
   const initial = gitIdentity(root)
   if (initial.dirty || !live()) refuse()
-  const { inspect, readVerifiedCatalog } = deployment
+  const { inspect, readVerifiedCatalog, authorize, desiredEnhancedVersion } = deployment
   const approved = structuredClone(inspect.call(deployment))
   if (!approved?.evidencePin) refuse()
   const evidence = bindManagementSource(deployment)
@@ -263,13 +360,17 @@ export async function manageCertifiedProfile(root, deployment, action, budget) {
   function current(certified) {
     if (!valid) return false
     try {
-      // Re-read the index first, then the deployment approval. Either service
+      // Check the pinned method identities before calling through them, then
+      // re-read the index first and the deployment approval. Either service
       // can observe revocation during a read, so finish on the original pin.
+      if (deployment.inspect !== inspect || deployment.readVerifiedCatalog !== readVerifiedCatalog ||
+        deployment.authorize !== authorize || deployment.desiredEnhancedVersion !== desiredEnhancedVersion) refuse()
       if (certified && sha256(evidence.port.readManagedEvidence()) !== evidence.index) refuse()
       if (readVerifiedCatalog.call(deployment) !== bytes || !isDeepStrictEqual(inspect.call(deployment), approved)) refuse()
       if (evidence) evidence.port.inspectManagedEvidence()
       else if (Object.hasOwn(deployment, 'managedSource') && deployment.managedSource !== undefined) refuse()
       valid = deployment.inspect === inspect && deployment.readVerifiedCatalog === readVerifiedCatalog &&
+        deployment.authorize === authorize && deployment.desiredEnhancedVersion === desiredEnhancedVersion &&
         readBounded(file) === bytes && identity(file, false) === stamp
     } catch { valid = false }
     return valid
@@ -295,7 +396,9 @@ export async function manageCertifiedProfile(root, deployment, action, budget) {
   return manageInstalledProfile({
     inspect: () => current(true) ? structuredClone(approved) : undefined,
     readVerifiedCatalog: () => current(true) ? bytes : undefined,
-    authorize: plan => deployment.authorize(plan),
-    desiredEnhancedVersion: (dir, host) => deployment.desiredEnhancedVersion?.(dir, host),
+    authorize: plan => current(true) && typeof authorize === 'function'
+      ? authorize.call(deployment, plan) : undefined,
+    desiredEnhancedVersion: (dir, host) => current(true) && typeof desiredEnhancedVersion === 'function'
+      ? desiredEnhancedVersion.call(deployment, dir, host) : undefined,
   }, action, budget)
 }

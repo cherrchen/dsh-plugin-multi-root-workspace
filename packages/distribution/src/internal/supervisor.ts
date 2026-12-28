@@ -54,8 +54,22 @@ export type SupervisorOptions = {
   confirmRestart?(plan: Readonly<Installation & {
     profile: Profile; host: HostKind; version: U64; expires: number; mode: 'enhanced'
   }>): Promise<boolean>
-  /** A trusted management callback, never the panel's confirmation flag. */
-  confirm(action: 'uninstall' | 'reinstall', plan: Id): Promise<boolean>
+  /**
+   * A trusted management callback, never the panel's confirmation flag. The
+   * third argument is a frozen projection of the exact Profile, Host and
+   * phase the supervisor commits to; a reinstall also names the prior plan
+   * and the digest of its receipt. Callbacks taking only action and plan
+   * remain structurally valid.
+   */
+  confirm(action: 'uninstall' | 'reinstall', plan: Id, scope: Readonly<{
+    profile: Profile['id']
+    store: Profile['store']
+    bindingEpoch: Profile['bindingEpoch']
+    host: HostKind
+    phase: 'uninstall' | 'resume-uninstall' | 'reinstall'
+    priorPlan?: string
+    priorReceiptSha256?: string
+  }>): Promise<boolean>
 }
 
 // The management verifier supplies the expected digest independently. No
@@ -317,6 +331,9 @@ export function installedRunCurrent(root: string, profile: Profile, host: HostKi
 /** Owns the actual child handles. A recorded PID alone never proves exit. */
 export async function openLaunchSupervisor(options: SupervisorOptions) {
   const { host } = options
+  // Pin the trusted confirmation callback before the first await; the
+  // management surface keeps the original receiver for the whole lifecycle.
+  const confirmOperation = options.confirm.bind(options)
   const address = options.authorityAddress ? Object.freeze({ ...options.authorityAddress }) : undefined
   const entry = options.entry
   const args = [...(options.args ?? [])]
@@ -342,6 +359,14 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
   }
   // Removal remains in force across binding epoch changes.
   const owner = JSON.stringify([profile.id, profile.store])
+  // The LC-1 operator scope is a frozen projection of the closure Profile and
+  // Host, never of a caller-supplied object. A reinstall binds the retired
+  // plan and the digest of its receipt, not the raw receipt text.
+  const removalScope = (phase: 'uninstall' | 'resume-uninstall' | 'reinstall',
+    prior?: { plan: string; receipt: string }) => Object.freeze({
+    profile: profile.id, store: profile.store, bindingEpoch: profile.bindingEpoch, host, phase,
+    ...(prior && { priorPlan: prior.plan, priorReceiptSha256: sha256Hex(prior.receipt) }),
+  })
   const transaction = <T>(body: () => T): T => {
     db.exec('BEGIN IMMEDIATE')
     try {
@@ -830,7 +855,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     removal,
     async uninstall(plan: Id) {
       const snapshot = JSON.stringify(inspect())
-      if (await options.confirm('uninstall', plan) !== true) throw new Error('confirmation-required')
+      if (await confirmOperation('uninstall', plan, removalScope('uninstall')) !== true) {
+        throw new Error('confirmation-required')
+      }
       if (!sessions.size || JSON.stringify(inspect()) !== snapshot) throw new Error('retirement-incomplete')
       transaction(() => {
         checkActive(snapshot)
@@ -856,7 +883,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
         }
       }
       check()
-      if (await options.confirm('uninstall', plan) !== true) throw new Error('confirmation-required')
+      if (await confirmOperation('uninstall', plan, removalScope('resume-uninstall')) !== true) {
+        throw new Error('confirmation-required')
+      }
       if (JSON.stringify(inspect()) !== snapshot) throw new Error('retirement-incomplete')
       check()
       await drain([...sessions.values()])
@@ -865,7 +894,9 @@ export async function openLaunchSupervisor(options: SupervisorOptions) {
     async reinstall(plan: Id) {
       const prior = retired()
       const expected = JSON.stringify(inspect())
-      if (await options.confirm('reinstall', plan) !== true) throw new Error('confirmation-required')
+      if (await confirmOperation('reinstall', plan, removalScope('reinstall', prior)) !== true) {
+        throw new Error('confirmation-required')
+      }
       transaction(() => {
         if (expected !== JSON.stringify(inspect())) throw new Error('installation-continuity-unknown')
         const current = retired()

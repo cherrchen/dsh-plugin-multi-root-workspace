@@ -1092,7 +1092,7 @@ describe('S6-4 real activation and migration', () => {
   async function removalFixture() {
     const { plan: { profile } } = await provisionCli()
     const version = asU64('3')
-    const confirm = vi.fn(async () => true)
+    const confirm = vi.fn<Parameters<typeof openLaunchSupervisor>[0]['confirm']>(async () => true)
     const supervisor = await openLaunchSupervisor({
       root: base, profile, host: 'cli',
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
@@ -1104,11 +1104,11 @@ describe('S6-4 real activation and migration', () => {
     })
     const db = new DatabaseSync(authorityStorePaths(join(base, 'activation-v1'), profile.store).database)
     const close = async () => { try { db.close() } finally { await supervisor.close() } }
-    return { supervisor, db, close, confirm, version }
+    return { supervisor, db, close, confirm, version, profile }
   }
 
   it.each(['consumption', 'stale-consumption', 'closing', 'intent'])('refuses to stop the CLI before durable removal (%s)', async fault => {
-    const { supervisor, db, close, version } = await removalFixture()
+    const { supervisor, db, close, confirm, version, profile } = await removalFixture()
     try {
       const child = supervisor.start()
       expect(await child.ready).toBe(true)
@@ -1128,13 +1128,20 @@ describe('S6-4 real activation and migration', () => {
       const retry = stale ? asId(randomUUID()) : plan
       const receipt = await supervisor.uninstall(retry)
       expect(JSON.parse(receipt)).toMatchObject({ plan: retry, runs: [child.run] })
+      expect(confirm.mock.calls).toHaveLength(2)
+      for (const [index, call] of confirm.mock.calls.entries()) {
+        expect(call.slice(0, 2)).toEqual(['uninstall', index === 0 ? plan : retry])
+        expect(call[2]).toEqual({ profile: profile.id, store: profile.store,
+          bindingEpoch: profile.bindingEpoch, host: 'cli', phase: 'uninstall' })
+        expect(Object.isFrozen(call[2])).toBe(true)
+      }
       expect(await child.exited).toBe(true)
       expect(db.prepare('SELECT state FROM intents WHERE id=?').get(pending.id)).toEqual({ state: 'cancelled' })
     } finally { await close() }
   })
 
   it('rechecks the committed removal receipt before reporting CLI retirement', async () => {
-    const { supervisor, db, close, confirm } = await removalFixture()
+    const { supervisor, db, close, confirm, profile } = await removalFixture()
     try {
       const child = supervisor.start()
       expect(await child.ready).toBe(true)
@@ -1154,11 +1161,21 @@ describe('S6-4 real activation and migration', () => {
       const restore = asId(randomUUID())
       await supervisor.reinstall(restore)
       expect(supervisor.removal()).toMatchObject({ phase: 'confirmed', restorePlan: restore, receipt })
+      const base = { profile: profile.id, store: profile.store, bindingEpoch: profile.bindingEpoch, host: 'cli' }
+      expect(confirm.mock.calls.map(call => call.slice(0, 2))).toEqual([
+        ['uninstall', plan], ['uninstall', plan], ['uninstall', plan], ['reinstall', restore]])
+      expect(confirm.mock.calls.map(call => call[2])).toEqual([
+        { ...base, phase: 'uninstall' },
+        { ...base, phase: 'resume-uninstall' },
+        { ...base, phase: 'resume-uninstall' },
+        { ...base, phase: 'reinstall', priorPlan: plan, priorReceiptSha256: sha256Hex(receipt) },
+      ])
+      expect(confirm.mock.calls.every(call => Object.isFrozen(call[2]))).toBe(true)
     } finally { await close() }
   })
 
   it('rejects an unconsumed removal before asking to resume the old plan', async () => {
-    const { supervisor, db, close, confirm } = await removalFixture()
+    const { supervisor, db, close, confirm, profile } = await removalFixture()
     try {
       const child = supervisor.start()
       expect(await child.ready).toBe(true)
@@ -1171,13 +1188,16 @@ describe('S6-4 real activation and migration', () => {
       expect(db.prepare('DELETE FROM consumed WHERE plan=?').run(plan).changes).toBe(1)
       await expect(supervisor.resumeUninstall(plan)).rejects.toThrow('retirement-incomplete')
       expect(confirm).toHaveBeenCalledTimes(1)
+      expect(confirm).toHaveBeenCalledWith('uninstall', plan, { profile: profile.id, store: profile.store,
+        bindingEpoch: profile.bindingEpoch, host: 'cli', phase: 'uninstall' })
+      expect(Object.isFrozen(confirm.mock.calls[0]?.[2])).toBe(true)
       expect(supervisor.removal()).toMatchObject({ phase: 'closing', receipt: null, plan })
       expect(() => supervisor.start()).toThrow('installation-inert')
     } finally { await close() }
   })
 
   it.each(['wrong-batch', 'receipt', 'consumption', 'uncertain', 'late-uncertain', 'restore-write', 'restore-loss'])('keeps the CLI inert across a lost reinstall proof (%s)', async fault => {
-    const { supervisor, db, close, confirm } = await removalFixture()
+    const { supervisor, db, close, confirm, profile } = await removalFixture()
     try {
       const child = supervisor.start()
       expect(await child.ready).toBe(true)
@@ -1206,6 +1226,11 @@ describe('S6-4 real activation and migration', () => {
       confirm.mockImplementationOnce(() => answer.promise)
       const attempt = supervisor.reinstall(restore)
       expect(confirm).toHaveBeenCalledTimes(2)
+      expect(confirm.mock.calls[1]).toEqual(['reinstall', restore, {
+        profile: profile.id, store: profile.store, bindingEpoch: profile.bindingEpoch, host: 'cli',
+        phase: 'reinstall', priorPlan: plan, priorReceiptSha256: sha256Hex(receipt),
+      }])
+      expect(Object.isFrozen(confirm.mock.calls[1]?.[2])).toBe(true)
       if (fault === 'receipt') {
         expect(db.prepare('UPDATE removal SET receipt=NULL WHERE plan=?').run(plan).changes).toBe(1)
       } else if (fault === 'consumption') {
@@ -1235,12 +1260,16 @@ describe('S6-4 real activation and migration', () => {
     let restart = false
     let desired = asU64('3')
     let overlay = overlayDigest
+    const confirmations: { action: string; plan: string; scope: unknown }[] = []
     const options = {
       root: base, profile: host.profile, host: 'cli' as const,
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
       args: [base], execArgv: NODE_SOURCE_ARGS,
       inspect: () => installed ? { install, coreDigest, overlayDigest: overlay, artifact: sha256Hex('cli') } : undefined,
-      confirm: async () => allow,
+      confirm: async (action: string, plan: string, scope: unknown) => {
+        confirmations.push({ action, plan, scope })
+        return allow
+      },
       desiredEnhancedVersion: () => desired,
       confirmRestart: async (plan: { host: string; version: string }) => {
         expect(plan).toMatchObject({ host: 'cli', version: desired, mode: 'enhanced', overlayDigest: overlay })
@@ -1284,6 +1313,10 @@ describe('S6-4 real activation and migration', () => {
       allow = true
       const receipt = await supervisor.uninstall(plan)
       expect(JSON.parse(receipt).runs).toEqual([second.run])
+      expect(confirmations.at(-1)).toMatchObject({ action: 'uninstall', plan, scope: {
+        profile: host.profile.id, store: host.profile.store, bindingEpoch: host.profile.bindingEpoch,
+        host: 'cli', phase: 'uninstall' } })
+      expect(Object.isFrozen(confirmations.at(-1)?.scope)).toBe(true)
       await supervisor.close()
       supervisor = await openLaunchSupervisor(options)
       expect(supervisor.removal()?.receipt).toBe(receipt)
@@ -1294,6 +1327,10 @@ describe('S6-4 real activation and migration', () => {
       await expect(supervisor.reinstall(plan)).rejects.toThrow()
       const restorePlan = asId(randomUUID())
       await supervisor.reinstall(restorePlan)
+      expect(confirmations.at(-1)).toMatchObject({ action: 'reinstall', plan: restorePlan, scope: {
+        profile: host.profile.id, store: host.profile.store, bindingEpoch: host.profile.bindingEpoch,
+        host: 'cli', phase: 'reinstall', priorPlan: plan, priorReceiptSha256: sha256Hex(receipt) } })
+      expect(Object.isFrozen(confirmations.at(-1)?.scope)).toBe(true)
       await expect(supervisor.reinstall(restorePlan)).rejects.toThrow('retirement-incomplete')
       const third = supervisor.start()
       expect(await third.ready).toBe(true)
