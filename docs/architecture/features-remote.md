@@ -47,6 +47,7 @@ Host panel feature request (feature, endpoint, sessionId, body)
 ```
 
 - 独立业务调用通过 `FeatureGate.run` 申请 Authority 准入，按活 Session 和 Registry 视图派生只读 `FeatureScope`。`Ready`、`health`、缓存投影和客户端 body 均不能授权。Files 远端操作、Context/Skills/LSP 交付与 Worktree 解析按各自合同执行双阶段准入或交付前复验。Worktree 等待器复核范围、成员代次、会话、模式和授权状态，发现失效时以 `lost` 结束。`context.reviewSnapshot` 在扫描后第二次准入并比较 `sameScopeIdentity`。Review 路由在交付前比较完整的范围投影。
+- [Skills 调用](../../packages/features/src/internal/context-skills.ts)在首次准入回调内重新定位并按需读取正文。读取前检查取消、预算与全局开关，交付时另行准入并比对会话、根授权代次和逐根设置。
 - Host feature 路由拒绝 `origin`、`sessionId`、`budget`、`interaction` 等 Host 绑定字段注入；`review` 上下文的 mode/sessionMode/effectiveCwd 从当前 `FeatureScope` 派生，不从客户端覆盖，`maxBytes` 仅接受 0..65536 的整数上限。Host feature request 超时由组合根预算限制，不能绕过 `ManagedHost` 生命周期。
 - `createFeatureComposition.applySettings(state)` 负责组合内的配置更新。它调用 Auto Review 设置回环，将 Remote 设置和非启用条件写入受保护存储后刷新，同步 Worktree 设置并使 Skills 缓存失效。Context 在下次准备时读取新 `instructionsBudget`。启用 Remote 需要受保护目录，启用 Auto Review 需要 loader 和 fork gate。组合自己管理的 OPS 实例还需要明确的 Settings 可用性，单凭版本无法启用。
 

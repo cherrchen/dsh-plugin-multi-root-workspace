@@ -527,28 +527,43 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
       const found = discovered.value.entries.find(entry => entry.aliasId === requestedAlias && entry.skillName === requestedSkill)
       if (found === undefined) return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
       if (!found.userInvocable) return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
-      return ok({ scope: context.scope, skill: found })
+      const skill = found
+      const scope = context.scope
+      const preflight = (): Result<true> => {
+        const checked = checkBudgetNow(budget, nowMono)
+        if (!checked.ok) return checked
+        if (disposed || isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
+        if (!globalEnabledValue(options.globalEnabled, options.enabled)) {
+          return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
+        }
+        return ok(true)
+      }
+      const beforeCanonicalize = preflight()
+      if (!beforeCanonicalize.ok) return beforeCanonicalize
+      const canonical = await options.fs.canonicalize(skill.skillPath)
+      if (!canonical.ok || !samePath(canonical.value, skill.canonicalSkillPath, scope.platform)) {
+        return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
+      }
+      if (!withinRoot(skill.rootPath, canonical.value, scope.platform)) {
+        return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
+      }
+      const beforeRead = preflight()
+      if (!beforeRead.ok) return beforeRead
+      const bodyText = await options.fs.readText(skill.canonicalSkillPath)
+      if (!bodyText.ok) {
+        return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} could not be loaded: ${bodyText.error.code}`)
+      }
+      const afterRead = preflight()
+      if (!afterRead.ok) return afterRead
+      const parsedBody = parseSkillMetadata(bodyText.value)
+      if (!parsedBody.ok || parsedBody.metadata.name !== skill.skillName || !parsedBody.metadata.userInvocable) {
+        return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
+      }
+      return ok({ scope, skill, parsedBody })
     })
     if (!prepared.ok) return prepared
-    if (isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
-    const skill = prepared.value.skill
-    const scope = prepared.value.scope
-    const canonical = await options.fs.canonicalize(skill.skillPath)
-    if (!canonical.ok || !samePath(canonical.value, skill.canonicalSkillPath, scope.platform)) {
-      return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
-    }
-    if (!withinRoot(skill.rootPath, canonical.value, scope.platform)) {
-      return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
-    }
-    const bodyText = await options.fs.readText(skill.canonicalSkillPath)
-    if (!bodyText.ok) {
-      return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} could not be loaded: ${bodyText.error.code}`)
-    }
-    if (isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
-    const parsedBody = parseSkillMetadata(bodyText.value)
-    if (!parsedBody.ok || parsedBody.metadata.name !== skill.skillName || !parsedBody.metadata.userInvocable) {
-      return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
-    }
+    if (disposed || isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
+    const { scope, skill, parsedBody } = prepared.value
     const delivered = await options.gate.run(requestOf(origin, 'skills.getInvocation.deliver'), budget, async (context: FeatureGateContext) => {
       const checked = checkBudgetNow(budget, nowMono)
       if (!checked.ok) return checked

@@ -34,6 +34,7 @@ jobs:
               tests/contracts/managed-dispatch-stage6.spec.ts
               tests/integration/lifecycle-hosts.integration.spec.ts
               tests/contracts/files-context-stage6.spec.ts
+              tests/contracts/files-service-scope-stage6.spec.ts
               tests/contracts/local-features-stage6.spec.ts
               tests/e2e/authority-process.e2e.ts
               tests/integration/authority-owner.spec.ts
@@ -436,6 +437,7 @@ jobs:
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 103],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
+              ['tests/contracts/files-service-scope-stage6.spec.ts', 10],
               ['tests/contracts/local-features-stage6.spec.ts', 5],
             ]
             for (const [file, minimum] of suites) {
