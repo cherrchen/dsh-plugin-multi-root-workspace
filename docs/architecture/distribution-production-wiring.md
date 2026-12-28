@@ -16,7 +16,7 @@ date: 2026-12-27
 边界：
 
 - `packages/distribution` 是发布组合根；根包通过 `src/production/` 适配层、`packages/distribution/src/client.ts` 客户端组合面与 `src/production/skills-feature.ts` 等生产桥接构造并使用这些包，不增加第二 Registry、Scope、Authority 或授权来源。
-- 普通安装的授权仍由根包 `MultiRootRegistry` 的 `withOperation` 操作帧决定；`src/production/root-gate.ts` 只把该帧的冻结 scope 翻译为 feature/runtime 端口所需的 `FeatureScope`、`Admission` 与 `RootsView`，不持久化 grant。
+- [普通冷启动](local-workspace.md)无 Registry 或附加授权。旧显式组合未退役；其 `MultiRootRegistry.withOperation` 决定授权，`src/production/root-gate.ts` 只翻译冻结 scope，不持久化 grant。
 - 公开 exports、Web client 裸包名图锚点、默认关闭状态、兼容 allowlist、存储格式和上游 deepseek-harness 均未改变。
 - 本页不声明 S6-6B/C/E/F/G/H 已完成：正式认证仍为 0/19、`acceptance:evidence` 为 `NOT_RUN`、`certification=false`。
 
@@ -32,7 +32,7 @@ date: 2026-12-27
 
 [受管 Native 入口](../../src/production/native.ts)遵循[本地授权合同](../contracts/local-authorization.md)中 INV-LOCAL-007 的有限例外。受管子进程经[私有启动模块](../../src/production/launcher.ts)的 `serveInheritedNative` 载入尚未接收请求的原生服务，沿用安装介质检查、运行时、会话登记和 Owner/Follower。保留 Provider 实例与原型，先安装真实工具守卫和已核验的实例方法委派，父进程复核安装与目录后才允许登记。装配完成后再次确认同一安装及激活意图，父进程完成[最终审批](managed-installation.md#受管模式切换)后，子进程才调用服务启动回调。任一确认超时、断连或失配均终止启动。私有启动回调仅按该 Host 的活会话 ID 获取来源引用，不能传入主根或 epoch。当前文件效果和能力边界见[受管文件调度](managed-installation.md#受管模式切换)。拒绝未绑定的嵌套请求、未知方法与无关额外写根。管理视图只用于定位成员，实际权限仍来自 Owner。匹配的单次写入重新准入并使用私有策略副本，离开调度后旧引用不能获得增量。未证明复合补丁、进程或远程增量。
 
-[受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。普通兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。
+[受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。旧兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。
 
 受控运行时每次读取生命周期都核对当前 HostRun 和任期。Owner 检查活动绑定及租约，Follower 检查已认证通道与断连状态。传输连接可用只保证可尝试查询原请求回执。Owner 的高水位未能落盘时立即撤下业务 Ready，Follower 在收到同一通道经验证的未知结果后停止报告该任期业务就绪。未收到该结果的其他 Follower 仍须取得 Owner 实时准入。该 Owner 拒绝新登记和登记更新，仍允许退役。查询回执不恢复就绪，接管后重新核验绑定和高水位。旧 Registry 停写不决定这条连接的健康。连接存活后仍按[强制能力](../target/architecture/capabilities-v1.md)检查上下文、能力 epoch 和逐项启用状态。缺证时报告 capability-missing，不能发布 Ready。
 
@@ -56,9 +56,9 @@ date: 2026-12-27
 | --- | --- | --- |
 | 根包生产运行时 | [`src/production/runtime.ts`](../../src/production/runtime.ts) | 每个应用根 `Context` 建立一次 `ProductionRuntime`：构造同步/异步 `createManagedHost` 与 `createFeatureComposition`，共享 context/review/ops/worktrees 状态，绑定 root `ctx.effect` 生命周期并 fail-closed 处理无效 Provider 组合 |
 | Shared ContextFeature | [`src/production/context-feature.ts`](../../src/production/context-feature.ts) | 每个根 `Context` 共享一个 package `ContextFeature`；`compat/instruction-activity.ts`、`instructions.ts` 与 composition 使用同一活动/OPS evidence 状态，root 释放时一次性 dispose |
-| 根授权翻译与 feature gate | [根入口](../../src/production/root-gate.ts)与[功能准入](../../packages/distribution/src/internal/feature-gate.ts) | 普通安装在 Registry 操作帧内取得范围。受管安装分别核验管理视图、功能调用和单次执行投影。见[受管接线专项](../../tests/contracts/managed-composition-stage6.spec.ts) |
+| 根授权翻译与 feature gate | [根入口](../../src/production/root-gate.ts)与[功能准入](../../packages/distribution/src/internal/feature-gate.ts) | 旧组合在 Registry 操作帧内取得范围。受管安装分别核验管理视图、功能调用和单次执行投影。见[受管接线专项](../../tests/contracts/managed-composition-stage6.spec.ts) |
 | Ops 共享状态 | [`src/production/ops-feature.ts`](../../src/production/ops-feature.ts) | 通过根 `Context` 共享 `createOpsCompatibilityFeature` 实例，使运行时、Auto Review 与根 Ops 服务看到同一 release/token/state；纯 protection ledger 由 [`packages/features/src/ops.ts`](../../packages/features/src/ops.ts) 提供 |
-| Skills 生产桥接 | [普通入口](../../src/production/skills-feature.ts) | Registry/Scope 经 FeatureGate 为 listSession/previewSession 提供 listCatalog/getInvocation，来源或代次漂移拒绝。受监督 skills.route 两次只读准入，同版复核成员与开关；目录、元数据头和正文核验规范路径与对象身份。面板仅投影公开字段，本地代次有界轮询，不代替 Provider。 |
+| Skills 生产桥接 | [旧入口](../../src/production/skills-feature.ts) | Registry/Scope 经 FeatureGate 为 listSession/previewSession 提供 listCatalog/getInvocation，来源或代次漂移拒绝。受监督 skills.route 两次只读准入，同版复核成员与开关；目录、元数据头和正文核验规范路径与对象身份。面板仅投影公开字段，本地代次有界轮询，不代替 Provider。 |
 | Command 生产适配 | [`src/production/command-adapter.ts`](../../src/production/command-adapter.ts) | 将根斜杠语法解析后的结构化操作传给 package `parseWorkspaceCommand` 与 `commandRequestToRootCommand`；保持原命令 grammar、输出和错误文案 |
 | 身份与根上下文 | [`src/production/identity.ts`](../../src/production/identity.ts)、[`src/production/root-context.ts`](../../src/production/root-context.ts) | 解析生产安装/版本/平台身份，并把调用方上下文折叠到应用根 `Context` |
 | 根包公开入口适配 | [`src/roots.ts`](../../src/roots.ts)、[`src/scope.ts`](../../src/scope.ts)、[`src/containment.ts`](../../src/containment.ts)、[`src/fs.ts`](../../src/fs.ts)、[`src/sandbox.ts`](../../src/sandbox.ts)、[`src/process-fence.ts`](../../src/process-fence.ts)、[`src/lsp.ts`](../../src/lsp.ts)、[`src/review-context.ts`](../../src/review-context.ts)、[`src/ops-compatibility.ts`](../../src/ops-compatibility.ts)、[`src/auto-review/entry.ts`](../../src/auto-review/entry.ts)、[`src/instructions.ts`](../../src/instructions.ts)、[`src/worktrees.ts`](../../src/worktrees.ts)、[`src/remote/tools.ts`](../../src/remote/tools.ts)、[`src/command.ts`](../../src/command.ts)、[`src/skills.ts`](../../src/skills.ts)、[`src/workspace-files.ts`](../../src/workspace-files.ts) | 保留公开类/服务/函数签名，在真实调用路径委托 domain/application/execution/features/adapters/hosts 或保留已说明的兼容适配层 |
@@ -76,11 +76,11 @@ date: 2026-12-27
 
 **客户端安装身份。** 浏览器工厂闭包读取自身加载器条目的 `id`。插件管理器按安装包名匹配设置卡，Auto Review 按该包名下的 `/auto-review` 匹配可选行。两种包名各自只挂载一个设置卡，不跨包操作。
 
-**模式偏好与实效。** Web 和 Desktop 的插件设置卡提供 Native / Enhanced 选择，TUI 在同一分区提供布尔选项。三者复用 `multi-root-skills` 设置文档的独立字段 `preferEnhanced`（缺省 false），不改变 `enabled`。Web 和 Desktop 按表单 revision 提交单字段修改，未就绪、无版本或只读时禁止提交。生产 Settings、组合根和生命周期视图通过 `MultiRootSkills.desiredMode` 读取偏好。当前 Host 的 Effective 和客户端实效标记仍为 Native。此设置不创建重启意图，不改变 Provider、会话或授权，普通重启也不能启用 Enhanced。[冷启动验证](../target/architecture/activation-v1.md)尚未接入生产入口。
+**旧组合模式偏好与实效。** Web 和 Desktop 的插件设置卡提供 Native / Enhanced 选择，TUI 在同一分区提供布尔选项。三者复用 `multi-root-skills` 设置文档的独立字段 `preferEnhanced`（缺省 false），不改变 `enabled`。Web 和 Desktop 按表单 revision 提交单字段修改，未就绪、无版本或只读时禁止提交。生产 Settings、组合根和生命周期视图通过 `MultiRootSkills.desiredMode` 读取偏好。当前 Host 的 Effective 和客户端实效标记仍为 Native。此设置不创建重启意图，不改变 Provider、会话或授权，普通重启也不能启用 Enhanced。[冷启动验证](../target/architecture/activation-v1.md)尚未接入生产入口。
 
 **运行时建立。** 根 `Context` 首次进入 `src/auto-review/entry.ts`、`src/ops-compatibility.ts`、`src/worktrees.ts` 或上下文消费者时调用 `getProductionRuntime(ctx)`。运行时以根 `Context` 为键保存，校验当前 `ctx.fs`/`ctx.sandbox` 品牌与 Provider 配对；建立 `createManagedHost` 与 `createFeatureComposition`，注入共享 ContextFeature、Ops feature 与 `productionWorktreeSettings`，发布 composition 的 `worktrees.isEnabled` gate，并注册 `ctx.effect` 在根释放时 dispose composition；每个调用者 row 释放不会拆除共享运行时。
 
-**准入与 scope。** 普通安装的 `createRootFeatureGate` 在 `registry.withOperation` 内读取当前授权和修订号，核对 `MultiRootScopeService` 与工具权限上限。两类安装都以 `session.header.cwd` 标识工作区，有效目录只用于解析路径。
+**准入与 scope。** 旧组合的 `createRootFeatureGate` 在 `registry.withOperation` 内读取当前授权和修订号，核对 `MultiRootScopeService` 与工具权限上限。两类安装都以 `session.header.cwd` 标识工作区，有效目录只用于解析路径。
 
 选定受管安装后，[运行时](../../src/production/runtime.ts)把此前已取得的根功能入口也接到当前 Host 的组合。缺少监督启动、受信证明、有效连接或安装策略时，探测与执行均拒绝，不能回退到兼容 Registry。[功能准入](../../packages/distribution/src/internal/feature-gate.ts)不从管理展示推导授权范围。受管探测缺少当次准入时拒绝，调用缺少已批准的操作要求和相应事实时不进入业务处理。
 

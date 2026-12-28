@@ -86,6 +86,27 @@ export async function installProfile(ctx: Context, options: InstallOptions) {
   finally { stop?.() }
 }
 
+/**
+ * Snapshot an approval once, before any later await. The caller-owned object
+ * stays mutable across awaits; a replaced callback must never turn a negative
+ * verification positive, so the exact fields are copied and each management
+ * callback is captured once, bound to the original receiver — the supplied
+ * object itself is never spread or read again.
+ */
+function snapshotApproval(value: Installation): Installation {
+  if (value.kind === 'fresh') {
+    const { operation, verifyNoLegacy } = value
+    if (typeof verifyNoLegacy !== 'function') reject()
+    return Object.freeze({ kind: 'fresh', operation, verifyNoLegacy: verifyNoLegacy.bind(value) })
+  }
+  if (value.kind === 'legacy') {
+    const { claim, verify, confirm } = value
+    if (typeof verify !== 'function' || typeof confirm !== 'function') reject()
+    return Object.freeze({ kind: 'legacy', claim: structuredClone(claim), verify: verify.bind(value), confirm: confirm.bind(value) })
+  }
+  reject()
+}
+
 async function installInContext(ctx: Context, input: InstallOptions, dir: string, live: () => boolean) {
   const { legacyRoot, root, endpointDirectory, budget, config, health, recover } = input
   const address = coordinates(input)
@@ -112,9 +133,10 @@ async function installInContext(ctx: Context, input: InstallOptions, dir: string
   const actual = await inspectProfileDirectory(dir, budget)
   if (!actual.ok || actual.value.locator !== locator || actual.value.anchor !== profile.anchor) throw new Error('profile-mismatch')
   preflight()
-  const approval = await input.authorize(structuredClone(plan))
+  const supplied = await input.authorize(structuredClone(plan))
   preflight()
-  if (!approval) reject()
+  if (!supplied) reject()
+  const approval = snapshotApproval(supplied)
   // Keep one physical pin through the last effect. A deployment callback can
   // outlive or change the live Profile, even if its own verdict is positive.
   const candidates = new LocalReferenceTable<string>()
@@ -143,7 +165,11 @@ async function installInContext(ctx: Context, input: InstallOptions, dir: string
     let remember: ((request: SealRequest) => void) | undefined
     const bound = () => {
       requireLive(budget)
-      return (!input.sessionId || live()) && (approval.kind !== 'legacy' || branded()) &&
+      // The idle installation context must stay free of a Registry row through
+      // every callback: verifyNoLegacy/inspect can leave one mounted before
+      // publication, and bound() runs before and after each of them.
+      return ctx.get('multiRootRegistry') === undefined &&
+        (!input.sessionId || live()) && (approval.kind !== 'legacy' || branded()) &&
         profileDirectory(ctx) === dir && (!stored || stored()) && coordinates(input) === address
     }
     // Verify the live inputs on return from either management callback.

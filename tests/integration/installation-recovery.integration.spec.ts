@@ -38,7 +38,8 @@ afterEach(() => {
 })
 
 async function attempt(verify: (plan: ProfileReservation, context: { dir: string }) => boolean,
-  previous?: ProfileReservation, onApproval?: () => void) {
+  previous?: ProfileReservation, onApproval?: () => void,
+  prepare?: (ctx: Context, approval: { verifyNoLegacy(): boolean }) => void) {
   const ctx = new Context()
   const context = { dir }
   ctx.provide('profileContext', context as never)
@@ -54,7 +55,9 @@ async function attempt(verify: (plan: ProfileReservation, context: { dir: string
       }),
       authorize(plan) {
         onApproval?.()
-        return { kind: 'fresh', operation: plan.operation, verifyNoLegacy: () => verify(plan, context) }
+        const approval = { kind: 'fresh' as const, operation: plan.operation, verifyNoLegacy: () => verify(plan, context) }
+        prepare?.(ctx, approval)
+        return approval
       },
     })
   } finally { await ctx.fiber.dispose() }
@@ -97,6 +100,42 @@ it.each([
   expect(existsSync(journal)).toBe(false)
   expect(existsSync(root)).toBe(false)
   expect(readFileSync(file, 'utf8')).toBe(source)
+})
+
+it('rejects when a Registry row appears inside the verification callback', async () => {
+  let ctx: Context | undefined
+  let calls = 0
+  const verify = () => {
+    calls += 1
+    if (calls === 1) ctx!.provide('multiRootRegistry', {} as never)
+    return true
+  }
+  await expect(attempt(verify, undefined, undefined, c => { ctx = c }))
+    .rejects.toThrow('legacy-writer-not-isolated')
+  expect(existsSync(journal)).toBe(false)
+  expect(existsSync(root)).toBe(false)
+  expect(existsSync(join(legacyRoot, 'multi_root_workspace.lock'))).toBe(false)
+  expect(existsSync(join(legacyRoot, 'multi_root_workspace.json'))).toBe(false)
+  expect(existsSync(join(legacyRoot, 'multi_root_workspace_remote.json'))).toBe(false)
+})
+
+it('rejects a verifier that replaces its own approval callback', async () => {
+  let approval: { verifyNoLegacy(): boolean } | undefined
+  let calls = 0
+  const verify = () => {
+    calls += 1
+    if (calls === 1 && approval) approval.verifyNoLegacy = () => true
+    return calls === 1
+  }
+  await expect(attempt(verify, undefined, undefined, (_ctx, a) => { approval = a }))
+    .rejects.toThrow('legacy-writer-not-isolated')
+  expect(calls).toBeGreaterThan(1)
+  expect(existsSync(journal)).toBe(false)
+  expect(existsSync(root)).toBe(false)
+  expect(existsSync(join(legacyRoot, 'multi_root_workspace.json'))).toBe(false)
+  expect(existsSync(join(legacyRoot, 'multi_root_workspace_remote.json'))).toBe(false)
+  // The lease file MAY exist: the first (original) callback verified true and
+  // the lock was acquired before the replaced callback could be consulted.
 })
 
 // Stop at durable boundaries, never by counting calls to the verifier.
