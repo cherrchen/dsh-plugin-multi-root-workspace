@@ -81,6 +81,29 @@ it('routes managed commands and panel mutations to the same projected member', a
   } finally { await h.dispose() }
 })
 
+it('maps managed alias-id and skills edits from command and panel to opaque intents', async () => {
+  const h = await setup()
+  try {
+    expect(await h.run('alias-id 1 docs-root')).toMatchObject({ kind: 'success' })
+    expect(h.change.mock.calls.at(-1)?.[4]).toMatchObject({ kind: 'alias-id', member: h.id, aliasId: 'docs-root' })
+    expect(await h.run('skills 1 off')).toMatchObject({ kind: 'success' })
+    expect(h.change.mock.calls.at(-1)?.[4]).toMatchObject({ kind: 'skills', member: h.id, skillsEnabled: false })
+    expect(await h.panel('setAliasId', { id: h.id, aliasId: 'new-root' })).toMatchObject({ ok: true })
+    expect(h.change.mock.calls.at(-1)?.[4]).toMatchObject({ kind: 'alias-id', member: h.id, aliasId: 'new-root' })
+    expect(await h.panel('setSkillsEnabled', { id: h.id, skillsEnabled: true })).toMatchObject({ ok: true })
+    expect(h.change.mock.calls.at(-1)?.[4]).toMatchObject({ kind: 'skills', member: h.id, skillsEnabled: true })
+    expect(await h.run('alias-id 1 Bad_ID')).toMatchObject({ kind: 'error' })
+    expect(await h.run('skills 1 maybe')).toMatchObject({ kind: 'error' })
+    expect(await h.panel('setSkillsEnabled', { id: h.id })).toMatchObject({ ok: false })
+    expect(await h.panel('setAliasId', { id: h.id, aliasId: 'next-root', skillsEnabled: true })).toMatchObject({ ok: false })
+    expect(await h.panel('setAliasId', { id: 'unknown', aliasId: 'next-root' })).toMatchObject({ ok: false })
+    expect(h.change).toHaveBeenCalledTimes(4)
+    Reflect.deleteProperty(h.controller, 'confirm')
+    expect(await h.run('alias-id 1 other-root')).toMatchObject({ kind: 'error' })
+    expect(h.change).toHaveBeenCalledTimes(4)
+  } finally { await h.dispose() }
+})
+
 it('distinguishes a persisted inactive Session before any managed panel read or proposal', async () => {
   const h = await setup()
   try {

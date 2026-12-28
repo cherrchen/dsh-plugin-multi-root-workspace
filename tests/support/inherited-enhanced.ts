@@ -83,6 +83,13 @@ export async function inheritedEnhancedFixture(base: string) {
       if (!enhancedRead.ok || enhancedRead.value.text !== 'enhanced') throw new Error('supervised enhanced read failed')
       mkdirSync(join(extra, 'sub'))
       await exerciseSupervisedFiles(files, ref.value, { kind: 'additional', rootId: member }, { file: 'enhanced.txt', text: 'enhanced', dir: ['sub'] }, fileBudget)
+      const named = await command('alias-id 1 extra-root')
+      const skilled = await command('skills 1 off')
+      if (named?.kind !== 'success' || skilled?.kind !== 'success') throw new Error('skills management failed')
+      const managedView = await host.authority!.management(ref.value, fileBudget())
+      const managedRow = managedView.ok ? managedView.value.rows[0] : undefined
+      if (!managedView.ok || managedRow?.member.id !== member || managedRow.aliasId !== 'extra-root' ||
+        managedRow.skillsEnabled !== false || managedRow.member.access !== 'read-write') throw new Error('management view missed the edits')
       await checkWriteParents(ctx, extra, (file, content) => write(content, file))
       const checkRevoked = await checkEdits(ctx, extra, session, (file, content) => write(content, file))
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||

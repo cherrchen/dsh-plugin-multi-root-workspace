@@ -29,8 +29,8 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/command
  */
 
-import { DEFAULT_MAX_ADDITIONAL_ROOTS } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import type { ManagementView, Id } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { DEFAULT_MAX_ADDITIONAL_ROOTS, validateRootEdit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import type { ManagementView, Id, RootEdit } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { changeInstalledRoot, queryInstalledChange, cancelRootChange, type Intent } from './production/managed-change.ts'
 import { installedAuthority } from './production/installed-authority.ts'
 import { readInstalledRoots, rootOriginOf } from './production/root-gate.ts'
@@ -123,7 +123,7 @@ export const COMMAND_NAME = 'workspace-folders'
 
 /** The shortcut for `/workspace-folders add`, without the leading slash. */
 const ADD_COMMAND_NAME = 'add-dirs'
-const nativeHint = '[list|add <absolute path> [--inherit|--read-only|--read-write]|remove <ref>|revoke <ref>|access <ref> <level>|restore <ref>|cancel <plan>|help]'
+const nativeHint = '[list|add <absolute path> [--inherit|--read-only|--read-write]|remove <ref>|revoke <ref>|access <ref> <level>|alias-id <ref> <id>|skills <ref> on|off|restore <ref>|cancel <plan>|help]'
 
 /** One parsed command line. */
 export interface FoldersCommand {
@@ -860,6 +860,19 @@ function addIntent(statuses: readonly RootStatus[], path: string, access?: RootA
   return { kind: 'add', path: candidate, access: access ?? previous?.access ?? 'inherit' }
 }
 
+function managedSkillEdit(id: RootStatus['id'], field: 'alias-id' | 'skills', value: string | boolean): Intent {
+  const validated = field === 'alias-id' && typeof value === 'string'
+    ? validateRootSlashCommand({ kind: 'alias-id', member: id, aliasId: value })
+    : field === 'skills' && typeof value === 'boolean'
+      ? validateRootSlashCommand({ kind: 'skills', member: id, skillsEnabled: value })
+      : undefined
+  if (validated?.kind === 'edit' && validated.edit.kind === field && validated.edit.member === (id as unknown as Id)) {
+    const edit = validateRootEdit(validated.edit)
+    if (edit.ok) return edit.value as Extract<RootEdit, { kind: 'alias-id' | 'skills' }>
+  }
+  throw new RootValidationError('invalid-ref', 'invalid Skills metadata')
+}
+
 async function nativeRequest(
   ctx: Context, sessionId: string, signal: AbortSignal,
   select: (statuses: readonly RootStatus[]) => Intent | undefined,
@@ -932,6 +945,13 @@ async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed
       const { text, access } = splitAddAccess(parsed.rest)
       return addIntent(statuses, unquote(text), access)
     }
+    if (parsed.verb === 'alias-id' || parsed.verb === 'skills') {
+      const { text, rest } = splitReference(parsed.rest)
+      const { status } = resolveReference(statuses, text)
+      if (parsed.verb === 'alias-id') return managedSkillEdit(status.id, 'alias-id', unquote(rest))
+      if (rest !== 'on' && rest !== 'off') throw new RootValidationError('invalid-ref', 'skills requires on or off')
+      return managedSkillEdit(status.id, 'skills', rest === 'on')
+    }
     if (parsed.verb === 'restore') return { kind: 'restore', member: resolveReference(statuses, parsed.rest).status.id as unknown as Id }
     if (parsed.verb === 'remove' || parsed.verb === 'revoke' || parsed.verb === 'access') {
       const { text, rest } = parsed.verb === 'access' ? splitReference(parsed.rest) : { text: parsed.rest, rest: '' }
@@ -952,7 +972,7 @@ async function nativeCommand(ctx: Context, invocation: CommandInvocation, parsed
   const lines = [`Workspace root: ${view.primaryRoot}`]
   if (!view.roots.length) lines.push(`No additional roots. Use /${COMMAND_NAME} add <absolute path>.`)
   for (const row of view.roots) {
-    lines.push(`  ${row.ordinal} ${row.path} (${row.access}, ${row.state}) — ${row.effectiveAccess === 'read-write' ? mode + ' write available' : mode + ' write unavailable'}`)
+    lines.push(`  ${row.ordinal} ${row.path} (${row.access}, ${row.state}) — ${row.effectiveAccess === 'read-write' ? mode + ' write available' : mode + ' write unavailable'}; Skills preference: ${row.skillsEnabled === true ? 'on' : 'off'}, alias-id: ${row.aliasId ?? '-'}`)
   }
   lines.push(`${view.count} of ${view.limit} additional roots. ${mode} write checks the parent path and permissions for each file.`)
   return { kind: 'success', text: lines.join('\n') }
@@ -1234,6 +1254,16 @@ async function dispatchPanelRequest(
       const result = await nativeRequest(ctx, call.sessionId, signal ?? AbortSignal.timeout(30_000), statuses => {
         if (call.endpoint === 'list') return undefined
         if (call.endpoint === 'add' && call.path && call.alias === undefined) return addIntent(statuses, call.path, call.access)
+        if (call.endpoint === 'setAliasId' || call.endpoint === 'setSkillsEnabled') {
+          const alias = call.endpoint === 'setAliasId'
+          const value = alias ? call.aliasId : call.skillsEnabled
+          const other = alias ? call.skillsEnabled : call.aliasId
+          if (other !== undefined || (alias ? typeof value !== 'string' : typeof value !== 'boolean')) {
+            throw new RootValidationError('invalid-ref', 'invalid Skills metadata')
+          }
+          const status = resolveRootRef(statuses, requireEntry(call))
+          return managedSkillEdit(status.id, alias ? 'alias-id' : 'skills', value as string | boolean)
+        }
         if (call.endpoint === 'remove' || call.endpoint === 'setAccess') {
           const status = resolveRootRef(statuses, requireEntry(call))
           if (call.endpoint === 'remove') return { kind: 'remove', member: status.id as unknown as Id }

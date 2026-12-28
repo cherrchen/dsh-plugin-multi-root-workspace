@@ -42,7 +42,7 @@ date: 2026-12-27
 
 受管 Native 子进程通过父进程最后一次核验后，若 Host 提供命令服务且未挂载旧 Registry，启动器用命令与策略服务安装本地管理入口。它不安装旧 Registry、SSH 设置或 TUI 设置。命令和面板共用[受管变更处理](../../src/production/managed-change.ts)。Host 的私有确认回调只由启动世界提供，公开请求不能传入。缺少该回调只读。回调接收计划、影响范围、原始主根、当次本地会话、权限和限制。其他 Host 的具体会话不在此枚举。用户确认必须匹配计划、摘要和请求。确认前后复核完整版本、原会话和连接，提交后按原请求校验回执及修订，不自动重放。刷新前与发布列表前均复核原会话代次、HostRun、当前管理实例及运行状态。模式与有效目录在最后一次异步读取后取值。已确认提交后刷新失败保留提交标志与请求号。面板仅在本地添加、移除和权限变更的对应错误中识别请求号，区分已提交待刷新与结果未知，收起旧列表并暂停本地添加。只读刷新失败时保留提示，不重发变更。列表成功不证明未知请求已提交，该对话框仍保留请求号，并只读展示本地行。请求提示独立于复制反馈，核验期间不提供批量清理。切换会话即丢弃待确认的添加和提权，旧目录选择器返回无效。申请取消仅限发起会话的待确认计划，提交开始后不再接受取消。
 
-[面板请求结构和解码错误](../reference/protocols-and-interfaces.md)保持不变。当前受管 Native 面板支持 list、无别名的 add、setAccess 和 remove。命令支持 list、显式路径 add、remove、revoke、access、restore、cancel 和 help。空列表给出显式路径新增指引。命令 confirm 不能替代受信交互。命令和面板只对本任期已生效、满足受管写入预检的可用 read-write 成员显示写入档位，每次文件写入仍须单独准入。
+[面板请求结构和解码错误](../reference/protocols-and-interfaces.md)保持不变。当前受管 Native 面板支持 list、无别名的 add、setAccess、setAliasId、setSkillsEnabled 和 remove。命令支持 list、显式路径 add、remove、revoke、access、alias-id、skills、restore、cancel 和 help。alias-id 与 skills 只调整单个成员的根级偏好：入参按上游命令语法核验后经 bindEdit 绑定为不透明编辑载荷，与其他变更共用同一原连接确认、提交与回执校验，不新增 Authority 协议或全局设置，也不影响其他根或全局 Skills 行为。空列表给出显式路径新增指引。命令 confirm 不能替代受信交互。命令和面板只对本任期已生效、满足受管写入预检的可用 read-write 成员显示写入档位，每次文件写入仍须单独准入。
 
 受管命令 `restore <ref>` 从原会话的[私有管理投影](authority-storage.md)选择一个待恢复的可用成员，以成员 ID 和登记的访问级别绑定选择。Owner 和 Follower 明确传入提案的活会话引用，不按会话数量猜测。单次确认绑定计划、原视图和请求，取消或漂移不会恢复，未选成员继续锁定。公开 MemberView 和面板协议保持不变。
 

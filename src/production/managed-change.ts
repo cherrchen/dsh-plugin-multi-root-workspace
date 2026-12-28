@@ -1,7 +1,7 @@
 /** Private trusted Host confirmation. No wire argument selects the callback. */
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { fail, ok, type Access, type Budget, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Access, type Budget, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result, type RootEdit } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
@@ -14,6 +14,7 @@ export type Intent =
   | { kind: 'remove' | 'revoke'; member: Id }
   | { kind: 'restore'; member: Id }
   | { kind: 'access'; member: Id; access: Access }
+  | Extract<RootEdit, { kind: 'alias-id' | 'skills' }>
 
 export type ReceiptLookup = Readonly<{ request: Id; digest: Plan['digest']; rev: Plan['version']['rev']; scope: Plan['digest'] }>
 export type LookupApproved = (request: Id, signal: AbortSignal) => Promise<ReceiptLookup | undefined>
@@ -78,6 +79,11 @@ export async function changeInstalledRoot(
       const candidate = await api.bindCandidate(intent.path, budget)
       if (!candidate.ok) return candidate
       submitPlan = () => api.propose({ kind: 'add', origin: ref, candidate: candidate.value, access: intent.access }, budget)
+    } else if (intent.kind === 'alias-id' || intent.kind === 'skills') {
+      if (!view.rows.some(row => row.member.id === intent.member)) return fail('invalid-ref', 'the selected member is unavailable')
+      const edit = await api.bindEdit(intent, budget)
+      if (!edit.ok) return edit
+      submitPlan = () => api.propose({ kind: intent.kind, edit: edit.value, origin: ref }, budget)
     } else if (intent.kind === 'restore') {
       const row = view.rows.find(row => row.member.id === intent.member)
       if (!row?.restoreRequired || row.member.state !== 'available' || row.member.access === 'read-only') {

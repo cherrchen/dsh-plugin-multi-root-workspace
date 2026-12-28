@@ -92,6 +92,7 @@ export async function inheritedNativeFixture(base: string) {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
       reviewed.push(intent.kind)
+      if (process.argv[5] === 'native-fixture' && intent.kind === 'skills' && !intent.skillsEnabled) return null
       if ((process.argv[5] === 'index-fault' && reviewed.length === 4) || process.argv[5] === 'shared-owner-crash') {
         writeFileSync(approvedFile, JSON.stringify(lookup), { flag: 'wx', mode: 0o600 })
       }
@@ -680,6 +681,19 @@ export async function inheritedNativeFixture(base: string) {
       phase = 'remove-member'
       let removed: Awaited<ReturnType<typeof panel>>
       if (fault === 'native-fixture') {
+        const named = await command('alias-id 1 docs-root')
+        if (named?.kind !== 'success' || !named.text.includes('docs-root')) throw new Error('alias-id change failed')
+        const enabled = await panel('setSkillsEnabled', { sessionId: world.session.id, id: member, skillsEnabled: true }, requestSignal())
+        const namedRow = enabled.ok ? enabled.value.roots[0] : undefined
+        if (!enabled.ok || namedRow?.id !== member || namedRow.aliasId !== 'docs-root' || namedRow.skillsEnabled !== true ||
+          namedRow.access !== 'read-only' || namedRow.effectiveAccess !== 'unavailable') throw new Error('skills enablement failed')
+        if (!(await write(file, 'refused')).isError) throw new Error('read-only member accepted a write')
+        const disabled = await command('skills 1 off')
+        if (disabled?.kind !== 'error' || !disabled.text.includes('cancelled')) throw new Error('cancelled skills change did not fail')
+        const unchanged = await list()
+        if (!unchanged.ok || unchanged.value.roots[0]?.skillsEnabled !== true || unchanged.value.roots[0]?.aliasId !== 'docs-root') {
+          throw new Error('cancelled skills change was committed')
+        }
         const searching = originOf(world.session.id)
         if (!searching.ok) throw new Error('missing supervised file origin')
         const admitSearch = api.admitExecution!
@@ -735,7 +749,8 @@ export async function inheritedNativeFixture(base: string) {
       } else {
         removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
       }
-      if (!removed.ok || removed.value.count || reviewed.join() !== 'add,add,add,add,access,remove') throw new Error('remove failed')
+      const expectedReviewed = fault === 'native-fixture' ? 'add,add,add,add,access,alias-id,skills,skills,remove' : 'add,add,add,add,access,remove'
+      if (!removed.ok || removed.value.count || reviewed.join() !== expectedReviewed) throw new Error('remove failed')
       await independent(retained)
       await checkRevoked?.()
       await patchRevoked?.()

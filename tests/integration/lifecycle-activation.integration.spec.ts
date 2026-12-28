@@ -624,7 +624,7 @@ describe('S6-4 real activation and migration', () => {
           expect(await successor.stop()).toBe(true)
           expect(run.get(successor.run)?.phase).toBe('retired')
         } finally { db.close() }
-        expect(observe().counts).toEqual({ rev: 2, grants: 0, receipts: 2 })
+        expect(observe().counts).toEqual({ rev: 4, grants: 0, receipts: 4 })
         return
       }
       if (cold && (variant === 'cold-restore' || variant === 'reinstall-restore')) {
@@ -1049,7 +1049,8 @@ describe('S6-4 real activation and migration', () => {
         expect(readFileSync(join(base, 'primary', 'dispatch.txt'), 'utf8')).toBe('isolated')
         expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')
         expect(await child.stop(), 'Native child did not retire cleanly').toBe(true)
-        expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 }, counts: { rev: 3, grants: 0, receipts: 3 } })
+        expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 },
+          counts: { rev: variant === 'native-fixture' ? 5 : 3, grants: 0, receipts: variant === 'native-fixture' ? 5 : 3 } })
       } else {
         expect(await child.ready).toBe(false)
         expect(await child.exited).toBe(false)
