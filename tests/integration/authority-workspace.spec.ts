@@ -1,4 +1,5 @@
-import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, statSync, truncateSync, mkdirSync, readFileSync, realpathSync, writeFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { parseExecutionProjection } from '../../packages/authority/src/protocol.ts'
 import type { WorktreeGuard } from '../../packages/authority/src/owner.ts'
 import { join } from 'node:path'
@@ -6,8 +7,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { nativeTransportAvailability } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
 import { createPlatformLeaseProvider, prepareProtectedStore, createPhysicalIdentity } from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import { ok, type Result, type Profile, type Id, type U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Result, type Profile, type Id, type U64 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { sha256Hex, setRootAccessCommand } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { createNodeGitInventory } from '@dsh-plugin-multi-root-workspace/adapters/git'
 import { encodeAdmissionDomains, openSqliteIdentityIndex } from '@dsh-plugin-multi-root-workspace/adapters/sqlite'
 import { attachInstalledAuthority, authorityStorePaths, planProfileInstallation, provisionAuthorityStore, startAuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { createEnhancedFileSystem } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
@@ -714,6 +716,64 @@ it('rejects a guarded Worktree add that would revive a redirected member', async
   expect(result).toMatchObject({ ok: false, error: { code: 'plan-mismatch' } })
   expect(snapshot()).toEqual(before)
   expect(must(await host.refresh()).rows[0]).toMatchObject({ id: member })
+})
+
+it('rejects changed Git proof and path reuse at the ordered Worktree submit', async () => {
+  const primary = realpathSync.native(directory('primary'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: primary, stdio: 'ignore' })
+  git('init', '-q', '-b', 'main')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'initial')
+  git('worktree', 'add', '-q', '-b', 'linked', join(base, 'extra'))
+  const extra = realpathSync.native(join(base, 'extra'))
+  const host = await start(primary)
+  const propose = host.authorityHost.proposeWorktree!
+  const inventory = createNodeGitInventory()
+  const discovered = must(await inventory.discover(primary, host.budget))
+  const candidate = discovered.find(item => item.kind === 'B' && item.canonical === extra)
+  expect(candidate).toBeDefined()
+  const recheck = async () => {
+    const result = await inventory.recheck(primary, candidate, host.budget)
+    return result.ok && result.value === 'same' ? ok(true as const) : fail<true>('plan-mismatch', 'stale Git identity')
+  }
+  const live = () => true
+  const bound = must(await host.facade.bindCandidate(extra, host.budget))
+  const plan = must(await propose(
+    { kind: 'add', candidate: bound, access: 'read-write', origin: worktreeOrigin(host) },
+    worktreeAddGuard(extra, live, recheck), host.budget))
+  const token = must(await host.approve(plan))
+  const config = join(primary, '.git', 'config')
+  const original = readFileSync(config)
+  writeFileSync(config, Buffer.concat([original, Buffer.from('\n# tampered\n')]))
+  expect(await host.submit(plan, token)).toMatchObject({ error: { code: 'plan-mismatch' } })
+  expect(must(await host.list()).rows).toEqual([])
+  writeFileSync(config, original)
+  const fresh = must(await propose(
+    { kind: 'add', candidate: bound, access: 'read-write', origin: worktreeOrigin(host) },
+    worktreeAddGuard(extra, live, recheck), host.budget))
+  must(await host.submit(fresh, must(await host.approve(fresh))))
+  const row = must(await host.facade.management(host.origin, host.budget)).rows[0]!
+  expect(row).toMatchObject({ path: extra, member: { access: 'read-write' } })
+
+  renameSync(extra, join(base, 'aside'))
+  const confirmMissing = async () => {
+    const result = await inventory.confirmMissing(row.path, { canonical: row.path, proof: candidate!.proof })
+    return result.ok && result.value === true ? ok(true as const) : fail<true>('plan-mismatch', 'stale Git identity')
+  }
+  const removal = must(await propose(
+    { kind: 'remove', member: row.member.id, origin: worktreeOrigin(host) },
+    {
+      kind: 'remove', member: row.member.id, path: row.path,
+      addedAt: row.addedAt, incarnation: row.incarnation, current: live, recheck: confirmMissing,
+    }, host.budget))
+  const removalToken = must(await host.approve(removal))
+  mkdirSync(extra, { mode: 0o700 })
+  expect(await host.submit(removal, removalToken)).toMatchObject({ error: { code: 'plan-mismatch' } })
+  const retained = must(await host.facade.management(host.origin, host.budget)).rows
+  expect(retained).toMatchObject([{
+    member: { id: row.member.id, state: 'redirected' },
+    incarnation: row.incarnation, addedAt: row.addedAt, path: row.path,
+  }])
 })
 
 it.each(['approve', 'submit'] as const)('invalidates a guarded Worktree plan when the guard lapses at %s', async phase => {
