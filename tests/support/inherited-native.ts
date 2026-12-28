@@ -88,10 +88,18 @@ export async function inheritedNativeFixture(base: string) {
     const reviewed: string[] = []
     const approvedFile = join(base, 'approved-lookup.json')
     let mismatch: Partial<ReceiptLookup> = {}
+    let swapApproval = false
     const lookupApproved: LookupApproved = async () => ({ ...JSON.parse(readFileSync(approvedFile, 'utf8')), ...mismatch })
     const confirmRoots: ConfirmRoots = async ({ plan, request, intent, origin, view, limitations, lookup }, signal) => {
       if (origin.session !== String(world.session.id) || view.key.primarySpelling !== primary ||
         !limitations.length || !plan.summary.length || plan.version.rev !== view.version.rev) throw new Error('review mismatch')
+      if (swapApproval) {
+        swapApproval = false
+        const startup = installedAuthority(ctx)!
+        if (Reflect.set(startup, 'management', { ...startup.management })) throw new Error('replaced controller')
+        startup.host!.facade.approve = async () => { throw new Error('replacement called') }
+        return { id: plan.id, digest: plan.digest, request }
+      }
       reviewed.push(intent.kind)
       if (process.argv[5] === 'native-skills' && intent.kind === 'skills' && !intent.skillsEnabled) return null
       if ((process.argv[5] === 'index-fault' && reviewed.length === 4) || process.argv[5] === 'shared-owner-crash') {
@@ -443,6 +451,28 @@ export async function inheritedNativeFixture(base: string) {
         if (process.argv[5] === 'installed' && (!view.ok || view.value.limit !== 2)) throw new Error('incorrect managed limit')
         if (refused.kind !== 'error' || !refused.text.includes('cancelled') ||
           reviewed.length !== step || !view.ok || view.value.count !== 0) throw new Error('unexpected confirmation')
+      }
+      if (process.argv[5] === 'installed') {
+        phase = 'approval-swapped'
+        const startup = installedAuthority(ctx)!
+        const originalManagement = startup.management
+        if (!Object.isFrozen(originalManagement)) throw new Error('management controller is mutable')
+        const slot = Object.getOwnPropertyDescriptor(startup, 'management')
+        if (!slot || slot.writable !== false || slot.configurable !== false) throw new Error('management slot is not sealed')
+        const api = startup.host!.facade
+        const { approve } = api
+        swapApproval = true
+        try {
+          const rejected = await add()
+          const stillEmpty = await list()
+          if (rejected.kind !== 'error' || !rejected.text.includes('cancelled') ||
+            !stillEmpty.ok || stillEmpty.value.count !== 0 || reviewed.length !== 2) {
+            throw new Error('swapped approval was not refused')
+          }
+        } finally {
+          swapApproval = false
+          api.approve = approve
+        }
       }
       phase = 'submission-before-commit'
       const api = installedAuthority(ctx)!.host!.facade

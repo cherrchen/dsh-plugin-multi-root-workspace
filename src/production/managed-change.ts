@@ -48,7 +48,9 @@ export async function changeInstalledRoot(
   const root = productionRootContext(ctx)
   const startup = installedAuthority(root)
   const host = startup?.host
-  if (!host || !startup.launch.supervisedEntry || !startup.launch.ticket || startup.management?.host !== managed || managed.authority?.propose !== host.facade.propose ||
+  const controller = startup?.management
+  if (!host || !startup.launch.supervisedEntry || !startup.launch.ticket || controller?.host !== managed || controller.confirm !== confirm ||
+    managed.authority?.propose !== host.facade.propose ||
     managed.binding.hostRun !== ref.hostRun || !managed.precheck().ok) return fail('authority-unavailable', 'Host is unavailable')
   if (pending.has(root)) return fail('registry-contended', 'a confirmation is already pending')
   const live = resolveRootLiveSession(root, ref)
@@ -57,13 +59,23 @@ export async function changeInstalledRoot(
   if (canonicalJson(origin.key) !== canonicalJson(view.key)) return fail('session-stale', 'workspace changed')
   const current = host.captureConnection()
   const api = host.facade
+  const { propose, bindInteraction, approve, submit, receipt: readReceipt } = api
+  const binding = managed.binding
+  const authority = managed.authority
+  const ticket = startup.launch.ticket
+  const attached = () => installedAuthority(root) === startup && startup.management === controller &&
+    controller.host === managed && controller.confirm === confirm && managed.binding === binding &&
+    managed.authority === authority && startup.launch.ticket === ticket && startup.host === host &&
+    host.facade === api && api.propose === propose && api.bindInteraction === bindInteraction &&
+    api.approve === approve && api.submit === submit && api.receipt === readReceipt &&
+    !startup.retired && current()
   const cancel = new AbortController()
   const signal = AbortSignal.any([external, cancel.signal, AbortSignal.timeout(30_000)])
   const budget = { signal, deadlineMonoMs: performance.now() + 30_000 }
   const cleanup = (): Budget => ({ signal: AbortSignal.timeout(3000), deadlineMonoMs: performance.now() + 3000 })
   const active: Pending = { origin: ref, cancel, submitting: false }
-  const valid = () => !signal.aborted && performance.now() < budget.deadlineMonoMs && current() &&
-    host.connected && host.facade === api && startup.host === host && !startup.retired && managed.precheck().ok && recheckLiveSession(root, live.value).ok
+  const valid = () => !signal.aborted && performance.now() < budget.deadlineMonoMs && attached() &&
+    host.connected && managed.precheck().ok && recheckLiveSession(root, live.value).ok
   const release = root.on('session/disposed', session => {
     if (session === live.value.session) cancel.abort()
   }, { global: true })
@@ -137,18 +149,19 @@ export async function changeInstalledRoot(
       discard = true
       return submitted
     }
-    if (!current() || !host.connected || !recheckLiveSession(root, live.value).ok) return unknown()
+    if (!attached() || !host.connected || !recheckLiveSession(root, live.value).ok) return unknown()
     const receipt = await api.receipt(origin, request, cleanup())
+    if (!attached() || !host.connected || !recheckLiveSession(root, live.value).ok) return unknown()
     if (receipt.ok && !receipt.value && !submitted.ok && submitted.error.code !== 'outcome-unknown') {
       discard = true
       return unknown()
     }
     if (!receipt.ok || !receipt.value || BigInt(receipt.value.rev) !== BigInt(plan.version.rev) + 1n || receipt.value.request !== request || receipt.value.digest !== plan.digest ||
-      (submitted.ok && canonicalJson(receipt.value) !== canonicalJson(submitted.value)) || !current()) return unknown()
+      (submitted.ok && canonicalJson(receipt.value) !== canonicalJson(submitted.value)) || !attached()) return unknown()
     if (!submitted.ok) {
       const recovered = await api.management(origin, cleanup())
       if (!recovered.ok || recovered.value.version.gen !== plan.version.gen ||
-        BigInt(recovered.value.version.rev) < BigInt(receipt.value.rev) || !current() || startup.retired ||
+        BigInt(recovered.value.version.rev) < BigInt(receipt.value.rev) || !attached() ||
         !host.connected || !recheckLiveSession(root, live.value).ok) return unknown()
     }
     return ok(receipt.value)
@@ -184,20 +197,25 @@ export async function queryInstalledChange(ctx: Context, ref: OriginRef, request
   if (!live.ok) return live
   const origin = managedSessionOrigin(root, live.value)
   const current = host.captureConnection()
+  const lookup = controller.lookupApproved
+  const api = host.facade
+  const receipt = api.receipt
+  const binding = controller.host.binding
   const signal = AbortSignal.any([external, AbortSignal.timeout(5000)])
   const budget = { signal, deadlineMonoMs: performance.now() + 5000 }
   const valid = () => !signal.aborted && performance.now() < budget.deadlineMonoMs &&
-    !startup.retired && startup.host === host && startup.management === controller && host.connected &&
-    current() && controller.host.precheck().ok && recheckLiveSession(root, live.value).ok
+    installedAuthority(root) === startup && !startup.retired && startup.host === host && startup.management === controller &&
+    controller.lookupApproved === lookup && host.facade === api && api.receipt === receipt && controller.host.binding === binding &&
+    host.connected && current() && controller.host.precheck().ok && recheckLiveSession(root, live.value).ok
   try {
     if (!valid()) return unresolved()
     const cancelled = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
-    const record = structuredClone(await Promise.race([controller.lookupApproved(request, signal), cancelled]))
+    const record = structuredClone(await Promise.race([lookup.call(controller, request, signal), cancelled]))
     if (!valid() || !record || record.request !== request || record.scope !== receiptScope(controller.host, origin.key) ||
       !/^[0-9a-f]{64}$/u.test(record.digest) || !/^(0|[1-9][0-9]{0,19})$/u.test(record.rev)) return unresolved()
     const view = await readInstalledRoots(root, ref, budget, 'management')
     if (!valid() || !view.ok || BigInt(view.value.version.rev) <= BigInt(record.rev)) return unresolved()
-    const result = await host.facade.receipt(origin, request, budget)
+    const result = await receipt.call(api, origin, request, budget)
     if (!valid() || !result.ok || !result.value || result.value.request !== request ||
       result.value.digest !== record.digest || BigInt(result.value.rev) !== BigInt(record.rev) + 1n) return unresolved()
     return ok(result.value)

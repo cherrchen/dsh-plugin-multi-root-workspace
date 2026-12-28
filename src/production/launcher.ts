@@ -86,9 +86,20 @@ export async function serveInheritedHost(load: LoadWorld) {
         if (world.ctx.get('commands')) {
           const startup = installedAuthority(world.ctx)
           if (!startup || startup.retired || world.ctx.get('multiRootRegistry')) throw new Error('invalid-composition')
-          startup.management = { host: instance.host, canOfferWrite: instance.canOfferWrite, ...(world.confirmRoots ? { confirm: world.confirmRoots } : {}),
+          const { confirmRoots, lookupApproved } = world
+          const controller: NonNullable<typeof startup.management> = Object.freeze({
+            host: instance.host,
+            canOfferWrite: instance.canOfferWrite,
+            ...(confirmRoots && { confirm: confirmRoots }),
             skills: createManagedSkillsPanel(world.ctx, instance.skills),
-            ...(world.lookupApproved && { lookupApproved: world.lookupApproved }) }
+            ...(lookupApproved && { lookupApproved }),
+          })
+          Object.defineProperty(startup, 'management', {
+            value: controller,
+            enumerable: true,
+            writable: false,
+            configurable: false,
+          })
           const { apply } = await import('../command.ts')
           await world.ctx.plugin({ name: 'managed-supervised-roots', inject: ['commands', 'sandboxPolicy'], apply })
         }
