@@ -211,7 +211,7 @@ describe('engineering resource governance', () => {
       ['unstable source', { identity: { ...fixture.sample.identity, stable: false } }],
       ['lockfile', { identity: { ...fixture.sample.identity, lockfileSha256: 'd'.repeat(64) } }],
       ['compiler', { identity: { ...fixture.sample.identity, compiler: '0.0.0' } }],
-      ['policy', { policy: { ...fixture.currentPolicy, testMaxWorkers: 4 } }],
+      ['policy', { policy: { ...fixture.currentPolicy, testMaxWorkers: fixture.currentPolicy.testMaxWorkers === 4 ? 3 : 4 } }],
       ['expired', { at: new Date(Date.now() - 200 * 60 * 60 * 1000).toISOString() }],
       ['residual', { measurement: { ...fixture.sample.measurement, residualProcesses: 1 } }],
       ['missing invocations', { invocations: undefined }],
