@@ -223,6 +223,7 @@ const MAX_IGNORE_LINE_BYTES = 1024
 const MAX_IGNORE_RULES = 4000
 
 const NO_FOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0
+const NONBLOCK = typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0
 const DIRECTORY_OPEN_FLAGS = fsConstants.O_RDONLY
 const WRITE_ONLY = fsConstants.O_WRONLY ?? 1
 const CREATE_EXCLUSIVE = (fsConstants.O_CREAT ?? 64) | (fsConstants.O_EXCL ?? 128)
@@ -555,7 +556,12 @@ async function contextReadDir(path: string, maxEntries: number): Promise<Result<
 async function readBoundedBytes(
   path: string,
   maxBytes: number,
-  options: { readonly followSymlinks: boolean; readonly maxAllowed: number; readonly signal?: AbortSignal },
+  options: {
+    readonly followSymlinks: boolean
+    readonly maxAllowed: number
+    readonly signal?: AbortSignal
+    readonly expectedCanonical?: string
+  },
 ): Promise<Result<Uint8Array>> {
   const valid = validatePath(path)
   if (!valid.ok) return valid
@@ -574,11 +580,21 @@ async function readBoundedBytes(
         }
       }
     }
-    const flags = fsConstants.O_RDONLY | (options.followSymlinks ? 0 : NO_FOLLOW)
+    const flags = fsConstants.O_RDONLY | (options.followSymlinks ? 0 : NO_FOLLOW) |
+      (options.expectedCanonical === undefined ? 0 : NONBLOCK)
     handle = await open(path, flags)
     const info = await handle.stat({ bigint: true })
     if (!info.isFile()) {
       return fail(LOCAL_FS_ERROR_CODES.notAFile, 'the path is not a regular file')
+    }
+    const stillBound = async () => {
+      if (options.expectedCanonical === undefined) return true
+      const entry = await lstat(path, { bigint: true })
+      return entry.isFile() && info.ino !== 0n && entry.dev === info.dev && entry.ino === info.ino &&
+        await realpath(path) === options.expectedCanonical
+    }
+    if (options.expectedCanonical !== undefined && !await stillBound()) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
     }
     if (info.size > BigInt(maxBytes)) {
       return fail(LOCAL_FS_ERROR_CODES.fileTooLarge, 'the file exceeds the byte ceiling')
@@ -609,6 +625,9 @@ async function readBoundedBytes(
     }
     const after = cancelledResult<Uint8Array>(options.signal)
     if (after !== undefined) return after
+    if (options.expectedCanonical !== undefined && !await stillBound()) {
+      return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
+    }
     return ok(new Uint8Array(buffer.buffer, buffer.byteOffset, offset).slice())
   } catch (error) {
     return mapFsFailure(error, 'read')
@@ -627,10 +646,18 @@ async function readBoundedBytes(
 async function readTextBounded(
   path: string,
   maxBytes: number,
-  options: { readonly followSymlinks: boolean; readonly maxAllowed: number; readonly signal?: AbortSignal },
+  options: {
+    readonly followSymlinks: boolean
+    readonly maxAllowed: number
+    readonly signal?: AbortSignal
+    readonly expectedCanonical?: string
+  },
 ): Promise<Result<LocalTextFile>> {
   const canonical = await canonicalizePath(path, options.signal)
   if (!canonical.ok) return canonical
+  if (options.expectedCanonical !== undefined && canonical.value !== options.expectedCanonical) {
+    return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
+  }
   const bytes = await readBoundedBytes(path, maxBytes, options)
   if (!bytes.ok) return bytes
   let content: string
@@ -1613,7 +1640,10 @@ export function createNodeLocalFilesPort(options: LocalFilesPortOptions = {}): L
     if (context.denial !== undefined) return context.denial
     const requestedMax = (input as FeatureLocalReadRequest).maxBytes
     const maxBytes = typeof requestedMax === 'number' ? requestedMax : maxReadLimit
-    const read = await readTextBounded(input.path, maxBytes, readOptions(context.signal))
+    const read = await readTextBounded(input.path, maxBytes, {
+      ...readOptions(context.signal),
+      ...(!followSymlinks ? { expectedCanonical: input.path } : {}),
+    })
     if (!read.ok) return read
     return ok({ text: read.value.content, size: read.value.size })
   }

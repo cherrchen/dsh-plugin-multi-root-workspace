@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { rootOriginOf } from '../../src/production/root-gate.ts'
 import Commands from '@deepseek-ai/dsh-commands'
 import { installedAuthority } from '../../src/production/installed-authority.ts'
-import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, type Invocation } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ConfirmRoots, ReceiptLookup, LookupApproved } from '../../src/production/managed-change.ts'
 import { PANEL_CHANNEL, type RootsView } from '../../src/contract.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import { loadRuntimeModule } from '../../scripts/lib/dsh-runtime.mjs'
-import { authorityStorePaths, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { authorityStorePaths, type ManagedHost, type supervisedFileReader } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import Scope from '../../src/scope.ts'
 import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
@@ -109,7 +109,9 @@ export async function inheritedNativeFixture(base: string) {
       return { id: plan.id, digest: plan.digest, request: reviewed.length === 2 ? randomUUID() as typeof request : request }
     }
     phase = 'attach-authority'
-    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>) {
+    type ReadFile = NonNullable<ReturnType<typeof supervisedFileReader>>
+    const fileBudget = () => ({ signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 })
+    async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, readFile: ReadFile) {
       const fault = process.argv[5]
       if (recoveringReceipt) {
         const { request } = JSON.parse(readFileSync(approvedFile, 'utf8'))
@@ -374,6 +376,14 @@ export async function inheritedNativeFixture(base: string) {
       const panel = panels.get(PANEL_CHANNEL)!
       const list = (signal = requestSignal()) => panel('list', { sessionId: world.session.id }, signal)
       if (!originOf(world.session.id).ok || !panel) throw new Error('missing management Host')
+      if (process.argv[5] === 'installed') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised file origin')
+        const refused = await readFile(origin.value, 'primary', ['dispatch.txt'], fileBudget())
+        if (refused.ok || refused.error.code !== 'capability-condition-unavailable') {
+          throw new Error('uninstalled files requirement was not refused')
+        }
+      }
       phase = 'management-contract'
       const sessionId = world.session.id
       const errors = [
@@ -470,6 +480,58 @@ export async function inheritedNativeFixture(base: string) {
       } finally { exclusive() }
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
+      if (fault === 'native-fixture') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised file origin')
+        const primaryRead = await readFile(origin.value, 'primary', ['dispatch.txt'], fileBudget())
+        if (!primaryRead.ok || primaryRead.value.text !== 'isolated') throw new Error('supervised primary read failed')
+        const memberRead = await readFile(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
+        if (!memberRead.ok || memberRead.value.text !== 'one-shot') throw new Error('supervised member read failed')
+        const admitExecution = api.admitExecution!
+        let calls = 0
+        const seen: Invocation[] = []
+        api.admitExecution = (async (invocation, budget) => {
+          if (invocation.tool === 'files') {
+            calls += 1
+            seen.push(invocation)
+            if (calls === 4) return fail('admission-denied', 'fixture refused the second member admission')
+          }
+          return await admitExecution(invocation, budget)
+        }) as typeof api.admitExecution
+        try {
+          const again = await readFile(origin.value, 'primary', ['dispatch.txt'], fileBudget())
+          if (!again.ok || again.value.text !== 'isolated') throw new Error('supervised re-read failed')
+          const refused = await readFile(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
+          if (refused.ok || 'value' in refused || refused.error.code !== 'admission-denied') {
+            throw new Error('refused read returned a value')
+          }
+          const cloned = await readFile(structuredClone(origin.value), 'primary', ['dispatch.txt'], fileBudget())
+          const aborted = await readFile(origin.value, 'primary', ['dispatch.txt'], {
+            signal: AbortSignal.abort(), deadlineMonoMs: performance.now() + 20_000,
+          })
+          const missing = await readFile(undefined as never, 'primary', ['dispatch.txt'], fileBudget())
+          const forged = await readFile({ ...origin.value }, 'primary', ['dispatch.txt'], fileBudget())
+          const expired = await readFile(origin.value, 'primary', ['dispatch.txt'], {
+            signal: new AbortController().signal, deadlineMonoMs: performance.now() - 1,
+          })
+          if (cloned.ok || aborted.ok || missing.ok || forged.ok || expired.ok || calls !== 4) {
+            throw new Error('unbound origin reached admission')
+          }
+          const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+          const memberTarget = JSON.stringify([{ member, components: ['once.txt'] }])
+          if (seen.length !== 4 || seen.some(entry => !uuid.test(entry.call)) ||
+            new Set(seen.map(entry => entry.call)).size !== 4 ||
+            seen[0]!.targets.length !== 0 || seen[1]!.targets.length !== 0 ||
+            JSON.stringify(seen[2]!.targets) !== memberTarget ||
+            JSON.stringify(seen[3]!.targets) !== memberTarget) {
+            throw new Error('missing fresh dispatch calls or wrong targets')
+          }
+          const mutable = fileBudget()
+          const driftedRead = readFile(origin.value, 'primary', ['dispatch.txt'], mutable)
+          mutable.deadlineMonoMs = performance.now() - 1
+          if ((await driftedRead).ok) throw new Error('mutated budget delivered')
+        } finally { api.admitExecution = admitExecution }
+      }
       if (fault === 'native-fixture') {
         await checkWriteParents(ctx, extra, write)
         phase = 'target-drift'
@@ -578,7 +640,42 @@ export async function inheritedNativeFixture(base: string) {
         }
       }
       phase = 'remove-member'
-      const removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
+      let removed: Awaited<ReturnType<typeof panel>>
+      if (fault === 'native-fixture') {
+        const racing = originOf(world.session.id)
+        if (!racing.ok) throw new Error('missing supervised file origin')
+        const admit = api.admitExecution!
+        const reached = Promise.withResolvers<void>()
+        const releaseAdmission = Promise.withResolvers<void>()
+        let filesAdmissions = 0
+        api.admitExecution = (async (invocation, budget) => {
+          if (invocation.tool === 'files') {
+            filesAdmissions += 1
+            if (filesAdmissions === 2) {
+              reached.resolve()
+              await releaseAdmission.promise
+            }
+          }
+          return await admit(invocation, budget)
+        }) as typeof api.admitExecution
+        const lateRead = readFile(racing.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
+        try {
+          const first = await Promise.race([lateRead.then(() => 'read', () => 'read'), reached.promise.then(() => 'reached')])
+          if (first !== 'reached' || filesAdmissions !== 2) {
+            throw new Error('missing delivery admission before removal')
+          }
+          removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
+        } finally {
+          releaseAdmission.resolve()
+          api.admitExecution = admit
+        }
+        const late = await lateRead
+        if (late.ok || 'value' in late || late.error.code !== 'admission-denied') {
+          throw new Error('late member read delivered after removal')
+        }
+      } else {
+        removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
+      }
       if (!removed.ok || removed.value.count || reviewed.join() !== 'add,add,add,add,access,remove') throw new Error('remove failed')
       await independent(retained)
       await checkRevoked?.()
@@ -586,6 +683,12 @@ export async function inheritedNativeFixture(base: string) {
       const revoked = await write(file, 'revoked')
       phase = 'verify-revocation'
       if (!revoked.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('revocation failed')
+      if (fault === 'native-fixture') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing supervised file origin')
+        const removedRead = await readFile(origin.value, { kind: 'additional', rootId: member }, ['once.txt'], fileBudget())
+        if (removedRead.ok) throw new Error('removed member read was not refused')
+      }
       phase = 'complete'
     }
     return { ctx, legacyRoot: join(base, 'legacy'), start, release, confirmRoots,

@@ -130,6 +130,32 @@ describe('node local files port', () => {
     }
   })
 
+  it('binds a no-follow object read to the admitted canonical file', async () => {
+    const base = makeBase()
+    const real = join(base, 'real')
+    mkdirSync(real)
+    const file = join(real, 'bound.txt')
+    writeFileSync(file, 'bound content\n')
+    const canonical = realpathSync(file)
+    const noFollow = createNodeLocalFilesPort({ followSymlinks: false })
+    const direct = await noFollow.read({
+      path: canonical,
+      rootPath: real,
+      requestedPath: canonical,
+      relative: ['bound.txt'],
+    })
+    expect(direct).toMatchObject({ ok: true, value: { text: 'bound content\n' } })
+    const ordinary = createNodeLocalFilesPort()
+    symlinkSync(real, join(base, 'linked'), 'junction')
+    const linked = join(base, 'linked', 'bound.txt')
+    const request = { path: linked, rootPath: join(base, 'linked'), requestedPath: linked, relative: ['bound.txt'] }
+    expect(await noFollow.read(request)).toMatchObject({
+      ok: false,
+      error: { code: LOCAL_FS_ERROR_CODES.invalidPath },
+    })
+    expect(await ordinary.read(request)).toMatchObject({ ok: true, value: { text: 'bound content\n' } })
+  })
+
   it('searches with independent truncated/incomplete flags, root-only ignore files and symlink skipping', async () => {
     const base = makeBase()
     const root = join(base, 'root')

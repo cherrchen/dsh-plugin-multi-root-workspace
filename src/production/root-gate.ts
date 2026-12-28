@@ -13,7 +13,7 @@
  */
 
 import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
-import { installedSessionRef, removeInstalledSession, sessionProposalSource, sessionProposalRef } from './managed-session-ids.ts'
+import { installedSessionRef, isSessionSource, removeInstalledSession, sessionProposalSource, sessionProposalRef } from './managed-session-ids.ts'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
@@ -43,6 +43,7 @@ import {
   ok,
   type Admission,
   type ExecutionProjection,
+  type ExecutionRow,
   type SshAdmission,
   type AuthorityControlFacade,
   type Budget,
@@ -1174,6 +1175,7 @@ function prepareInstalledSsh(
  * permissions and the captured authority request cannot be replayed. */
 type OpsObservation = {
   effectiveCwd: string
+  readonly rows: readonly ExecutionRow[]
   current(): Result<true>
   review(): Promise<Result<true>>
 }
@@ -1181,12 +1183,46 @@ const installedOps = new WeakMap<Admission,
   (host: ManagedHost, frame: OperationView, budget: Budget) => Result<OpsObservation>>()
 const changedOps = () => fail<never>('stale-authorization', 'the installed OPS projection changed')
 
-export function takeInstalledOps(host: ManagedHost, frame: OperationView, budget: Budget): Result<OpsObservation> {
+export function takeInstalledOperation(host: ManagedHost, frame: OperationView, budget: Budget): Result<OpsObservation> {
   const take = installedOps.get(frame.admission)
   installedOps.delete(frame.admission)
   if (!take || activeOperationFrame()?.handle !== frame.handle || frame.deadlineMonoMs !== budget.deadlineMonoMs ||
     host.enforcement.operation(frame.handle)?.admission !== frame.admission) return changedOps()
   return take(host, frame, budget)
+}
+export const takeInstalledOps = takeInstalledOperation
+
+/** Structured environment for one original supervised local file read. The
+ * captured policy, limits and namespace hashes bind the DSH invocation to the
+ * exact live Session; `current` must still hold at every later checkpoint.
+ * Only the original OriginRef is accepted, captured before the first await. */
+export function installedFileSource(ctx: Context, ref: OriginRef) {
+  const root = productionRootContext(ctx)
+  const startup = installedAuthority(root)
+  const peer = startup?.host
+  if (!peer || !isSessionSource(peer, ref)) {
+    return fail<never>('session-stale', 'original file Session required')
+  }
+  const live = resolveRootLiveSession(root, ref)
+  const raw = (service: MultiRootScopeService | undefined) =>
+    (service && (Reflect.get(service, symbols.original) ?? service)) as MultiRootScopeService | undefined
+  const service = raw(scopeServiceOf(root))
+  if (!live.ok || !service || service.toolAccessInvalid || service.dshHomeConfig.kind === 'invalid' ||
+    !sessionProposalRef(peer, ref).ok) {
+    return fail<never>('session-stale', 'original file Session required')
+  }
+  const policy = sha256Hex(canonicalJson(live.value.policy))
+  const limits = sha256Hex(canonicalJson(['files', live.value.effectiveCwd, service.dshHomeConfig]))
+  const namespace = sha256Hex(canonicalJson([peer.profile.store, live.value.sessionCwd]))
+  const current = () => {
+    const fresh = recheckLiveSession(root, live.value)
+    return fresh.ok && installedAuthority(root) === startup && startup.host === peer &&
+      !startup.retired && peer.businessReady && startup.policyCurrent?.() === true &&
+      sessionProposalRef(peer, ref).ok && raw(scopeServiceOf(root)) === service && !service.toolAccessInvalid &&
+      sha256Hex(canonicalJson(fresh.value.policy)) === policy &&
+      sha256Hex(canonicalJson(['files', fresh.value.effectiveCwd, service.dshHomeConfig])) === limits
+  }
+  return ok({ policy, limits, namespace, current })
 }
 
 function matchesOpsReview(view: ManagementView, projection: ExecutionProjection, stamp: Stamp) {
@@ -1330,6 +1366,7 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
           let reviewed = false
           return ok({
             current, effectiveCwd: live.value.effectiveCwd,
+            rows: structuredClone(projection.rows),
             async review() {
               if (reviewed || !read || activeOperationFrame()?.handle !== frame.handle) return changedOps()
               reviewed = true

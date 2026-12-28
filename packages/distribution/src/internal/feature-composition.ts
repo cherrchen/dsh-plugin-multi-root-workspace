@@ -105,7 +105,8 @@ import {
   type WindowsInitiatorPortsOptions,
 } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import type { FeatureGate } from './feature-gate.ts'
-import { createManagedFeatureGate } from './feature-gate.ts'
+import { createManagedFeatureGate, featureAdmissionRequired } from './feature-gate.ts'
+import { filesOnlyGate } from './managed-files.ts'
 import {
   createDefaultOpenSshHelper,
   toTrustedSshHelperEndpoint,
@@ -411,7 +412,7 @@ function makeBudget(timeoutMs: number): { budget: Budget; dispose(): void } {
 export async function createFeatureComposition(
   options: FeatureCompositionOptions,
 ): Promise<Result<FeatureComposition>> {
-  const adapters = createNodeFeatureAdapters()
+  const adapters = createNodeFeatureAdapters({ supervisedFiles: featureAdmissionRequired(options.host) })
   const platform = platformOf(options.platform)
   let currentSettings = options.settings()
   let disposed = false
@@ -842,7 +843,9 @@ export async function createFeatureComposition(
   const filesRemoteIo = options.files?.remote ?? filesBridge.io
   const filesAuthorization = options.files?.authorization ?? filesBridge.authorization
   const files = createFilesFeature({
-    gate,
+    // Only the installed composition narrows its Files gate to the private
+    // supervised slot; every other path keeps the ordinary gate identity.
+    gate: featureAdmissionRequired(options.host) ? filesOnlyGate(gate) : gate,
     local: filesLocal,
     remote: filesRemoteIo,
     authorization: filesAuthorization,

@@ -318,6 +318,11 @@ export function requireFeatureAdmission(host: FeatureGateHost): void {
   admissionOnly.add(host)
 }
 
+/** Query only: whether the installed admission restriction is active. */
+export function featureAdmissionRequired(host: FeatureGateHost): boolean {
+  return admissionOnly.has(host)
+}
+
 /** Build the production feature gate over one managed HostRun. */
 export function createManagedFeatureGate(options: FeatureGateOptions): FeatureGate {
   const { host } = options

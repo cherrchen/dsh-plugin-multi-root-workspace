@@ -22,6 +22,7 @@ import { sshHostPlatform, supervisedSshSource } from './internal/managed-ssh.ts'
 import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import type { FeatureComposition } from './internal/feature-composition.ts'
+import { managedFileReader, type LocalRead } from './internal/managed-files.ts'
 import type { ManagedOpsSource } from './internal/managed-ops.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, matchesEvidence, type issueEvidence } from './internal/launch-evidence.ts'
@@ -1605,6 +1606,8 @@ export async function authorizeEnhancedDispatch(ticket: ReturnType<typeof issueE
 
 const certifiedDispatch = new WeakMap<ManagedHost, InstalledDispatch>()
 const supervisedOps = new WeakMap<ManagedHost, ManagedOpsSource>()
+const supervisedCompositions = new WeakMap<ManagedHost, FeatureComposition>()
+const boundFileReaders = new WeakSet<ManagedHost>()
 
 /** Only the approved, installed Host can bind its composition to the
  * private tool path. Retirement cannot be followed by a second attachment. */
@@ -1629,8 +1632,40 @@ export function attachSupervisedOps(
       dispatch.binding === host.binding && dispatch.phase() === 'serving' && live(),
   })
   supervisedOps.set(host, source)
-  host.ownDispatch(() => { supervisedOps.delete(host) })
+  supervisedCompositions.set(host, composition)
+  host.ownDispatch(() => { supervisedOps.delete(host); supervisedCompositions.delete(host) })
   return ok(true)
+}
+
+/** Only the original supervised Host exposes one narrow local text read. It
+ * returns the reader or undefined and never hands the raw run to a caller. */
+export function supervisedFileReader(
+  ticket: ReturnType<typeof issueEvidence>,
+  host: ManagedHost,
+  composition: FeatureComposition,
+  resolve: Parameters<typeof managedFileReader>[4],
+  observe: Parameters<typeof managedFileReader>[5],
+): LocalRead | undefined {
+  const dispatch = supervisedDispatch.get(ticket)
+  const certified = certifiedDispatch.get(host)
+  const ops = supervisedOps.get(host)
+  if (!dispatch || !certified || !ops || supervisedCompositions.get(host) !== composition ||
+    composition.gate !== ops.gate || composition.managedHost !== host || supervisedOps.get(host) !== ops ||
+    boundFileReaders.has(host) ||
+    !matchesEvidence(ticket, host) || dispatch.binding !== host.binding || dispatch.phase() !== 'serving') {
+    return undefined
+  }
+  boundFileReaders.add(host)
+  const serving = () => supervisedDispatch.get(ticket) === dispatch && certifiedDispatch.get(host) === certified &&
+    !!ops && supervisedCompositions.get(host) === composition && composition.gate === ops.gate &&
+    composition.managedHost === host && supervisedOps.get(host) === ops &&
+    matchesEvidence(ticket, host) &&
+    dispatch.binding === host.binding && dispatch.phase() === 'serving'
+  const reader = managedFileReader(host, composition, certified, serving, resolve, observe)
+  return async (origin, root, components, budget) => {
+    if (!serving()) return fail('stale-authorization', 'the supervised files dispatch is stale')
+    return await reader(origin, root, components, budget)
+  }
 }
 
 // Reserve only for an original, still-serving Host. The remote adapter

@@ -74,19 +74,35 @@ export function removeInstalledSession(host: AuthorityHost, session: Session, ep
 
 // Keep proposal provenance only on the DSH lookup result. Resolving a
 // structural copy or re-reading an old ref never transfers this provenance.
-const sources = new WeakMap<OriginRef, (bound: Binding) => boolean>()
+type Source = Readonly<{
+  host: AuthorityHost
+  connected: () => boolean
+  matches: (bound: Binding) => boolean
+}>
+const sources = new WeakMap<OriginRef, Source>()
 
 export function sessionProposalSource(host: AuthorityHost, session: Session, raw: OriginRef): OriginRef {
   const connected = host.captureConnection()
-  sources.set(raw, bound => connected() && connections.get(host)?.sessions.get(session) === bound)
+  sources.set(raw, {
+    host,
+    connected,
+    matches: bound => connected() && connections.get(host)?.sessions.get(session) === bound,
+  })
   return Object.freeze(raw)
+}
+
+/** Only an OriginRef issued by sessionProposalSource on this exact Host and
+ * connection is an original. A structural clone carries no source entry. */
+export function isSessionSource(host: AuthorityHost, ref: OriginRef): boolean {
+  const source = sources.get(ref)
+  return source !== undefined && source.host === host && source.connected()
 }
 
 export function sessionProposalRef(host: AuthorityHost, original: OriginRef): Result<OriginRef> {
   const table = connections.get(host)
   const bound = table?.originals.get(original?.session)
   if (!table || !bound || bound.raw.epoch !== original.epoch || bound.raw.hostRun !== original.hostRun ||
-    !sources.get(original)?.(bound) || !bound.live() || !table.current()) return stale()
+    !sources.get(original)?.matches(bound) || !bound.live() || !table.current()) return stale()
   return ok(bound.wire)
 }
 

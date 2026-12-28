@@ -30,6 +30,7 @@ import {
 } from './files-identity.ts'
 import type { FilesRuntime } from './files-runtime.ts'
 import { ensureSessionMatches, sameScopeIdentity } from './files-runtime.ts'
+import { samePath } from './context-shared.ts'
 
 export type LocalEntryKind = 'file' | 'directory' | 'symlink' | 'other'
 
@@ -689,6 +690,11 @@ export class LocalFilesEngine {
     const rootCanonical = await this.canonicalize(port, rootInfo.value.path, budget)
     if (!rootCanonical.ok) {
       return fail('root-unavailable', 'the selected root could not be resolved')
+    }
+    // On an admitted read the recorded grant must still resolve to the same
+    // canonical root; a replaced directory or symlink makes it unavailable.
+    if (scope.activeTool === 'files' && !samePath(rootCanonical.value, rootInfo.value.path, platform)) {
+      return fail('root-unavailable', 'the admitted root changed')
     }
     const targetCanonical = await this.canonicalize(port, requestedPath, budget)
     if (!targetCanonical.ok) return targetCanonical

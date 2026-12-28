@@ -99,9 +99,12 @@ export type NodeFeatureAdapters = Readonly<{
   git: GitWorktreeInventory
 }>
 
-export function createNodeFeatureAdapters(options: { localFiles?: FeatureLocalFilesPort } = {}): NodeFeatureAdapters {
+export function createNodeFeatureAdapters(
+  options: { localFiles?: FeatureLocalFilesPort; supervisedFiles?: boolean } = {},
+): NodeFeatureAdapters {
   return {
-    localFiles: options.localFiles ?? createNodeLocalFilesPort() as unknown as FeatureLocalFilesPort,
+    localFiles: options.localFiles ??
+      createNodeLocalFilesPort(options.supervisedFiles ? { followSymlinks: false } : {}) as unknown as FeatureLocalFilesPort,
     contextFs: createNodeContextFsPort() as unknown as ContextFsPort,
     git: createNodeGitInventory(),
   }
