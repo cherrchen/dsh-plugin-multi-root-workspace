@@ -1213,7 +1213,7 @@ describe.skipIf(process.platform === 'win32')('the remote tools row waits for th
     writeConfig(personalPath, { ...CONFIG(), environments: [{ ...SSH_CONFIG_ENV, helper: null }] })
     // A prototype-level spy catches the notify the acquisition's openOwner
     // emits — the transition used to land with no remote event at all.
-    const { default: RegistryClass } = await import('../src/registry.ts')
+    const { default: RegistryClass } = await import('./support/historical-registry.ts')
     const notify = vi.spyOn(RegistryClass.prototype as never, 'notifyRemoteChange' as never)
     const stack = await mountRegistryStack(join(fixture.base, 'store'), {
       remoteEnvironments: { enabled: true, mode: 'personal', personalPath, credentialRoot },
@@ -1222,6 +1222,7 @@ describe.skipIf(process.platform === 'win32')('the remote tools row waits for th
       await vi.waitFor(() => expect(stack.registry.remoteStatus.state).toBe('ready'))
       expect(notify).toHaveBeenCalled()
     } finally {
+      notify.mockRestore()
       await stack.dispose()
       fixture.dispose()
     }
