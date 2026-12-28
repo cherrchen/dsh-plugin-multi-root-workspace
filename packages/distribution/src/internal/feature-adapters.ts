@@ -143,7 +143,7 @@ export function createWorktreeInventoryPort(git: GitWorktreeInventory = createNo
       const result = await git.discoverWorktrees(primaryRoot, { budget })
       return result.ok ? ok(result.value.map(worktreeCandidate)) : result
     },
-    async recheck(primaryRoot: string, candidate: WorktreeCandidate, _budget: Budget): Promise<Result<WorktreeRecheckResult>> {
+    async recheck(primaryRoot: string, candidate: WorktreeCandidate, budget: Budget): Promise<Result<WorktreeRecheckResult>> {
       const result = await git.recheck(primaryRoot, {
         id: candidate.id,
         path: candidate.path,
@@ -161,7 +161,7 @@ export function createWorktreeInventoryPort(git: GitWorktreeInventory = createNo
         ...(candidate.commonHead === undefined ? {} : { commonHead: candidate.commonHead }),
         ...(candidate.branch === undefined ? {} : { branch: candidate.branch }),
         ...(candidate.ambiguousLabel === undefined ? {} : { ambiguousLabel: candidate.ambiguousLabel }),
-      })
+      }, budget)
       if (!result.ok) return result
       return result.value === 'same' || result.value === 'stale' || result.value === 'missing'
         ? ok(result.value)

@@ -290,7 +290,7 @@ function parseExpectation(first: unknown, second: unknown, third: unknown): Rech
     id = second
     if (typeof third === 'string') proof = third
   }
-  if (typeof first === 'object' && first !== null) {
+  if (second === undefined && typeof first === 'object' && first !== null) {
     const record = first as Record<string, unknown>
     if (primaryRoot === undefined && typeof record.canonical === 'string') primaryRoot = record.canonical
     if (candidatePath === undefined) {
@@ -319,13 +319,38 @@ async function recheckInternal(
   proofOrBudget?: unknown,
 ): Promise<Result<GitRecheckVerdict>> {
   const expectation = parseExpectation(primaryOrKey, idOrCandidate, proofOrBudget)
+  const budget = isBudget(proofOrBudget) ? proofOrBudget : undefined
+  const denied = budgetDenial(budget)
+  if (denied !== undefined) return denied
+  if (expectation.path !== undefined && typeof idOrCandidate === 'object' && idOrCandidate !== null) {
+    const record = idOrCandidate as Record<string, unknown>
+    if (['canonical', 'canonicalPath', 'path', 'rootPath'].some(key => Object.hasOwn(record, key) && record[key] !== expectation.path)) {
+      return ok('stale')
+    }
+  }
   if (expectation.path !== undefined) {
     const missing = await confirmMissingPath(expectation.path, undefined)
+    const cancelled = budgetDenial(budget)
+    if (cancelled !== undefined) return cancelled
     if (!missing.ok) return missing
     if (missing.value) return ok('missing')
   }
   if (expectation.primaryRoot === undefined && expectation.path === undefined) {
     return fail('invalid-input', 'the Git recheck requires a primary root or candidate path')
+  }
+
+  // An explicit primary plus candidate re-proves association under the current
+  // primary checkout; a same path or proof outside that primary is stale.
+  if (expectation.path !== undefined && idOrCandidate !== undefined) {
+    if (!expectation.primaryRoot || (!expectation.id && !expectation.proof)) {
+      return fail('invalid-input', 'the Git recheck requires a primary checkout and candidate identity')
+    }
+    const current = await discoverInternal(expectation.primaryRoot, proofOrBudget)
+    if (!current.ok) return current
+    const same = current.value.some(candidate => candidate.canonical === expectation.path
+      && (expectation.id === undefined || candidate.id === expectation.id)
+      && (expectation.proof === undefined || candidate.proof === expectation.proof))
+    return ok(same ? 'same' : 'stale')
   }
 
   if (expectation.path !== undefined) {

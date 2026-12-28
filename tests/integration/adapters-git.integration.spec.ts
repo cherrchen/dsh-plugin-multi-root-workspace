@@ -172,6 +172,44 @@ describe('node Git metadata inventory', () => {
     expect(await inventory.confirmMissing(main)).toEqual({ ok: true, value: false })
   })
 
+  it('re-proves primary association before reporting a worktree candidate as same', async () => {
+    const base = makeBase()
+    const main = initRepo(join(base, 'main'))
+    const primary = addWorktree(main, join(base, 'primary'), 'one')
+    const other = addWorktree(main, join(base, 'other'), 'two')
+    const foreign = initRepo(join(base, 'foreign'))
+    const foreignLinked = addWorktree(foreign, join(base, 'foreign-linked'), 'elsewhere')
+    const inventory = createNodeGitInventory()
+    const discovered = await inventory.discover(primary)
+    expect(discovered.ok).toBe(true)
+    if (!discovered.ok) return
+    const mainCandidate = discovered.value.find(candidate => candidate.kind === 'A')
+    const linkedCandidate = discovered.value.find(candidate => candidate.kind === 'B')
+    expect(mainCandidate).toBeDefined()
+    expect(linkedCandidate).toBeDefined()
+    expect(linkedCandidate!.canonical).toBe(other)
+    expect(await inventory.recheckWorktree(primary, mainCandidate!)).toEqual({ ok: true, value: 'same' })
+    expect(await inventory.recheckWorktree(primary, linkedCandidate!)).toEqual({ ok: true, value: 'same' })
+    // A candidate from another repository never associates with this primary.
+    expect(await inventory.recheckWorktree(foreignLinked, linkedCandidate!)).toEqual({ ok: true, value: 'stale' })
+    expect(await inventory.recheckWorktree(foreignLinked, mainCandidate!)).toEqual({ ok: true, value: 'stale' })
+    // Inconsistent path aliases inside one candidate record are stale before I/O.
+    expect(await inventory.recheckWorktree(primary, { ...linkedCandidate!, path: foreignLinked })).toEqual({ ok: true, value: 'stale' })
+    // An aborted budget denies before the missing-path probe runs.
+    expect(await inventory.recheck(primary, { ...linkedCandidate!, canonical: join(base, 'missing') }, { signal: AbortSignal.abort(), deadlineMonoMs: performance.now() + 5000 })).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+    // A swapped candidate id cannot ride on the unchanged original proof.
+    expect(await inventory.recheckWorktree(primary, { ...linkedCandidate!, id: mainCandidate!.id })).toEqual({ ok: true, value: 'stale' })
+    // The candidate's own checkout cannot act as the primary that vouches for it.
+    expect(await inventory.recheckWorktree(linkedCandidate!.canonical, linkedCandidate!)).toEqual({ ok: true, value: 'stale' })
+    // An anchored primary plus id and proof takes the normal primary lookup.
+    expect(await inventory.recheck({ canonical: main }, linkedCandidate!.id, linkedCandidate!.proof)).toEqual({ ok: true, value: 'same' })
+    git(main, ['worktree', 'move', primary, join(base, 'moved')])
+    addWorktree(foreign, primary, 'reassigned')
+    // The untouched B candidate still belongs to main but not to the reassigned path.
+    expect(await inventory.recheckWorktree(main, linkedCandidate!)).toEqual({ ok: true, value: 'same' })
+    expect(await inventory.recheckWorktree(primary, linkedCandidate!)).toEqual({ ok: true, value: 'stale' })
+  })
+
   it('confirms missing only for ENOENT/ENOTDIR and fails closed on inaccessible paths', async (context) => {
     const base = makeBase()
     const file = join(base, 'file')
