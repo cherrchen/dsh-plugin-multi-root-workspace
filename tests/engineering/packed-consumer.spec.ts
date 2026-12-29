@@ -158,6 +158,8 @@ describe('packed consumer hardening', () => {
     expect(() => verifyArtifactPairFromMaps(scoped, transformAliasFiles(scoped))).toThrow(/authority-launcher/u)
     for (const [change, reason] of [
       [source.replace('verifyInstalledModes', 'missing'), /private launcher lacks verifyInstalledModes/u],
+      [source.replace('serveInstalledHost', 'missing'), /private launcher lacks serveInstalledHost/u],
+      [source.replace('serveInstalledHost() {', 'serveInstalledHost() { return true;'), /installed launcher consulted a deployment/u],
       [source.replace("throw new Error('private-launch-required')", 'return true'), /without supervised IPC/u],
     ] as const) {
       scoped.set(file, Buffer.from(change))

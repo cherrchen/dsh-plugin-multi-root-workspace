@@ -6,4 +6,5 @@ export const privateLauncherFixture = `
     export function openInstalledSupervisor() {}
     export function confirmInstalledMigration() {}
     export async function serveInheritedHost() { throw new Error('private-launch-required') }
+    export async function serveInstalledHost() { throw new Error('private-launch-required') }
   `
