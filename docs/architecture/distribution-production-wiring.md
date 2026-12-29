@@ -30,6 +30,8 @@ date: 2026-12-29
 
 [受管安装](managed-installation.md)的私有 `serveInstalledHost` 经 `serveInheritedHost` [装配 DSH](../../src/production/managed-boot.ts)。部署方独立批准隔离 Profile 与专属补丁（ConfigEditor、Settings、当次 Worktree 行），提供空闲服务。入口固定来源、模式与本次身份，启动前后均复核。双包检查要求实现非空、无继承通道拒绝，失败或停止释放根 Fiber。见[双模式实验](../../tests/integration/managed-boot.integration.spec.ts)。
 
+私有部署方可分别提供确认与原回执索引查询。启动前固定两者及其缺省状态，调用前后、提交前和回执交付前核对同一来源。缺确认不能提交，计划或请求不符即取消。缺索引或提交后失去来源时不能据此判定成功或重试。查询按原请求核对作用域、摘要与修订，见[受管变更](../../src/production/managed-change.ts)。
+
 [受管 Native 入口](../../src/production/native.ts)遵循[本地授权合同](../contracts/local-authorization.md)中 INV-LOCAL-007 的有限例外。[私有启动器](../../src/production/launcher.ts)的 `serveInheritedNative` 载入空闲原生服务，复用介质检查、运行时、登记及 Owner/Follower。保留 Provider 实例与原型，先安装真实工具守卫和已核验的实例方法委派，父进程复核安装与目录后才允许登记。装配后复核安装及激活意图，父进程[最终审批](managed-installation.md#受管模式切换)后才启动。超时、断连或失配即终止。私有启动回调仅按该 Host 的活会话 ID 获取来源引用，不能传入主根或 epoch。文件效果与能力见上述审批章节。拒绝未绑定的嵌套请求、未知方法与无关额外写根。管理视图只用于定位成员，实际权限仍来自 Owner。匹配的单次写入重新准入并使用私有策略副本，离开调度后旧引用不能获得增量。未证明复合补丁、进程或远程增量。
 
 [受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。旧兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。

@@ -64,6 +64,7 @@ type Startup = {
   currentRegistration?: (host: ManagedHost, key: WorkspaceKey, stamp: Stamp) => boolean
   management?: {
     host: ManagedHost
+    managementCurrent?: () => boolean
     confirm?: import('./managed-change.ts').ConfirmRoots
     lookupApproved?: import('./managed-change.ts').LookupApproved
     canOfferWrite(sessionId: string): boolean

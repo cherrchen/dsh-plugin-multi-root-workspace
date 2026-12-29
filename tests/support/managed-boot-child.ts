@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRequire } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
+import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import * as host from '@deepseek-ai/dsh-app-boot'
 import settings from '@deepseek-ai/dsh-settings'
@@ -12,6 +13,7 @@ import Commands from '@deepseek-ai/dsh-commands'
 import { SessionStore, createTestSession } from './session.ts'
 import { installToolExecutor } from './tool-executor.ts'
 import { ensureWindowsUserOwner } from './windows.ts'
+import type { ReceiptLookup } from '../../src/production/managed-change.ts'
 import type * as Launcher from '../../src/production/launcher.ts'
 
 const variant = process.argv[3]
@@ -41,12 +43,33 @@ writeFileSync(patchPath, JSON.stringify([{ insert: [
 writeFileSync(join(dir, 'cordis.yml'), '[]')
 const fromBoot = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-app-boot/package.json'))
 const editor = (await import(pathToFileURL(fromBoot.resolve('@deepseek-ai/dsh-config-editor')).href)).default
-const entry = new URL('../../lib/authority-launcher.js', import.meta.url)
+const packed = process.argv[4]
+const expected = process.argv[5]
+const entry = packed ? new URL(packed) : new URL('../../lib/authority-launcher.js', import.meta.url)
+let loaded: string | undefined
+const hooks = packed && registerHooks({
+  load(url, context, next) {
+    const result = next(url, context)
+    if (url.endsWith('/authority-launcher.js')) {
+      if (url !== entry.href || loaded || !result.source) throw new Error('unexpected private launcher')
+      loaded = createHash('sha256').update(result.source instanceof ArrayBuffer ? new Uint8Array(result.source) : result.source).digest('hex')
+      if (loaded !== expected) throw new Error('unexpected private launcher bytes')
+    }
+    return result
+  },
+})
 const launcher: typeof Launcher = await import(entry.href)
+if (hooks) {
+  hooks.deregister()
+  if (!loaded) throw new Error('packed launcher was not loaded')
+}
 let active: object | undefined
-await launcher.serveInstalledHost({
+let session: ReturnType<typeof createTestSession>
+let record: ReceiptLookup | undefined
+const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
   host, settings, editor,
   approve(binding) {
+    if (loaded) writeFileSync(join(base, 'loaded-' + binding.mode), loaded, { flag: 'wx' })
     if (variant === 'missing') return undefined
     active = binding
     return {
@@ -66,7 +89,7 @@ await launcher.serveInstalledHost({
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SandboxPolicy, { mode: 'workspace-write', workspaceRoot: dir })
     await ctx.plugin(SessionStore)
-    createTestSession(ctx, 'live-session' as never, { meta: { cwd: dir } })
+    session = createTestSession(ctx, 'live-session' as never, { meta: { cwd: dir } })
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(Tools)
     await installToolExecutor(ctx)
@@ -82,7 +105,54 @@ await launcher.serveInstalledHost({
     }
     if (!originOf('live-session').ok) throw new Error('missing session')
     if (Boolean(managed.enhanced) !== (binding.mode === 'enhanced')) throw new Error('wrong mode')
+    if (variant?.startsWith('port-')) {
+      const command = async (input: string) => (await ctx.commands.execute({ session } as never,
+        '/workspace-folders ' + input, [], AbortSignal.timeout(20_000)))?.result
+      const extra = join(base, 'extra')
+      mkdirSync(extra)
+      const result = await command('add "' + extra + '" --read-only')
+      if (variant === 'port-approved' || variant === 'port-lookup-late') {
+        if (result?.kind !== 'success' || !record) throw new Error('missing approval')
+        const receipt = await command('receipt ' + record.request)
+        if (variant === 'port-lookup-late') {
+          if (receipt?.kind !== 'error' || !receipt.text.includes('outcome-unknown')) throw new Error('late receipt')
+        } else if (receipt?.kind !== 'success' || !receipt.text.includes(record.request + ' committed at revision 1.')) {
+          throw new Error('missing receipt')
+        }
+      } else {
+        const code = variant === 'port-absent' ? 'confirmation-required'
+          : variant === 'port-swap' || variant === 'port-lost' || variant === 'port-error' ? 'authority-unavailable' : 'cancelled'
+        if (result?.kind !== 'error' || !result.text.includes(code)) throw new Error('unexpected decision')
+      }
+      writeFileSync(join(base, 'checked'), 'yes')
+    }
     await ctx.settings.mutate('multi-root-worktrees', [{ op: 'set', path: ['enabled'], value: true }])
     writeFileSync(join(base, 'started-' + binding.mode), 'yes', { flag: 'wx' })
   },
-})
+}
+if (variant?.startsWith('port-') && variant !== 'port-absent') {
+  deployment.confirmRoots = async function ({ plan, request, lookup }, signal) {
+    if (this !== deployment || signal.aborted) throw new Error('wrong source')
+    writeFileSync(join(base, 'reviewed'), 'yes', { flag: 'wx' })
+    if (variant === 'port-cancel') return null
+    if (variant === 'port-error') throw new Error('interrupted')
+    if (variant === 'port-lost') active = undefined
+    if (variant === 'port-swap') deployment.confirmRoots = async () => null
+    // Invalidate in the microtask between the cloned answer and its consumer.
+    if (variant === 'port-late') return {
+      get id() { queueMicrotask(() => { active = undefined }); return plan.id },
+      digest: plan.digest, request,
+    }
+    record = lookup
+    return { id: plan.id, digest: plan.digest, request: variant === 'port-mismatch' ? plan.id : request }
+  }
+  deployment.lookupApproved = async function (request, signal) {
+    if (this !== deployment || signal.aborted || request !== record?.request) return undefined
+    writeFileSync(join(base, 'queried'), 'yes', { flag: 'wx' })
+    if (variant === 'port-lookup-late' && record) return {
+      ...record, get request() { queueMicrotask(() => { active = undefined }); return request },
+    }
+    return record
+  }
+}
+await launcher.serveInstalledHost(deployment)

@@ -106,7 +106,7 @@ export async function changeInstalledRoot(
     api.bindCandidate === bindCandidate && api.approve === approve && api.submit === submit && api.receipt === readReceipt &&
     host.proposeWorktree === proposeWorktree && host.takeWorktreeAddition === takeWorktreeAddition &&
     controller.discoverWorktrees === discover &&
-    !startup.retired && current()
+    !startup.retired && current() && (!controller.managementCurrent || controller.managementCurrent() === true)
   const cancel = new AbortController()
   const signal = AbortSignal.any([external, cancel.signal, AbortSignal.timeout(30_000)])
   const budget = { signal, deadlineMonoMs: performance.now() + 30_000 }
@@ -302,7 +302,8 @@ export async function queryInstalledChange(ctx: Context, ref: OriginRef, request
   const valid = () => !signal.aborted && performance.now() < budget.deadlineMonoMs &&
     installedAuthority(root) === startup && !startup.retired && startup.host === host && startup.management === controller &&
     controller.lookupApproved === lookup && host.facade === api && api.receipt === receipt && controller.host.binding === binding &&
-    host.connected && current() && controller.host.precheck().ok && recheckLiveSession(root, live.value).ok
+    host.connected && current() && controller.host.precheck().ok && recheckLiveSession(root, live.value).ok &&
+    (!controller.managementCurrent || controller.managementCurrent() === true)
   try {
     if (!valid()) return unresolved()
     const cancelled = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))

@@ -5,6 +5,9 @@ on:
     paths:
       - .github/workflows/s6r-media.yml
       - scripts/check-stage6-product.mjs
+      - src/production/managed-boot.ts
+      - tests/integration/managed-boot.integration.spec.ts
+      - tests/support/managed-boot-*.ts
       - scripts/lib/artifact-parity.mjs
       - scripts/lib/certification*.mjs
       - scripts/ci/shared-pair.mjs
@@ -97,6 +100,19 @@ jobs:
           node scripts/check-artifact-parity.mjs --json > "$RUNNER_TEMP/parity.json"
           node scripts/check-production-isolation.mjs --json > "$RUNNER_TEMP/isolation.json"
           node scripts/smoke-packed-dual.mjs --json > "$RUNNER_TEMP/consumer.json"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            source scripts/ci/authority-volume.sh
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            export DSH_AUTHORITY_FIXTURE_ROOT="$HOME"
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            DSH_AUTHORITY_FIXTURE_ROOT=$(node -p "require('node:os').homedir()")
+            export DSH_AUTHORITY_FIXTURE_ROOT
+          fi
+          for package in scoped alias; do
+            DSH_NATIVE_AUTHORITY=1 DSH_TEST_BOOT_MEDIA="$package" pnpm exec vitest run \
+              tests/integration/managed-boot.integration.spec.ts --maxWorkers=1 \
+              --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/boot-$package.json"
+          done
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict'
           import { readFileSync, writeFileSync } from 'node:fs'
@@ -134,11 +150,27 @@ jobs:
             assert.equal(check.directory, selected.dir, file)
           }
           assert.deepEqual(read('parity.json').types, { scoped: 'pass', alias: 'pass' })
+          const boots = {}
+          for (const label of ['scoped', 'alias']) {
+            const results = read('boot-' + label + '.json')
+            const cases = results.testResults.flatMap(row => row.assertionResults)
+            const required = ['missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success',
+              'port-absent', 'port-cancel', 'port-swap', 'port-lost', 'port-mismatch', 'port-error',
+              'port-approved', 'port-late', 'port-lookup-late']
+            assert.equal(results.success, true)
+            assert.equal(cases.length, required.length)
+            for (const name of required) {
+              const hits = cases.filter(c => c.title === 'supervises ' + name &&
+                c.ancestorTitles.includes('packed DSH boot ' + label))
+              assert.deepEqual(hits.map(c => c.status), ['passed'], label + ' ' + name)
+            }
+            boots[label] = required
+          }
           const runner = { platform: process.platform, arch: process.arch, node: process.versions.node, abi: process.versions.modules }
           const packages = pair.artifacts.map(({ name, version, bytes, coreDigest, packageDigest, tarballSha256 }) =>
             ({ name, version, bytes, coreDigest, packageDigest, tarballSha256 }))
           const report = {
-            certification: false, commit: GITHUB_SHA, tree: identity.testedTree, runId: GITHUB_RUN_ID,
+            certification: false, boots, commit: GITHUB_SHA, tree: identity.testedTree, runId: GITHUB_RUN_ID,
             attempt: Number(GITHUB_RUN_ATTEMPT), ...runner, osBuild: type() + ' ' + release(),
             runnerFlags: artifactFlagsDigest(pair.buildKey, runner), builderFlags: pair.provenance.toolchain.flagsDigest,
             localBuildKey: local.key, buildKey: pair.buildKey, packages, members: pair.provenance.normalized.memberCount,

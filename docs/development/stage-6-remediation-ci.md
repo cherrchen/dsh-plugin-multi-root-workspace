@@ -11,13 +11,13 @@ date: 2026-12-29
 
 ## 用途与前提
 
-在 `develop` 迭代时，按改动范围选择检查。推送前核对末次提交消息和工作流的路径过滤条件。临时结果仅用于开发复核，完整验收仍需同提交的[正式 CI](../../.github/workflows/ci.yml)。在建立候选前，同步撤下临时工作流、本页及相关索引引用。
+推送 `develop` 前，按路径过滤条件和末次提交消息选择检查。完整验收须通过同提交的[正式 CI](../../.github/workflows/ci.yml)。候选建立前同步撤下临时工作流、本页和索引引用。
 
 ## 操作流程
 
 ### 专项回归
 
-在 develop 末次提交写入 `[s6r-test]`，或在 Actions 选 develop 手动触发已列出的[临时开发工作流](../../.github/workflows/s6r-dev.yml)。八个并行作业覆盖 Authority、迁移、Linux 和 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。macOS 启动独占运行器，两台 macOS 均启用原生校验。只汇总同一提交、运行和尝试的八份摘要。两个面板套件的四项迟到回执及一项仅移除 SSH 登记须各通过一次。Linux 独立 ext4 卷、macOS 和 `windows-2025` 的 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)核对同代幸存域及接管后的重新登记，跳过、重复或未通过均阻断作业。
+用 `[s6r-test]` 或在 Actions 选择 develop 触发[开发检查](../../.github/workflows/s6r-dev.yml)。八个并行作业覆盖 Authority、迁移、Linux 和 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。macOS 启动独占运行器，两台 macOS 均启用原生校验。仅汇总同提交、同次尝试的八份摘要。两个面板套件的四项迟到回执及一项仅移除 SSH 登记须各通过一次。Linux 独立 ext4 卷、macOS 和 `windows-2025` 的 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)核对同代幸存域及接管后的重新登记，跳过、重复或未通过均阻断作业。
 
 三端[原生激活夹具](../../tests/support/inherited-native.ts)的每次独立面板修改共用一个 20 秒信号完成提交和刷新，回执查证另限 3 秒，整例限 60 秒。`native-fixture` 的 `native-refresh` 记录仅含阶段、固定结果、耗时和检查标志。须注入一次刷新失败，回执关联唯一提交，读回只读状态，拒写且文件不变。取消或超时不能代替验证，缺记录时不能按总耗时推断原因。
 
@@ -27,7 +27,7 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 上述三个系统还启用严格的本机对端校验，要求[三进程撤权与接管](../../tests/e2e/authority-process.e2e.ts)恰好通过一次。观察顺序可在作业日志按 `authority-recovery` 定位。三平台同时验证[独立子进程及默认严格策略](../../tests/integration/ipc-peer-auth.spec.ts)。各系统的[受管启动测试](../../tests/integration/lifecycle-activation.integration.spec.ts)须分别执行九个共享 Owner 变体，覆盖正常、故障和管理交接。每个指定项均须恰好通过一次。各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数及指定回归的结果。Linux 驱动与 Windows 原生作业另核对退出码、子进程退出和测量回收。
 
-三平台先构建本次的私有启动器，逐名核验双模式启动、拒绝与回收六项。受管启动文件须至少 75 项全过，14 个卸载和重装场景须各通过一次。其中 `native-fixture` 覆盖写入与补丁观察（3 个真实回执），`native-files` 在独立子进程覆盖 Files 正向读取、二进制、列目录与作用域搜索（3 个真实回执），`native-files-revocation` 覆盖拒达、副本与漂移检查、移除竞争及移除后拒绝（3 个真实回执），`native-skills` 在独立子进程核验 Skills（5 个真实回执），`native-worktree` 在独立子进程覆盖私有只读 Git Worktree 发现与候选绑定的一次性 add 守卫接入 Owner，含开关关闭、副本与中止拒绝、准入形状、等待期间禁用重开后不交付、克隆候选与克隆 OriginRef 拒绝、取消不落成员、变更 Git config 后 plan-mismatch 拒绝、主检出 index 漂移后 plan-mismatch 且候选证明不变、current 精确配对核验、新证明提交后精确归因 memberId/path/addedAt/incarnation/access、守卫不可重用及面板移除，并核对守卫式 B 新增的持久 sidecar 跟踪：取消、config 漂移与 index 漂移均不落 sidecar 目录，成功提交后恰好一条映射且 rootId/adminId/common/path/rootAddedAt/mapRevision/registryRevision 与原始提交及实际回执精确一致；普通移除后显式 list 经私有 worktreeSnapshot 剪枝至 revision 2 空映射、重复 list 不再写、第二次真实新增落 revision 3 仅一条新映射、开关关闭时移除与 list 保留 revision 3 映射、通知重开后破坏主检出 include 的显式 list 成功且零根而 revision 3 映射保留（主检出 inactive 不录取证明）、恢复后显式 list 剪至 revision 4 且 linked 检出不被删除，另覆盖受管 worktreePrompt 只读桥：严格 schema 下仅 linked 一行且字段精确、不透明 id 跨读稳定且设置轮转后更新、陈旧会话、中止与注入路径拒绝，fresh 只读与 seen 去重、登记后隐藏且移除后重新提供；再经真实 worktreePromptResolve add 覆盖注入拒绝、未知 id 记 stale 跳过且无评审、read-only 提交后严格应答与 member id 精确归因、read-only 行与 sidecar 第二条映射、已消费 id 重放跳过且无评审、常规移除，以及显式 `worktreeRootsCleanup`：注入路径拒绝、检出仍在时记 `worktree/not-eligible` 跳过且无评审且 list 无徽标零计数、开关关闭对 missing 行直接 `worktree/not-enabled` 且无评审且无徽标、重开后 missing 行在 list 精确徽标 `directory-missing`+cleanupEligible+adminId/path、首轮清理评审中临时恢复检出导致 `revision-conflict` 提交被拒且不落回执、次轮评审中经 writeSidecar 漂移映射 adminId 后 plan-mismatch 记 not-eligible 跳过且成员不变、恢复映射后按显式 id 守卫式 remove 成功且三次评审均核对风险提示文本、最终 list 零根且 sidecar 剪至空映射、linked 检出本身不被删除（9 个真实回执），五者各沿用 60 秒超时。Enhanced 六项逐名核验。`switch-mode`、`files-mode`、`skills-mode` 分别核对写入与编辑、Files、Skills（真实回执各 2、2、4 个）。`continuity-mode` 核对换代锁定、显式恢复换证和撤回后两模式重启均拒读写（3 个回执）。`loss-mode` 和 `mixed-mode` 均须拒绝启动且无写入。各限 60 秒。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
+三平台先构建本次的私有启动器，逐名核验双模式启动、拒绝与回收六项，以及独立确认、取消、换源、迟到答复和原回执查询九项。受管启动文件须至少 75 项全过，14 个卸载和重装场景须各通过一次。其中 `native-fixture` 覆盖写入与补丁观察（3 个真实回执），`native-files` 在独立子进程覆盖 Files 正向读取、二进制、列目录与作用域搜索（3 个真实回执），`native-files-revocation` 覆盖拒达、副本与漂移检查、移除竞争及移除后拒绝（3 个真实回执），`native-skills` 在独立子进程核验 Skills（5 个真实回执），`native-worktree` 在独立子进程覆盖私有只读 Git Worktree 发现与候选绑定的一次性 add 守卫接入 Owner，含开关关闭、副本与中止拒绝、准入形状、等待期间禁用重开后不交付、克隆候选与克隆 OriginRef 拒绝、取消不落成员、变更 Git config 后 plan-mismatch 拒绝、主检出 index 漂移后 plan-mismatch 且候选证明不变、current 精确配对核验、新证明提交后精确归因 memberId/path/addedAt/incarnation/access、守卫不可重用及面板移除，并核对守卫式 B 新增的持久 sidecar 跟踪：取消、config 漂移与 index 漂移均不落 sidecar 目录，成功提交后恰好一条映射且 rootId/adminId/common/path/rootAddedAt/mapRevision/registryRevision 与原始提交及实际回执精确一致；普通移除后显式 list 经私有 worktreeSnapshot 剪枝至 revision 2 空映射、重复 list 不再写、第二次真实新增落 revision 3 仅一条新映射、开关关闭时移除与 list 保留 revision 3 映射、通知重开后破坏主检出 include 的显式 list 成功且零根而 revision 3 映射保留（主检出 inactive 不录取证明）、恢复后显式 list 剪至 revision 4 且 linked 检出不被删除，另覆盖受管 worktreePrompt 只读桥：严格 schema 下仅 linked 一行且字段精确、不透明 id 跨读稳定且设置轮转后更新、陈旧会话、中止与注入路径拒绝，fresh 只读与 seen 去重、登记后隐藏且移除后重新提供；再经真实 worktreePromptResolve add 覆盖注入拒绝、未知 id 记 stale 跳过且无评审、read-only 提交后严格应答与 member id 精确归因、read-only 行与 sidecar 第二条映射、已消费 id 重放跳过且无评审、常规移除，以及显式 `worktreeRootsCleanup`：注入路径拒绝、检出仍在时记 `worktree/not-eligible` 跳过且无评审且 list 无徽标零计数、开关关闭对 missing 行直接 `worktree/not-enabled` 且无评审且无徽标、重开后 missing 行在 list 精确徽标 `directory-missing`+cleanupEligible+adminId/path、首轮清理评审中临时恢复检出导致 `revision-conflict` 提交被拒且不落回执、次轮评审中经 writeSidecar 漂移映射 adminId 后 plan-mismatch 记 not-eligible 跳过且成员不变、恢复映射后按显式 id 守卫式 remove 成功且三次评审均核对风险提示文本、最终 list 零根且 sidecar 剪至空映射、linked 检出本身不被删除（9 个真实回执），五者各沿用 60 秒超时。Enhanced 六项逐名核验。`switch-mode`、`files-mode`、`skills-mode` 分别核对写入与编辑、Files、Skills（真实回执各 2、2、4 个）。`continuity-mode` 核对换代锁定、显式恢复换证和撤回后两模式重启均拒读写（3 个回执）。`loss-mode` 和 `mixed-mode` 均须拒绝启动且无写入。各限 60 秒。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
 
 两种模式的 [Skills 旅程](../../tests/support/inherited-skills.ts)还在原会话核对受管 SQLite、Provider、模型调用限制、面板、文件失效、有序交出和一次撤回。测试观察到 pre-step 返回的决定。真实客户端、Host 最终接收和模型可见性仍需独立验证。
 
@@ -41,7 +41,7 @@ Windows 九回执旅程用 `DSH_WORKTREE_TRACE=time` 记录分段同步栈采样
 
 Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 
-Linux 的 Authority 作业还逐文件检查十五组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。调用与派发、Host 与调度两组还核对完整的套件路径、标题和通过状态。两组的结果仅适用于当前安装的精确版本。
+Linux Authority 逐文件核对下表十五组专项。少于下限、漏跑、跳过或失败均阻断。调用与派发、Host 与调度两组另核对完整套件路径、标题和通过状态，仅覆盖当前安装的精确版本。
 
 受管装配同时在 Linux、macOS 和 Windows 运行，分别由 `authority`、`native-macos` 和 `authority-windows` 作业核对模式、套件与测试标题组成的完整清单。Native 和 Enhanced 各 42 项，另有真实 DSH guard 的拒绝检查，以及通过临时 SQLite Owner 读取视图但缺少受信票据的拒绝检查。每项须恰好通过一次。清单不依赖执行顺序，首个失败及重试按提交和尝试号分别保留。
 
@@ -91,7 +91,9 @@ Linux 迁移作业还检查以下两组。
 
 ### 双包检查
 
-更改制品工作流、清单读取、分片复算或产品对账时，在 develop 的推送消息加上 `[s6r-media]` 可运行[临时双包检查](../../.github/workflows/s6r-media.yml)。该检查沿用开发 pin。在 Linux 干净构建一次，三个系统各自复算同一对归档、构建来源和真实运行环境，检查隔离、声明和实际安装消费。每次尝试分别保存构建记录与分步结果。缺失或失败的步骤不计通过。此作业不写入正式认证登记，候选前与临时开发工作流一起撤下。
+改动制品工作流、清单、分片复算、产品对账或受管启动时，用 `[s6r-media]` 触发[双包检查](../../.github/workflows/s6r-media.yml)。Linux 按开发 pin 干净构建一次，三端复算同一对归档、构建来源和运行环境，核验隔离、声明及安装消费。每次尝试分存构建记录与分步结果，缺失或失败不计通过，不写正式认证登记。
+
+三端用本机 DSH 依赖分别启动两包。[测试夹具](../../tests/support/managed-boot-media.ts)通过 `DSH_TEST_BOOT_MEDIA` 选择 `scoped` 或 `alias`，核对检出、安装目录、子进程入口和字节。报告按包逐名核验上述 15 项。批准、原回执索引和旧写入方排除均为夹具，不能证明独立部署。
 
 ### 工程门禁和环境清单
 

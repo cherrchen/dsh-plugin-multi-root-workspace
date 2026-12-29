@@ -67,6 +67,7 @@ type LoadWorld = (
 ) => Promise<{
   ctx: Context
   legacyRoot: string
+  managementCurrent?: () => boolean
   confirmRoots?: import('./managed-change.ts').ConfirmRoots
   lookupApproved?: import('./managed-change.ts').LookupApproved
   start(
@@ -103,10 +104,11 @@ export async function serveInheritedHost(load: LoadWorld) {
         if (world.ctx.get('commands')) {
           const startup = installedAuthority(world.ctx)
           if (!startup || startup.retired || world.ctx.get('multiRootRegistry')) throw new Error('invalid-composition')
-          const { confirmRoots, lookupApproved } = world
+          const { confirmRoots, lookupApproved, managementCurrent } = world
           const controller: NonNullable<typeof startup.management> = Object.freeze({
             host: instance.host,
             canOfferWrite: instance.canOfferWrite,
+            ...(managementCurrent && { managementCurrent }),
             ...(confirmRoots && { confirm: confirmRoots }),
             skills: createManagedSkillsPanel(world.ctx, instance.skills),
             ...(instance.discoverWorktrees && {

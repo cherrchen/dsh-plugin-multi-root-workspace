@@ -9,6 +9,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
+import { bootMedia } from '../support/managed-boot-media.ts'
 import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { installProfile, openInstalledSupervisor } from '../../src/production/launcher.ts'
 import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
@@ -30,9 +31,7 @@ afterEach(async () => {
 const install = asHash('1'.repeat(64))
 const coreDigest = asHash('2'.repeat(64))
 const overlayDigest = asHash('3'.repeat(64))
-const artifact = sha256Hex('cli')
-
-async function installCli() {
+async function installCli(artifact: ReturnType<typeof asHash>) {
   ensureWindowsUserOwner()
   const dir = join(base, 'primary')
   const endpointDirectory = join(base, 'ipc')
@@ -54,14 +53,20 @@ async function installCli() {
   return { options, plan, root, legacy, endpointDirectory }
 }
 
-describe('private DSH boot', () => {
-  it.each(['missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success'])('supervises %s', async variant => {
-    const installed = await installCli()
+const mediaLabel = process.env.DSH_TEST_BOOT_MEDIA
+describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () => {
+  it.each([
+    'missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success',
+    'port-absent', 'port-cancel', 'port-swap', 'port-lost', 'port-mismatch', 'port-error', 'port-approved', 'port-late', 'port-lookup-late',
+  ])('supervises %s', async variant => {
+    const media = mediaLabel === undefined ? undefined : await bootMedia(mediaLabel, cleanups)
+    const artifact = media ? asHash(media.sha256) : sha256Hex('cli')
+    const installed = await installCli(artifact)
     const { plan, root } = installed
     const dsh = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')!
     const context = {
       id: randomUUID(), dsh, hostVersion: dsh, mode: 'native', host: 'cli', source: 'verified',
-      packageName: '@dsh-electron/dsh-plugin-multi-root-workspace', version: 'fixture',
+      packageName: media?.name ?? '@dsh-electron/dsh-plugin-multi-root-workspace', version: media?.version ?? 'fixture',
       os: process.platform, osBuild: type() + ' ' + release(), arch: process.arch,
       node: process.versions.node, abi: process.versions.modules, core: coreDigest, tarball: artifact,
       adapter: sha256Hex('adapter'), provider: sha256Hex('fixture'), runtime: sha256Hex('flags'),
@@ -90,7 +95,7 @@ describe('private DSH boot', () => {
     let confirmed = false
     const launch = {
       entry: fileURLToPath(new URL('../support/managed-boot-child.ts', import.meta.url)),
-      args: [base, variant],
+      args: [base, variant, ...(media ? [media.url, media.expected] : [])],
       execArgv: [...NODE_CHILD_WARNING_ARGS, '--import', 'tsx/esm', '--import', pathToFileURL(SOURCE_LOADER_PATH).href],
       confirm: async () => true,
       readVerifiedCatalog: () => bytes,
@@ -110,6 +115,23 @@ describe('private DSH boot', () => {
     const supervisor = await openInstalledSupervisor(cold)
     try {
       const child = supervisor.start()
+      if (variant.startsWith('port-')) {
+        const committed = variant === 'port-approved' || variant === 'port-lookup-late'
+        const ready = await child.ready
+        if (ready) expect(await child.stop()).toBe(true)
+        expect(existsSync(join(base, 'reviewed'))).toBe(variant !== 'port-absent')
+        expect(existsSync(join(base, 'queried'))).toBe(committed)
+        expect(existsSync(join(base, 'checked'))).toBe(true)
+        expect(ready).toBe(!['port-swap', 'port-lost', 'port-late', 'port-lookup-late'].includes(variant))
+        expect(existsSync(join(base, 'released-native'))).toBe(true)
+        const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+        try {
+          for (const table of ['commits', 'member', 'receipt']) {
+            expect(db.prepare('SELECT count(*) AS n FROM ' + table).get()?.n).toBe(committed ? 1 : 0)
+          }
+        } finally { db.close() }
+        return
+      }
       if (variant !== 'success') {
         expect(await child.ready).toBe(false)
         expect(existsSync(join(base, 'started-native'))).toBe(false)
@@ -138,6 +160,15 @@ describe('private DSH boot', () => {
         expect(run.get(child.run)?.phase).toBe('retired')
         expect(run.get(successor.run)?.phase).toBe('retired')
       } finally { db.close() }
-    } finally { await supervisor.close() }
+    } finally {
+      await supervisor.close()
+      if (media) {
+        expect(media.current()).toBe(true)
+        const modes = variant === 'success' ? ['native', 'enhanced'] : ['native']
+        for (const mode of modes) {
+          expect(readFileSync(join(base, 'loaded-' + mode), 'utf8')).toBe(media.expected)
+        }
+      }
+    }
   }, 60_000)
 })

@@ -11,7 +11,7 @@ type Load = Parameters<typeof serveInheritedHost>[0]
 type World = Awaited<ReturnType<Load>>
 type Boot = Parameters<Parameters<Load>[1]['boot']>
 type Binding = Readonly<{ mode: Parameters<Load>[0]; epoch: object }>
-type Deployment = {
+type Deployment = Pick<World, 'confirmRoots' | 'lookupApproved'> & {
   host: Boot[0]
   settings: typeof import('@deepseek-ai/dsh-settings').default
   editor: object
@@ -29,14 +29,17 @@ type Deployment = {
 export function managedBoot(source: Deployment): Load {
   if (!source?.host || typeof source.approve !== 'function' || typeof source.current !== 'function' ||
     typeof source.prepare !== 'function' || typeof source.start !== 'function') throw new Error('private-launch-required')
-  const { host, settings, editor, approve, current, prepare, start } = source
+  const { host, settings, editor, approve, current, prepare, start, confirmRoots, lookupApproved } = source
+  if ((confirmRoots !== undefined && typeof confirmRoots !== 'function') ||
+    (lookupApproved !== undefined && typeof lookupApproved !== 'function')) throw new Error('private-launch-required')
   const { boot, loadProfileDirectory, readProfilePatches } = host
   let used = false
   return async (mode, descriptor) => {
     if (used) throw new Error('invalid-composition')
     used = true
     const binding = Object.freeze({ mode, epoch: Object.freeze({}) })
-    const intact = () => source.host === host && source.settings === settings && source.editor === editor &&
+    const intact = () => source.confirmRoots === confirmRoots && source.lookupApproved === lookupApproved &&
+      source.host === host && source.settings === settings && source.editor === editor &&
       source.approve === approve && source.current === current && source.prepare === prepare && source.start === start &&
       host.boot === boot && host.loadProfileDirectory === loadProfileDirectory && host.readProfilePatches === readProfilePatches
     const check = () => {
@@ -77,12 +80,44 @@ export function managedBoot(source: Deployment): Load {
       check()
       if (!exact(ctx.get('settings'), settings) || !exact(ctx.get('configEditor'), editor)) throw new Error('invalid-composition')
     }
-    const release = async () => { await ctx.fiber.dispose() }
+    let released = false
+    const release = async () => {
+      released = true
+      await ctx.fiber.dispose()
+    }
+    // A lost deployment cannot become the source of an earlier decision again.
+    let lost = false
+    const managementCurrent = () => {
+      if (lost || released) return false
+      try {
+        verify()
+        if (worktreeSettingsInstalled(ctx) && !released) return true
+      } catch { /* do not propagate deployment errors */ }
+      lost = true
+      return false
+    }
+    const guarded = async <T>(signal: AbortSignal, invoke: () => Promise<T>) => {
+      const live = () => {
+        if (signal.aborted || !managementCurrent()) throw new Error('invalid-composition')
+      }
+      live()
+      try {
+        return structuredClone(await invoke())
+      } finally {
+        live()
+      }
+    }
     try {
       verify()
       if (worktreeSettingsInstalled(ctx)) throw new Error('invalid-composition')
       return {
-        ctx, legacyRoot, release,
+        ctx, legacyRoot, release, managementCurrent,
+        ...(confirmRoots && {
+          confirmRoots: (review, signal) => guarded(signal, () => confirmRoots.call(source, review, signal)),
+        }),
+        ...(lookupApproved && {
+          lookupApproved: (request, signal) => guarded(signal, () => lookupApproved.call(source, request, signal)),
+        }),
         async start(...ports) {
           const ready = () => {
             verify()
