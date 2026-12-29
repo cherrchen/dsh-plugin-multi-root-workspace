@@ -1,5 +1,6 @@
 /** Private trusted Host confirmation. No wire argument selects the callback. */
 import { randomUUID } from 'node:crypto'
+import { isSha256Hex, parseCanonicalU64 } from '@dsh-plugin-multi-root-workspace/domain'
 import type { Context } from '@deepseek-ai/cordis'
 import { fail, ok, type Access, type Budget, type Id, type ManagementView, type OriginRef, type Plan, type Receipt, type Result, type RootEdit } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
@@ -309,7 +310,8 @@ export async function queryInstalledChange(ctx: Context, ref: OriginRef, request
     const cancelled = new Promise<undefined>(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }))
     const record = structuredClone(await Promise.race([lookup.call(controller, request, signal), cancelled]))
     if (!valid() || !record || record.request !== request || record.scope !== receiptScope(controller.host, origin.key) ||
-      !/^[0-9a-f]{64}$/u.test(record.digest) || !/^(0|[1-9][0-9]{0,19})$/u.test(record.rev)) return unresolved()
+      !isSha256Hex(record.digest) || typeof record.rev !== 'string' || record.rev.length > 20 ||
+      !parseCanonicalU64(record.rev).ok) return unresolved()
     const view = await readInstalledRoots(root, ref, budget, 'management')
     if (!valid() || !view.ok || BigInt(view.value.version.rev) <= BigInt(record.rev)) return unresolved()
     const result = await receipt.call(api, origin, request, budget)

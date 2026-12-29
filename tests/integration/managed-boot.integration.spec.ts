@@ -57,7 +57,7 @@ const mediaLabel = process.env.DSH_TEST_BOOT_MEDIA
 describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () => {
   it.each([
     'missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success',
-    'port-absent', 'port-cancel', 'port-swap', 'port-lost', 'port-mismatch', 'port-error', 'port-approved', 'port-late', 'port-lookup-late',
+    'port-absent', 'port-cancel', 'port-swap', 'port-lost', 'port-mismatch', 'port-error', 'port-approved', 'port-late', 'port-lookup-late', 'port-revision',
   ])('supervises %s', async variant => {
     const media = mediaLabel === undefined ? undefined : await bootMedia(mediaLabel, cleanups)
     const artifact = media ? asHash(media.sha256) : sha256Hex('cli')
@@ -116,7 +116,7 @@ describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () =
     try {
       const child = supervisor.start()
       if (variant.startsWith('port-')) {
-        const committed = variant === 'port-approved' || variant === 'port-lookup-late'
+        const committed = ['port-approved', 'port-lookup-late', 'port-revision'].includes(variant)
         const ready = await child.ready
         if (ready) expect(await child.stop()).toBe(true)
         expect(existsSync(join(base, 'reviewed'))).toBe(variant !== 'port-absent')

@@ -156,7 +156,7 @@ jobs:
             const cases = results.testResults.flatMap(row => row.assertionResults)
             const required = ['missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success',
               'port-absent', 'port-cancel', 'port-swap', 'port-lost', 'port-mismatch', 'port-error',
-              'port-approved', 'port-late', 'port-lookup-late']
+              'port-approved', 'port-late', 'port-lookup-late', 'port-revision']
             assert.equal(results.success, true)
             assert.equal(cases.length, required.length)
             for (const name of required) {

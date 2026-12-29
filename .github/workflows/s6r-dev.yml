@@ -593,8 +593,8 @@ jobs:
             const boot = observe('tests/integration/managed-boot.integration.spec.ts',
               ['missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success',
                 'port-absent', 'port-cancel', 'port-swap', 'port-lost', 'port-mismatch', 'port-error',
-                'port-approved', 'port-late', 'port-lookup-late'].map(name => 'supervises ' + name))
-            assert.equal(boot?.length, 15)
+                'port-approved', 'port-late', 'port-lookup-late', 'port-revision'].map(name => 'supervises ' + name))
+            assert.equal(boot?.length, 16)
             for (const test of boot) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(retirementContinuity?.length, 14)
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)

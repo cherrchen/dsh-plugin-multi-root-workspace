@@ -111,11 +111,11 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
       const extra = join(base, 'extra')
       mkdirSync(extra)
       const result = await command('add "' + extra + '" --read-only')
-      if (variant === 'port-approved' || variant === 'port-lookup-late') {
+      if (['port-approved', 'port-lookup-late', 'port-revision'].includes(variant)) {
         if (result?.kind !== 'success' || !record) throw new Error('missing approval')
         const receipt = await command('receipt ' + record.request)
-        if (variant === 'port-lookup-late') {
-          if (receipt?.kind !== 'error' || !receipt.text.includes('outcome-unknown')) throw new Error('late receipt')
+        if (variant === 'port-lookup-late' || variant === 'port-revision') {
+          if (receipt?.kind !== 'error' || !receipt.text.includes('outcome-unknown')) throw new Error('unexpected receipt')
         } else if (receipt?.kind !== 'success' || !receipt.text.includes(record.request + ' committed at revision 1.')) {
           throw new Error('missing receipt')
         }
@@ -152,6 +152,8 @@ if (variant?.startsWith('port-') && variant !== 'port-absent') {
     if (variant === 'port-lookup-late' && record) return {
       ...record, get request() { queueMicrotask(() => { active = undefined }); return request },
     }
+    // Same mathematical revision, invalid representation from the index.
+    if (variant === 'port-revision') return { ...record, rev: 0 } as unknown as ReceiptLookup
     return record
   }
 }
