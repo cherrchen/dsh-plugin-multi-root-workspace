@@ -22,6 +22,7 @@ interface Settings {
 
 /** One root's shared live worktree settings and package feature gate. */
 interface WorktreeSettingsBinding {
+  managed?: { read?: () => unknown; retired: boolean }
   read?: () => unknown
   featureGate?: () => boolean
   readonly listeners: Set<() => void>
@@ -70,7 +71,7 @@ export function productionWorktreeSettings(ctx: Context): {
   const binding = bindingOf(ctx)
   return {
     enabled: () => {
-      const read = binding.read
+      const read = binding.managed ? binding.managed.read : binding.read
       if (read === undefined) return false
       try {
         return configValue(read()) === true
@@ -104,17 +105,59 @@ export function worktreeFeatureGate(ctx: Context): (() => boolean) | undefined {
   return bindings.get(bindingKey(ctx))?.featureGate
 }
 
+/** Whether a root already carries a live `multi-root-worktrees` switch. */
+export function worktreeSettingsInstalled(ctx: Context): boolean {
+  const binding = bindings.get(bindingKey(ctx))
+  return binding?.read !== undefined || binding?.managed?.read !== undefined
+}
+
+/** Reserve the supervised consumer before runtime construction. A retired
+ * world never falls back to a legacy source, even during asynchronous teardown. */
+export function reserveManagedWorktreeSettings(ctx: Context) {
+  const binding = bindingOf(ctx)
+  const owner: NonNullable<WorktreeSettingsBinding['managed']> = { retired: !!binding.read }
+  if (binding.managed) {
+    binding.managed.retired = true
+    delete binding.managed.read
+    owner.retired = true
+  } else binding.managed = owner
+  notify(binding)
+  return {
+    activate(read: () => unknown) {
+      if (owner.retired || owner.read || binding.managed !== owner) return
+      owner.read = read
+      notify(binding)
+    },
+    changed() {
+      if (!owner.retired && binding.managed === owner) notify(binding)
+    },
+    retire() {
+      if (owner.retired || binding.managed !== owner) return
+      owner.retired = true
+      delete owner.read
+      notify(binding)
+    },
+  }
+}
+
 /**
  * Install the live `multi-root-worktrees.enabled` switch.
  * @param ctx - the host context.
  * @param initial - the loader Config value (read lazily); absent means off.
  * @param changed - called on every settings change.
- * @returns the read accessor and the settings fiber.
+ * @returns the read accessor, the settings fiber and a release that detaches
+ * the binding even when the inject callback never ran.
  */
-export function installWorktreeSettings(ctx: Context, initial: () => unknown, changed: () => void): { read(): unknown; fiber: Fiber } {
+export function installWorktreeSettings(ctx: Context, initial: () => unknown, changed: () => void): {
+  read(): unknown; fiber: Fiber; release(): Promise<void>
+} {
   let source: (() => { enabled?: unknown }) | undefined
   const binding = bindingOf(ctx)
   const read = (): unknown => source === undefined ? initial() : source().enabled
+  if (binding.managed) {
+    binding.managed.retired = true
+    delete binding.managed.read
+  }
   binding.read = read
   notify(binding)
   const changedAll = (): void => {
@@ -143,5 +186,12 @@ export function installWorktreeSettings(ctx: Context, initial: () => unknown, ch
     notify(binding)
     return () => { stopEvent(); stop(); source = undefined; clearBinding() }
   })
-  return { fiber, read }
+  return {
+    fiber,
+    read,
+    async release() {
+      clearBinding()
+      await fiber.dispose()
+    },
+  }
 }

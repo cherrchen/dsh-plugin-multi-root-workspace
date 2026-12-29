@@ -1,5 +1,6 @@
 /** Installer-only creation of a fresh Store. Attachment never enters this path. */
 import { importLegacyRegistry, migrationOperation, verifyInstalledMigration, verifyHighWater, type MigrationSource } from '@dsh-plugin-multi-root-workspace/authority/owner'
+import { withInstallationResources } from './profile-authority.ts'
 import { join } from 'node:path'
 import { pendingCreation, readInstallationPlan } from './installation-plan.ts'
 import { lstatSync } from 'node:fs'
@@ -126,33 +127,37 @@ export async function provisionAuthorityStore(input: {
   })
   let replay = false
   if (!index.ok) return index
-  try {
-    if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed during Index open')
-    if (!recovery.value.storeCurrent()) return fail('identity-missing', 'installation proof changed before reservation')
-    const current = index.value.binding(profile.id)
-    if (!current.ok) return current
-    if (current.value === null) {
-      const high = index.value.highWater(store)
-      if (!high.ok) return high
-      if (high.value || lstatSync(database).size !== 0) return fail('store-mismatch', 'cannot claim an existing Store')
-      const bound = index.value.bind(reservation)
-      if (!bound.ok) return bound
-    } else if (canonicalJson(current.value) === canonicalJson(published)) {
-      // A journaled install can lose its reply after the Owner has started.
-      // Leave the live checkpoint to strict attachment, never initialize it again.
-      if (input.recover && (legacy || input.reserve) && proofCurrent()) return ok(published)
-      replay = true
-    } else if (canonicalJson(current.value) !== canonicalJson(reservation)) {
-      return fail('profile-mismatch', 'installation requires the exact pending reservation')
+  const checked = await withInstallationResources<Result<IdentityBinding> | undefined>(own => {
+    own('Index', index.value)
+    try {
+      if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed during Index open')
+      if (!recovery.value.storeCurrent()) return fail('identity-missing', 'installation proof changed before reservation')
+      const current = index.value.binding(profile.id)
+      if (!current.ok) return current
+      if (current.value === null) {
+        const high = index.value.highWater(store)
+        if (!high.ok) return high
+        if (high.value || lstatSync(database).size !== 0) return fail('store-mismatch', 'cannot claim an existing Store')
+        const bound = index.value.bind(reservation)
+        if (!bound.ok) return bound
+      } else if (canonicalJson(current.value) === canonicalJson(published)) {
+        // A journaled install can lose its reply after the Owner has started.
+        // Leave the live checkpoint to strict attachment, never initialize it again.
+        if (input.recover && (legacy || input.reserve) && proofCurrent()) return ok(published)
+        replay = true
+      } else if (canonicalJson(current.value) !== canonicalJson(reservation)) {
+        return fail('profile-mismatch', 'installation requires the exact pending reservation')
+      }
+    } catch {
+      return fail('store-missing', 'fresh Store media unavailable')
     }
-  } catch {
-    return fail('store-missing', 'fresh Store media unavailable')
-  } finally {
-    await index.value.dispose()
-  }
+    return undefined
+  })
+  if (checked) return checked
   const acquired = await createPlatformLeaseProvider({ directory, store }).acquire(profile, budget)
   if (!acquired.ok) return acquired
-  try {
+  return withInstallationResources<Result<IdentityBinding>>(async own => {
+    own('Lease', acquired.value)
     if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before opening Store')
     if (!recovery.value.storeCurrent()) return fail('identity-missing', 'installation proof changed before Store open')
     const opened = await openSqliteStore({
@@ -161,82 +166,77 @@ export async function provisionAuthorityStore(input: {
       store, directory, identityDirectory, ...(replay ? { attach: published } : { reservation }), resolveProof: () => undefined,
     })
     if (!opened.ok) return opened
-    try {
-      const { identity } = opened.value
-      const state = opened.value.info(acquired.value)
-      if (!state.ok) return state
-      const meta = state.value
-      try { recovery.value.consume() } catch { return fail('identity-missing', 'installation proof changed before consumption') }
-      if (legacy) {
-        if (meta.bindingEpoch !== epoch || meta.rev !== '0' || (meta.phase !== 'pending' && meta.phase !== 'live')) {
-          return fail('store-mismatch', 'legacy import requires a reserved initial Store')
-        }
-        const lease = acquired.value
-        if (replay) {
-          const rows = opened.value.installationMigrations(lease)
-          if (!rows.ok) return rows
-          const verified = verifyInstalledMigration(published.operation, rows.value)
-          if (!verified.ok) return verified
-          const mark = identity.highWater(store)
-          if (!mark.ok) return mark
-          if (!mark.value || mark.value.gen !== meta.gen || mark.value.rev !== meta.rev ||
-            mark.value.receiptDigest !== sha256Hex('') || meta.phase !== 'live') {
-            return fail('store-mismatch', 'published migration state does not match initial checkpoint')
-          }
-          return ok(published)
-        }
-        const recovered = await opened.value.recover(lease, budget)
-        if (!recovered.ok) return recovered
-        const water = await verifyHighWater({ store: opened.value, lease })
-        if (!water.ok) return water
-        const live = legacy.read(input.operation)
-        if (!live || !live.isolation || !live.claims?.length ||
-          canonicalJson(live.isolation) !== canonicalJson(source!.isolation) ||
-          canonicalJson(live.claims) !== canonicalJson(source!.claims)) {
-          return fail('legacy-conflict', 'migration source changed before import')
-        }
-        const imported = await importLegacyRegistry({
-          ...live, op: input.operation, store: opened.value, lease, budget,
-        })
-        if (!imported.ok) return imported
-        if (imported.value.stage !== 'imported' || !legacy.read(input.operation)) {
-          return fail('legacy-conflict', 'migration source unavailable at publication')
-        }
+    own('Store', opened.value)
+    const { identity } = opened.value
+    const state = opened.value.info(acquired.value)
+    if (!state.ok) return state
+    const meta = state.value
+    try { recovery.value.consume() } catch { return fail('identity-missing', 'installation proof changed before consumption') }
+    if (legacy) {
+      if (meta.bindingEpoch !== epoch || meta.rev !== '0' || (meta.phase !== 'pending' && meta.phase !== 'live')) {
+        return fail('store-mismatch', 'legacy import requires a reserved initial Store')
+      }
+      const lease = acquired.value
+      if (replay) {
         const rows = opened.value.installationMigrations(lease)
         if (!rows.ok) return rows
         const verified = verifyInstalledMigration(published.operation, rows.value)
         if (!verified.ok) return verified
-        const held = lease.assertHeld()
-        if (!held.ok) return held
-        if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
-          return fail('authority-unavailable', 'migration stopped before publication')
-        }
-        return publish(identity)
-      }
-      if (meta.gen !== '0' || meta.rev !== '0' || meta.bindingEpoch !== epoch || meta.phase !== 'pending') {
-        return fail('store-mismatch', 'reserved Store is no longer pristine')
-      }
-      if (replay) {
         const mark = identity.highWater(store)
         if (!mark.ok) return mark
-        if (mark.value?.gen !== '0' || mark.value.rev !== '0' || mark.value.receiptDigest !== sha256Hex('')) {
-          return fail('store-mismatch', 'unexpected initial high-water mark')
+        if (!mark.value || mark.value.gen !== meta.gen || mark.value.rev !== meta.rev ||
+          mark.value.receiptDigest !== sha256Hex('') || meta.phase !== 'live') {
+          return fail('store-mismatch', 'published migration state does not match initial checkpoint')
         }
         return ok(published)
       }
-      const held = acquired.value.assertHeld()
+      const recovered = await opened.value.recover(lease, budget)
+      if (!recovered.ok) return recovered
+      const water = await verifyHighWater({ store: opened.value, lease })
+      if (!water.ok) return water
+      const live = legacy.read(input.operation)
+      if (!live || !live.isolation || !live.claims?.length ||
+        canonicalJson(live.isolation) !== canonicalJson(source!.isolation) ||
+        canonicalJson(live.claims) !== canonicalJson(source!.claims)) {
+        return fail('legacy-conflict', 'migration source changed before import')
+      }
+      const imported = await importLegacyRegistry({
+        ...live, op: input.operation, store: opened.value, lease, budget,
+      })
+      if (!imported.ok) return imported
+      if (imported.value.stage !== 'imported' || !legacy.read(input.operation)) {
+        return fail('legacy-conflict', 'migration source unavailable at publication')
+      }
+      const rows = opened.value.installationMigrations(lease)
+      if (!rows.ok) return rows
+      const verified = verifyInstalledMigration(published.operation, rows.value)
+      if (!verified.ok) return verified
+      const held = lease.assertHeld()
       if (!held.ok) return held
-      if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before checkpoint')
-      const mark = identity.advanceHighWater({ store, gen: '0' as U64, rev: '0' as U64, receiptDigest: sha256Hex('') })
-      if (!mark.ok) return mark
       if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
-        return fail('authority-unavailable', 'installation stopped before publication')
+        return fail('authority-unavailable', 'migration stopped before publication')
       }
       return publish(identity)
-    } finally {
-      await opened.value.dispose()
     }
-  } finally {
-    await acquired.value.dispose()
-  }
+    if (meta.gen !== '0' || meta.rev !== '0' || meta.bindingEpoch !== epoch || meta.phase !== 'pending') {
+      return fail('store-mismatch', 'reserved Store is no longer pristine')
+    }
+    if (replay) {
+      const mark = identity.highWater(store)
+      if (!mark.ok) return mark
+      if (mark.value?.gen !== '0' || mark.value.rev !== '0' || mark.value.receiptDigest !== sha256Hex('')) {
+        return fail('store-mismatch', 'unexpected initial high-water mark')
+      }
+      return ok(published)
+    }
+    const held = acquired.value.assertHeld()
+    if (!held.ok) return held
+    if (input.medium && !proofCurrent()) return fail('legacy-writer-not-isolated', 'installation medium changed before checkpoint')
+    const mark = identity.advanceHighWater({ store, gen: '0' as U64, rev: '0' as U64, receiptDigest: sha256Hex('') })
+    if (!mark.ok) return mark
+    if (budget.signal.aborted || performance.now() >= budget.deadlineMonoMs) {
+      return fail('authority-unavailable', 'installation stopped before publication')
+    }
+    return publish(identity)
+  })
 }

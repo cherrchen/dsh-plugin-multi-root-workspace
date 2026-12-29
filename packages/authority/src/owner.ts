@@ -445,13 +445,8 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function safeDispose(owned: Owned | null): Promise<void> {
-  if (owned === null) return
-  try {
-    await owned.dispose()
-  } catch (error) {
-    void messageOf(error)
-  }
+async function collectDisposal(owned: Owned, failures: unknown[]): Promise<void> {
+  try { await owned.dispose() } catch (error) { failures.push(error) }
 }
 
 function originRefOf(origin: Origin): OriginRef {
@@ -1022,7 +1017,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
             observations.set(membership.memberId, { canonical: anchored.canonical, status: 'changed', identity: 'changed', isDirectory: true })
           }
         } finally {
-          await safeDispose(anchored)
+          try {
+            await anchored.dispose()
+          } catch {
+            observations.set(membership.memberId, { canonical: fallbackCanonical, status: 'unprovable', identity: 'unprovable' })
+          }
         }
       } finally {
         o.candidates.release(candidate)
@@ -1241,7 +1240,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         const pinned = await o.physical.pin(change.candidate, budget)
         if (!pinned.ok) return mapCandidatePinFailure(pinned.error)
         const anchored = pinned.value
-        try {
+        const draft = (): Result<DraftOutcome> => {
           const anchor = plannedAnchorOf(anchored)
           const primary = primaryDirectory(key)
           if (!primary.ok) return primary
@@ -1273,9 +1272,17 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
             consequences,
             observations,
           })
-        } finally {
-          await safeDispose(anchored)
         }
+        const failures: unknown[] = []
+        let result: Result<DraftOutcome>
+        try {
+          result = draft()
+        } finally {
+          await collectDisposal(anchored, failures)
+        }
+        return result.ok && failures.length
+          ? fail('identity-unverified', 'the candidate anchor could not be released')
+          : result
       }
       case 'remove':
       case 'revoke': {
@@ -3762,7 +3769,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   Object.defineProperty(facade, 'admitSsh', { enumerable: false, configurable: false, writable: false })
 
-  async function doStart(b: Budget): Promise<Result<{ gen: U64 }>> {
+  // Only failed rollback poisons this instance. Keep raw exceptions local to disposal.
+  const startupFailures: unknown[] = []
+
+  const shuttingDown = () => fail('authority-unavailable', 'the Authority Owner is shutting down')
+
+  async function doStart(b: Budget, cause: { error?: unknown }): Promise<Result<{ gen: U64 }>> {
     const config = configCheck()
     if (config !== null) return { ok: false, error: config }
     const within = checkBudget(b)
@@ -3770,26 +3782,32 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     let lease: Lease | null = null
     let store: AuthorityStore | null = null
     try {
+      if (o.disposing) return shuttingDown()
       const acquired = await options.leaseProvider.acquire(profile, b)
       if (!acquired.ok) return acquired
       lease = acquired.value
+      if (o.disposing) return shuttingDown()
       if (lease.store !== profile.store) return fail('store-mismatch', 'the acquired lease belongs to another Store')
       let opened: Result<AuthorityStore>
       try {
         opened = await options.openStore(proof => options.proofs.resolve(proof), lease)
       } catch (error) {
-        return fail('store-unavailable', 'opening the Store failed: ' + messageOf(error))
+        cause.error = error
+        return fail('store-unavailable', 'opening the Store failed')
       }
       if (!opened.ok) return opened
       store = opened.value
+      if (o.disposing) return shuttingDown()
       if (store.store !== profile.store) return fail('store-mismatch', 'the opened Store does not match the Profile Store')
       const binding = activeBinding(store)
       if (!binding.ok) return binding
       const prior = store.info(lease)
       if (!prior.ok) return prior
       if (prior.value.bindingEpoch !== profile.bindingEpoch) return fail('binding-stale', 'Store epoch changed before recovery')
+      if (o.disposing) return shuttingDown()
       const recovered = await store.recover(lease, b)
       if (!recovered.ok) return recovered
+      if (o.disposing) return shuttingDown()
       const gen = recovered.value.gen
       const info = store.info(lease)
       if (!info.ok) return info
@@ -3819,6 +3837,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       // registry database whose identity high-water mark is ahead, whose
       // same-revision digest conflicts, or whose chain has a gap is
       // quarantined here instead of being allowed to authorize or overwrite.
+      if (o.disposing) return shuttingDown()
       const highWater = await verifyHighWater({ store, lease })
       if (!highWater.ok) {
         if (highWater.error.code === 'high-water-write-failed') {
@@ -3826,6 +3845,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         }
         return highWater
       }
+      if (o.disposing) return shuttingDown()
       unanchored = false
       const marked = await store.mutate(lease, gen, tx => {
         if (tx.meta.gen !== gen || tx.meta.store !== profile.store
@@ -3841,12 +3861,13 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return ok(true)
       }, b)
       if (!marked.ok) return marked
+      if (o.disposing) return shuttingDown()
       const listener = await options.transport.listen(lease, (channel) => {
         handleAcceptedChannel(channel)
       }, b)
       if (!listener.ok) return listener
       o.listener = listener.value
-      if (o.disposing) return fail('authority-unavailable', 'the Authority Owner is shutting down')
+      if (o.disposing) return shuttingDown()
       o.lease = lease
       o.store = store
       o.generation = gen
@@ -3863,22 +3884,31 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       return ok({ gen })
     } catch (error) {
-      return fail('authority-unavailable', 'starting the Authority Owner failed: ' + messageOf(error))
+      cause.error = error
+      return fail('authority-unavailable', 'starting the Authority Owner failed')
     } finally {
       if (!o.started) {
-        if (o.listener !== null) {
-          const listenerOwned = o.listener
-          o.listener = null
-          await safeDispose(listenerOwned)
-        }
-        if (store !== null && o.store !== store) await safeDispose(store)
-        if (lease !== null && o.lease !== lease) await safeDispose(lease)
+        const listener = o.listener
+        o.listener = null
         o.store = null
         o.lease = null
         o.generation = ZERO_U64
         o.reconstruction = null
+        if (listener !== null) await collectDisposal(listener, startupFailures)
+        if (store !== null) await collectDisposal(store, startupFailures)
+        if (lease !== null) await collectDisposal(lease, startupFailures)
       }
     }
+  }
+
+  async function startAttempt(b: Budget): Promise<Result<{ gen: U64 }>> {
+    const cause: { error?: unknown } = {}
+    const result = await doStart(b, cause)
+    if (!result.ok && startupFailures.length) {
+      startupFailures.unshift('error' in cause ? cause.error : result.error)
+      return { ok: false, error: { ...result.error, message: 'Authority startup failed and cleanup is incomplete' } }
+    }
+    return result
   }
 
   function configCheck(): Denial | null {
@@ -3887,11 +3917,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   }
 
   async function start(b: Budget): Promise<Result<{ gen: U64 }>> {
-    if (o.started && o.store !== null) return ok({ gen: o.generation })
     if (o.disposePromise !== null) return fail('authority-unavailable', 'the Authority Owner is disposed')
     if (o.disposing) return fail('authority-unavailable', 'the Authority Owner is shutting down')
     if (o.startPromise !== null) return o.startPromise
-    const promise = doStart(b)
+    if (startupFailures.length) return fail('authority-unavailable', 'the Authority Owner cleanup is incomplete')
+    if (o.started && o.store !== null) return ok({ gen: o.generation })
+    const promise = Promise.resolve().then(() => startAttempt(b))
     o.startPromise = promise
     try {
       return await promise
@@ -3903,17 +3934,18 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   function dispose(): Promise<void> {
     if (o.disposePromise !== null) return o.disposePromise
     o.disposing = true
-    const promise = (async (): Promise<void> => {
+    // Publish before any external release can synchronously reenter dispose.
+    const retirement = Promise.withResolvers<void>()
+    o.disposePromise = retirement.promise
+    const drain = async (): Promise<void> => {
       // A start in flight may still be awaiting the lease, storage recovery or
       // listener creation; finish it before tearing down so no handle can be
       // installed after dispose() resolves.
       if (o.startPromise !== null) {
         try { await o.startPromise } catch { /* start resolves Result; be defensive */ }
       }
-      const failures: unknown[] = []
-      const close = async (owned: Owned) => {
-        try { await owned.dispose() } catch (error) { failures.push(error) }
-      }
+      const failures = [...startupFailures]
+      const close = (owned: Owned) => collectDisposal(owned, failures)
       const listener = o.listener
       o.listener = null
       if (listener !== null) await close(listener)
@@ -3944,9 +3976,9 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       o.runtimes = new Map<Id, HostRuntime>()
       o.barriers = createBarrierRegistry()
       if (failures.length) throw new AggregateError(failures, 'Authority cleanup incomplete')
-    })()
-    o.disposePromise = promise
-    return promise
+    }
+    void drain().then(retirement.resolve, retirement.reject)
+    return retirement.promise
   }
 
   return {

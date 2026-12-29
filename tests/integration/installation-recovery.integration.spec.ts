@@ -1,4 +1,15 @@
 /** The approval port is a test double. The installer, leases, Registry and SQLite files are real. */
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { prepareTestSession, SessionStore } from '../support/session.ts'
+import { MultiRootFileSystem } from '../../src/fs.ts'
+import { MultiRootSandboxProvider } from '../../src/sandbox.ts'
+import { mountCompat } from '../support/compat.ts'
+import { MultiRootProviders } from '../../src/providers.ts'
+import MultiRootScopeService from '../../src/scope.ts'
+import type { Hash } from '@dsh-plugin-multi-root-workspace/domain'
+import { existingStoreIdentity } from '../../src/authority/native.ts'
 import { Context } from '@deepseek-ai/cordis'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { authorityStorePaths, type ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -305,4 +316,253 @@ it.each(['replaced journal', 'new legacy document'])('refuses a recovery medium 
   expect(verify).not.toHaveBeenCalled()
   expect(targetOwnsCreation()).toBe(true)
   for (const path of [database, identityDatabase]) expect(statSync(path).size).toBe(0)
+})
+
+it.each(['open', 'published'])('retains provisioning failures through cleanup (%s)', async phase => {
+  const platform = await import('@dsh-plugin-multi-root-workspace/adapters/platform')
+  const sqlite = await import('@dsh-plugin-multi-root-workspace/adapters/sqlite')
+  const events: string[] = []
+  const create = platform.createPlatformLeaseProvider
+  const open = sqlite.openSqliteStore
+  vi.spyOn(platform, 'createPlatformLeaseProvider').mockImplementationOnce(options => {
+    const provider = create(options)
+    const acquire = provider.acquire.bind(provider)
+    vi.spyOn(provider, 'acquire').mockImplementationOnce(async (...args) => {
+      const lease = await acquire(...args)
+      if (lease.ok) {
+        const dispose = lease.value.dispose.bind(lease.value)
+        vi.spyOn(lease.value, 'dispose').mockImplementation(async () => {
+          await dispose()
+          events.push('lease')
+          throw new Error(join(base, 'lease'))
+        })
+      }
+      return lease
+    })
+    return provider
+  })
+  vi.spyOn(sqlite, 'openSqliteStore').mockImplementationOnce(async options => {
+    if (phase === 'open') return { ok: false, error: { code: 'store-missing', message: 'test' } }
+    const store = await open(options)
+    if (store.ok) {
+      const dispose = store.value.dispose.bind(store.value)
+      vi.spyOn(store.value, 'dispose').mockImplementation(async () => {
+        await dispose()
+        events.push('store')
+        throw new Error(join(base, 'store'))
+      })
+    }
+    return store
+  })
+  const error = await attempt(() => true).catch((cause: unknown) => cause)
+  expect(events).toEqual(phase === 'open' ? ['lease'] : ['store', 'lease'])
+  expect(error).toBeInstanceOf(AggregateError)
+  expect((error as AggregateError).errors.map(item => item.message)).toEqual([
+    phase === 'open' ? 'store-missing' : 'Store disposal failed', 'Lease disposal failed',
+  ])
+  expect((error as AggregateError).cause).toBe((error as AggregateError).errors[0])
+  expect(String(error)).not.toContain(base)
+  const { reservation } = readInstallationPlan(journal)
+  await expect(attempt(() => true, reservation)).resolves.toMatchObject({ reservation })
+})
+
+it.each(['inspection', 'approval'])('keeps the Profile refusal ahead of pin cleanup (%s)', async phase => {
+  const platform = await import('@dsh-plugin-multi-root-workspace/adapters/platform')
+  const create = platform.createPhysicalIdentity
+  const released: number[] = []
+  let pins = 0
+  vi.spyOn(platform, 'createPhysicalIdentity').mockImplementation(options => {
+    const adapter = create(options)
+    return {
+      ...adapter,
+      compare: () => ({ ok: true, value: 'changed' }),
+      async pin(candidate, budget) {
+        const result = await adapter.pin(candidate, budget)
+        const index = ++pins
+        if (!result.ok) return result
+        const held = result.value
+        return { ok: true, value: { ...held, async dispose() {
+          await held.dispose()
+          released.push(index)
+          throw new Error(dir)
+        } } }
+      },
+    }
+  })
+  if (phase === 'approval') vi.mocked(platform.createPhysicalIdentity).mockImplementationOnce(create).mockImplementationOnce(create)
+  const error = await attempt(() => true).catch((cause: unknown) => cause)
+  expect(released).toEqual([1])
+  expect(error).toMatchObject({ message: 'retirement-incomplete', cause: { message: 'profile-mismatch' } })
+  expect((error as AggregateError).errors.map(item => item.message)).toEqual(['profile-mismatch', 'Profile disposal failed'])
+  expect(existsSync(journal)).toBe(false)
+})
+
+it('stops before acquiring the Lease when reservation lookup and Index disposal both fail', async () => {
+  const sqlite = await import('@dsh-plugin-multi-root-workspace/adapters/sqlite')
+  const platform = await import('@dsh-plugin-multi-root-workspace/adapters/platform')
+  const create = vi.spyOn(platform, 'createPlatformLeaseProvider')
+  const open = sqlite.openSqliteIdentityIndex
+  const released = vi.fn()
+  vi.spyOn(sqlite, 'openSqliteIdentityIndex').mockImplementationOnce(async options => {
+    const index = await open(options)
+    if (index.ok) {
+      vi.spyOn(index.value, 'binding').mockReturnValueOnce({
+        ok: false, error: { code: 'identity-missing', message: dir },
+      })
+      const dispose = index.value.dispose.bind(index.value)
+      vi.spyOn(index.value, 'dispose').mockImplementation(async () => {
+        await dispose()
+        released()
+        throw new Error(dir)
+      })
+    }
+    return index
+  })
+  const error = await attempt(() => true).catch((cause: unknown) => cause)
+  expect(released).toHaveBeenCalledOnce()
+  expect(create).not.toHaveBeenCalled()
+  expect(error).toMatchObject({ message: 'retirement-incomplete', cause: { message: 'identity-missing' } })
+  expect((error as AggregateError).errors.map(item => item.message)).toEqual(['identity-missing', 'Index disposal failed'])
+})
+
+it.each(['refusal', 'pin disposal'])('releases the attached Owner before same-reservation recovery after final Profile %s', async fault => {
+  const platform = await import('@dsh-plugin-multi-root-workspace/adapters/platform')
+  const provider = platform.createPlatformLeaseProvider
+  const physical = platform.createPhysicalIdentity
+  const events: string[] = []
+  let acquired = 0
+  vi.spyOn(platform, 'createPlatformLeaseProvider').mockImplementation(options => {
+    const impl = provider(options)
+    const acquire = impl.acquire.bind(impl)
+    vi.spyOn(impl, 'acquire').mockImplementation(async (...args) => {
+      const lease = await acquire(...args)
+      if (lease.ok) {
+        const index = ++acquired
+        const close = lease.value.dispose.bind(lease.value)
+        vi.spyOn(lease.value, 'dispose').mockImplementation(async () => {
+          await close()
+          events.push('lease ' + index)
+        })
+      }
+      return lease
+    })
+    return impl
+  })
+  const release = RegistryAuthorityLease.prototype.release
+  vi.spyOn(RegistryAuthorityLease.prototype, 'release').mockImplementation(async function (this: RegistryAuthorityLease) {
+    events.push('unlock')
+    await release.call(this)
+  })
+  vi.spyOn(platform, 'createPhysicalIdentity').mockImplementation(options => {
+    const adapter = physical(options)
+    if (acquired !== 2) return adapter
+    return {
+      ...adapter,
+      compare: () => ({ ok: true, value: fault === 'refusal' ? 'changed' : 'same' }),
+      async pin(candidate, budget) {
+        const result = await adapter.pin(candidate, budget)
+        if (!result.ok) return result
+        const held = result.value
+        return { ok: true, value: { ...held, async dispose() {
+          await held.dispose()
+          events.push('pin')
+          if (fault === 'pin disposal') throw new Error(dir)
+        } } }
+      },
+    }
+  })
+  await expect(attempt(() => true)).rejects.toThrow(fault === 'refusal' ? 'profile-mismatch' : 'retirement-incomplete')
+  expect(acquired).toBe(2)
+  expect(events).toEqual(['lease 1', 'pin', 'lease 2', 'unlock'])
+  vi.restoreAllMocks()
+  const { reservation } = readInstallationPlan(journal)
+  await expect(attempt(() => true, reservation)).resolves.toMatchObject({ reservation })
+})
+
+it.each(['refusal', 'throw', 'success'])('holds the legacy lock through Owner shutdown after final Profile %s', async fault => {
+  const owners = await import('@dsh-plugin-multi-root-workspace/authority/owner')
+  const profiles = await import('../../packages/distribution/src/internal/profile-authority.ts')
+  const create = owners.createAuthorityOwner
+  const inspect = profiles.inspectProfileDirectory
+  const release = RegistryAuthorityLease.prototype.release
+  const events: string[] = []
+  let attached = false
+  vi.spyOn(owners, 'createAuthorityOwner').mockImplementation(options => {
+    const owner = create(options)
+    const start = owner.start.bind(owner)
+    const close = owner.dispose.bind(owner)
+    vi.spyOn(owner, 'start').mockImplementation(async budget => {
+      const result = await start(budget)
+      attached = result.ok
+      return result
+    })
+    vi.spyOn(owner, 'dispose').mockImplementation(async () => {
+      await close()
+      events.push('closed')
+    })
+    return owner
+  })
+  vi.spyOn(profiles, 'inspectProfileDirectory').mockImplementation(async (path, budget) => {
+    const result = await inspect(path, budget)
+    if (!attached || !result.ok) return result
+    events.push('final')
+    if (fault === 'throw') throw new Error('final Profile inspection failed')
+    if (fault === 'refusal') return { ok: true, value: { ...result.value, anchor: sha256Hex('changed') } }
+    return result
+  })
+  vi.spyOn(RegistryAuthorityLease.prototype, 'release').mockImplementation(async function (this: RegistryAuthorityLease) {
+    events.push('unlock')
+    await release.call(this)
+  })
+
+  const local = JSON.stringify({ unit: { name: 'multi_root_workspace', version: 1 },
+    global: null, tables: { roots: { [dir]: { roots: [] } } } })
+  writeFileSync(join(legacyRoot, 'multi_root_workspace.json'), local)
+  const ctx = new Context()
+  try {
+    await ctx.plugin(MultiRootScopeService)
+    await mountCompat(ctx)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: dir })
+    await ctx.plugin(MultiRootFileSystem, { cwd: dir })
+    await ctx.plugin(MultiRootSandboxProvider, {})
+    await ctx.plugin(MultiRootProviders, MultiRootProviders.provide)
+    ctx.provide('profileContext', { dir } as never)
+    const session = prepareTestSession(ctx.sessions, SessionId('installer'), { meta: { cwd: dir } })
+    const exit = ctx.sessions.enter(session)
+    try {
+      ctx.sessions.announce(session)
+      const install = sha256Hex('install')
+      const exclusion = sha256Hex('exclusion')
+      const result = installProfile(ctx, {
+        root, legacyRoot, endpointDirectory, config: sha256Hex('config'), health: sha256Hex('health'),
+        host: 'cli', sessionId: session.id,
+        budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
+        inspect: () => ({ install, exclusion, coreDigest: sha256Hex('core'),
+          overlayDigest: sha256Hex('patch'), artifact: sha256Hex('artifact') }),
+        authorize: ({ profile, operation }) => ({
+          kind: 'legacy', verify: () => true,
+          claim: {
+            profile: profile.id, store: profile.store, epoch: profile.bindingEpoch, op: operation,
+            claims: [{ primarySpelling: dir }],
+            isolation: {
+              sourceDigest: sha256Hex(local), legacyDomains: ['multi_root_workspace'],
+              writerStopped: { proof: exclusion, stoppedAt: '2026-12-16T00:00:00.000Z' },
+              lock: { path: join(legacyRoot, 'multi_root_workspace.lock'), heldExclusive: true, attestation: sha256Hex('lock') },
+              controlledInstall: { manifest: install, excludesOldWriter: true },
+              medium: { legacyRoot, identity: existingStoreIdentity(legacyRoot).id as Hash },
+            },
+          },
+          async confirm({ plan, digest, request }) {
+            events.push('confirm')
+            return { plan, digest, request }
+          },
+        }),
+      })
+      if (fault === 'success') await result
+      else await expect(result).rejects.toThrow(fault === 'throw' ? 'final Profile inspection failed' : 'profile-mismatch')
+      expect(events).toEqual(['final', ...(fault === 'success' ? ['confirm'] : []), 'closed', 'unlock'])
+    } finally { exit() }
+  } finally { await ctx.fiber.dispose() }
 })

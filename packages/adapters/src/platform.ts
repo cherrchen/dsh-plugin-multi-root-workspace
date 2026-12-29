@@ -19,6 +19,7 @@ export {
   type PlatformFeatureAvailability,
 } from './platform/shared.ts'
 export {
+  consumeLeaseContention,
   createPlatformLeaseProvider,
   PlatformLeaseProvider,
   StoreLease,

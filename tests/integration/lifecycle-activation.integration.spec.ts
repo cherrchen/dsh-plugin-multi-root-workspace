@@ -271,7 +271,7 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const timingStart = performance.now()
     const markWorktree = (step: string) => {
@@ -282,7 +282,7 @@ describe('S6-4 real activation and migration', () => {
       }
     }
     markWorktree('setup')
-    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
       'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
     // The Windows scratch disk can lack a USN journal. Keep both directories
@@ -307,7 +307,7 @@ describe('S6-4 real activation and migration', () => {
     const { stableJson, defaultDefinitions, defaultRequirements } = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
       (['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive'].includes(r.operation) ||
-        (['native-fixture', 'native-files', 'native-files-revocation', 'files-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
+        (['native-fixture', 'native-files', 'native-files-revocation', 'continuity-mode', 'files-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
         (['native-skills', 'skills-mode'].includes(variant) && r.operation === 'skills') ||
         (variant === 'native-worktree' && r.operation === 'worktree') ||
         (variant === 'peer-release-loss' && r.operation === 'files')) &&
@@ -591,6 +591,17 @@ describe('S6-4 real activation and migration', () => {
       }
       if (cold && switching) {
         expect(await child.ready).toBe(true)
+        const continuity = variant === 'continuity-mode'
+        const record = (name: string) => JSON.parse(readFileSync(join(base, name), 'utf8'))
+        if (continuity) {
+          expect(observe().counts).toEqual({ rev: 1, grants: 1, receipts: 1 })
+          const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+          try {
+            expect(db.prepare('SELECT m, incarnation, access FROM access_grant').all()).toEqual([
+              { m: record('native-member').id, incarnation: record('native-member').incarnation, access: 'read-write' },
+            ])
+          } finally { db.close() }
+        }
         const until = Date.now() + 60_000
         await expect(supervisor.request(child.run, asU64('2'), until)).rejects.toThrow('desired-version-changed')
         await expect(supervisor.activateEnhanced(child.run, version, until)).rejects.toThrow('confirmation-required')
@@ -645,6 +656,40 @@ describe('S6-4 real activation and migration', () => {
           expect(await successor.stop()).toBe(true)
           expect(run.get(successor.run)?.phase).toBe('retired')
         } finally { db.close() }
+        if (continuity) {
+          const first = record('native-member')
+          const next = record('enhanced-member')
+          expect(first.run).toBe(child.run)
+          expect(next).toEqual({ ...first, run: successor.run, gen: expect.any(String) })
+          expect(BigInt(next.gen)).toBeGreaterThan(BigInt(first.gen))
+          expect(observe().counts).toEqual({ rev: 3, grants: 0, receipts: 3 })
+          const restart = supervisor.start()
+          expect(await restart.ready).toBe(true)
+          expect(observe().counts).toEqual({ rev: 3, grants: 0, receipts: 3 })
+          const fresh = await supervisor.request(restart.run, version, Date.now() + 60_000)
+          expect(fresh.id).not.toBe(intent.id)
+          expect(await restart.stop()).toBe(true)
+          expect(record('restart-member').mode).toBe('native')
+          expect(record('restart-member').run).toBe(restart.run)
+          expect(BigInt(record('restart-member').gen)).toBeGreaterThan(BigInt(next.gen))
+          expect(observe().counts).toEqual({ rev: 3, grants: 0, receipts: 3 })
+          expect(readFileSync(path, 'utf8')).toBe('enhanced')
+          const enhancedRestart = supervisor.start(fresh)
+          expect(new Set([child.run, successor.run, restart.run, enhancedRestart.run]).size).toBe(4)
+          expect(await enhancedRestart.ready, existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : 'Enhanced restart').toBe(true)
+          const last = record('enhanced-restart-member')
+          expect(last).toMatchObject({ mode: 'enhanced', run: enhancedRestart.run })
+          expect(BigInt(last.gen)).toBeGreaterThan(BigInt(record('restart-member').gen))
+          expect(await enhancedRestart.stop()).toBe(true)
+          expect(observe().counts).toEqual({ rev: 3, grants: 0, receipts: 3 })
+          expect(readFileSync(path, 'utf8')).toBe('enhanced')
+          expect(readFileSync(join(fixture.outside, 'native.txt'), 'utf8')).toBe('native')
+          expect(readFileSync(join(fixture.outside, 'projection.txt'), 'utf8')).toBe('verified')
+          for (const mode of ['native', 'enhanced']) {
+            expect(existsSync(join(fixture.outside, mode + '-restart.txt'))).toBe(false)
+          }
+          return
+        }
         const committed = variant === 'skills-mode' ? 4 : 2
         expect(observe().counts).toEqual({ rev: committed, grants: 0, receipts: committed })
         return

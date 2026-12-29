@@ -21,17 +21,25 @@ Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.ym
 
 三端的[原生激活夹具](../../tests/support/inherited-native.ts)对每次独立面板请求使用 20 秒信号。一次修改只创建一个外部请求信号，提交受这个信号约束，面板刷新也沿用它。原请求的回执查证保留独立的 3 秒预算。整例时限仍为 60 秒。核对 `native-fixture` 时，查看日志中以 `native-refresh` 开头的记录。记录只含阶段、固定结果、耗时和检查标志。刷新失败须实际注入一次，回执须与唯一提交关联。随后读回应为只读，写入须被拒绝，文件内容保持原样。取消或超时不能代替上述结果。缺少记录时，不能用整例耗时推断失败原因。
 
+三个系统的 Authority 作业逐项核对[Owner 清理](../../tests/integration/owner-cleanup.spec.ts)的十一项和[装配清理](../../tests/integration/authority-host-cleanup.spec.ts)的十七项。Linux 与 macOS 核对[租约竞争](../../tests/integration/platform-lease-contention.spec.ts)四项。Windows 另核对[异常脱敏](../../tests/integration/windows-redaction.spec.ts)三项、[目录固定](../../tests/integration/windows-directory-pin.spec.ts)两项与[释放失败](../../tests/integration/ntfs-release.spec.ts)一项。macOS 的 `native-macos` 作业核对[实时 ACL 观察](../../tests/integration/darwin-acl.spec.ts)四项，须在 arm64 上执行。每项须恰好通过一次，各文件须全部通过。详情见作业回执的 `platformChecks`。模拟回执和平台实测分别记录。
+
 macOS 的激活作业在独占运行器的用户目录新建一个权限为 `0700` 的短路径目录。仅测试进程及其子进程通过 `DSH_AUTHORITY_FIXTURE_ROOT` 使用它，减少重复检查路径祖先的次数。原有路径校验、单 Worker、题目清单与 20 分钟上限不变。退出时先核对用户目录和夹具的身份，再移除空目录。身份变化或目录非空时保留现场并报错。作业被强制终止时不能据此推断清理成功。
 
 上述三个系统还启用严格的本机对端校验，要求[三进程撤权与接管](../../tests/e2e/authority-process.e2e.ts)恰好通过一次。观察顺序可在作业日志按 `authority-recovery` 定位。三平台同时验证[独立子进程及默认严格策略](../../tests/integration/ipc-peer-auth.spec.ts)。各系统的[受管启动测试](../../tests/integration/lifecycle-activation.integration.spec.ts)须分别执行九个共享 Owner 变体，覆盖正常、故障和管理交接。每个指定项均须恰好通过一次。各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数及指定回归的结果。Linux 驱动与 Windows 原生作业另核对退出码、子进程退出和测量回收。
 
-三个系统另核对受管启动文件中的 14 个卸载和重装场景，每项须恰好通过一次，整份文件至少 74 项且须全部通过。其中 `native-fixture` 覆盖写入与补丁观察（3 个真实回执），`native-files` 在独立子进程覆盖 Files 正向读取、二进制、列目录与作用域搜索（3 个真实回执），`native-files-revocation` 覆盖拒达、副本与漂移检查、移除竞争及移除后拒绝（3 个真实回执），`native-skills` 在独立子进程覆盖 Skills 观察（5 个真实回执），`native-worktree` 在独立子进程覆盖私有只读 Git Worktree 发现与候选绑定的一次性 add 守卫接入 Owner，含开关关闭、副本与中止拒绝、准入形状、等待期间禁用重开后不交付、克隆候选与克隆 OriginRef 拒绝、取消不落成员、变更 Git config 后 plan-mismatch 拒绝、主检出 index 漂移后 plan-mismatch 且候选证明不变、current 精确配对核验、新证明提交后精确归因 memberId/path/addedAt/incarnation/access、守卫不可重用及面板移除，并核对守卫式 B 新增的持久 sidecar 跟踪：取消、config 漂移与 index 漂移均不落 sidecar 目录，成功提交后恰好一条映射且 rootId/adminId/common/path/rootAddedAt/mapRevision/registryRevision 与原始提交及实际回执精确一致；普通移除后显式 list 经私有 worktreeSnapshot 剪枝至 revision 2 空映射、重复 list 不再写、第二次真实新增落 revision 3 仅一条新映射、开关关闭时移除与 list 保留 revision 3 映射、通知重开后破坏主检出 include 的显式 list 成功且零根而 revision 3 映射保留（主检出 inactive 不录取证明）、恢复后显式 list 剪至 revision 4 且 linked 检出不被删除，另覆盖受管 worktreePrompt 只读桥：严格 schema 下仅 linked 一行且字段精确、不透明 id 跨读稳定且设置轮转后更新、陈旧会话、中止与注入路径拒绝，fresh 只读与 seen 去重、登记后隐藏且移除后重新提供；再经真实 worktreePromptResolve add 覆盖注入拒绝、未知 id 记 stale 跳过且无评审、read-only 提交后严格应答与 member id 精确归因、read-only 行与 sidecar 第二条映射、已消费 id 重放跳过且无评审、常规移除，以及显式 `worktreeRootsCleanup`：注入路径拒绝、检出仍在时记 `worktree/not-eligible` 跳过且无评审且 list 无徽标零计数、开关关闭对 missing 行直接 `worktree/not-enabled` 且无评审且无徽标、重开后 missing 行在 list 精确徽标 `directory-missing`+cleanupEligible+adminId/path、首轮清理评审中临时恢复检出导致 `revision-conflict` 提交被拒且不落回执、次轮评审中经 writeSidecar 漂移映射 adminId 后 plan-mismatch 记 not-eligible 跳过且成员不变、恢复映射后按显式 id 守卫式 remove 成功且三次评审均核对风险提示文本、最终 list 零根且 sidecar 剪至空映射、linked 检出本身不被删除（9 个真实回执），五者各沿用 60 秒超时。Enhanced 三变体同样独立校验：`switch-mode` 覆盖写入与编辑检查（2 个真实回执），`files-mode` 覆盖 Files 观察（2 个真实回执），`skills-mode` 覆盖 Skills 观察（4 个真实回执），各沿用 60 秒超时。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
+三平台受管启动文件须至少 75 项全过，14 个卸载和重装场景须各通过一次。其中 `native-fixture` 覆盖写入与补丁观察（3 个真实回执），`native-files` 在独立子进程覆盖 Files 正向读取、二进制、列目录与作用域搜索（3 个真实回执），`native-files-revocation` 覆盖拒达、副本与漂移检查、移除竞争及移除后拒绝（3 个真实回执），`native-skills` 在独立子进程核验 Skills（5 个真实回执），`native-worktree` 在独立子进程覆盖私有只读 Git Worktree 发现与候选绑定的一次性 add 守卫接入 Owner，含开关关闭、副本与中止拒绝、准入形状、等待期间禁用重开后不交付、克隆候选与克隆 OriginRef 拒绝、取消不落成员、变更 Git config 后 plan-mismatch 拒绝、主检出 index 漂移后 plan-mismatch 且候选证明不变、current 精确配对核验、新证明提交后精确归因 memberId/path/addedAt/incarnation/access、守卫不可重用及面板移除，并核对守卫式 B 新增的持久 sidecar 跟踪：取消、config 漂移与 index 漂移均不落 sidecar 目录，成功提交后恰好一条映射且 rootId/adminId/common/path/rootAddedAt/mapRevision/registryRevision 与原始提交及实际回执精确一致；普通移除后显式 list 经私有 worktreeSnapshot 剪枝至 revision 2 空映射、重复 list 不再写、第二次真实新增落 revision 3 仅一条新映射、开关关闭时移除与 list 保留 revision 3 映射、通知重开后破坏主检出 include 的显式 list 成功且零根而 revision 3 映射保留（主检出 inactive 不录取证明）、恢复后显式 list 剪至 revision 4 且 linked 检出不被删除，另覆盖受管 worktreePrompt 只读桥：严格 schema 下仅 linked 一行且字段精确、不透明 id 跨读稳定且设置轮转后更新、陈旧会话、中止与注入路径拒绝，fresh 只读与 seen 去重、登记后隐藏且移除后重新提供；再经真实 worktreePromptResolve add 覆盖注入拒绝、未知 id 记 stale 跳过且无评审、read-only 提交后严格应答与 member id 精确归因、read-only 行与 sidecar 第二条映射、已消费 id 重放跳过且无评审、常规移除，以及显式 `worktreeRootsCleanup`：注入路径拒绝、检出仍在时记 `worktree/not-eligible` 跳过且无评审且 list 无徽标零计数、开关关闭对 missing 行直接 `worktree/not-enabled` 且无评审且无徽标、重开后 missing 行在 list 精确徽标 `directory-missing`+cleanupEligible+adminId/path、首轮清理评审中临时恢复检出导致 `revision-conflict` 提交被拒且不落回执、次轮评审中经 writeSidecar 漂移映射 adminId 后 plan-mismatch 记 not-eligible 跳过且成员不变、恢复映射后按显式 id 守卫式 remove 成功且三次评审均核对风险提示文本、最终 list 零根且 sidecar 剪至空映射、linked 检出本身不被删除（9 个真实回执），五者各沿用 60 秒超时。Enhanced 六项逐名核验。`switch-mode`、`files-mode`、`skills-mode` 分别核对写入与编辑、Files、Skills（真实回执各 2、2、4 个）。`continuity-mode` 核对换代锁定、显式恢复换证和撤回后两模式重启均拒读写（3 个回执）。`loss-mode` 和 `mixed-mode` 均须拒绝启动且无写入。各限 60 秒。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
+
+两种模式的 [Skills 旅程](../../tests/support/inherited-skills.ts)还在原会话核对受管 SQLite、Provider、模型调用限制、面板、文件失效、有序交出和一次撤回。测试观察到 pre-step 返回的决定。真实客户端、Host 最终接收和模型可见性仍需独立验证。
 
 Linux 的 Authority 作业逐项核对 [107 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)和 [30 项协议测试](../../tests/contracts/authority-protocol.spec.ts)的完整标题和通过状态。其中 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。私有 SSH 核验还检查原通道回执、登记、会话和应答复算，以及请求中途失效的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
 
+Linux、macOS 和 Windows 的受管装配作业还核对[开关来源](../../tests/managed-worktree-settings.spec.ts)、[受管加载](../../tests/integration/managed-worktree-settings.integration.spec.ts)和[诊断计数](../../tests/integration/native-worktree-trace.spec.ts)，各至少 18、15、5 项。清单中的每项须恰好通过一次，三个文件均须全部通过。受管加载包含 14 个 Native 场景和一个 Enhanced 继任场景。部署夹具使用临时 Profile，外部安装方仍须独立提供实际装配记录。
+
+Windows 作业为原九回执旅程设置 `DSH_WORKTREE_TRACE=time`，记录各段同步调用栈的分类采样时间。日志只保留分类和计数，不输出路径或原始帧。采样不改变 60 秒时限，也不证明异步等待的成因。
+
 Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 
-Linux 的 Authority 作业还逐文件检查十三组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。调用与派发、Host 与调度两组还核对完整的套件路径、标题和通过状态。两组的结果仅适用于当前安装的精确版本。
+Linux 的 Authority 作业还逐文件检查十五组专项，每个文件均须达到表中的最少用例数并全部通过。漏跑、跳过或失败均阻断作业。调用与派发、Host 与调度两组还核对完整的套件路径、标题和通过状态。两组的结果仅适用于当前安装的精确版本。
 
 受管装配同时在 Linux、macOS 和 Windows 运行，分别由 `authority`、`native-macos` 和 `authority-windows` 作业核对模式、套件与测试标题组成的完整清单。Native 和 Enhanced 各 42 项，另有真实 DSH guard 的拒绝检查，以及通过临时 SQLite Owner 读取视图但缺少受信票据的拒绝检查。每项须恰好通过一次。清单不依赖执行顺序，首个失败及重试按提交和尝试号分别保留。
 
@@ -53,6 +61,8 @@ Linux 的 Authority 作业还逐文件检查十三组专项，每个文件均须
 | [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 86 | 两模式投影、登记域、连接和执行核对，以及两项缺证拒绝 |
 | [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |
 | [业务读取范围](../../tests/contracts/files-service-scope-stage6.spec.ts) | 10 | 模拟文件读取、监听、指令、LSP 和 Skills 的准入、取消与交付 |
+| [受管 Skills Provider](../../tests/managed-skills-provider.spec.ts) | 58 | 两种启动模式下的模型调用、面板、批量交出和撤回，使用受管端口替身 |
+| [Skills 批次](../../tests/contracts/managed-skills-batch-stage6.spec.ts) | 12 | 逐文件预算、原始回执、交出前复核和交出后的审计异常 |
 | [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |
 
 Windows 作业逐标题核对[两项 Win64 绑定回归](../../tests/integration/windows-bindings.spec.ts)，各须恰好通过一次，整份套件须全部通过。模拟调用只检查绑定复用、令牌复查和失败重试。实际耗时以同提交原生旅程为准。
@@ -65,11 +75,17 @@ Windows 作业还运行[现有 OPS 兼容测试](../../tests/ops-compat.spec.ts)
 
 这些检查只覆盖各自的交错顺序。受管 Host、平台执行、真实安装和独立信任证明另行取证。
 
-Linux 迁移作业、macOS 和 Windows 原生作业逐项核对[安装与中断恢复](../../tests/integration/installation-recovery.integration.spec.ts)的八个初始场景和七个安装连续性场景，每项须恰好通过一次，文件至少 15 项且须全部通过。Linux 迁移作业还逐项核对[迁移](../../tests/integration/migration.spec.ts)的六条路径，覆盖批准或查询期间原会话退出重入、查询时旧域来源失效，以及最后一次核验期间的同内容换源、文档变化和租约结束。该文件至少 50 项且须全部通过。夹具使用真实旧锁、登记服务和 SQLite，并模拟批准端口。结果只说明这些边界下的拒绝与续办行为，不能证明生产部署已经获批或旧写入方永久停写。
+#### 安装与退役
 
-上述三个作业还核对[冷交接](../../tests/integration/installation-continuity.integration.spec.ts)的四项用例，每项须恰好通过一次，整份文件不得有失败或跳过。检查覆盖目录改名、已有实例退役、句柄释放结果未知，以及打开和释放同时失败。NTFS 上用 `profile-rename` 核对系统拒绝与目录是否移动，再用 `profile-recheck` 独立核对物理对象和复用证据。拒绝改名本身不证明锚点失效。关闭后实际改名再复原，仍须拒绝已变化的旧锚点。
+下列文件须全部通过，逐项核对的标题各须恰好通过一次。Linux 迁移、macOS 原生和 Windows 原生三个作业共同检查以下两组。
 
-Linux 迁移作业另做[安装前的证明检查](../../tests/engineering/managed-installation.spec.ts)。该文件须至少执行 31 项且全部通过。检查覆盖缺少批准、从操作参数传入来源、能力目录内容变化、部署端索引不符，以及安装、恢复和冷启交接时的失效。真实认证入口的缺证拒绝与模拟批准后的失效测试分别核算，仍须独立部署方提供[受管证明](../architecture/managed-installation.md)。
+- [安装与中断恢复](../../tests/integration/installation-recovery.integration.spec.ts)至少 27 项。逐项核对 10 项初始场景和 17 项连续性场景，包括核验时登记或回调变化，以及安装、Profile、Index 与清理同时失败时保留首因。最终复查拒绝或抛错，须关闭 Owner 后才能按原预约恢复。旧锁须持有至 Owner 关闭。
+- [冷交接](../../tests/integration/installation-continuity.integration.spec.ts)逐项核对改名、实例退役、释放结果未知、打开和释放均失败四例。NTFS 用 `profile-rename` 核对系统拒绝与实际移动，用 `profile-recheck` 独立核对对象和复用证据。拒绝改名不能证明锚点失效。关闭后改名再复原仍须拒绝已变化的旧锚点。
+
+Linux 迁移作业还检查以下两组。
+
+- [迁移](../../tests/integration/migration.spec.ts)至少 53 项，逐项核对九条路径，涵盖取消时丢失排他证明、提交后释放失败、批准或查询时会话重入、查询时失去来源及最终核验时换源、文档变化或租约结束。旧锁、登记服务和 SQLite 均为实物，模拟批准不能证明部署获批或旧写入方永久停写。
+- [安装前证明](../../tests/engineering/managed-installation.spec.ts)至少 31 项，覆盖缺批准、参数注入来源、目录变化、索引失配及安装、恢复、冷交接时失效。真实入口缺证拒绝与模拟批准后失效分别核算。[受管证明](../architecture/managed-installation.md)由独立部署方提供。
 
 ### 双包检查
 

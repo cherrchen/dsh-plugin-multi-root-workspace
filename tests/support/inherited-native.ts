@@ -27,15 +27,20 @@ import { mountCompat } from './compat.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
 import { checkWriteParents, checkEdits, checkNativePatch } from './write-parents.ts'
 import { exerciseSupervisedFiles } from './supervised-files.ts'
-import { installWorktreeSettings } from '../../src/compat/worktree-settings.ts'
+import type { Descriptor } from './journey-settings.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 
-export async function inheritedNativeFixture(base: string) {
+export async function inheritedNativeFixture(base: string, descriptor?: Descriptor) {
+  const mode = process.env.DSH_WORKTREE_TRACE
+  const trace = process.argv[5] === 'native-worktree' && (mode === 'time' || mode === 'counts')
+    ? await import('./native-worktree-trace.ts').then(m => m.startWorktreeTrace(mode)).catch(() => undefined)
+    : undefined
   // The supervisor inherits stderr. Emit each checkpoint before the next await,
   // even when the child never reaches Ready. Child time includes module loading.
   const markWorktree = (step: string) => {
     if (process.argv[5] === 'native-worktree') {
       try {
+        trace?.(step)
         writeSync(2, 'native-worktree ' + JSON.stringify({ step, childMs: Math.round(performance.now()) }) + '\n')
       } catch { /* A closed diagnostic stream must not change the journey result. */ }
     }
@@ -46,7 +51,14 @@ export async function inheritedNativeFixture(base: string) {
     mkdirSync(process.env.TMPDIR, { mode: 0o700, recursive: true })
   }
   const primary = join(base, 'primary')
-  const world = await mountDshNativeWorld(primary)
+  const managed = descriptor && await import('./journey-settings.ts')
+  const world = managed && descriptor
+    ? await managed.mountJourney(base, primary, descriptor)
+    : await mountDshNativeWorld(primary)
+  const setWorktrees = async (enabled: boolean) => {
+    if (!managed) throw new Error('missing journey descriptor')
+    await managed.setWorktrees(world.ctx, enabled)
+  }
   const { ctx } = world
   const takeover = process.argv[5] === 'shared-follower-loss' && existsSync(join(base, 'loss-fenced'))
   const recoveringReceipt = takeover || (process.argv[5] === 'index-fault' && existsSync(join(base, 'approved-lookup.json')))
@@ -77,9 +89,9 @@ export async function inheritedNativeFixture(base: string) {
     }
   }
   try {
-    await mountCompat(ctx)
+    if (!managed) await mountCompat(ctx)
     await ctx.plugin(Scope)
-    ctx.provide('profileContext', { dir: primary } as never)
+    if (!managed) ctx.provide('profileContext', { dir: primary } as never)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(Tools)
     await installToolExecutor(ctx)
@@ -90,6 +102,8 @@ export async function inheritedNativeFixture(base: string) {
     const fs = world.fs as typeof ctx.fs
     const original = fs.writeText
     const prototype = Object.getPrototypeOf(fs)
+    const exerciseSkills = process.argv[5] === 'native-skills'
+      ? await (await import('./inherited-skills.ts')).mountSkills(ctx, false) : undefined
     await ctx.plugin(Commands)
     type Panel = (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<{ ok: true; value: RootsView } | { ok: false; error: { code: string; details?: { committed?: boolean; correlation?: string } } }>
     const panels = new Map<string, Panel>()
@@ -173,7 +187,7 @@ export async function inheritedNativeFixture(base: string) {
         if (intent.kind === 'restore' && reviewed.length === 1) return null
         return { id: plan.id, digest: plan.digest, request }
       }
-      if (process.argv[5]?.startsWith('shared-')) return { id: plan.id, digest: plan.digest, request }
+      if (process.argv[5] === 'continuity-mode' || process.argv[5]?.startsWith('shared-')) return { id: plan.id, digest: plan.digest, request }
       if (reviewed.length === 1) {
         const cancelled = await command('cancel ' + plan.id)
         if (cancelled.kind !== 'success' || !signal.aborted) throw new Error('cancel did not interrupt review')
@@ -221,7 +235,7 @@ export async function inheritedNativeFixture(base: string) {
           return
         } finally { api.submit = submit; api.propose = propose }
       }
-      if (fault === 'activation-loss' || fault?.endsWith('-mode')) return
+      if (fault === 'activation-loss' || (fault?.endsWith('-mode') && fault !== 'continuity-mode')) return
       if (fault === 'journal-loss') {
         const timer = setInterval(() => {
           if (!existsSync(join(base, 'check-journal'))) return
@@ -322,6 +336,41 @@ export async function inheritedNativeFixture(base: string) {
           if (!result.isError || !JSON.stringify(result).includes('capability-condition-unavailable') ||
             entered !== (fault === 'no-exclusive') || existsSync(targetPath)) throw new Error('missing effect gate')
         } finally { remove() }
+        return
+      }
+      if (fault === 'continuity-mode') {
+        const extra = process.argv[4]!
+        assertOutsideTempGrants(extra)
+        const ref = originOf(world.session.id)
+        if (!ref.ok) throw new Error('missing Native session')
+        if (existsSync(join(base, 'enhanced-member'))) {
+          const empty = await readInstalledRoots(ctx, ref.value, fileBudget(), 'management')
+          if (!empty.ok || empty.value.rows.length || !(await write(join(extra, 'enhanced.txt'), 'restart')).isError) {
+            throw new Error('grant revived')
+          }
+          const old = JSON.parse(readFileSync(join(base, 'enhanced-member'), 'utf8'))
+          const denied = await readFile(ref.value, { kind: 'additional', rootId: old.id }, ['native.txt'], fileBudget())
+          const target = join(extra, 'native-restart.txt')
+          if (denied.ok || 'value' in denied || !(await write(target, 'restart')).isError || existsSync(target) ||
+            readFileSync(join(extra, 'enhanced.txt'), 'utf8') !== 'enhanced' ||
+            readFileSync(join(extra, 'native.txt'), 'utf8') !== 'native' ||
+            readFileSync(join(extra, 'projection.txt'), 'utf8') !== 'verified') throw new Error('restart effects')
+          const { hostRun: run, gen } = empty.value.version
+          const mode = host.currentState().effective
+          writeFileSync(join(base, 'restart-member'), JSON.stringify({ run, gen, mode }), { flag: 'wx' })
+          return
+        }
+        if ((await command('add "' + extra + '" --read-write')).kind !== 'success') throw new Error('Native add')
+        const view = await readInstalledRoots(ctx, ref.value, fileBudget(), 'management')
+        const row = view.ok && view.value.rows[0]
+        if (!view.ok || !row || view.value.rows.length !== 1 || row.restoreRequired || row.path !== extra ||
+          row.member.access !== 'read-write' || row.member.state !== 'available' ||
+          (await write(join(extra, 'native.txt'), 'native')).isError) throw new Error('Native grant')
+        const { hostRun: run, gen } = view.value.version
+        writeFileSync(join(base, 'native-origin'), JSON.stringify(ref.value), { flag: 'wx', mode: 0o600 })
+        writeFileSync(join(base, 'native-member'), JSON.stringify({
+          run, gen, id: row.member.id, incarnation: row.incarnation,
+        }), { flag: 'wx' })
         return
       }
       if (fault === 'cold-restore') {
@@ -487,8 +536,7 @@ export async function inheritedNativeFixture(base: string) {
         if (disabled.ok || disabled.error.code !== 'worktree/not-enabled') {
           throw new Error('disabled worktree discovery was served')
         }
-        let enabled = true
-        installWorktreeSettings(ctx, () => enabled, () => {})
+        await setWorktrees(true)
         const hasLinked = (result: Awaited<ReturnType<typeof discover>>) =>
           result.ok && result.value.some(candidate => candidate.kind === 'B' &&
             candidate.canonical === linked && candidate.proof.length !== 0)
@@ -508,7 +556,7 @@ export async function inheritedNativeFixture(base: string) {
           const admitted = await admitWorktree(invocation, budget)
           if (invocation.tool === 'worktree') {
             worktreeAdmissions.push(invocation)
-            if (flip) enabled = false
+            if (flip) await setWorktrees(false)
           }
           return admitted
         }) as typeof api.admitExecution
@@ -526,7 +574,7 @@ export async function inheritedNativeFixture(base: string) {
         } finally {
           api.admitExecution = admitWorktree
         }
-        enabled = true
+        await setWorktrees(true)
         if (!hasLinked(await discover(origin.value, fileBudget()))) {
           throw new Error('worktree discovery did not resume after silent reopen')
         }
@@ -534,8 +582,8 @@ export async function inheritedNativeFixture(base: string) {
         api.admitExecution = (async (invocation, budget) => {
           const admitted = await admitWorktree(invocation, budget)
           if (invocation.tool === 'worktree' && rotate) {
-            installWorktreeSettings(ctx, () => false, () => {})
-            installWorktreeSettings(ctx, () => true, () => {})
+            await setWorktrees(false)
+            await setWorktrees(true)
           }
           return admitted
         }) as typeof api.admitExecution
@@ -593,15 +641,15 @@ export async function inheritedNativeFixture(base: string) {
           (await panel('worktreePromptSeen', { sessionId: world.session.id, promptIds: [offer.id] }, AbortSignal.abort())).ok) {
           throw new Error('an active offer was not claimed or a cancelled claim was accepted')
         }
-        installWorktreeSettings(ctx, () => false, () => {})
-        installWorktreeSettings(ctx, () => true, () => {})
+        await setWorktrees(false)
+        await setWorktrees(true)
         const rotatedPrompt = await promptView()
         if (rotatedPrompt.prompts.length !== 1 || rotatedPrompt.prompts[0]!.id === offer.id ||
           rotatedPrompt.viewRevision === firstPrompt.viewRevision) {
           throw new Error('a settings rotation kept a stale offer id')
         }
         // Ordinary member checks below need no Git inventory or sidecar reconciliation.
-        installWorktreeSettings(ctx, () => false, () => {})
+        await setWorktrees(false)
       }
       if (process.argv[5] === 'peer-release-loss') {
         const origin = originOf(world.session.id)
@@ -978,6 +1026,116 @@ export async function inheritedNativeFixture(base: string) {
           if (skillAdmissions.length !== 4) throw new Error('refused skills requests consumed admissions')
           const wrong = await skills.getInvocation(skillsOrigin.value, fileBudget(), '/other-root:review')
           if (wrong.ok) throw new Error('a wrong alias invocation was served')
+          const origin = skillsOrigin.value
+          await exerciseSkills!(world.session, skills, origin, fileBudget, join(skillsDir, '..', 'second.md'), panel)
+          const ordinary = fileBudget()
+          const ordinaryCatalog = await skills.listCatalog(origin, ordinary)
+          if (!ordinaryCatalog.ok || (await skills.getInvocation(origin, ordinary, 'docs-root:missing')).ok ||
+            !(await skills.getInvocation(origin, ordinary, 'docs-root:review')).ok ||
+            !(await skills.listCatalog(origin, ordinary)).ok ||
+            !(await skills.getInvocation(origin, ordinary, 'docs-root:review')).ok) throw new Error('ordinary retry failed')
+          if ((await skills.listCatalog(origin, Object.freeze(ordinary))).ok) throw new Error('ordinary budget upgraded')
+          const second = join(skillsDir, '..', 'second.md')
+          const body = '---\nname: second\ndescription: second\n---\nsecond body\n'
+          writeFileSync(second, body)
+          const load = async (budget = Object.freeze(fileBudget())) => {
+            const catalog = await skills.listCatalog(origin, budget)
+            if (!catalog.ok || catalog.value.skills.length !== 2) throw new Error('batch catalog failed')
+            const a = await skills.getInvocation(origin, budget, 'docs-root:review')
+            const b = await skills.getInvocation(origin, budget, 'docs-root:second', 'user')
+            if (!a.ok || !b.ok || !Object.isFrozen(a.value)) throw new Error('batch receipts missing')
+            return { budget, rows: Object.freeze([a.value, b.value] as const) }
+          }
+          let count = 0
+          const publish = (claim: () => boolean) => {
+            if (!claim()) return false
+            count++
+            return true
+          }
+          const first = await load()
+          const before = skillAdmissions.length
+          const delivered = await skills.consumeBatch(origin, first.budget, first.rows, claim => {
+            if (!publish(claim) || claim()) throw new Error('claim was not single use')
+            void skills.consumeBatch(origin, first.budget, first.rows, publish)
+            return true
+          })
+          if (!delivered.ok || count !== 1 || skillAdmissions.length !== before + 1 ||
+            (await skills.consumeBatch(origin, first.budget, first.rows, publish)).ok) throw new Error('batch dispatch failed')
+          const late = await load()
+          let retained: (() => boolean) | undefined
+          const unclaimed = await skills.consumeBatch(origin, late.budget, late.rows, claim => {
+            retained = claim
+            return true
+          })
+          if (unclaimed.ok || !retained || retained()) throw new Error('escaped claim')
+          const old = await load()
+          if ((await skills.consumeBatch(origin, old.budget, old.rows, () => true)).ok) throw new Error('old publish signature')
+          const paused = new AbortController()
+          const expired = await load(Object.freeze({ ...fileBudget(), signal: paused.signal }))
+          if ((await skills.consumeBatch(origin, expired.budget, expired.rows, claim => {
+            paused.abort()
+            return publish(claim)
+          })).ok) throw new Error('aborted claim succeeded')
+          const reentrant = await load()
+          if ((await skills.consumeBatch(origin, reentrant.budget, reentrant.rows, claim => {
+            void skills.consumeBatch(origin, reentrant.budget, reentrant.rows, publish)
+            return publish(claim)
+          })).ok) throw new Error('reentrant claim succeeded')
+          const after = await load()
+          const failed = await skills.consumeBatch(origin, after.budget, after.rows, claim => {
+            if (!claim()) return false
+            throw new Error('after claim')
+          })
+          if (failed.ok || failed.error.code !== 'skills-post-claim-failure' ||
+            (await skills.consumeBatch(origin, after.budget, after.rows, publish)).ok) throw new Error('post-claim failure lost')
+          const flipped = await load()
+          if ((await skills.consumeBatch(origin, flipped.budget, Object.freeze([...flipped.rows].reverse()), publish)).ok ||
+            (await skills.consumeBatch(origin, flipped.budget, flipped.rows, publish)).ok) throw new Error('order was reusable')
+          const left = await load()
+          const right = await load()
+          if ((await skills.consumeBatch(origin, left.budget, Object.freeze([left.rows[0], right.rows[1]]), publish)).ok ||
+            (await skills.consumeBatch(origin, right.budget, Object.freeze([{ ...right.rows[0] }, right.rows[1]]), publish)).ok) {
+            throw new Error('mixed or forged receipts')
+          }
+          const cancelled = new AbortController()
+          const abortedBatch = await load(Object.freeze({ ...fileBudget(), signal: cancelled.signal }))
+          cancelled.abort()
+          if ((await skills.consumeBatch(origin, abortedBatch.budget, abortedBatch.rows, publish)).ok) throw new Error('cancelled batch')
+          const displaced = await load()
+          if ((await skills.consumeBatch({ ...origin }, displaced.budget, displaced.rows, publish)).ok ||
+            (await skills.consumeBatch(origin, displaced.budget, displaced.rows, publish)).ok) throw new Error('origin replay')
+          const racing = await load()
+          const committing = skills.consumeBatch(origin, racing.budget, racing.rows, publish)
+          if ((await skills.consumeBatch(origin, racing.budget, racing.rows, publish)).ok || (await committing).ok) {
+            throw new Error('concurrent consumption')
+          }
+          const previewBudget = Object.freeze(fileBudget())
+          const previewOnly = await skills.getInvocation(origin, previewBudget, 'docs-root:review')
+          if (!previewOnly.ok || (await skills.consumeBatch(origin, previewBudget, Object.freeze([previewOnly.value]), publish)).ok) {
+            throw new Error('standalone preview entered a batch')
+          }
+          const drift = await load()
+          renameSync(second, second + '.old')
+          writeFileSync(second, body)
+          if ((await skills.consumeBatch(origin, drift.budget, drift.rows, publish)).ok) throw new Error('replacement consumed')
+          const disabledBatch = await load()
+          writeFileSync(second, body.replace('name: second', 'name: second\nuser-invocable: false'))
+          if ((await skills.consumeBatch(origin, disabledBatch.budget, disabledBatch.rows, publish)).ok ||
+            (await skills.getInvocation(origin, fileBudget(), 'docs-root:second')).ok) throw new Error('model-only alias consumed')
+          const single = Object.freeze(fileBudget())
+          const model = await skills.getInvocation(origin, single, 'docs-root:second', 'model')
+          if (!model.ok || (await skills.consumeBatch(origin, single, Object.freeze([model.value]), publish)).ok) {
+            throw new Error('model single invocation failed')
+          }
+          writeFileSync(second, body.replace('name: second', 'name: second\ndisable-model-invocation: true'))
+          if ((await skills.getInvocation(origin, fileBudget(), 'docs-root:second', 'model')).ok ||
+            !(await skills.getInvocation(origin, fileBudget(), 'docs-root:second')).ok) throw new Error('user-only policy failed')
+          const busy = Object.freeze(fileBudget())
+          const pending = skills.listCatalog(origin, busy)
+          if ((await skills.getInvocation(origin, busy, 'docs-root:review')).ok || (await pending).ok ||
+            count !== 1) throw new Error('concurrent request survived')
+          rmSync(second)
+          rmSync(second + '.old')
         } finally {
           api.admitExecution = admitSkills
         }
@@ -1143,7 +1301,7 @@ export async function inheritedNativeFixture(base: string) {
       if (fault === 'native-worktree') {
         markWorktree('review')
         phase = 'worktree-add'
-        installWorktreeSettings(ctx, () => true, () => {})
+        await setWorktrees(true)
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised worktree origin')
         const discover = installedAuthority(ctx)!.management!.discoverWorktrees!
@@ -1355,7 +1513,7 @@ export async function inheritedNativeFixture(base: string) {
           worktreeAddReviews !== 4 || !replayList.ok || replayList.value.count !== 1) {
           throw new Error('a consumed prompt id was resolved again')
         }
-        installWorktreeSettings(ctx, () => false, () => {})
+        await setWorktrees(false)
         markWorktree('unregister')
         const removedResolved = await panel('remove', { sessionId: world.session.id, id: resolveMember }, requestSignal())
         const disabledList = await list()
@@ -1365,7 +1523,7 @@ export async function inheritedNativeFixture(base: string) {
           preserved.document.worktreeRoots.length !== 1 || preserved.document.worktreeRoots[0]!.rootId !== resolveMember) {
           throw new Error('a disabled reconciliation pruned the sidecar')
         }
-        installWorktreeSettings(ctx, () => true, () => {})
+        await setWorktrees(true)
         const gitConfig = join(primary, '.git', 'config')
         const originalConfig = readFileSync(gitConfig)
         let inactiveList: Awaited<ReturnType<typeof list>> | undefined
@@ -1391,11 +1549,11 @@ export async function inheritedNativeFixture(base: string) {
         if (typeof capturedEnabled !== 'function' || capturedEnabled() !== true) {
           throw new Error('an enabled worktree switch was not captured')
         }
-        installWorktreeSettings(ctx, () => false, () => {})
+        await setWorktrees(false)
         if (capturedEnabled() !== false || discover.captureEnabled() !== undefined) {
           throw new Error('a disabled worktree switch stayed captured')
         }
-        installWorktreeSettings(ctx, () => true, () => {})
+        await setWorktrees(true)
         const recapturedEnabled = discover.captureEnabled()
         if (capturedEnabled() !== false || typeof recapturedEnabled !== 'function' || recapturedEnabled() !== true) {
           throw new Error('a captured worktree switch check outlived its epoch')
@@ -1451,11 +1609,11 @@ export async function inheritedNativeFixture(base: string) {
         try {
           // A disabled switch refuses the cleanup outright against the
           // missing row — no review, no re-admission on reopen.
-          installWorktreeSettings(ctx, () => false, () => {})
+          await setWorktrees(false)
           const disabledCleanup = await panel('worktreeRootsCleanup',
             { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
           const disabledList = await list()
-          installWorktreeSettings(ctx, () => true, () => {})
+          await setWorktrees(true)
           if (disabledCleanup.ok || disabledCleanup.error.code !== 'worktree/not-enabled' ||
             worktreeCleanupReviews !== 0 || !disabledList.ok ||
             (disabledList.value.worktreeCleanupCount ?? 0) !== 0 ||

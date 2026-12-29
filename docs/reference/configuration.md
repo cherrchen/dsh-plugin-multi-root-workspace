@@ -87,10 +87,18 @@ bundle 默认 → profile 用户覆盖 → 更高优先级 home/overlay
 回退差异：
 
 - Skills：Settings 缺失 → loader 值，默认 `true`。
-- Worktrees：Settings 缺失 → loader 值，shipped 默认 `false`；合同中的“缺失即关闭”由默认值保证。
+- Worktrees：Settings 缺失 → loader 值，shipped 默认 `false`；合同中的“缺失即关闭”由默认值保证。受管 Native/Enhanced 使用下述专属加载路径。
 - Remote tools：Settings → row `enabled` → Registry `remoteEnvironments.enabled` 初始状态。
 - OPS：Settings 缺失/被释放 → 强制 `false`，即使 loader 为 `true`；DSH 非 `0.2.*` 同样强制关闭。
 - Auto Review：没有 Settings 回退，只有 Loader 行状态。
+
+私有 `serveInheritedHost(load)` 在检查启动证据后把只读描述符作为 `load(mode, descriptor)` 的第二参数交给受信加载方。仅 Native 的 `serveInheritedNative(load)` 同样调用 `load(descriptor)`，原无参回调可忽略参数。加载方须在每次启动时将 `descriptor.row` 纳入受管 Profile 的专属 bundle include，并在 Loader 解析前注册同次 `descriptor.builtins`。普通发行补丁不提供该行。启动器不改写 Profile；用户通过现代 Settings 保存开关，后续 Host 由同一 Profile 恢复。
+
+受信加载方通过私有 `descriptor.boot(host, profile, approved, prepare)` 启动。装配方须独立核准同一安装和 Profile，提供受信 DSH 模块、目录、安装锚点、专属包名与目录、补丁路径及含原始行的完整插入列表。包自述、环境或同名行均不能授予批准。当前仅接纳专属层唯一文件中的单个插入补丁。开关从同一 Profile 快照按前序层的补丁数定位，核对完整内容，直接把读取结果交给 boot；不接受事后列表或下标。缺少批准或核对失败时保持关闭。此检查不承诺磁盘读取与启动原子化。
+
+DSH 预检和 Settings 重组可复制行。受管开关按顺序核对合并后的专属段和活动树，允许等值副本和开关的 `enabled` 变更；可观察到的移位、逆序或内容不符会在复核时使本代失效。仅有旧版 `installSection` 的 Host 沿用普通路径，不能据此启用受管开关。
+
+构建运行时前，[受管开关](../../src/production/managed-worktree-settings.ts)隔离普通来源。通过最终核验后，只读取本次模块原始 Fiber 的配置，并在激活和每次读取时复核原补丁、根 include、原 Settings 和 ConfigEditor 中的唯一行。缺行、服务更换、来源冲突或撤下使本代关闭，通知在途发现失效；不回退到旧 Settings 来源。释放 Host 时先撤销受管读取，保留其他安装方的绑定。
 
 profile patch 覆盖某行的 `config` 会整体替换该对象，不是逐键深合并。自定义 Registry 行必须同时重述 `sharedStorageRoot` 与 `leasePath`；自定义 remote-tools 行若需保持关闭，必须重述 `enabled`。
 

@@ -16,7 +16,8 @@ import { loadRuntimeModule } from '../../scripts/lib/dsh-runtime.mjs'
 import Scope from '../../src/scope.ts'
 import type { ManagedHost, supervisedFiles } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { exerciseSupervisedFiles } from './supervised-files.ts'
-import type { rootOriginOf } from '../../src/production/root-gate.ts'
+import { installedAuthority } from '../../src/production/installed-authority.ts'
+import { readInstalledRoots, type rootOriginOf } from '../../src/production/root-gate.ts'
 import type { ConfirmRoots } from '../../src/production/managed-change.ts'
 import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 
@@ -28,7 +29,8 @@ export async function inheritedEnhancedFixture(base: string) {
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: primary })
     await ctx.plugin(SessionStore)
-    const session = createTestSession(ctx, 'session-live' as never, { meta: { cwd: primary } })
+    const continuity = process.argv[5] === 'continuity-mode'
+    const session = createTestSession(ctx, (continuity ? randomUUID() : 'session-live') as never, { meta: { cwd: primary } })
     await mountCompat(ctx)
     await ctx.plugin(Scope)
     ctx.provide('profileContext', { dir: primary } as never)
@@ -36,6 +38,8 @@ export async function inheritedEnhancedFixture(base: string) {
     await ctx.plugin(Tools)
     await installToolExecutor(ctx)
     ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
+    const exerciseSkills = process.argv[5] === 'skills-mode'
+      ? await (await import('./inherited-skills.ts')).mountSkills(ctx, true) : undefined
     await ctx.plugin(Commands)
     const confirmRoots: ConfirmRoots = async ({ plan, request }) => ({ id: plan.id, digest: plan.digest, request })
     type Files = Omit<NonNullable<ReturnType<typeof supervisedFiles>>, 'skills'>
@@ -60,13 +64,83 @@ export async function inheritedEnhancedFixture(base: string) {
         callId: randomUUID(), name: 'write', agent: { session } as never,
         args: { file_path: target, content }, signal: AbortSignal.timeout(20_000),
       }) as { isError?: boolean }
+      if (continuity && existsSync(join(base, 'enhanced-member'))) {
+        const current = originOf(session.id)
+        if (!current.ok) throw new Error('restart origin')
+        const empty = await readInstalledRoots(ctx, current.value, fileBudget(), 'management')
+        if (!empty.ok || empty.value.rows.length || !(await write('restart')).isError) throw new Error('grant revived')
+        const old = JSON.parse(readFileSync(join(base, 'enhanced-member'), 'utf8'))
+        const denied = await readFile(current.value, { kind: 'additional', rootId: old.id }, ['native.txt'], fileBudget())
+        const target = join(extra, 'enhanced-restart.txt')
+        if (denied.ok || 'value' in denied || !(await write('restart', target)).isError || existsSync(target) ||
+          readFileSync(join(extra, 'enhanced.txt'), 'utf8') !== 'enhanced' ||
+          readFileSync(join(extra, 'native.txt'), 'utf8') !== 'native' ||
+          readFileSync(join(extra, 'projection.txt'), 'utf8') !== 'verified') throw new Error('restart effects')
+        const { hostRun: run, gen } = empty.value.version
+        const mode = host.currentState().effective
+        writeFileSync(join(base, 'enhanced-restart-member'), JSON.stringify({ run, gen, mode }), { flag: 'wx' })
+        return
+      }
       if (!(await write('before')).isError || existsSync(path)) throw new Error('before')
       let unverified = false
       try { await sandbox.confine(['true'], ctx.sandboxPolicy.resolve({ session })) }
       catch (error) { unverified = error instanceof Error && 'code' in error && error.code === 'not-admitted' }
       if (!unverified) throw new Error('unexpected sandbox capability')
-      const added = await command('add "' + extra + '" --read-write')
-      if (added?.kind !== 'success' || !added.text.includes('Enhanced write available')) throw new Error('add')
+      if (continuity) {
+        const current = originOf(session.id)
+        if (!current.ok || originOf('session-live').ok) throw new Error('session reuse')
+        const previous = JSON.parse(readFileSync(join(base, 'native-origin'), 'utf8'))
+        const stale = await readInstalledRoots(ctx, previous, fileBudget(), 'management')
+        if (stale.ok || stale.error.code !== 'session-stale' || previous.hostRun === current.value.hostRun ||
+          previous.session === current.value.session) throw new Error('session reuse')
+        const locked = await readInstalledRoots(ctx, current.value, fileBudget(), 'management')
+        const row = locked.ok && locked.value.rows[0]
+        if (!locked.ok || !row || locked.value.rows.length !== 1 || !row.restoreRequired ||
+          row.member.access !== 'read-write' || row.path !== extra || row.member.state !== 'available' ||
+          locked.value.version.rev !== '1') throw new Error('locked grant')
+        const memberRoot = { kind: 'additional' as const, rootId: row.member.id }
+        const rejectOldRead = async () => {
+          const result = await readFile(previous, memberRoot, ['native.txt'], fileBudget())
+          if (result.ok || 'value' in result) throw new Error('stale Files delivery')
+        }
+        await rejectOldRead()
+        const { hostRun: run, gen } = locked.value.version
+        writeFileSync(join(base, 'enhanced-member'), JSON.stringify({
+          run, gen, id: row.member.id, incarnation: row.incarnation,
+        }), { flag: 'wx' })
+        if ((await command('restore 1'))?.kind !== 'success') throw new Error('restore')
+        const active = await readInstalledRoots(ctx, current.value, fileBudget(), 'management')
+        const restored = active.ok && active.value.rows[0]
+        if (!active.ok || !restored || restored.restoreRequired || restored.member.id !== row.member.id ||
+          restored.incarnation === row.incarnation || active.value.version.rev !== '2') throw new Error('restored grant')
+        await rejectOldRead()
+        // Observe the original admission without changing its inputs or result.
+        const api = installedAuthority(ctx)!.host!.facade
+        const admit = api.admitExecution!
+        let projected = false
+        api.admitExecution = async (invocation, budget) => {
+          const result = await admit(invocation, budget)
+          if (result.ok) {
+            const frame = result.value
+            projected ||= frame.mode === 'enhanced' && frame.origin.hostRun === run &&
+              frame.admission.stamps.some(stamp => stamp.hostRun === run && stamp.gen === gen && stamp.rev === '2') &&
+              frame.admission.rights.some(right => right.target.member === restored.member.id && right.access === 'write') &&
+              frame.rows.some(item => item.member === restored.member.id && item.incarnation === restored.incarnation &&
+                item.state === 'available' && item.access === 'read-write' && item.canonical === extra)
+          }
+          return result
+        }
+        try {
+          const target = join(extra, 'projection.txt')
+          if ((await write('verified', target)).isError || !projected ||
+            readFileSync(target, 'utf8') !== 'verified') throw new Error('execution projection')
+        } finally { api.admitExecution = admit }
+        const native = await readFile(current.value, { kind: 'additional', rootId: row.member.id }, ['native.txt'], fileBudget())
+        if (!native.ok || native.value.text !== 'native') throw new Error('Native read')
+      } else {
+        const added = await command('add "' + extra + '" --read-write')
+        if (added?.kind !== 'success' || !added.text.includes('Enhanced write available')) throw new Error('add')
+      }
       let refused = false
       try { await fs.writeText({ displayPath: path, targetKey: path }, 'direct') } catch { refused = true }
       if (!refused || existsSync(path)) throw new Error('direct')
@@ -99,6 +173,7 @@ export async function inheritedEnhancedFixture(base: string) {
           !enhancedInvoke.ok || enhancedInvoke.value.content !== 'enhanced body\n') {
           throw new Error('supervised skills catalog failed')
         }
+        await exerciseSkills!(session, skills, ref.value, fileBudget, join(extra, '.agents', 'skills', 'second.md'))
         const skilled = await command('skills 1 off')
         if (skilled?.kind !== 'success') throw new Error('skills management failed')
         const emptyCatalog = await skills.listCatalog(ref.value, fileBudget())
@@ -118,6 +193,11 @@ export async function inheritedEnhancedFixture(base: string) {
       }
       if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
+      if (continuity) {
+        const empty = await readInstalledRoots(ctx, ref.value, fileBudget(), 'management')
+        const denied = await readFile(ref.value, { kind: 'additional', rootId: member }, ['native.txt'], fileBudget())
+        if (!empty.ok || empty.value.rows.length || denied.ok || 'value' in denied) throw new Error('revoked grant')
+      }
       if (process.argv[5] === 'files-mode') {
         const revokedRead = await readFile(ref.value, { kind: 'additional', rootId: member }, ['enhanced.txt'], fileBudget())
         if (revokedRead.ok) throw new Error('revoked member read was not refused')
@@ -143,7 +223,8 @@ export async function inheritedEnhancedFixture(base: string) {
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files, skills: Skills) {
       try { await exercise(host, originOf, files, skills) }
       catch (error) {
-        const known = ['pair', 'before', 'unexpected sandbox capability', 'add', 'direct', 'write', 'revoke',
+        const known = ['restart effects', 'stale Files delivery', 'execution projection', 'session reuse', 'locked grant', 'restore', 'restored grant', 'Native read', 'revoked grant',
+          'pair', 'before', 'unexpected sandbox capability', 'add', 'direct', 'write', 'revoke',
           'alias-id change failed', 'supervised skills catalog failed', 'skills management failed',
           'disabled skills were still served', 'management view missed the edits',
           'missing supervised file origin', 'missing managed member', 'supervised enhanced read failed',

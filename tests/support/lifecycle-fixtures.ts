@@ -30,8 +30,8 @@ export type DshNativeWorld = {
 }
 
 /** Mount real DSH filesystem, sandbox, projection and session services. */
-export async function mountDshNativeWorld(primary: string, options: { sessionId?: string; withSession?: boolean; withProcess?: boolean } = {}): Promise<DshNativeWorld> {
-  const ctx = new Context()
+export async function mountDshNativeWorld(primary: string, options: { context?: Context; sessionId?: string; withSession?: boolean; withProcess?: boolean } = {}): Promise<DshNativeWorld> {
+  const ctx = options.context ?? new Context()
   const fibers: Array<{ dispose(): Promise<void> | void }> = []
   try {
     fibers.push(await ctx.plugin(SessionProjectionRegistry))

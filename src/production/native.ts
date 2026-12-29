@@ -575,7 +575,8 @@ type SupervisedFiles = Readonly<{
 /** Private supervised Skills port shape, declared from exported types only. */
 type SupervisedSkills = Readonly<{
   listCatalog(origin: OriginRef, budget: Budget): Promise<Result<SkillsCatalog>>
-  getInvocation(origin: OriginRef, budget: Budget, name: string): Promise<Result<SkillInvocation>>
+  getInvocation(origin: OriginRef, budget: Budget, name: string, audience?: 'user' | 'model'): Promise<Result<SkillInvocation>>
+  consumeBatch(origin: OriginRef, budget: Budget, receipts: readonly SkillInvocation[], publish: (claim: () => boolean) => boolean): Promise<Result<void>>
 }>
 
 export async function openSupervised(ctx: Context, legacyRoot: string) {

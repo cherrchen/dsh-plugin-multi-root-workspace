@@ -467,6 +467,26 @@ describe.each(['native', 'enhanced'] as const)('private %s adapter with simulate
       expect(f.calls).toHaveLength(0)
       expect(f.around).not.toHaveBeenCalled()
       expect(f.body).not.toHaveBeenCalled()
+
+      if (!['bash', 'pwsh', 'terminal_open', 'terminal_send', 'run_code'].includes(tool)) return
+      expect(f.prepare).not.toHaveBeenCalled()
+      for (const supplied of [false, true]) {
+        const process = adapter(mode)
+        process.exec.name = process.invocation.tool = tool
+        if (supplied) {
+          const schema = { name: tool }
+          const definition = { name: tool, schema, execute: process.body }
+          Object.assign(process.exec, { definition, toolSet: { get: () => definition }, schema })
+        }
+        await expect(process.run()).rejects.toThrow(stale)
+        expect(process.guard()).toBe('capability-condition-unavailable')
+        await expect(process.run()).rejects.toThrow('capability-condition-unavailable')
+        await expect(process.run()).rejects.toThrow(stale)
+        expect(process.prepare).not.toHaveBeenCalled()
+        expect(process.around).not.toHaveBeenCalled()
+        expect(process.body).not.toHaveBeenCalled()
+        expect(process.calls).toHaveLength(0)
+      }
     },
   )
 })

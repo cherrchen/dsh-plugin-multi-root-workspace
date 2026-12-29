@@ -97,12 +97,16 @@ export function observeColdOwner(ctx: Context, managed: ColdExit['managed'],
   if (!startup || !owner || !identity || owner.role !== 'owner' || exits.has(startup) ||
     startup.launch.ticket || startup.launch.supervisedEntry || startup.launch.journalDigest || startup.launch.enhanced) return
   const connected = owner.captureConnection()
+  // The enclosing coldOwnerExit has just checked the original medium,
+  // boundaries and live exclusion proof. Require the same held source.
+  const legacy = startup.legacy
   const binding = managed.binding
   exits.set(startup, () => {
     if (installedAuthority(ctx) !== startup || startup.retired || startup.host !== owner || startup.identity !== identity ||
       !connected() || !owner.connected || !signal.aborted || managed.binding !== binding ||
       binding.config !== identity.config || binding.connection !== identity.connection ||
-      binding.hostRun !== identity.hostRun || owner.profile !== identity.profile || !startup.freshLease?.isCurrent()) return
+      binding.hostRun !== identity.hostRun || owner.profile !== identity.profile ||
+      (legacy ? startup.legacy !== legacy || startup.launch.installation?.kind !== 'legacy' : !startup.freshLease?.isCurrent())) return
     const current = snapshot()
     if (current) return { ...current, managed, owner, signal }
   })
@@ -258,7 +262,8 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
         return current()
       },
     }, { ...boundaries.options, boundariesCurrent: boundaries.current,
-      coldOwnerExit: () => current() ? exits.get(startup)?.() : undefined })
+      coldOwnerExit: () => current() && startup.legacy === legacy && startup.freshLease === freshLease
+        ? exits.get(startup)?.() : undefined })
     if (!result.ok) return result.error.code
     return await publish(ctx, startup, dir, result.value, legacy, freshLease)
   } finally {

@@ -1,7 +1,7 @@
 /**
  * Darwin ACL observation for protected paths and trusted ancestors.
  *
- * The check observes the real extended/default ACL rendered by ls -lde and
+ * Unless filesec proves the ACL absent, the check uses ls -lde and
  * rejects entries that widen access beyond the owning user. Deny entries and
  * owner-only allows are retained; anything unparseable fails closed.
  *
@@ -10,6 +10,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { userInfo } from 'node:os'
+import { hasNoDarwinAcl } from './darwin-acl.ts'
 
 const ACL_ENTRY = /^\s*\d+:\s+(\S+)\s+(allow|deny)\s+/u
 
@@ -21,6 +22,7 @@ const ACL_ENTRY = /^\s*\d+:\s+(\S+)\s+(allow|deny)\s+/u
  */
 export function darwinAclWidening(path: string, ownerUid: number): string | undefined {
   if (process.platform !== 'darwin') return undefined
+  if (hasNoDarwinAcl(path)) return undefined
   let output: string
   try {
     output = execFileSync('/bin/ls', ['-lde', path], {

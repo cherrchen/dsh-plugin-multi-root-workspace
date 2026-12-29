@@ -5,7 +5,21 @@ import { basename, dirname, join, parse, resolve, sep } from 'node:path'
 import { fail, ok, type Lease, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ProtectedStorePaths } from './protected-store.ts'
 import { loadHostKoffiSync, type HostKoffi, type KoffiFunction, type KoffiLibrary } from './koffi.ts'
-import { describeError } from './shared.ts'
+
+// Only adapter-created diagnostics can cross the Result boundary.
+const diagnostics = new WeakMap<object, string>()
+
+/** Create a fixed inspection failure shared with the NTFS sampler. */
+export function inspectionFailure(message: 'unsafe Windows object' | 'invalid journal continuity'): Error {
+  const error = new Error(message)
+  diagnostics.set(error, message)
+  return error
+}
+
+/** Never read native error text, including messages on foreign aggregates. */
+export function windowsDiagnostic(error: unknown, fallback: string): string {
+  return typeof error === 'object' && error !== null ? diagnostics.get(error) ?? fallback : fallback
+}
 
 const ptr = (b: Buffer) => Number(b.readBigUInt64LE())
 const wide = (s: string) => Buffer.from(s + '\0', 'utf16le')
@@ -35,6 +49,39 @@ function systemBindings(host: HostKoffi) {
     bindings.set(host, pair)
   }
   return pair
+}
+
+/** Drain owned handles once, even when a native close throws or returns FALSE. */
+export function withHandles<T>(close: KoffiFunction, handles: number[], operation: () => T): T {
+  const errors: unknown[] = []
+  let value: T
+  try { value = operation() } catch (error) { errors.push(error) }
+  const primary = errors.length
+  while (handles.length) {
+    const handle = handles.pop()!
+    try {
+      if (!close(handle)) throw new Error('CloseHandle returned FALSE')
+    } catch (error) { errors.push(error) }
+  }
+  if (errors.length > primary) {
+    const detail = primary ? windowsDiagnostic(errors[0], '') : ''
+    const message = 'Windows CloseHandle cleanup incomplete' + (detail ? ' after ' + detail : '')
+    const failure = new AggregateError(errors, message)
+    diagnostics.set(failure, message)
+    throw failure
+  }
+  if (primary) throw errors[0]
+  return value!
+}
+
+/** Retain the first release outcome without retrying a potentially recycled handle. */
+export function releaseOnce(close: KoffiFunction, handles: number[]) {
+  let failure: unknown
+  return () => {
+    if (failure) throw failure
+    try { withHandles(close, handles, () => undefined) }
+    catch (error) { failure = error; throw error }
+  }
 }
 
 /** Load the Win64 kernel and security APIs from the host runtime. */
@@ -84,7 +131,7 @@ export function windowsNative() {
   function user(processHandle: number) {
     const handle = Buffer.alloc(8)
     required(openToken(processHandle, 8, handle), 'process token')
-    try { return tokenSid(ptr(handle)) } finally { close(ptr(handle)) }
+    return withHandles(close, [ptr(handle)], () => tokenSid(ptr(handle)))
   }
   const sid = user(-1)
   function descriptor<T>(dir: boolean, fn: (sa: Buffer) => T): T {
@@ -118,7 +165,7 @@ export function windowsNative() {
     required(attributes(handle, 1, standard, standard.length), 'standard information')
     required(attributes(handle, 18, identity, identity.length), 'FileIdInfo')
     if (tag.readUInt32LE() & 0x400 || tag.readUInt32LE(4) || standard[20] || !!standard[21] !== dir ||
-      !dir && standard.readUInt32LE(16) !== 1 || identity.subarray(8).every(byte => !byte)) throw new Error('unsafe Windows object')
+      !dir && standard.readUInt32LE(16) !== 1 || identity.subarray(8).every(byte => !byte)) throw inspectionFailure('unsafe Windows object')
     if (privateObject) {
       const sd = Buffer.alloc(8)
       const owner = Buffer.alloc(8)
@@ -138,7 +185,7 @@ export function windowsNative() {
     }
     return identity.toString('hex')
   }
-  function open(path: string, dir: boolean, access = 0x20080, share = 3) {
+  function open(path: string, dir: boolean, access = dir && path !== parse(path).root ? 0x200a0 : 0x20080, share = 3) {
     const handle = create(wide(path), access, share, null, 3, dir ? 0x2200000 : 0x200000, 0)
     if (handle === -1) throw new Error('Windows open failed ' + error())
     return handle
@@ -154,6 +201,9 @@ export function windowsNative() {
     for (const part of ['', ...path.slice(current.length).split(sep).filter(Boolean)]) {
       if (/[. ]$/u.test(part)) throw new Error('ambiguous path component')
       current = join(current, part)
+      // Attribute and READ_CONTROL queries alone bypass share accounting.
+      // FILE_TRAVERSE (the FILE_EXECUTE bit) counts as read without listing
+      // children. The drive root cannot be renamed and needs only inspection.
       const handle = open(current, true)
       handles.push(handle)
       inspect(handle, true, current === privateRoot)
@@ -169,13 +219,13 @@ function scoped<T>(fn: (win: Win, handles: number[]) => T): Result<T> {
   try {
     const win = windowsNative()
     const handles: number[] = []
-    try { return ok(fn(win, handles)) } finally { for (const h of handles.reverse()) win.close(h) }
-  } catch (error) { return fail('store-path-unsafe', describeError(error)) }
+    return ok(withHandles(win.close, handles, () => fn(win, handles)))
+  } catch (error) { return fail('store-path-unsafe', windowsDiagnostic(error, 'Windows Store verification failed')) }
 }
 
 function verifyFile(win: Win, path: string) {
   const handle = win.open(path, false)
-  try { return win.inspect(handle, false, true, /-(?:wal|shm|journal)$/u.test(path)) } finally { win.close(handle) }
+  return withHandles(win.close, [handle], () => win.inspect(handle, false, true, /-(?:wal|shm|journal)$/u.test(path)))
 }
 
 /** Recheck a private SQLite object before or after a driver operation. */
@@ -225,7 +275,7 @@ export function windowsLayout(paths: ProtectedStorePaths, create: boolean, exclu
     for (const name of readdirSync(stores)) {
       if (!/^store-[a-f0-9]{64}$/u.test(name)) throw new Error('unexpected Store directory')
       const h = win.open(join(stores, name), true)
-      try { win.inspect(h, true, true) } finally { win.close(h) }
+      withHandles(win.close, [h], () => win.inspect(h, true, true))
     }
     const files = [paths.identityDatabase, paths.installKey, paths.database, paths.lease]
     for (const dir of [paths.identityDirectory, paths.directory]) {
@@ -240,7 +290,7 @@ export function windowsLayout(paths: ProtectedStorePaths, create: boolean, exclu
     for (const path of files) {
       if (fresh.has(dirname(path))) {
         const h = win.descriptor(false, sa => required(win.create(wide(path), 0xc0000000, 0, sa, 1, 0x200000, 0), 'exclusive file creation'))
-        try {
+        withHandles(win.close, [h], () => {
           win.inspect(h, false, true)
           if (path === paths.installKey) {
             const written = Buffer.alloc(4)
@@ -248,7 +298,7 @@ export function windowsLayout(paths: ProtectedStorePaths, create: boolean, exclu
             if (written.readUInt32LE() !== 32) throw new Error('short key write')
           }
           required(win.k('int FlushFileBuffers(intptr)')(h), 'flush')
-        } finally { win.close(h) }
+        })
       }
       verifyFile(win, path)
     }
@@ -263,26 +313,25 @@ export function windowsLease(path: string, identity: Pick<Lease, 'store' | 'owne
     win.pin(dirname(path), handles, dirname(path))
     const h = win.create(wide(path), 0xc0000000, 0, null, 3, 0x200000, 0)
     if (h === -1) return win.error() === 32 ? 'busy' : 'unavailable'
-    try {
-      const id = win.inspect(h, false, true)
-      const parents = handles.splice(0)
-      let held = true
-      return {
-        ...identity,
-        assertHeld(): Result<true> {
-          try {
-            if (held && win.inspect(h, false, true) === id) return ok(true)
-          } catch { /* cannot establish continuity */ }
-          return fail('lease-lost', 'the Windows Store handle is unavailable')
-        },
-        async dispose() {
-          if (!held) return
-          held = false
-          win.close(h)
-          for (const parent of parents.reverse()) win.close(parent)
-        },
-      }
-    } catch (error) { win.close(h); throw error }
+    handles.push(h)
+    const id = win.inspect(h, false, true)
+    let held = true
+    const release = releaseOnce(win.close, handles.slice())
+    const lease = {
+      ...identity,
+      assertHeld(): Result<true> {
+        try {
+          if (held && win.inspect(h, false, true) === id) return ok(true)
+        } catch { /* cannot establish continuity */ }
+        return fail('lease-lost', 'the Windows Store handle is unavailable')
+      },
+      async dispose() {
+        held = false
+        release()
+      },
+    }
+    handles.length = 0
+    return lease
   })
   if (!result.ok) return result
   if (result.value === 'busy') return fail('registry-contended', 'another Windows Store holder is active')

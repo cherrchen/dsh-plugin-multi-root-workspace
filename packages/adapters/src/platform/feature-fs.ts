@@ -8,7 +8,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
 import type { BigIntStats, Dirent, Stats } from 'node:fs'
 import { watch as fsWatch } from 'node:fs'
 import { chmod, lstat, mkdir, open, readdir, realpath, rename, stat, unlink } from 'node:fs/promises'
@@ -580,13 +580,78 @@ async function readHeadText(
   }
 }
 
+function contextStamp(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+}
+
+// Only the supervised Skills read supplies this private callback. Keep the
+// physical identity, byte ceiling and decoder on the original strict port.
+type SkillBinding = {
+  stamp: string
+  record(proof: {
+    path: string
+    bound(): boolean
+    verify(budget: Budget, content: string, digest: string): boolean
+  }): void
+}
+
+function bindSkill(path: string, stamp: string, text: string, ceiling: number) {
+  const expected = createHash('sha256').update(text).digest('hex')
+  const matches = (s: BigIntStats) => s.isFile() && s.ino !== 0n && contextStamp(s) === stamp
+  const bound = () => {
+    try {
+      return matches(lstatSync(path, { bigint: true })) && realpathSync(path) === path
+    } catch {
+      return false
+    }
+  }
+  const verify = (budget: Budget, content: string, digest: string) => {
+    const active = () => !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
+    if (!active() || !bound()) return false
+    try {
+      const fd = openSync(path, fsConstants.O_RDONLY | NO_FOLLOW | NONBLOCK)
+      try {
+        const info = fstatSync(fd, { bigint: true })
+        if (!matches(info) || info.size > BigInt(ceiling) || !bound()) return false
+        const length = Number(info.size)
+        const buffer = Buffer.allocUnsafe(Math.min(length, 64 * 1024))
+        const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+        const hash = createHash('sha256')
+        for (let offset = 0; offset < length;) {
+          if (!active()) return false
+          const count = readSync(fd, buffer, 0, Math.min(buffer.length, length - offset), offset)
+          if (!count) return false
+          hash.update(decoder.decode(buffer.subarray(0, count), { stream: true }))
+          offset += count
+        }
+        if (hash.update(decoder.decode()).digest('hex') !== expected || !active()) return false
+        // Hash the rendered input separately, without splitting surrogate pairs.
+        const body = createHash('sha256')
+        for (let start = 0; start < content.length;) {
+          if (!active()) return false
+          let end = Math.min(start + 64 * 1024, content.length)
+          if (end < content.length && /[\uD800-\uDBFF]/u.test(content[end - 1]!)) end--
+          body.update(content.slice(start, end))
+          start = end
+        }
+        return body.digest('hex') === digest && matches(fstatSync(fd, { bigint: true })) && bound() && active()
+      } finally {
+        closeSync(fd)
+      }
+    } catch {
+      return false
+    }
+  }
+  return Object.freeze({ path, bound, verify })
+}
+
 async function contextStat(path: string): Promise<Result<ContextFsPathStat>> {
   const result = await lstatPath(path)
   if (!result.ok) return result
   let stamp: string | undefined
   try {
     const info = await lstat(path, { bigint: true })
-    stamp = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+    stamp = contextStamp(info)
   } catch {
     stamp = undefined
   }
@@ -1960,6 +2025,12 @@ export function createNodeContextFsPort(options: LocalFilesPortOptions = {}): No
       const read = await readTextBounded(path, maxBytes,
         { followSymlinks, maxAllowed: maxReadLimit, ...(!followSymlinks ? { expectedCanonical: path } : {}) })
       if (!read.ok) return read
+      if (!followSymlinks && readOptionsArg && Object.hasOwn(readOptionsArg, 'managedSkill')) {
+        const binding = (readOptionsArg as { managedSkill: SkillBinding }).managedSkill
+        const proof = bindSkill(path, binding.stamp, read.value.content, maxBytes)
+        if (!proof.bound()) return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted skill changed')
+        binding.record(proof)
+      }
       return ok(read.value.content)
     },
     readHead: async (path: string, maxBytes: number) => await readHeadText(path, maxBytes,

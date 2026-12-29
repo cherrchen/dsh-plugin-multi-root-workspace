@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto'
 import { verifyInstalledMigration } from '@dsh-plugin-multi-root-workspace/authority/owner'
 import { provisionAuthorityStore } from './internal/provision.ts'
-import { inspectProfileDirectory } from './internal/profile-authority.ts'
+import { inspectProfileDirectory, withInstallationResources } from './internal/profile-authority.ts'
 export { takeInheritedAuthority } from './internal/boot.ts'
 import { liveBoots } from './internal/boot.ts'
 import { childExitPort } from './internal/managed-exit.ts'
@@ -55,6 +55,7 @@ import { createAuthorityFollower } from '@dsh-plugin-multi-root-workspace/author
 import { createAuthorityOwner } from '@dsh-plugin-multi-root-workspace/authority/owner'
 import { createNativeTransport, type AttachPeer } from '@dsh-plugin-multi-root-workspace/adapters/ipc'
 import {
+  consumeLeaseContention,
   createPhysicalIdentity,
   createPlatformLeaseProvider,
   PLATFORM_ERROR_CODES,
@@ -397,69 +398,82 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
       maxAdditionalRoots: boundaries.maxAdditionalRoots }),
   }, supervised, control, coldExit)
   if (!attached.ok) return installation && !verified() ? invalidate() : attached
-  const current = await inspectProfileDirectory(dir, budget)
-  if (installation && (attached.value.role !== 'owner' || !verified())) {
-    try { return await invalidate() } finally { await attached.value.dispose() }
-  }
-  if (!current.ok || current.value.anchor !== profile.anchor || current.value.locator !== locator) {
-    await attached.value.dispose()
-    return fail('profile-mismatch', 'Profile changed while attaching')
-  }
-  if (coldExit && attached.value.role === 'owner') originalOwner = attached.value
-  if (supervised) {
-    const host = attached.value
-    const valid = () => {
-      const dispatch = supervised()
-      return dispatch && host.connected && dispatch.binding.role === host.role &&
-        dispatch.binding.authorityGeneration === host.generation ? dispatch : undefined
+  return withInstallationResources<Result<AuthorityHost>>(async own => {
+    let transferred = false
+    own('Authority Host', { async dispose() {
+      if (!transferred) await attached.value.dispose()
+    } })
+    const current = await inspectProfileDirectory(dir, budget)
+    if (installation && (attached.value.role !== 'owner' || !verified())) return invalidate()
+    if (!current.ok || current.value.anchor !== profile.anchor || current.value.locator !== locator) {
+      return fail('profile-mismatch', 'Profile changed while attaching')
     }
-    const api = host.facade
-    const register = api.register.bind(api)
-    const retire = api.retire.bind(api)
-    let registered: { dispatch: OrderedDispatch; version: U64; roster: Hash } | undefined
-    api.register = async (request, b) => {
-      const current = valid()
-      const snapshot = structuredClone(request)
-      if (!current?.matches(snapshot) || (control && host.role === 'follower' && snapshot.runtime.processInstance !== control.instance)) {
-        return fail('registration-required', 'the supervised dispatch is unavailable')
+    if (coldExit && attached.value.role === 'owner') originalOwner = attached.value
+    if (supervised) {
+      const host = attached.value
+      const valid = () => {
+        const dispatch = supervised()
+        return dispatch && host.connected && dispatch.binding.role === host.role &&
+          dispatch.binding.authorityGeneration === host.generation ? dispatch : undefined
       }
-      const result = await register(snapshot, b)
-      if (result.ok) {
-        const domains = snapshot.domains.map(domain => domain.version === ZERO_U64 ? { ...domain, version: result.value } : domain)
-        const roster = sha256Hex(canonicalJson(domains.sort((a, b) => a.scope.localeCompare(b.scope))))
-        registered = { dispatch: current, version: result.value, roster }
+      const api = host.facade
+      const register = api.register.bind(api)
+      const retire = api.retire.bind(api)
+      let registered: { dispatch: OrderedDispatch; version: U64; roster: Hash } | undefined
+      api.register = async (request, b) => {
+        const current = valid()
+        const snapshot = structuredClone(request)
+        if (!current?.matches(snapshot) || (control && host.role === 'follower' && snapshot.runtime.processInstance !== control.instance)) {
+          return fail('registration-required', 'the supervised dispatch is unavailable')
+        }
+        const result = await register(snapshot, b)
+        if (result.ok) {
+          const domains = snapshot.domains.map(domain => domain.version === ZERO_U64 ? { ...domain, version: result.value } : domain)
+          const roster = sha256Hex(canonicalJson(domains.sort((a, b) => a.scope.localeCompare(b.scope))))
+          registered = { dispatch: current, version: result.value, roster }
+        }
+        return result
       }
-      return result
-    }
-    api.retire = async (request, b) => {
-      if (!registered || registered.version !== request.version || valid() !== registered.dispatch ||
-        registered.dispatch.phase() !== 'disposed') {
-        return fail('retirement-incomplete', 'supervised dispatch cleanup was not established')
+      api.retire = async (request, b) => {
+        if (!registered || registered.version !== request.version || valid() !== registered.dispatch ||
+          registered.dispatch.phase() !== 'disposed') {
+          return fail('retirement-incomplete', 'supervised dispatch cleanup was not established')
+        }
+        return retire(request, b)
       }
-      return retire(request, b)
+      if (control && host.role === 'follower') {
+        followerExits.set(host, Object.freeze({
+          instance: control.instance,
+          async defer(version: U64, binding: Hash) {
+            const current = valid()
+            if (!current || current.digest !== binding || current.phase() !== 'disposed' ||
+              (registered ? registered.version !== version || registered.dispatch !== current : version !== ZERO_U64)) {
+              throw new Error('retirement-incomplete')
+            }
+            const roster = registered?.roster ?? sha256Hex(canonicalJson([]))
+            if (!await control.ask({ version, binding, gen: host.generation, roster })) throw new Error('retirement-incomplete')
+          },
+        }))
+      }
     }
-    if (control && host.role === 'follower') {
-      followerExits.set(host, Object.freeze({
-        instance: control.instance,
-        async defer(version: U64, binding: Hash) {
-          const current = valid()
-          if (!current || current.digest !== binding || current.phase() !== 'disposed' ||
-            (registered ? registered.version !== version || registered.dispatch !== current : version !== ZERO_U64)) {
-            throw new Error('retirement-incomplete')
-          }
-          const roster = registered?.roster ?? sha256Hex(canonicalJson([]))
-          if (!await control.ask({ version, binding, gen: host.generation, roster })) throw new Error('retirement-incomplete')
-        },
-      }))
-    }
-  }
-  return attached
+    transferred = true
+    return attached
+  })
 }
 
 export { provisionAuthorityStore } from './internal/provision.ts'
 
-function disposeQuietly(task: () => Promise<void>): Promise<void> {
-  return task().catch(() => undefined)
+async function cleanupComplete(task: () => Promise<void>): Promise<boolean> {
+  try {
+    await task()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function incompleteStartup(code: string): Result<never> {
+  return fail(code, 'Authority startup failed and cleanup is incomplete')
 }
 
 /**
@@ -607,24 +621,28 @@ async function openAuthorityHost(
       id: newId,
     })
     if (!opened.ok) return opened
-    const bound = opened.value.identity.binding(profile.id)
-    if (!bound.ok || !bound.value) {
-      await opened.value.dispose()
-      return bound.ok ? fail('binding-stale', 'missing Profile binding') : bound
-    }
-    const operation = bound.value.operation
-    const guard = options.mediumGuard
-    if (guard ? !operation?.startsWith('medium-v1:' + guard.digest + ':') : operation?.startsWith('medium-v1:')) {
-      await opened.value.dispose()
-      return fail('legacy-writer-not-isolated', 'installation medium does not match the published binding')
-    }
-    if (operation?.includes('legacy-v1:')) {
-      const records = opened.value.installationMigrations(lease)
-      const verified = records.ok ? verifyInstalledMigration(bound.value.operation, records.value) : records
-      if (!verified.ok) {
-        await opened.value.dispose()
-        return verified
+    // Until validation succeeds the Owner only owns the Lease.
+    const validate = (): Result<true> => {
+      const bound = opened.value.identity.binding(profile.id)
+      if (!bound.ok) return bound
+      if (!bound.value) return fail('binding-stale', 'missing Profile binding')
+      const operation = bound.value.operation
+      const guard = options.mediumGuard
+      if (guard ? !operation?.startsWith('medium-v1:' + guard.digest + ':') : operation?.startsWith('medium-v1:')) {
+        return fail('legacy-writer-not-isolated', 'installation medium does not match the published binding')
       }
+      if (!operation?.includes('legacy-v1:')) return ok(true)
+      const records = opened.value.installationMigrations(lease)
+      return records.ok ? verifyInstalledMigration(operation, records.value) : records
+    }
+    let checked: Result<true>
+    try {
+      checked = validate()
+    } catch {
+      checked = fail('store-unavailable', 'opening the Store failed')
+    }
+    if (!checked.ok) {
+      return await cleanupComplete(() => opened.value.dispose()) ? checked : incompleteStartup(checked.error.code)
     }
     heldLease = lease
     openedStore = opened.value
@@ -677,8 +695,8 @@ async function openAuthorityHost(
   }
   state.owner = undefined
   openedStore = undefined
-  await disposeQuietly(() => owner.dispose())
-  if (started.error.code !== 'registry-contended') return started
+  if (!await cleanupComplete(() => owner.dispose())) return incompleteStartup(started.error.code)
+  if (started.error.code !== 'registry-contended' || !consumeLeaseContention(leaseProvider, started)) return started
 
   // Another live process holds the Store lease: attach as Follower, never open the DB.
   const followerTransport = createNativeTransport({
@@ -718,8 +736,7 @@ async function openAuthorityHost(
   })
   const connected = await follower.connect(options.budget)
   if (!connected.ok) {
-    await disposeQuietly(() => follower.dispose())
-    return connected
+    return await cleanupComplete(() => follower.dispose()) ? connected : incompleteStartup(connected.error.code)
   }
   state.follower = follower
   state.generation = follower.generation

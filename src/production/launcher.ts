@@ -11,7 +11,9 @@ import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { bindManagedReminders, takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
+import { installManagedSkillsProvider } from './managed-skills-provider.ts'
 import { createManagedSkillsPanel } from './managed-skills-panel.ts'
+import { createManagedWorktreeLoad } from './managed-worktree-settings.ts'
 import { createManagedWorktreePanel } from './managed-worktree-panel.ts'
 import { sessionProposalRef } from './managed-session-ids.ts'
 import { bindManagedWorktreeTracker, consumeManagedReminders } from './managed-worktree-tracker.ts'
@@ -51,14 +53,17 @@ async function openInheritedHost(ctx: Context, legacyRoot: string) {
 }
 
 /** The installer supplies an idle DSH world. Start serving only after both parent checks. */
-export async function serveInheritedNative(load: () => ReturnType<LoadWorld>) {
-  return serveInheritedHost(mode => {
+export async function serveInheritedNative(load: (descriptor: Parameters<LoadWorld>[1]) => ReturnType<LoadWorld>) {
+  return serveInheritedHost((mode, descriptor) => {
     if (mode !== 'native') throw new Error('private-launch-required')
-    return load()
+    return load(descriptor)
   })
 }
 
-type LoadWorld = (mode: 'native' | 'enhanced') => Promise<{
+type LoadWorld = (
+  mode: 'native' | 'enhanced',
+  worktrees: ReturnType<typeof createManagedWorktreeLoad>['descriptor'],
+) => Promise<{
   ctx: Context
   legacyRoot: string
   confirmRoots?: import('./managed-change.ts').ConfirmRoots
@@ -75,18 +80,25 @@ type LoadWorld = (mode: 'native' | 'enhanced') => Promise<{
 export async function serveInheritedHost(load: LoadWorld) {
   await serveManagedChild(async launch => {
     if (!launch.evidencePin || !launch.authorityAddress) throw new Error('private-launch-required')
-    const world = await load(launch.mode)
+    const switches = createManagedWorktreeLoad()
+    const world = await load(launch.mode, switches.descriptor)
+    let worktreeSettings: ReturnType<typeof switches.prepare> | undefined
+    let legacyRoot: string
     let instance: Awaited<ReturnType<typeof openInheritedHost>>
-    const legacyRoot = world.legacyRoot
     try {
+      worktreeSettings = switches.prepare(world.ctx)
+      legacyRoot = world.legacyRoot
       instance = await openInheritedHost(world.ctx, legacyRoot)
     } catch (error) {
-      await world.release()
+      try { worktreeSettings?.release() } finally { await world.release() }
       throw error
     }
+    let releaseSkills: (() => Promise<void>) | undefined
     return {
       host: instance.host,
       async start() {
+        worktreeSettings.activate()
+        releaseSkills = await installManagedSkillsProvider(world.ctx, instance.skills)
         if (world.ctx.get('commands')) {
           const startup = installedAuthority(world.ctx)
           if (!startup || startup.retired || world.ctx.get('multiRootRegistry')) throw new Error('invalid-composition')
@@ -123,7 +135,11 @@ export async function serveInheritedHost(load: LoadWorld) {
         await world.start(instance.host, instance.originOf, instance.files, instance.skills)
       },
       async release() {
-        try { await instance.release() } finally { await world.release() }
+        try { worktreeSettings.release() } finally {
+          try { await releaseSkills?.() } finally {
+            try { await instance.release() } finally { await world.release() }
+          }
+        }
       },
     }
   })

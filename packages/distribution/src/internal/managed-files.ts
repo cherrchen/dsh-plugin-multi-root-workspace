@@ -34,6 +34,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/features/files'
 import { parseSkillInvocation, type SkillInvocation, type SkillsCatalog } from '@dsh-plugin-multi-root-workspace/features/context'
 import { dispatchCallId, inFileDispatch } from './managed-call-ids.ts'
+import { managedSkills, type SkillReview } from './managed-skills-batch.ts'
 import { inOpsProjection } from './managed-ops.ts'
 import type { InstalledDispatch } from './managed-dispatch.ts'
 import type { ManagedHost } from '../bootstrap.ts'
@@ -77,7 +78,8 @@ export type SupervisedFiles = Readonly<{
 
 export type SupervisedSkills = Readonly<{
   listCatalog(origin: OriginRef, budget: Budget): Promise<Result<SkillsCatalog>>
-  getInvocation(origin: OriginRef, budget: Budget, name: string): Promise<Result<SkillInvocation>>
+  getInvocation(origin: OriginRef, budget: Budget, name: string, audience?: 'user' | 'model'): Promise<Result<SkillInvocation>>
+  consumeBatch(origin: OriginRef, budget: Budget, receipts: readonly SkillInvocation[], publish: (claim: () => boolean) => boolean): Promise<Result<void>>
 }>
 
 type Slot = { gate: FeatureGate; origin: OriginRef; run: FeatureGate['run']; service: 'files' | 'skills' }
@@ -219,9 +221,10 @@ export function managedFiles(
   const skill = async <T>(
     origin: OriginRef,
     parent: Budget,
-    operation: 'skills.listCatalog' | 'skills.getInvocation',
+    operation: 'skills.listCatalog' | 'skills.getInvocation' | 'skills.consumeBatch',
     name: string | undefined,
     invoke: (budget: Budget) => Promise<Result<T>>,
+    review?: SkillReview,
   ): Promise<Result<T>> => {
     if (!origin || reads.getStore() !== undefined || activeOperationFrame() !== undefined ||
       inFileDispatch() || inOpsProjection()) {
@@ -246,6 +249,7 @@ export function managedFiles(
       return fail('capability-condition-unavailable', 'the installed Host has no skills route requirement')
     }
     const enabled = composition.settings().values.skillsGlobal !== false
+    if (review?.consume && !enabled) return stale()
     const ready = host.precheck({ need: skillsNeed })
     if (!ready.ok) return ready
     const snapshot = await source.management(Object.freeze({ signal: parentSignal, deadlineMonoMs: parentDeadline }))
@@ -254,7 +258,7 @@ export function managedFiles(
     if (!serving() || composition.disposed || !source.current() ||
       parent.signal !== parentSignal || parent.deadlineMonoMs !== parentDeadline ||
       parentSignal.aborted || performance.now() >= parentDeadline ||
-      composition.settings().values.skillsGlobal !== enabled ||
+      (composition.settings().values.skillsGlobal !== false) !== enabled ||
       host.binding !== binding || host.capabilityResolver !== resolver ||
       composition.skills !== skillsFeature || skillsFeature.listCatalog !== skillsList ||
       skillsFeature.getInvocation !== skillsGet) {
@@ -276,8 +280,8 @@ export function managedFiles(
     return deliver(origin, parent, source, skillsNeed, targets, expected, args,
       () => composition.skills === skillsFeature && skillsFeature.listCatalog === skillsList &&
         skillsFeature.getInvocation === skillsGet &&
-        composition.settings().values.skillsGlobal === enabled,
-      invoke, view)
+        (composition.settings().values.skillsGlobal !== false) === enabled,
+      invoke, view, review)
   }
 
   async function deliver<T>(
@@ -291,6 +295,7 @@ export function managedFiles(
     methodCurrent: () => boolean,
     invoke: (budget: Budget) => Promise<Result<T>>,
     view?: ManagementView,
+    review?: SkillReview,
   ): Promise<Result<T>> {
     const parentSignal = parent.signal
     const parentDeadline = parent.deadlineMonoMs
@@ -460,7 +465,13 @@ export function managedFiles(
             if (!reviewed.ok || !current() || !observed.value.current().ok ||
               activeOperationFrame()?.handle !== frame.handle) return stale()
           }
-          const result = await body({ origin, admission: structuredClone(frame.admission), scope })
+          if (review?.consume) {
+            return review.consume(scope, () => current() && observed.value.current().ok &&
+              activeOperationFrame()?.handle === frame.handle && host.enforcement.operation(handle)?.admission === frame.admission) as Result<U>
+          }
+          const context = { origin, admission: structuredClone(frame.admission), scope,
+            ...(review ? { managedSkillReview: review } : {}) }
+          const result = await body(context)
           if (!result.ok) return result
           const after = observed.value.current()
           if (!after.ok) return after
@@ -473,6 +484,9 @@ export function managedFiles(
 
     try {
       const budget = Object.freeze({ signal: parentSignal, deadlineMonoMs: parentDeadline })
+      if (review?.consume) {
+        return await run<T>(expected, budget, async () => stale())
+      }
       const slot: Slot = { gate, origin, run, service: view === undefined ? 'files' : 'skills' }
       const result = await reads.run(slot, () => invoke(budget))
       return result.ok && (turns !== 2 || !current()) ? stale() : result
@@ -483,12 +497,14 @@ export function managedFiles(
 
   const bytes = bind('readBytes', files.readBytes)
   const found = bind('search', files.search)
-  const skills: SupervisedSkills = Object.freeze({
-    listCatalog: (origin, budget) => skill(origin, budget, 'skills.listCatalog', undefined,
+  const skills = managedSkills(
+    (origin, budget) => skill(origin, budget, 'skills.listCatalog', undefined,
       b => skillsList.call(skillsFeature, { origin, budget: b })),
-    getInvocation: (origin, budget, name) => skill(origin, budget, 'skills.getInvocation', name,
-      b => skillsGet.call(skillsFeature, { origin, budget: b, name })),
-  })
+    (origin, budget, name, review) => skill(origin, budget, 'skills.getInvocation', name,
+      b => skillsGet.call(skillsFeature, { origin, budget: b, name }), review),
+    (origin, budget, review) => skill(origin, budget, 'skills.consumeBatch', undefined,
+      async () => stale(), review),
+  )
   return Object.freeze({
     read: bind('read', files.read),
     list: bind('list', files.list),

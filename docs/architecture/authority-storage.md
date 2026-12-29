@@ -4,18 +4,18 @@ id: arch-authority-storage
 type: architecture
 status: current
 lang: zh
-date: 2026-12-16
+date: 2026-12-29
 ---
 
 # 架构：Authority 与存储（S6-2）
 
 ## 职责与边界
 
-本页描述 S6-2 已实现的私有包 Authority、SQLite 存储、平台保护、IPC 与组合入口：`packages/authority/`、`packages/adapters/`（`sqlite`、`platform`、`ipc` 三个导出）、`packages/distribution/` 的 `bootstrap` 入口，以及 `packages/application/src/ports.ts` 中随本阶段补充的端口。冻结目标见 [storage-v1](../target/architecture/storage-v1.md)、[core-v1](../target/architecture/core-v1.md)、[ports-v1](../target/architecture/ports-v1.md)、[integration-v1](../target/architecture/integration-v1.md) 与 [behavior-v1](../target/contracts/behavior-v1.md)。
+S6-2 私有包与端口见下表。冻结目标见 [storage-v1](../target/architecture/storage-v1.md)、[core-v1](../target/architecture/core-v1.md)、[ports-v1](../target/architecture/ports-v1.md)、[integration-v1](../target/architecture/integration-v1.md) 与 [behavior-v1](../target/contracts/behavior-v1.md)。
 
 边界：
 
-- 本页记录已经实现且被真实 SQLite、内核 `flock`、Unix 域套接字及 Darwin/Linux/Windows 平台原生测试验证的结构；受控分支的接入范围见[生产装配](distribution-production-wiring.md)。普通安装仍走原入口。
+- 既有结构经真实 SQLite、内核 `flock`、Unix 域套接字及三平台原生测试验证。受控分支的接入范围见[生产装配](distribution-production-wiring.md)。普通安装仍走原入口。
 - 实现遵循 ADR-0061（单写者代际 fencing）、ADR-0068（撤销）、ADR-0069（物理身份）、ADR-0071（迁移与回滚）、ADR-0081（准入式撤销，无逐步骤准入、单槽执行锁或等待全部已准入 I/O）与 ADR-0082（路径授权）；不修改冻结目标或历史 ADR 正文。
 - 本层不实现 DSH 执行入口、文件效果适配、PTY/进程围栏、Host 生命周期装配、远端业务或发布制品；这些义务保持未到期 `NOT_RUN`，见[阶段报告](../reports/2026-12-16-stage-6-authority-storage-acceptance.md)。
 - 内存端口与共享逻辑合同测试只证明判定与顺序，不构成 Authority、IPC 或平台运行证据；本页不产生 `SUPPORTED`、平台认证或 `certification: false` 以外的结论。
@@ -46,7 +46,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 [受管安装与冷启动](managed-installation.md)负责首次预留、旧域认领、建库中断恢复、停写核验和受控重开。
 
-**启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
+**启动与选主。** `startAuthorityHost` 先用 `verifyProtectedStore` 核验 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、宿主物理身份提供者、SQLite 打开器和认证传输。Owner 依次执行“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”。退役先共享关闭 Promise，再排空在途启动并回收资源，不进入下一阶段，保留已提交事实。失败时按监听器、Store、Lease 顺序各释放一次。释放出错则禁止本实例重启，私有 `dispose()` 汇报首因及各异常。隔离库封存拒写。交接前校验失败由组合根关库。清理失败保留首码，禁止切换。Owner 清理成功后，须向原 Lease 提供者一次性核销本次内核竞争证明才可转为 Follower。重试耗尽拒绝。Follower 仅验布局、认证附加，不开库。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
 
 **受管提醒。** [worktree-reminders](../../tests/integration/worktree-reminders.spec.ts) 只传候选 ID 与 Git 证明，写另带代次、修订及适用模式。Owner 在原队列重验受管连接、来源、租约、预算、开关与检出，调用本机消费者。仅返回代次、修订与命中的忽略和推迟 ID。缺证拒绝，Follower 不写侧文件。
 
@@ -58,7 +58,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **受管目录与限额。** [安装桥接](../../src/production/installed-authority.ts)固定启动时的附加根上限和保护目录（已配置的 DSH Home、旧域锁目录、Store 与 IPC 目录），Owner 与 Follower 在握手时核对同一组边界。显式限额同时绑定安装计划和受管启动地址。Owner 在列举、提案、事务和执行投影中用主根当前物理目录判定重叠，WorkspaceKey 仍取会话主根原拼写。主根无法解析时拒绝判定。Owner 与 Follower 各自复核当前 Scope 的 Home 配置。读取不能仅凭业务未就绪改写高水位故障的 `outcome-unknown`。配置漂移时拒绝新业务，退役和原请求查询仍按固定目录校验，不依赖已卸载的 Scope 行。
 
-**写入与幂等。** 每个变更在 Store 顺序器中运行：读取最新快照与观察、在事务外固定物理锚、在事务内重新分类与复核限制、确认目标、生成规范计划与摘要；确认 token 一次性消费并与计划/Profile/Store/代际/操作/目标绑定。提交在同一 BEGIN IMMEDIATE 事务内重读并复核版本、授权、几何、受保护边界与风险域，核对提交者登记版本，收紧授权时经 SQLite 私有事务视图重读全部 Host 风险域并验证屏障与封闭证明，再写 `commits`、`consumption`、`receipt` 并 CAS 推进 rev；回执只存脱敏摘要与主体绑定。Owner 路径提交后再次提交同一已消费 token/请求返回 `capability-used`，按 request id 查询回执返回原回执；直接存储层请求幂等要求规范计划字节一致（含同一 incarnation），带新 incarnation 的再次提交返回 `request-conflict`。旧 generation、旧 lease 主体或旧 nonce 的请求返回 `authority-changed`/`lease-lost`，不写入。`refresh` 只重算分类与发布，不写数据库。
+**写入与幂等。** 每个变更在 Store 顺序器中运行：读取最新快照与观察、在事务外固定物理锚（释放失败则观察失证、拒绝新增计划）、在事务内重新分类与复核限制、确认目标、生成规范计划与摘要；确认 token 一次性消费并与计划/Profile/Store/代际/操作/目标绑定。提交在同一 BEGIN IMMEDIATE 事务内重读并复核版本、授权、几何、受保护边界与风险域，核对提交者登记版本，收紧授权时经 SQLite 私有事务视图重读全部 Host 风险域并验证屏障与封闭证明，再写 `commits`、`consumption`、`receipt` 并 CAS 推进 rev；回执只存脱敏摘要与主体绑定。Owner 路径提交后再次提交同一已消费 token/请求返回 `capability-used`，按 request id 查询回执返回原回执；直接存储层请求幂等要求规范计划字节一致（含同一 incarnation），带新 incarnation 的再次提交返回 `request-conflict`。旧 generation、旧 lease 主体或旧 nonce 的请求返回 `authority-changed`/`lease-lost`，不写入。`refresh` 只重算分类与发布，不写数据库。
 
 **成员顺序。** 删除或撤销成员后，位置可能不连续。Owner 追加新成员时，在同一事务中按当前工作区的既有顺序依次编号，只更新位置发生变化的成员，再将新成员放到末尾。显式排序复用 `persistOrder`，保留原成员身份与授权代次。
 
@@ -68,7 +68,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **迁移与 Profile。** 旧 JSON 以严格只读解码进入 `pending` 记录；导入前须有绑定源摘要的旧写者停止与受控安装证据，`mutate` 事务内导入本地/远端登记并复核摘要，损坏/重复项按索引与源摘要隔离且不部分导入；相同确认只在原摘要下幂等，旧 canonical-key 导入到原拼写并留空墓碑，已撤销授权不被旧副本复活；组合根经 `migrationSource` 提供受控来源。Owner 对 `migrate` 预留整个 Store，在提案、批准与提交时核对源和隔离证明，事务内重读导入行并复算摘要，同步封存、消费与写入回执。高水位以 `identity.sqlite` 中的 Store 绑定与 receipt 链判定，离群/冲突/quarantine 不被当作可回滚。Profile Copy/Rename/Rebind 提供绑定保留、最低权限筛选、连续性计划与旧 epoch 拒绝，由测试与后续 Host 装配调用。
 
-**平台与传输。** POSIX 下 `prepareProtectedStore` 在独立子进程固定 `umask 077` 后创建私有布局，父进程在创建前/后以私有根路径逐段 lstat/打开校验、最终文件 `O_NOFOLLOW` 与 inode 核对，不事后 chmod 补救；外部 owner、宽 ACL、symlink/hardlink、意外 sidecar 或不可证明的私有性均拒绝打开。创建子进程从根目录 fd 逐段 `openat`，以 `mkdirat` 创建缺失目录，核对名字与句柄的 dev/ino 后同步父目录。Linux 检查 default ACL，无法核对时拒绝创建。物理锚在 Darwin 上记录卷 UUID、FileID、canonical、挂载归属与取证能力位；缺失、替换、重命名后重定向或不可证明分别映射 `missing`/`redirected`/`unprovable`。IPC 端点位于私有目录，握手前核验安装密钥与对端内核身份，双方以 32 字节 nonce 与方向标记做规范 transcript 的 HMAC-SHA256 认证，任何帧的 MAC/seq/规范编码失败即关闭通道；受限对端在严格模式下被拒绝，`allowRestricted` 只用于本机测试模式。
+**平台与传输。** POSIX 下 `prepareProtectedStore` 在独立子进程固定 `umask 077` 后创建私有布局，父进程在创建前/后以私有根路径逐段 lstat/打开校验、最终文件 `O_NOFOLLOW` 与 inode 核对，不事后 chmod 补救；外部 owner、宽 ACL、symlink/hardlink、意外 sidecar 或不可证明的私有性均拒绝打开。创建子进程从根目录 fd 逐段 `openat`，以 `mkdirat` 创建缺失目录，核对名字与句柄的 dev/ino 后同步父目录。Darwin arm64 逐次以 filesec 证实无 ACL 才省略 ls。Linux 检查 default ACL，无法核对时拒绝创建。物理锚在 Darwin 上记录卷 UUID、FileID、canonical、挂载归属与取证能力位；缺失、替换、重命名后重定向或不可证明分别映射 `missing`/`redirected`/`unprovable`。IPC 端点位于私有目录，握手前核验安装密钥与对端内核身份，双方以 32 字节 nonce 与方向标记做规范 transcript 的 HMAC-SHA256 认证，任何帧的 MAC/seq/规范编码失败即关闭通道；受限对端在严格模式下被拒绝，`allowRestricted` 只用于本机测试模式。
 
 ## 失败与安全边界
 
@@ -88,7 +88,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 - **生产入口未替换。** 受控接入仍限私有组合，根包 `exports`、`main/types`、DSH 兼容矩阵保持不变；S6-2 不构成生产启用或发布。
 - **IPC 退出。** [监听器](../../packages/adapters/src/ipc/transport.ts)等待握手和已建连接关闭后再核对本次原生资源的释放结果。[Windows 管道](../../packages/adapters/src/ipc/windows.ts)记录本次监听或外连的句柄关闭失败，回调继续释放其他资源，不重试旧句柄。监听器和外连通道在退出时报告该失败。
 - **Win64 绑定。** 按 Host Koffi 实例、DLL 和完整原型复用成功绑定的函数。每次进入 `windowsNative()` 仍核验令牌与 SID、重建预期安全描述符，不缓存句柄或检查结果。
-- **平台范围。** Linux 仅尝试 ext4。在同一 mount namespace 以 mount ID 定位设备，核对受信 udev 唯一 UUID、块设备与原路径的完整 export handle。mount ID 不进入持久摘要。缺少这些证据时拒绝。Windows x64 的受保护布局限固定 NTFS 卷。[windows.ts](../../packages/adapters/src/platform/windows.ts) 以当前 SID 的受保护 DACL 创建目录和文件，固定父目录句柄并核验 reparse、链接数及 FileIdInfo。Lease 独占打开已有文件，SQLite 只使用预建介质并检查 sidecar。[NTFS 物理锚](../../packages/adapters/src/platform/ntfs.ts) 要求卷 GUID、完整 FileIdInfo 和可读 USN 日志。仅在日志代际与目标 USN 同时匹配时通过，否则保留不确定状态或拒绝。
+- **平台范围。** Linux 仅试 ext4。同一挂载命名空间内用 mount ID 定位设备，不存入摘要。须核对受信 udev 唯一 UUID、块设备与原路径完整 export handle。Windows x64 限固定 NTFS 卷。[windows.ts](../../packages/adapters/src/platform/windows.ts) 用当前 SID 受保护 DACL 创建目录和文件，查 reparse、链接数及 FileIdInfo。卷根下各层及枚举目录用 FILE_TRAVERSE，仅共享读写以防改名。CloseHandle 失败仍逆序清理，不重试。Lease 与锚失效。内部保留首因和清理异常，对外仅返回固定诊断。Lease 独占已有文件，SQLite 仅用预建介质并查 sidecar。[NTFS 物理锚](../../packages/adapters/src/platform/ntfs.ts) 要求卷 GUID、完整 FileIdInfo 和可读 USN 日志。日志代际与目标 USN 均匹配才通过。
 - **严格 peer。** 本地 Seatbelt 允许显式测试模式。专用 CI 要求严格同用户认证，按实际运行平台分别取证。
 - **管理操作。** Owner 从受控来源重建迁移封存计划。[Profile 计划](../../packages/authority/src/profile-plan.ts)只接受 Owner 本地管理端解析的选择。复制的确认消费和回执在目标 Store，改名与重绑在原 Store。Identity Index 单独按阶段发布，跨库没有原子提交。预留摘要绑定目标及确认，发布前比较预留行。中断后从接收库核对回执。提交前中断须匹配原预留和退出证明、确认没有提交及回执，以新请求重新确认，禁止自动恢复旧 locator。Fork 的预留重试还要求源版本、选择、目标空库、原操作者和状态摘要一致，目标库重启后使用新批准置换预留。旧 Owner 在请求与排队执行时核对 active 绑定。离线[反迁移](../../packages/authority/src/rollback.ts)要求单独的计划与确认，Store 检查运行已退役、迁移已封存，在写入 commit 后同事务落决策、消费和回执。Host UI、生产切换、remote-bind 和 SSH 执行未接线。
 - **风险域与退役。** 按[证明与版本](../target/architecture/execution-v1.md)，登记仅可扩展或在覆盖旧清单的前提下重新绑定。缩小使用范围或移除路由须先经 `retire` 关闭旧域，`register` 即使带封印也不接受直接缩域。部分退役通过 `keys` 选择域，剩余域保留原版本，全部结束才记录退役证明。仅含 ordered 路由的域也要提供空本地路由清单的封印。行版本作为持续高水位，重加分配更高版本。登记和部分退役同时预订 HostRun 与受影响的工作区键。同一绑定不得替换运行模式或能力。路由按集合比较，同连接、同绑定保留的未封闭域沿用域版本和通道，其他域的增加或退役不撤销该域的计划及封闭证明。单域计划、管理视图与事务重验按该域版本比较，整库计划和无对应域的管理请求保持行版本校验。失联后重新登记或绑定变更须推进域版本。未登记 grant/both 域不能取得该工作区准入。退役须独立核验。`authority.execution` 限唯一有序入口。监督 Owner 核启动票据、原绑定及清理。无票据 Owner 仅核实原介质上无增量能力的本机实例，须原运行停止、清单吻合且清理完成。受同一管理父进程监督的 Follower 在原通道停发并进入 draining，失联转 uncertain；父端确认原进程完整清理且确已退出，Owner 重核介质、域、版本及无代执者后才清行。三次转换分别递增行版本，缺证保留风险。
@@ -116,7 +116,7 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 [Follower 连接测试](../../tests/contracts/authority-follower.spec.ts)覆盖重连期间及握手失败后的引用拒绝。显式断开使在途握手失效，释放旧通道后和取得新通道后都要复查连接代次与预算。仅认证成功的当前通道可解除围栏，迟到的通道须释放。首次连接前仍可准备本地引用。
 
-Follower 一旦失证就立即封住本地请求并释放失效通道，使 Owner 撤下活登记。重连或销毁前等待所有释放完成，包括对端先关闭、握手迟回和拒绝的通道。释放失败时保留原拒绝原因，停止该实例后续连接，最终销毁报告清理未完成。
+Follower 失证即封锁请求、释放通道，Owner 撤下活登记。重连或销毁须等全部通道释放，包括对端先关、握手迟回和遭拒通道。释放失败保留原拒因，禁止本实例再连，销毁时报告清理未完成。
 
 - 端口：[`packages/application/src/ports.ts`](../../packages/application/src/ports.ts)。
 - 存储：[`tests/integration/sqlite-storage.spec.ts`](../../tests/integration/sqlite-storage.spec.ts)与 [`sqlite-recovery.spec.ts`](../../tests/integration/sqlite-recovery.spec.ts)。

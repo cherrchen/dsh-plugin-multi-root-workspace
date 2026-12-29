@@ -16,6 +16,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs'
 import type { BigIntStats } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { constants as osConstants } from 'node:os'
 import { tryLockExclusive } from '@deepseek-ai/node-addon-system/flock'
 import type { AuthorityLease, Budget, Lease, Result, Task } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -183,7 +184,7 @@ function randomLeaseNonce(): Hash {
   return createHash('sha256').update(randomBytes(32)).digest('hex') as Hash
 }
 
-function ensureLeaseDirectory(directory: string, expectedUid: number): Result<true> {
+function ensureLeaseDirectory(directory: string, expectedUid: number): Result<BigIntStats> {
   let info: BigIntStats
   try {
     info = lstatSync(directory, { bigint: true })
@@ -202,10 +203,10 @@ function ensureLeaseDirectory(directory: string, expectedUid: number): Result<tr
   }
   const widened = darwinAclWidening(directory, expectedUid)
   if (widened !== undefined) return fail(PLATFORM_ERROR_CODES.storeDirUnsafe, widened)
-  return ok(true)
+  return ok(info)
 }
 
-function verifyOpenLeaseFd(fd: number, leaseFile: string, expectedUid: number): Result<true> {
+function verifyOpenLeaseFd(fd: number, leaseFile: string, expectedUid: number): Result<BigIntStats> {
   let info: BigIntStats
   try {
     info = fstatSync(fd, { bigint: true })
@@ -225,7 +226,7 @@ function verifyOpenLeaseFd(fd: number, leaseFile: string, expectedUid: number): 
   if (mode !== 0o600) {
     return fail(PLATFORM_ERROR_CODES.storeFileUnsafe, 'the lease file has mode 0' + mode.toString(8) + '; expected 0600')
   }
-  return ok(true)
+  return ok(info)
 }
 
 function openPrivateLeaseFile(leaseFile: string, expectedUid: number): Result<number> {
@@ -259,6 +260,35 @@ function flockFailure(error: unknown, leaseFile: string): Result<never> {
   )
 }
 
+// Owner.start propagates the exact acquisition denial. Copies and unrelated
+// requests cannot redeem it, even if they have the same public error code.
+const contenders = new WeakMap<object, AuthorityLease>()
+
+/** @internal Consume the evidence for this provider and this exact startup result. */
+export function consumeLeaseContention(provider: AuthorityLease, result: Result<unknown>): boolean {
+  if (result.ok || contenders.get(result) !== provider) return false
+  return contenders.delete(result)
+}
+
+function confirmedBusy(error: unknown, fd: number, path: string, uid: number, parent: BigIntStats): boolean {
+  const code = errorCodeOf(error)
+  if (code !== 'EAGAIN' && code !== 'EWOULDBLOCK') return false
+  const native = error as NodeJS.ErrnoException
+  if (native.syscall !== 'flock' || native.errno === undefined || native.errno !== osConstants.errno[code]) return false
+  const directory = ensureLeaseDirectory(dirname(path), uid)
+  if (!directory.ok || directory.value.dev !== parent.dev || directory.value.ino !== parent.ino) return false
+  const verified = verifyOpenLeaseFd(fd, path, uid)
+  if (!verified.ok || darwinAclWidening(path, uid) !== undefined) return false
+  try {
+    const held = verified.value
+    const current = lstatSync(path, { bigint: true })
+    return current.isFile() && current.dev === held.dev && current.ino === held.ino &&
+      current.nlink === 1n && current.uid === BigInt(uid) && (Number(current.mode) & 0o777) === 0o600
+  } catch {
+    return false
+  }
+}
+
 /** Test-only scheduling seam for the bounded inode-retry path. */
 export type PosixLeaseHooks = {
   /** Runs after the lease file descriptor is opened and before the non-blocking lock is requested. */
@@ -284,6 +314,15 @@ export async function acquirePosixLease(
   expectedUid: number,
   hooks: PosixLeaseHooks = {},
 ): Promise<Result<number>> {
+  return lockPosix(leaseFile, expectedUid, hooks)
+}
+
+async function lockPosix(
+  leaseFile: string,
+  expectedUid: number,
+  hooks: PosixLeaseHooks,
+  provider?: AuthorityLease,
+): Promise<Result<number>> {
   const parent = dirname(leaseFile)
   const prepared = preparePrivateEntry(parent, leaseFile)
   if (!prepared.ok) return prepared
@@ -298,9 +337,16 @@ export async function acquirePosixLease(
     try {
       await tryLockExclusive(fd)
     } catch (error) {
-      closeSync(fd)
+      let busy = false
+      try {
+        busy = provider !== undefined && confirmedBusy(error, fd, leaseFile, expectedUid, directory.value)
+      } finally {
+        closeSync(fd)
+      }
       if (errorCodeOf(error) === 'EINTR') continue
-      return flockFailure(error, leaseFile)
+      const denial = flockFailure(error, leaseFile)
+      if (provider !== undefined && busy) contenders.set(denial, provider)
+      return denial
     }
     let current: BigIntStats
     try {
@@ -410,17 +456,19 @@ export class PlatformLeaseProvider implements AuthorityLease {
     const platform = resolveHostPlatform(this.platform)
     if (!platform.ok) return platform
     if (platform.value === 'win32') {
-      return windowsLease(this.leaseFile, {
+      const result = windowsLease(this.leaseFile, {
         store: this.store,
         ownerInstance: this.fixedOwnerInstance ?? this.id?.() ?? randomOwnerInstance(),
         leaseNonce: this.fixedLeaseNonce ?? randomLeaseNonce(),
       })
+      if (!result.ok && result.error.code === PLATFORM_ERROR_CODES.registryContended) contenders.set(result, this)
+      return result
     }
     const expectedUid = process.getuid?.()
     if (expectedUid === undefined) {
       return fail(PLATFORM_ERROR_CODES.capabilityMissing, 'POSIX uid is unavailable in this process')
     }
-    const acquired = await acquirePosixLease(this.leaseFile, expectedUid)
+    const acquired = await lockPosix(this.leaseFile, expectedUid, {}, this)
     if (!acquired.ok) return acquired
     const ownerInstance = this.fixedOwnerInstance ?? (this.id !== undefined ? this.id() : randomOwnerInstance())
     const leaseNonce = this.fixedLeaseNonce ?? randomLeaseNonce()

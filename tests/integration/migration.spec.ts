@@ -482,7 +482,7 @@ describe('legacy JSON migration on real SQLite', () => {
     },
   )
 
-  it.each(['acknowledged', 'lost receipt', 'before send', 'session re-entry during approval', 'session re-entry during lookup'])('recovers the installer reservation after cancellation without reclaiming the old domain (%s)', async variant => {
+  it.each(['exclusion lost on cancel', 'runtime after commit', 'cleanup after commit', 'acknowledged', 'lost receipt', 'before send', 'session re-entry during approval', 'session re-entry during lookup'])('recovers the installer reservation after cancellation without reclaiming the old domain (%s)', async variant => {
     const dir = join(base, 'profile')
     const root = join(base, 'store')
     const endpointDirectory = join(base, 'ipc')
@@ -496,6 +496,7 @@ describe('legacy JSON migration on real SQLite', () => {
     const requests: Id[] = []
     let submissions = 0
     let reentered = false
+    let isolated = true
     async function attempt(recover?: Id, source = isolation) {
       const ctx = new Context()
       await ctx.plugin(MultiRootScopeService)
@@ -528,7 +529,7 @@ describe('legacy JSON migration on real SQLite', () => {
               } finally { stop() }
             }
             return {
-              kind: 'legacy', verify: () => true,
+              kind: 'legacy', verify: () => isolated,
               claim: {
                 profile: profile.id, store: profile.store, epoch: profile.bindingEpoch, op: operation,
                 claims: [{ primarySpelling: dir }],
@@ -536,6 +537,7 @@ describe('legacy JSON migration on real SQLite', () => {
               },
               async confirm({ plan, digest, request }) {
                 proposals.push(plan)
+                if (variant === 'exclusion lost on cancel') isolated = false
                 if (!recover || variant === 'session re-entry during approval') return null
                 requests.push(request)
                 const api = installedAuthority(ctx)!.host!.facade
@@ -575,6 +577,16 @@ describe('legacy JSON migration on real SQLite', () => {
       expect(existsSync(root)).toBe(false)
       writeFileSync(file, local)
     }
+    if (variant === 'exclusion lost on cancel') {
+      const error = await attempt().catch((cause: unknown) => cause)
+      expect(error).toMatchObject({ message: 'retirement-incomplete', cause: { message: 'confirmation-required' } })
+      expect((error as AggregateError).errors.map(item => item.message)).toEqual([
+        'confirmation-required', 'Runtime disposal failed',
+      ])
+      expect(submissions).toBe(0)
+      expect(readFileSync(file, 'utf8')).toBe(local)
+      return
+    }
     const first = await attempt()
     expect(first.receipt).toMatchObject({ error: { code: 'confirmation-required' } })
     await expect(attempt()).rejects.toThrow('installation-continuity-unknown')
@@ -590,10 +602,76 @@ describe('legacy JSON migration on real SQLite', () => {
       } finally { acquire.mockRestore() }
       return
     }
+    if (variant === 'runtime after commit') {
+      const authority = await import('../../src/production/installed-authority.ts')
+      const retire = authority.disposeInstalledAuthority
+      let calls = 0
+      const disposal = vi.spyOn(authority, 'disposeInstalledAuthority').mockImplementation(async ctx => {
+        await retire(ctx)
+        if (++calls === 1) throw new Error(dir)
+        disposal.mockRestore()
+      })
+      try {
+        const error = await attempt(first.reservation.operation).catch((cause: unknown) => cause)
+        expect(calls).toBe(2)
+        expect(submissions).toBe(1)
+        expect(error).toMatchObject({ message: 'retirement-incomplete' })
+        expect((error as AggregateError).errors.map(item => item.message)).toEqual(['Runtime disposal failed'])
+      } finally { disposal.mockRestore() }
+      for (let i = 0; i < 2; i++) {
+        const recovered = await attempt(first.reservation.operation)
+        expect(recovered.reservation).toEqual(first.reservation)
+        expect(recovered.receipt).toMatchObject({ ok: true, value: { request: requests[0], rev: '1' } })
+      }
+      expect(submissions).toBe(1)
+      expect(requests).toHaveLength(1)
+      expect(proposals).toHaveLength(2)
+      return
+    }
+    if (variant === 'cleanup after commit') {
+      const runtime = await import('../../src/production/runtime.ts')
+      const authority = await import('../../src/production/installed-authority.ts')
+      const close = runtime.disposeProductionRuntime
+      const retire = authority.disposeInstalledAuthority
+      const order: string[] = []
+      const runtimeDisposal = vi.spyOn(runtime, 'disposeProductionRuntime').mockImplementationOnce(async ctx => {
+        await close(ctx)
+        order.push('runtime')
+        throw new Error(dir)
+      })
+      const authorityDisposal = vi.spyOn(authority, 'disposeInstalledAuthority').mockImplementation(async ctx => {
+        await retire(ctx)
+        if (order.length) {
+          authorityDisposal.mockRestore() // Context teardown calls the idempotent entry again.
+          order.push('authority')
+          throw new Error(root)
+        }
+      })
+      try {
+        const error = await attempt(first.reservation.operation).catch((cause: unknown) => cause)
+        expect(order).toEqual(['runtime', 'authority'])
+        expect(error).toMatchObject({ message: 'retirement-incomplete' })
+        expect((error as AggregateError).errors.map(item => item.message)).toEqual([
+          'Runtime disposal failed', 'Authority disposal failed',
+        ])
+      } finally { runtimeDisposal.mockRestore(); authorityDisposal.mockRestore() }
+      for (let i = 0; i < 2; i++) {
+        const recovered = await attempt(first.reservation.operation)
+        expect(recovered.reservation).toEqual(first.reservation)
+        expect(recovered.receipt).toMatchObject({ ok: true, value: { request: requests[0], rev: '1' } })
+      }
+      expect(submissions).toBe(1)
+      expect(requests).toHaveLength(1)
+      expect(proposals).toHaveLength(2)
+      return
+    }
     const second = await attempt(first.reservation.operation)
     expect(second.reservation).toEqual(first.reservation)
     const unknown = { error: { code: 'outcome-unknown', correlation: requests[0] } }
     const committed = { ok: true, value: { request: requests[0], rev: '1' } }
+    if (variant === 'session re-entry during lookup') {
+      expect(second.receipt).toMatchObject({ error: { message: expect.stringContaining('retirement-incomplete') } })
+    }
     if (variant === 'session re-entry during lookup') expect(reentered).toBe(true)
     expect(second.receipt).toMatchObject(variant === 'acknowledged' ? committed : unknown)
     if (variant === 'lost receipt') {

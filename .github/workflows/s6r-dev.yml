@@ -26,6 +26,9 @@ jobs:
               tests/contracts/process-fence-stage6.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
+              tests/managed-worktree-settings.spec.ts
+              tests/integration/managed-worktree-settings.integration.spec.ts
+              tests/integration/native-worktree-trace.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/authority-protocol.spec.ts
               tests/managed-worktree-reminders.spec.ts
@@ -40,8 +43,13 @@ jobs:
               tests/integration/lifecycle-hosts.integration.spec.ts
               tests/contracts/files-context-stage6.spec.ts
               tests/contracts/files-service-scope-stage6.spec.ts
+              tests/managed-skills-provider.spec.ts
+              tests/contracts/managed-skills-batch-stage6.spec.ts
               tests/contracts/local-features-stage6.spec.ts
               tests/e2e/authority-process.e2e.ts
+              tests/integration/authority-host-cleanup.spec.ts
+              tests/integration/platform-lease-contention.spec.ts
+              tests/integration/owner-cleanup.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/authority-workspace.spec.ts
@@ -64,6 +72,10 @@ jobs:
             os: macos-latest
             files: >-
               tests/e2e/authority-process.e2e.ts
+              tests/integration/authority-host-cleanup.spec.ts
+              tests/integration/platform-lease-contention.spec.ts
+              tests/integration/owner-cleanup.spec.ts
+              tests/integration/darwin-acl.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/production-identity.spec.ts
@@ -71,6 +83,9 @@ jobs:
               tests/integration/installation-continuity.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
+              tests/managed-worktree-settings.spec.ts
+              tests/integration/managed-worktree-settings.integration.spec.ts
+              tests/integration/native-worktree-trace.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/managed-ssh-stage6.spec.ts
               tests/contracts/managed-ops-stage6.spec.ts
@@ -88,12 +103,20 @@ jobs:
               tests/integration/installation-recovery.integration.spec.ts
               tests/integration/installation-continuity.integration.spec.ts
               tests/engineering/process-lifecycle.spec.ts
+              tests/integration/authority-host-cleanup.spec.ts
+              tests/integration/windows-redaction.spec.ts
+              tests/integration/owner-cleanup.spec.ts
+              tests/integration/windows-directory-pin.spec.ts
+              tests/integration/ntfs-release.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/authority-workspace.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
+              tests/managed-worktree-settings.spec.ts
+              tests/integration/managed-worktree-settings.integration.spec.ts
+              tests/integration/native-worktree-trace.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/managed-ssh-stage6.spec.ts
               tests/contracts/managed-ops-stage6.spec.ts
@@ -158,6 +181,7 @@ jobs:
           if [[ "$LANE" == authority-windows ]]; then
             DSH_AUTHORITY_FIXTURE_ROOT=$(node -p "require('node:os').homedir()")
             export DSH_AUTHORITY_FIXTURE_ROOT
+            export DSH_WORKTREE_TRACE=time
           fi
           read -r -a files <<< "$FILES"
           if [[ "$LANE" == activation-macos ]]; then
@@ -243,6 +267,77 @@ jobs:
               title, statuses: suite.assertionResults.filter(test => test.title === title).map(test => test.status),
             }))
           }
+          const platformChecks = []
+          if (LANE === 'authority' || LANE === 'native-macos' || LANE === 'authority-windows') {
+            platformChecks.push({ file: 'tests/integration/authority-host-cleanup.spec.ts', cases: observe('tests/integration/authority-host-cleanup.spec.ts', [
+              'preserves final Profile refusal before a single failed attached Host close',
+              'preserves final Profile throw before a single failed attached Host close',
+              'handles final Profile refusal with an attached Owner',
+              'handles final Profile throw with an attached Owner',
+              'handles final Profile success with an attached Owner',
+              'reports failed Follower disposal without replacing connect denial',
+              'attaches only after clean lease contention',
+              'keeps unconfirmed acquisition contention out of the Follower path',
+              'does not treat a binding denial as lease contention',
+              'stops after failed Owner disposal on registry-contended',
+              'stops after failed Owner disposal on store-unavailable',
+              'closes before releasing the lease on missing even if close rejects',
+              'closes before releasing the lease on medium even if close rejects',
+              'closes before releasing the lease on migration even if close rejects',
+              'closes before releasing the lease on identity throw even if close rejects',
+              'closes before releasing the lease on medium throw even if close rejects',
+              'closes before releasing the lease on migration throw even if close rejects',
+            ]) })
+          }
+          if (LANE === 'authority' || LANE === 'native-macos') {
+            platformChecks.push({ file: 'tests/integration/platform-lease-contention.spec.ts', cases: observe('tests/integration/platform-lease-contention.spec.ts', [
+              'binds concurrent real flock denials to their exact result and provider once',
+              'keeps replacement and EINTR exhaustion separate from real contention',
+              'rejects stale busy inodes, missing paths, unverified errors and close failures',
+              'never treats a missing lease path or repeated ENOENT as a busy lock',
+            ]) })
+          }
+          if (LANE === 'authority-windows') {
+            platformChecks.push({ file: 'tests/integration/windows-redaction.spec.ts', cases: observe('tests/integration/windows-redaction.spec.ts', [
+              'keeps primary and reverse cleanup details private',
+              'redacts NTFS pin failures with successful close = true',
+              'redacts NTFS pin failures with successful close = false',
+            ]) })
+          }
+          if (LANE === 'authority' || LANE === 'native-macos' || LANE === 'authority-windows') {
+            platformChecks.push({ file: 'tests/integration/owner-cleanup.spec.ts', cases: observe('tests/integration/owner-cleanup.spec.ts', [
+              'retains the original startup and release exceptions locally and fences retries',
+              'allows a fresh acquisition after clean rollback',
+              'drains listener, Store and Lease once when shutdown races listen',
+              'rejects an unclosed add pin and withdraws same without losing a committed receipt',
+              'publishes one failing retirement before a listener can reenter disposal',
+              'retains recovery failure before both release failures without publishing the owner',
+              'keeps a completed startup mutation without listening after retirement',
+              'stops shared startup at retirement during same turn and releases only acquired resources',
+              'stops shared startup at retirement during pending lease and releases only acquired resources',
+              'stops shared startup at retirement during pending store and releases only acquired resources',
+              'stops shared startup at retirement during pending recovery and releases only acquired resources',
+            ]) })
+          }
+          if (LANE === 'authority-windows') {
+            platformChecks.push({ file: 'tests/integration/windows-directory-pin.spec.ts', cases: observe('tests/integration/windows-directory-pin.spec.ts', [
+              'requests traverse on movable directory pins without listing, writing or sharing delete',
+              'blocks rename only while pinned and permits sibling moves',
+            ]) })
+          }
+          if (LANE === 'authority-windows') {
+            platformChecks.push({ file: 'tests/integration/ntfs-release.spec.ts', cases: observe('tests/integration/ntfs-release.spec.ts', [
+              'withholds NTFS reuse on close failure and retires a failed pin without retry',
+            ]) })
+          }
+          if (LANE === 'native-macos') {
+            platformChecks.push({ file: 'tests/integration/darwin-acl.spec.ts', cases: observe('tests/integration/darwin-acl.spec.ts', [
+              'observes ACL changes on the same real directory without retaining the previous decision',
+              'releases each acquired filesec and falls back on failed or incomplete observations',
+              'skips Darwin observation on other platforms',
+              'uses ls on unsupported Darwin CPUs and fails closed when neither reader succeeds',
+            ]) })
+          }
           const peer = observe('tests/integration/ipc-peer-auth.spec.ts', [
             'accepts a separate child process over the real socket and serves its request',
             'accepts a same-uid unrestricted child under the strict default peer policy',
@@ -251,6 +346,8 @@ jobs:
             ['-crash', '-first', '-handoff', '-withdrawn', '-timeout', '-foreign', '-replaced', '-expired', '']
               .map(suffix => 'binds the inspected catalog to the inherited Host (shared-owner' + suffix + ')'))
           const installation = observe('tests/integration/installation-recovery.integration.spec.ts', [
+            'rejects when a Registry row appears inside the verification callback',
+            'rejects a verifier that replaces its own approval callback',
             'requires both the original writer lock and independent exclusion before reserving the installation',
             'refuses fresh installation over an unclaimed multi_root_workspace document',
             'refuses fresh installation over an unclaimed multi_root_workspace_remote document',
@@ -269,6 +366,9 @@ jobs:
           ])
           const enhancedJourneys = observe('tests/integration/lifecycle-activation.integration.spec.ts', [
             'binds the inspected catalog to the inherited Host (switch-mode)',
+            'binds the inspected catalog to the inherited Host (continuity-mode)',
+            'binds the inspected catalog to the inherited Host (loss-mode)',
+            'binds the inspected catalog to the inherited Host (mixed-mode)',
             'binds the inspected catalog to the inherited Host (files-mode)',
             'binds the inspected catalog to the inherited Host (skills-mode)',
           ])
@@ -289,6 +389,16 @@ jobs:
             'keeps the CLI inert across a lost reinstall proof (late-uncertain)',
           ])
           const installerContinuity = observe('tests/integration/installation-recovery.integration.spec.ts', [
+            'releases the attached Owner before same-reservation recovery after final Profile refusal',
+            'releases the attached Owner before same-reservation recovery after final Profile pin disposal',
+            'holds the legacy lock through Owner shutdown after final Profile refusal',
+            'holds the legacy lock through Owner shutdown after final Profile throw',
+            'holds the legacy lock through Owner shutdown after final Profile success',
+            'retains provisioning failures through cleanup (open)',
+            'retains provisioning failures through cleanup (published)',
+            'keeps the Profile refusal ahead of pin cleanup (inspection)',
+            'keeps the Profile refusal ahead of pin cleanup (approval)',
+            'stops before acquiring the Lease when reservation lookup and Index disposal both fail',
             'does not request recovery approval for a replacement Profile at the same spelling',
             'rejects a Profile replaced during approval before acquiring the legacy writer lock',
             'does not publish a binding if the live Profile changes during the final exclusion check',
@@ -304,6 +414,9 @@ jobs:
             'retains the opening cause and the failed release together',
           ])
           const migrationContinuity = observe('tests/integration/migration.spec.ts', [
+            'recovers the installer reservation after cancellation without reclaiming the old domain (exclusion lost on cancel)',
+            'recovers the installer reservation after cancellation without reclaiming the old domain (runtime after commit)',
+            'recovers the installer reservation after cancellation without reclaiming the old domain (cleanup after commit)',
             'recovers the installer reservation after cancellation without reclaiming the old domain (session re-entry during approval)',
             'recovers the installer reservation after cancellation without reclaiming the old domain (session re-entry during lookup)',
             'holds the original writer lock across Registry activation, migration approval and shutdown (source lost during lookup)',
@@ -324,6 +437,50 @@ jobs:
           const managedCalls = casePaths('tests/contracts/managed-call-ids-stage6.spec.ts')
           const authorityProtocol = casePaths('tests/contracts/authority-protocol.spec.ts')
           const reminderPanel = casePaths('tests/managed-worktree-reminders.spec.ts')
+          const worktreeSettings = observe('tests/managed-worktree-settings.spec.ts', [
+            'releases the world on prepare failure through serveInheritedHost',
+            'releases the world on prepare failure through serveInheritedNative',
+            'rolls back the first listener when the second subscription fails',
+            'installs off by default and detaches cleanly without any Settings service',
+            'keeps an explicit non-true initial value off',
+            'reads the live source from a legacy Settings section and detaches on release',
+            'never falls back to a legacy source after duplicate preparation or release',
+            'rejects a direct plugin mount without a managed include',
+            'switches the shared runtime WorktreesFeature without a Registry service row',
+            'checks the approved layer before flattening (other-first)',
+            'checks the approved layer before flattening (preceding)',
+            'checks the approved layer before flattening (mismatch)',
+            'checks the approved layer before flattening (wrong-anchor)',
+            'checks the approved layer before flattening (ordinary)',
+            'keeps unrelated root and surrounding bundle rows separate (tree)',
+            'keeps unrelated root and surrounding bundle rows separate (merged)',
+            'keeps unrelated root and surrounding bundle rows separate (duplicate)',
+            'keeps unrelated root and surrounding bundle rows separate (release)',
+          ])
+          const worktreeSwitch = observe('tests/integration/managed-worktree-settings.integration.spec.ts', [
+            'serves the real managed Native switch contract (wset-drop-silent)',
+            'serves the real managed Native switch contract (wset-source-unbound)',
+            'serves the real managed Native switch contract (wset-source-root)',
+            'serves the real managed Native switch contract (wset-source-bundle)',
+            'serves the real managed Native switch contract (wset-native-after)',
+            'serves the real managed Native switch contract (wset-drop-settings)',
+            'serves the real managed Native switch contract (wset-drop-config-editor)',
+            'serves the real managed Native switch contract (wset-drop-multi-root-worktrees)',
+            'serves the real managed Native switch contract (wset-native-before)',
+            'serves the real managed Native switch contract (wset-native)',
+            'serves the real managed Native switch contract (wset-native-seam)',
+            'serves the real managed Native switch contract (wset-native-foreign)',
+            'serves the real managed Native switch contract (wset-native-missing)',
+            'serves the real managed Native switch contract (wset-native-nocap)',
+            'serves the same persisted lifecycle in a managed Enhanced successor',
+          ])
+          const worktreeTrace = observe('tests/integration/native-worktree-trace.spec.ts', [
+            'attributes each sample to its closest known caller without exposing paths',
+            'counts function entries only and discards arbitrary names and URLs',
+            'conserves sample deltas across checkpoints and nested physical calls',
+            'keeps NTFS pinning separate from Windows handle operations',
+            'does not count async resumptions as new admissions',
+          ])
           const reminderAdmission = casePaths('tests/integration/managed-worktree-reminder-admission.spec.ts')
           const reminderSession = casePaths('tests/integration/worktree-reminder-session.spec.ts')
           const reminderProcesses = casePaths('tests/integration/worktree-reminders.spec.ts')
@@ -374,9 +531,11 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
+            platformChecks,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
             authorityProtocol, managedSsh, managedOps, windowsOps, winBindings,
+            worktreeSettings, worktreeSwitch, worktreeTrace,
             reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
             managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, certification: false,
             nativeJourneys,
@@ -386,12 +545,28 @@ jobs:
             coldHandoff,
             migrationContinuity,
           }) + '\n')
+          for (const { file, cases } of platformChecks) {
+            if (file === 'tests/integration/authority-host-cleanup.spec.ts') assert.equal(cases?.length, 17)
+            const suite = rows.find(row => row.file === file)
+            assert.ok(suite && cases?.length && suite.passed === suite.total && suite.passed >= cases.length, file)
+            for (const test of cases) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
           appendFileSync(GITHUB_STEP_SUMMARY, [
             '### ' + LANE + ' · ' + GITHUB_SHA, '',
             '| File | Passed | Total |', '| --- | ---: | ---: |',
             ...rows.map(r => '| ' + r.file + ' | ' + r.passed + ' | ' + r.total + ' |'), '',
           ].join('\n'))
           if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
+            for (const [file, cases, minimum] of [
+              ['tests/managed-worktree-settings.spec.ts', worktreeSettings, 18],
+              ['tests/integration/managed-worktree-settings.integration.spec.ts', worktreeSwitch, 15],
+              ['tests/integration/native-worktree-trace.spec.ts', worktreeTrace, 5],
+            ]) {
+              assert.equal(cases?.length, minimum, file)
+              for (const test of cases) assert.deepEqual(test.statuses, ['passed'], test.title)
+              const suite = rows.find(row => row.file === file)
+              assert.ok(suite && suite.passed === suite.total && suite.passed >= minimum, file)
+            }
             assert.deepEqual(registration, ['passed'], 'Owner registration regression must run exactly once')
             assert.deepEqual(recovery, ['passed'], 'Three-process recovery must run exactly once')
             assert.equal(peer?.length, 2)
@@ -402,7 +577,7 @@ jobs:
             for (const test of retirement) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
-            assert.equal(installation?.length, 8)
+            assert.equal(installation?.length, 10)
             for (const test of installation) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'migration') {
@@ -415,25 +590,25 @@ jobs:
             const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')
             assert.equal(nativeJourneys?.length, 5)
             for (const test of nativeJourneys) assert.deepEqual(test.statuses, ['passed'], test.title)
-            assert.equal(enhancedJourneys?.length, 3)
+            assert.equal(enhancedJourneys?.length, 6)
             for (const test of enhancedJourneys) assert.deepEqual(test.statuses, ['passed'], test.title)
-            assert.ok(row && row.passed === row.total && row.passed >= 74, 'retirementContinuity')
+            assert.ok(row && row.passed === row.total && row.passed >= 75, 'retirementContinuity')
           }
           if (['migration', 'native-macos', 'authority-windows'].includes(LANE)) {
-            assert.equal(installerContinuity?.length, 7)
+            assert.equal(installerContinuity?.length, 17)
             for (const test of installerContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/installation-recovery.integration.spec.ts')
-            assert.ok(row && row.passed === row.total && row.passed >= 15, 'installerContinuity')
+            assert.ok(row && row.passed === row.total && row.passed >= 27, 'installerContinuity')
             assert.equal(coldHandoff?.length, 4)
             for (const test of coldHandoff) assert.deepEqual(test.statuses, ['passed'], test.title)
             const handoff = rows.find(test => test.file === 'tests/integration/installation-continuity.integration.spec.ts')
             assert.ok(handoff && handoff.passed === handoff.total && handoff.passed >= 4, 'coldHandoff')
           }
           if (LANE === 'migration') {
-            assert.equal(migrationContinuity?.length, 6)
+            assert.equal(migrationContinuity?.length, 9)
             for (const test of migrationContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/migration.spec.ts')
-            assert.ok(row && row.passed === row.total && row.passed >= 50, 'migrationContinuity')
+            assert.ok(row && row.passed === row.total && row.passed >= 53, 'migrationContinuity')
           }
           const caseDigest = cases => {
             const paths = cases.map(({ ancestorTitles, title, fullName, status }) => {
@@ -514,6 +689,8 @@ jobs:
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
               ['tests/contracts/files-service-scope-stage6.spec.ts', 10],
+              ['tests/managed-skills-provider.spec.ts', 58],
+              ['tests/contracts/managed-skills-batch-stage6.spec.ts', 12],
               ['tests/contracts/local-features-stage6.spec.ts', 5],
             ]
             for (const [file, minimum] of suites) {

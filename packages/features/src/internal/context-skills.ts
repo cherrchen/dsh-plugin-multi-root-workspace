@@ -526,7 +526,19 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
       if (!discovered.value.globalEnabled) return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
       const found = discovered.value.entries.find(entry => entry.aliasId === requestedAlias && entry.skillName === requestedSkill)
       if (found === undefined) return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
-      if (!found.userInvocable) return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
+      // Only the supervised admission gate supplies this private evidence.
+      // Request properties (including panel payloads) cannot select model access.
+      const review = Object.hasOwn(context, 'managedSkillReview') ? (context as FeatureGateContext & { managedSkillReview?: {
+        model?: boolean
+        record?: (proof: {
+          path: string
+          bound(): boolean
+          verify(budget: Budget, content: string, digest: string): boolean
+        }) => void
+      } }).managedSkillReview : undefined
+      const allowed = (policy: { modelInvocable: boolean; userInvocable: boolean }) =>
+        review?.model === true ? policy.modelInvocable : policy.userInvocable
+      if (!allowed(found)) return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
       const skill = found
       const scope = context.scope
       const preflight = (): Result<true> => {
@@ -549,14 +561,17 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
       }
       const beforeRead = preflight()
       if (!beforeRead.ok) return beforeRead
-      const bodyText = await options.fs.readText(skill.canonicalSkillPath)
+      const binding = review?.record && skill.stamp ? { stamp: skill.stamp, record: review.record } : undefined
+      const readOptions: { maxBytes?: number; managedSkill: typeof binding } | undefined =
+        binding ? { managedSkill: binding } : undefined
+      const bodyText = await options.fs.readText(skill.canonicalSkillPath, readOptions)
       if (!bodyText.ok) {
         return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} could not be loaded: ${bodyText.error.code}`)
       }
       const afterRead = preflight()
       if (!afterRead.ok) return afterRead
       const parsedBody = parseSkillMetadata(bodyText.value)
-      if (!parsedBody.ok || parsedBody.metadata.name !== skill.skillName || !parsedBody.metadata.userInvocable) {
+      if (!parsedBody.ok || parsedBody.metadata.name !== skill.skillName || !allowed(parsedBody.metadata)) {
         return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
       }
       return ok({ scope, skill, parsedBody })

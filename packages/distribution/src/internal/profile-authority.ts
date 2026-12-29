@@ -8,6 +8,34 @@ import { isLosslessText } from '@dsh-plugin-multi-root-workspace/domain'
 
 export type ProfileReservation = Readonly<{ profile: Profile; locator: Hash; operation: Id }>
 
+// Private installation resources. A failed release may have consumed the
+// handle already. Report each stage once without exposing native path text.
+export async function withInstallationResources<T extends Result<unknown> | undefined>(
+  work: (own: (stage: string, handle: { dispose(): Promise<void> }) => void) => T | Promise<T>,
+): Promise<T> {
+  const resources: Array<{ stage: string; handle: { dispose(): Promise<void> } }> = []
+  let outcome: { result: T } | { error: unknown }
+  try {
+    outcome = { result: await work((stage, handle) => resources.push({ stage, handle })) }
+  } catch (error) {
+    outcome = { error }
+  }
+  const failures: unknown[] = []
+  for (const { stage, handle } of resources.reverse()) {
+    try { await handle.dispose() } catch { failures.push(new Error(stage + ' disposal failed')) }
+  }
+  if (failures.length) {
+    if ('error' in outcome) failures.unshift(outcome.error)
+    else {
+      const { result } = outcome
+      if (result && !result.ok) failures.unshift(new Error(result.error.code))
+    }
+    throw new AggregateError(failures, 'retirement-incomplete', { cause: failures[0] })
+  }
+  if ('error' in outcome) throw outcome.error
+  return outcome.result
+}
+
 /** The launcher supplies the lexical directory. Neither cwd nor the display name is an identity. */
 export async function inspectProfileDirectory(dir: string, budget: Budget): Promise<Result<{ locator: Hash; anchor: Hash }>> {
   if (!isAbsolute(dir) || !isLosslessText(dir) || dir.includes('\0')) return fail('profile-mismatch', 'invalid Profile directory')
@@ -16,13 +44,14 @@ export async function inspectProfileDirectory(dir: string, budget: Budget): Prom
   const physical = createPhysicalIdentity({ resolveCandidate: reference => candidates.resolve(reference) })
   const pinned = await physical.pin(candidates.bind(dir), budget)
   if (!pinned.ok) return pinned
-  try {
+  return withInstallationResources(own => {
+    own('Profile', pinned.value)
     const anchor = physicalAnchorDigest(pinned.value.anchor)
     const matched = physical.compare(pinned.value, anchor)
     if (!matched.ok) return matched
     if (matched.value !== 'same') return fail('profile-mismatch', 'unproven Profile anchor')
     return ok({ locator, anchor })
-  } finally { await pinned.value.dispose() }
+  })
 }
 
 /** Build the installer plan. Persist this exact plan before attempting provisioning. */

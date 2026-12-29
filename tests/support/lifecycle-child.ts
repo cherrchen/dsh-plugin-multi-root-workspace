@@ -27,7 +27,8 @@ if (process.argv[3] === 'native-fixture') {
     const { inheritedEnhancedFixture } = await import('./inherited-enhanced.ts')
     await serveInheritedHost(mode => mode === 'enhanced' && process.argv[5] !== 'mixed-mode'
       ? inheritedEnhancedFixture(base) : inheritedNativeFixture(base))
-  } else await serveInheritedNative(() => inheritedNativeFixture(base))
+  } else await serveInheritedNative(descriptor => inheritedNativeFixture(base,
+    process.argv[5] === 'native-worktree' ? descriptor : undefined))
 } else await serveManagedChild(async input => {
   if (input.authorityAddress) {
     ensureWindowsUserOwner()

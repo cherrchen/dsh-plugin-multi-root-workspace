@@ -1452,9 +1452,25 @@ describe('S6-2 Authority shared logic', () => {
 
     it('shares concurrent recovery and waits for an interrupted start during disposal', async () => {
       const h = createHarness()
+      const entered = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const recover = h.store.recover.bind(h.store)
+      h.store.recover = async (...args) => {
+        entered.resolve()
+        await resume.promise
+        return recover(...args)
+      }
       const a = h.owner.start(h.budget())
       const b = h.owner.start(h.budget())
+      await entered.promise
       const closed = h.owner.dispose()
+      let drained = false
+      void closed.then(() => { drained = true })
+      await Promise.resolve()
+      expect(drained).toBe(false)
+      expect(h.store.disposed).toBe(false)
+      expect(h.leaseProvider.lease?.disposed).toBe(false)
+      resume.resolve()
       for (const result of await Promise.all([a, b])) {
         expect(result).toMatchObject({ error: { code: 'authority-unavailable' } })
       }
