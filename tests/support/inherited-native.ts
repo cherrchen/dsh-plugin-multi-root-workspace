@@ -584,6 +584,8 @@ export async function inheritedNativeFixture(base: string) {
           rotatedPrompt.viewRevision === firstPrompt.viewRevision) {
           throw new Error('a settings rotation kept a stale offer id')
         }
+        // Ordinary member checks below need no Git inventory or sidecar reconciliation.
+        installWorktreeSettings(ctx, () => false, () => {})
       }
       if (process.argv[5] === 'peer-release-loss') {
         const origin = originOf(world.session.id)
@@ -1121,6 +1123,7 @@ export async function inheritedNativeFixture(base: string) {
       }
       if (fault === 'native-worktree') {
         phase = 'worktree-add'
+        installWorktreeSettings(ctx, () => true, () => {})
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised worktree origin')
         const discover = installedAuthority(ctx)!.management!.discoverWorktrees!
@@ -1134,8 +1137,11 @@ export async function inheritedNativeFixture(base: string) {
           if (!view.ok) throw new Error('management view unavailable')
           return view.value
         }
+        // All rejected attempts must leave the same Owner revision. Each proposal
+        // still checks that version and acquires its own candidate guard.
+        const emptyView = await freshView()
         const addLinked = async (ref: OriginRef, candidate: GitWorktreeCandidate) =>
-          changeInstalledRoot(ctx, host, ref, await freshView(),
+          changeInstalledRoot(ctx, host, ref, emptyView,
             { kind: 'add', path: linked, access: 'read-write' }, confirmRoots,
             AbortSignal.timeout(30_000), { candidate, committed: addition => additions.push(addition) })
         const findLinked = (result: Awaited<ReturnType<typeof discover>>) =>
@@ -1146,7 +1152,7 @@ export async function inheritedNativeFixture(base: string) {
         if (leaked || !directDiscovery.ok || findLinked(directDiscovery) === undefined) {
           throw new Error('an extra argument reached the discovery port')
         }
-        const first = findLinked(await discover(origin.value, fileBudget()))
+        const first = findLinked(directDiscovery)
         if (!first) throw new Error('no fresh linked checkout proof')
         if ((await addLinked(origin.value, { ...first })).ok) throw new Error('a cloned candidate reached the Owner')
         if ((await addLinked({ ...origin.value }, first)).ok) throw new Error('a cloned origin reached the Owner')
@@ -1216,7 +1222,7 @@ export async function inheritedNativeFixture(base: string) {
           candidate: sameProof,
           committed: (addition: Parameters<WorktreeRequest['committed']>[0]) => { additions.push(addition) },
         }
-        const pendingAdd = changeInstalledRoot(ctx, host, origin.value, await freshView(), intent, confirmRoots,
+        const pendingAdd = changeInstalledRoot(ctx, host, origin.value, emptyView, intent, confirmRoots,
           AbortSignal.timeout(30_000), request)
         intent.access = 'read-only'
         request.committed = () => { additions.push('swapped' as never) }
