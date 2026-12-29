@@ -54,15 +54,7 @@ date: 2026-12-24
 
 **Web 认证。** ACC-HOST-018 在 Chromium 中打开实际安装包的设置卡，选择 Enhanced、重载、确认偏好保留，再切回 Native，并核对实效标记。ACC-PLAT-016 在混装和不支持版本的 Web 子进程结束、输出流关闭后读取拒绝诊断。启动 URL 先到不代表诊断已输出，输出溢出或清理超时不能判为成功。
 
-**受管观测。** [只读核验器](../../scripts/lib/managed-capability-proof.mjs) 从隔离管理进程附着的 `managedSource` 读取证明。`inspectManagedEvidence()` 从独立授权渠道取得管理主体、批准依据摘要和原件索引摘要，`readManagedEvidence()` 交付索引原字节。核验器复核授权未变、执行人与观察者独立、同一提交和树、封存记录与事件归档摘要，并按同一 Profile、HostRun、绑定、部署、代次、登记及能力上下文复算正负事实。只读接口不签发授权，也不从候选、环境变量、参数或归档选择信任来源。
-
-**受管操作证据。** 同一只读索引的 `denials` 逐项绑定原始记录内单标签的允许和拒绝检查，归档中各有一条独立 `managed-observation`。核验器逐条比对观察者、检查 ID、时间、结果、上下文和拒绝前后副作用摘要。标记为夹具的观察、跨运行复用的操作归档和仅含结论的记录都不能供证。
-
-- `identity.root` 从原登记拼写重新取得授权目录，按[物理锚](../target/architecture/storage-v1.md)的当前实现，分别以 Darwin 卷 UUID、完整 FileID 及卷能力位，Linux 唯一卷映射、挂载命名空间及 ext4 导出句柄，Windows 卷 GUID、完整 FileIdInfo 及 NTFS 日志连续性复算登记摘要。用区分大小写的分段摘要复算路径。正反两次均核对当时的目录、句柄和挂载。Darwin 复算直挂或 firmlink 同一目录，Linux 核对两次挂载号、fd、ext4 设备、受信卷映射与块设备，Windows 从盘根逐段核验拼写、句柄、重解析标签、删除状态和末段完整身份。临时编号不参与持久锚。缺少当次关联的旧观察只保留 `portable`，相互矛盾的观察拒绝。反例分别撤去必要能力位、引入重复卷映射或中断日志连续性，要求 `identity-unverified` 且未发布正授权。该项不证明叶对象或文件写能力。
-- `host.confirm` 只核对[受管根变更](../../src/production/managed-change.ts)新增计划的 `ConfirmRoots` 入口。程序、安装回调、实际调用、用户看到的计划、重新取得的计划与[一次确认绑定](../../packages/application/src/use-cases.ts)须对应，签发和唯一消费须在有效期内，交互及 nonce 不得跨记录复用。设置或工具审批替代确认须返回 `confirmation-required`，未调用受信回调，无签发、无提交。交互与凭证标识仅保留摘要。能力规则不区分具体入口，单条新增观察不能覆盖其他敏感操作或签发其凭证。核验后保留原件和 `portable` 记录，`host.confirm` 仍为 `UNVERIFIED`，同条有效的必需能力与目录身份证据分别核算。
-- 两项按实际模式和上下文独立取证，不计入六项必需能力。其他需要受管证明的操作仍缺独立实证时保持 `UNVERIFIED`。[专项测试](../../tests/engineering/capability-inputs.spec.ts)中的管理来源均为隔离测试替身。
-
-**接入与失败。** 获准管理进程向 `check-capabilities.mjs` 的 `main(argv, root, managedSource)` 传入同一来源以生成和核验目录。正式核验与三平台聚合分别通过 `checkFormalCertification(root, { profile, managedSource })` 与 `verifyS66Evidence(directory, { sha, tree, runId, attempt, profile, aggregate, requireCertified: true, managedSource })` 在原件上重算。普通 Host 观察只可作为 `portable` 保留。两种模式均须具备独立实证才可获得 `native` 证据等级。无独立来源或缺少任一必需实证时不能通过正式门禁。按目标、模式及包分别报告未执行与未验证项，不改变认证分母。
+**受管观测。** 独立来源、原件复核与证据等级见[受管观察核验](./distribution-managed-observation.md)。
 
 **能力注册表。** 默认生成器以 `checkCertificationRegistry` 的逐目标裁定为准。未认证目标的部分 PASS 保留上下文、原始证据和链接，规则仍为 UNVERIFIED。只有正式分母全部通过且输入无错误时，才从同一已认证目标的证据生成正向规则。单平台可保留已认证目标的裁定和证据链接，不能发布全局支持声明。 `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI `SOURCE_MAPPING_UNVERIFIED` 记录保持未验证上下文，npm-provenance `verified` 记录可参与认证。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
 
@@ -79,6 +71,7 @@ date: 2026-12-24
 - **Desktop 单实例。** 比较两次启动前后的进程、监听端口和配置摘要。仅计入实例进程树和 POSIX 启动进程组的 TCP 监听端点。两次均须观察到原实例的 CDP 监听，进程号不作为端口。
 - **子进程隔离。** 制品 staging 使用短路径临时目录；子进程环境删除凭据/令牌变量并禁止重新引入；驱动在缺少真实 Desktop/TUI/平台/制品前置条件时返回 blocked/not-run/UNVERIFIED，不伪造 PASS。
 - **记录与覆盖真实性。** 记录摘要规范化并校验检查项形状（deny 需拒绝码、side-effect 需零副作用）；跨目标、跨 commit/tree、跨制品或陈旧记录被拒绝；覆盖从槽位重新计算，不允许部分记录外推为整个目标认证。
+- **能力证据关联。** 规范化双包清单的额外 `key` 不得与已核验的 `buildKey` 冲突。能力输入与目录链接复核均拒绝重复运行标识。每项能力的允许与拒绝必须来自同一次封存运行。任一配对允许项的结果若与该能力原始检查声明的任一拒绝码相同，该能力就不能供证，包括允许项自身或未参与配对的检查所声明的拒绝码。
 - **能力声明约束。** 无封存 PASS 证据时所有能力保持 UNVERIFIED；6 个强制能力由每个真实 Host 运行的封存检查逐项证明，`capability-surfaces.json` 的 docs/UI 矩阵与编译状态一致；`SOURCE_MAPPING_UNVERIFIED` 上下文永不 SUPPORTED/CONDITIONAL；已知 UNSUPPORTED 不能被无证据规则覆盖；正式门禁拒绝 dirty 树、当前 profile 未全部认证、能力门禁失败或证据链接不匹配的声明。
 - **证据校验。** `verify-s66-evidence.mjs` 要求三平台齐全、同一 `GITHUB_SHA`/Git tree、`runId`（规范正十进制字符串）和 `attempt`（正安全整数）、摘要/依赖图一致及必需报告通过；重算并核验隔离摘要、隔离报告零测试模块、独立 npm 安装记录与 artifact parity；拒绝伪造 `certification=true`，部分认证目标必须携带真实封存记录引用。`s66-meta.json` 按平台独立记录 runner 的 `platform/arch/node/abi/osBuild`，聚合保留这些字段与工作流身份。离线复核显式提供已核实的 `GITHUB_RUN_ID` 与 `GITHUB_RUN_ATTEMPT`，不能从分片反推。正式模式同时要求 `--aggregate` 与 `--require-certified`，禁止覆盖已有元数据或聚合文件。
 - **分片重算。** 每个平台在传输前绑定 `dual-manifest.json` 与 `certification/index.json` 的原始字节摘要。聚合时逐分片复验原件、封存记录与归档，按实际 tar 成员复算 Core 及各包指纹。`s66-coverage.json` 保留 profile、各分片元数据与清单、索引摘要、构建键、输入和库摘要、双包身份及各强制能力的逐项结果。

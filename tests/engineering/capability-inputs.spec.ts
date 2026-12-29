@@ -29,7 +29,7 @@ import {
   readCapabilitySurfaces,
   validateCapabilitySurfaces,
 } from '../../scripts/lib/capability-inputs.mjs'
-import { certificationFlagsDigest, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
+import { certificationFlagsDigest, normalizeDualManifest, recordArtifactMatchesManifest } from '../../scripts/lib/certification.mjs'
 import { dualFixture } from '../support/certification-artifact.ts'
 import { checkFormalCertification } from '../../scripts/check-formal-certification.mjs'
 
@@ -602,6 +602,90 @@ describe('capability inputs: sealed-record derivation', () => {
     }
   })
 
+  it('rejects a conflicting normalized key for either package even with matching shadow flags', () => {
+    const record = makeRecord()
+    const shadow = { ...MANIFEST, key: HASH('7') }
+    const flagsDigest = certificationFlagsDigest({ key: shadow.key }, record.environment)
+    assert.notEqual(flagsDigest, record.build.flagsDigest)
+    assert.equal(certificationFlagsDigest(shadow, record.environment), record.build.flagsDigest)
+    for (const entry of MANIFEST.artifacts) {
+      const candidate = { ...record, artifact: { ...record.artifact, ...entry } }
+      assert.equal(recordArtifactMatchesManifest(candidate, MANIFEST), true)
+      assert.equal(recordArtifactMatchesManifest(candidate, shadow), false)
+      assert.equal(recordArtifactMatchesManifest({ ...candidate, build: { ...record.build, flagsDigest } }, shadow), false)
+    }
+  })
+
+  for (const source of ['allow', 'descriptive deny', 'second allow', 'first allow']) {
+    it('rejects raw denial codes declared by ' + source + ' during derivation and link replay', () => {
+      const [allow, deny] = pairedChecks('identity.origin')
+      const code = 'session-denied'
+      const extra = source === 'descriptive deny' ? [{
+        ...deny, id: 'descriptive-denial', denialCode: code, expected: 'unknown session refused', actual: 'unknown session refused',
+      }] : []
+      const checksFor = (positive: typeof allow) => {
+        const other = { ...allow, id: 'independent-allow' }
+        if (source === 'first allow') return [positive, other, deny]
+        if (source === 'second allow') return [other, positive, deny]
+        return [positive, deny, ...extra]
+      }
+      const control = derive([makeRecord({ checks: checksFor(allow) })])
+      const catalog = buildCatalog(control)
+      const evidence = catalog.evidence[0]
+      assert.equal(evidence.scope, 'portable')
+      const options = { expectedReports: control.expectedReports, certificationRecords: control.records,
+        requireCertificationLinks: true, targets: TARGETS }
+      const valid = gateEvidence(catalog, options)
+      assert.equal(valid.ok, true, JSON.stringify(valid.issues))
+
+      const positive = { ...allow, expected: code, actual: code, ...(source === 'descriptive deny' ? {} : { denialCode: code }) }
+      const record = makeRecord({ checks: checksFor(positive) })
+      const result = derive([record])
+      assert.deepEqual(result.errors, [])
+      // Replay the previously accepted report shape independently of derivation.
+      const original = control.expectedReports[evidence.id]
+      const report = { ...original, checks: record.checks, sealedRecordDigest: record.digest,
+        certification: { ...original.certification, recordDigest: record.digest } }
+      evidence.report = digestReport(report)
+      const replay = gateEvidence(catalog, { ...options, certificationRecords: [record], expectedReports: { [evidence.id]: report } })
+      assert.deepEqual({ evidence: result.evidence.map(item => item.scope), accepted: replay.ok },
+        { evidence: [], accepted: false })
+      assert.match(JSON.stringify(replay.issues), /lack paired observations for identity.origin/u)
+    })
+  }
+
+  it('keeps denial codes scoped to their declared capabilities', () => {
+    const [allow, deny] = pairedChecks('identity.origin')
+    const other = pairedChecks('composition.guard', 'session-denied')
+    const mixed = derive([makeRecord({ checks: [{ ...allow, expected: 'session-denied', actual: 'session-denied' }, deny, ...other] })])
+    const linked = gateEvidence(buildCatalog(mixed), { expectedReports: mixed.expectedReports,
+      certificationRecords: mixed.records, requireCertificationLinks: true, targets: TARGETS })
+    assert.equal(linked.ok, true, JSON.stringify(linked.issues))
+    assert.deepEqual(mixed.evidence.map(item => item.caps), [['composition.guard', 'identity.origin']])
+    const conflict = derive([makeRecord({ checks: [{ ...allow, denialCode: allow.actual }, deny, ...other] })])
+    assert.deepEqual(conflict.evidence.map(item => item.caps), [['composition.guard']])
+  })
+
+  it('rejects a denial echoed as an allow and never joins checks across runs', () => {
+    const [allow, deny] = pairedChecks('identity.origin')
+    const echoed = { ...allow, expected: deny.actual, actual: deny.actual }
+    const result = derive([makeRecord({ checks: [echoed, deny] })])
+    assert.deepEqual(result.errors, [])
+    assert.deepEqual(result.evidence, [])
+    const runId = '00000000-0000-4000-8000-000000000002'
+    const plain = pairedChecks('composition.guard').map(({ capabilities: _tags, ...check }) => check)
+    const first = makeRecord({ checks: [...plain, allow] })
+    const second = makeRecord({ checks: [...plain, deny], runId,
+      archive: { path: `.engineering/certification/runs/${runId}.jsonl`, sha256: HASH('8'), bytes: 64 } })
+    const split = derive([first, second])
+    assert.deepEqual(split.errors, [])
+    assert.equal(split.records.length, 2)
+    assert.deepEqual(split.evidence, [])
+    const ambiguous = derive([first, makeRecord()])
+    assert.match(ambiguous.errors.join(' '), /duplicate certification run/u)
+    assert.deepEqual(ambiguous.evidence, [])
+  })
+
   it('checks six independent managed facts with matched positives and negatives in both modes', () => {
     for (const mode of ['native', 'enhanced']) {
       const inputs = managedFixture(mode, [...MANDATORY_CAPABILITIES])
@@ -614,6 +698,8 @@ describe('capability inputs: sealed-record derivation', () => {
         requireCertificationLinks: true, targets: TARGETS, managedProof: inputs.managedProof }
       const gate = gateEvidence(catalog, options)
       assert.equal(gate.ok, true, JSON.stringify(gate.issues))
+      const repeated = gateEvidence(catalog, { ...options, certificationRecords: [...inputs.records, ...inputs.records] })
+      assert.match(JSON.stringify(repeated.issues), /duplicate certification run/u)
       assert.equal(gateEvidence(catalog, { ...options, managedProof: { ...inputs.managedProof } }).ok, false)
       const matrix = managedObservations(inputs, TARGETS)
       assert.equal(matrix.filter(row => row.status === 'OBSERVED').length, 1)

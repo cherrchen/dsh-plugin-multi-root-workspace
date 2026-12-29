@@ -495,6 +495,19 @@ describe('certification persistence and registry validation', () => {
     expect(record.artifact.packageDigest).toBe(raw.provenance.normalized.scopedDigest)
     expect(pair.artifacts[1]?.packageDigest).toBe(raw.provenance.normalized.aliasDigest)
     expect(recordArtifactMatchesManifest(record, undefined)).toBe(false)
+    for (const entry of pair.artifacts) {
+      const { name, version, tarballSha256, bytes, coreDigest, packageDigest } = entry
+      const artifact = { ...record.artifact, name, version, tarballSha256, bytes, coreDigest, packageDigest }
+      const candidate = { ...record, artifact }
+      expect(recordArtifactMatchesManifest(candidate, pair)).toBe(true)
+      const shadow = { ...pair, key: HASH('7') }
+      const flagsDigest = certificationFlagsDigest({ key: shadow.key }, record.environment)
+      expect(recordArtifactMatchesManifest({ ...candidate, build: { ...record.build, flagsDigest } }, shadow)).toBe(false)
+      expect(recordArtifactMatchesManifest(candidate, shadow)).toBe(false)
+      for (const field of ['coreDigest', 'packageDigest', 'tarballSha256']) {
+        expect(recordArtifactMatchesManifest({ ...candidate, artifact: { ...artifact, [field]: undefined } }, pair)).toBe(false)
+      }
+    }
     for (const change of [{ flagsDigest: HASH('a') }, { lockfileSha256: HASH('e') }, { compiler: 'typescript@unknown' }]) {
       expect(recordArtifactMatchesManifest({ ...record, build: { ...record.build, ...change } }, pair)).toBe(false)
     }

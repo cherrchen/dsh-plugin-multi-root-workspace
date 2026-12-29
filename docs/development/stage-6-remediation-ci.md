@@ -61,6 +61,8 @@ Windows 作业还运行[现有 OPS 兼容测试](../../tests/ops-compat.spec.ts)
 
 驱动作业先构建本次检出，再运行[工程资源策略回归](../../tests/engineering/engineering-resource-policy.spec.ts)核对制品复用与测试分组。至少 18 项须全部通过，其中测试分组清单须恰好通过一次。
 
+同一作业运行[能力输入](../../tests/engineering/capability-inputs.spec.ts)和[认证覆盖](../../tests/engineering/certification-coverage.spec.ts)的全部回归，分别至少 29 项和 17 项。构建键冲突、原始拒绝码、跨能力对照和跨运行配对共七项各须恰好通过一次。开发记录保留逐项结果，正式实证仍按[受管观察核验](../architecture/distribution-managed-observation.md)取得。
+
 这些检查只覆盖各自的交错顺序。受管 Host、平台执行、真实安装和独立信任证明另行取证。
 
 Linux 迁移作业、macOS 和 Windows 原生作业逐项核对[安装与中断恢复](../../tests/integration/installation-recovery.integration.spec.ts)的八个初始场景和七个安装连续性场景，每项须恰好通过一次，文件至少 15 项且须全部通过。Linux 迁移作业还逐项核对[迁移](../../tests/integration/migration.spec.ts)的六条路径，覆盖批准或查询期间原会话退出重入、查询时旧域来源失效，以及最后一次核验期间的同内容换源、文档变化和租约结束。该文件至少 50 项且须全部通过。夹具使用真实旧锁、登记服务和 SQLite，并模拟批准端口。结果只说明这些边界下的拒绝与续办行为，不能证明生产部署已经获批或旧写入方永久停写。

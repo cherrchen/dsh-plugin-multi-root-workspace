@@ -133,7 +133,8 @@ function manifestIdentityIssue(manifest) {
   if (p?.schema !== 1) return 'manifest has no provenance source identity'
   const issue = cleanSourceIssue(p.source) ?? artifactBuildIssue(p.build, p.toolchain)
   if (issue) return issue
-  if (manifest.buildKey !== p.build.key || manifest.inputDigest !== p.build.inputDigest ||
+  if ((manifest.key !== undefined && manifest.key !== p.build.key) ||
+    manifest.buildKey !== p.build.key || manifest.inputDigest !== p.build.inputDigest ||
     manifest.libDigest !== p.build.libDigest) return 'manifest build identity mismatch'
   if (!isDigest(p.toolchain.lockfileSha256) || !isExactVersion(p.toolchain.compiler)) {
     return 'manifest lockfile or compiler identity is missing'
@@ -230,7 +231,7 @@ export function activeManifestIssue(root, manifest) {
 export function certificationFlagsDigest(build, environment = {
   node: process.versions.node, abi: process.versions.modules, platform: process.platform, arch: process.arch,
 }) {
-  return artifactFlagsDigest(build.key ?? build.buildKey, environment)
+  return artifactFlagsDigest(build.buildKey ?? build.key, environment)
 }
 
 function buildIdentity(manifest, environment) {

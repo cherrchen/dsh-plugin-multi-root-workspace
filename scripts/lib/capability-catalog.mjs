@@ -1625,7 +1625,20 @@ function sameStringSet(left, right) {
 const CERTIFICATION_LINK_FIELDS = Object.freeze(['runId', 'recordDigest', 'archiveSha256', 'targetId'])
 const TARGET_ID_PATTERN = /^CT-[a-z0-9-]+$/u
 
-function indexCertificationRecords(input) {
+// A denial echoed as the positive result cannot demonstrate an allow.
+export function distinctCapabilityChecks(record, cap) {
+  const pair = pairedCapabilityChecks(record, cap)
+  if (!pair) return undefined
+  // Even an allow or a descriptive check excluded from the pair can declare
+  // a denial code for this capability.
+  const denials = new Set(record.checks
+    .filter(check => Array.isArray(check?.capabilities) && check.capabilities.includes(cap) && isText(check.denialCode))
+    .map(check => check.denialCode))
+  if (pair.allow.some(check => denials.has(check.actual))) return undefined
+  return pair
+}
+
+function indexCertificationRecords(input, issues) {
   const byRunId = new Map()
   const byTargetId = new Map()
   const add = (value, key) => {
@@ -1633,7 +1646,10 @@ function indexCertificationRecords(input) {
     const record = isPlainObject(value.record) ? value.record : value
     if (!isPlainObject(record)) return
     const runId = isText(record.runId) ? record.runId : (isText(key) && !String(key).startsWith('CT-') ? key : undefined)
-    if (runId !== undefined) byRunId.set(runId, record)
+    if (runId !== undefined) {
+      if (byRunId.has(runId)) issues.push(makeIssue('/certificationRecords', 'duplicate certification run ' + runId))
+      byRunId.set(runId, record)
+    }
     if (isText(record.targetId)) byTargetId.set(record.targetId, record)
     else if (isText(key) && String(key).startsWith('CT-')) byTargetId.set(key, record)
   }
@@ -1684,7 +1700,7 @@ function validateCertificationLink({ link, pointer, report, evidenceRecord, cont
   if (sealed.status !== 'PASS') localIssues.push(makeIssue(linkPointer, `sealed certification record status "${String(sealed.status)}" cannot back passing capability evidence`))
   const managed = managedCapabilities(options.managedProof, sealed)
   for (const cap of Array.isArray(evidenceRecord.caps) ? evidenceRecord.caps : []) {
-    if (!pairedCapabilityChecks(sealed, cap)) {
+    if (!distinctCapabilityChecks(sealed, cap)) {
       localIssues.push(makeIssue(linkPointer, 'sealed checks lack paired observations for ' + cap))
     }
     if (evidenceRecord.scope === 'native' && (!managed.includes(cap) ||
@@ -1781,7 +1797,7 @@ export function gateEvidence(catalog, options = {}) {
   const artifactManifest = isPlainObject(options.artifactManifest) ? options.artifactManifest : undefined
   const now = options.now
   const requireCertificationLinks = options.requireCertificationLinks === true
-  const certificationRecords = options.certificationRecords === undefined ? undefined : indexCertificationRecords(options.certificationRecords)
+  const certificationRecords = options.certificationRecords === undefined ? undefined : indexCertificationRecords(options.certificationRecords, issues)
 
   // Build report/digest lookup from explicit expected reports, files, or resolver callback.
   const reportsById = new Map()

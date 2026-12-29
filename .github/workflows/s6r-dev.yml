@@ -110,6 +110,8 @@ jobs:
           - lane: drivers
             os: ubuntu-latest
             files: >-
+              tests/engineering/capability-inputs.spec.ts
+              tests/engineering/certification-coverage.spec.ts
               tests/engineering/certification-desktop-tui.spec.ts
               tests/engineering/certification-tui-cases.spec.ts
               tests/engineering/certification-tui-cleanup.spec.ts
@@ -347,6 +349,13 @@ jobs:
             'keeps removal registration-only when no personal SSH client exists',
           ])
           const lifecycle = result.testResults.find(r => fileName(r) === 'tests/engineering/process-lifecycle.spec.ts')
+          const capabilityEvidence = observe('tests/engineering/capability-inputs.spec.ts', [
+            'rejects a conflicting normalized key for either package even with matching shadow flags',
+            ...['allow', 'descriptive deny', 'second allow', 'first allow'].map(source =>
+              'rejects raw denial codes declared by ' + source + ' during derivation and link replay'),
+            'keeps denial codes scoped to their declared capabilities',
+            'rejects a denial echoed as an allow and never joins checks across runs',
+          ])
           const statRace = LANE === 'drivers' && lifecycle ? [
             'confirms a Linux stat read race only after the owned process exits',
             'preserves Linux stat errors for live, reused or unconfirmed PIDs',
@@ -369,7 +378,7 @@ jobs:
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
             authorityProtocol, managedSsh, managedOps, windowsOps, winBindings,
             reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
-            managedNeeds, managedDispatch, hostDispatch, certification: false,
+            managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, certification: false,
             nativeJourneys,
             enhancedJourneys,
             retirementContinuity,
@@ -532,6 +541,12 @@ jobs:
             for (const test of cleanup) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'drivers') {
+            for (const [file, minimum] of [['capability-inputs', 29], ['certification-coverage', 17]]) {
+              const suite = rows.find(row => row.file === 'tests/engineering/' + file + '.spec.ts')
+              assert.ok(suite && suite.passed === suite.total && suite.passed >= minimum, file)
+            }
+            assert.equal(capabilityEvidence?.length, 7)
+            for (const test of capabilityEvidence) assert.deepEqual(test.statuses, ['passed'], test.title)
             const resourcePolicy = rows.find(test => test.file === 'tests/engineering/engineering-resource-policy.spec.ts')
             assert.ok(resourcePolicy && resourcePolicy.passed === resourcePolicy.total && resourcePolicy.passed >= 18)
             const inventory = observe(resourcePolicy.file, ['classifies every collected test file exactly once'])

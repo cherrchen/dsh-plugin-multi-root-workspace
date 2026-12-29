@@ -18,6 +18,7 @@ import {
   MANDATORY_CAPABILITIES,
   canonicalJson,
   digestReport,
+  distinctCapabilityChecks,
   isHash,
   mapTargetsToContexts,
   normalizeTargetVersion,
@@ -26,7 +27,7 @@ import {
   matchesTuiBackend,
   stableId,
 } from './capability-catalog.mjs'
-import { managedCapabilities, pairedCapabilityChecks, readManagedCapabilityProof } from './managed-capability-proof.mjs'
+import { managedCapabilities, readManagedCapabilityProof } from './managed-capability-proof.mjs'
 import { resolveCertificationProfile } from './certification-profile.mjs'
 import { caseEntries } from './acceptance-migration.mjs'
 import { readSupportVersions } from './acceptance-matrix.mjs'
@@ -221,6 +222,17 @@ export function deriveCapabilityInputs({
     return emptyResult(targetList, resolvedSupport, errors)
   }
 
+  // Evidence IDs and certification links both rely on a unique sealed run.
+  const runs = new Set()
+  for (const record of rawList) {
+    if (!isText(record?.runId)) continue
+    if (runs.has(record.runId)) {
+      errors.push('duplicate certification run ' + record.runId)
+      return emptyResult(targetList, resolvedSupport, errors)
+    }
+    runs.add(record.runId)
+  }
+
   const artifacts = manifestArtifacts(manifest)
   const casesById = caseMap(cases)
   const contextsById = new Map()
@@ -399,12 +411,12 @@ export function deriveCapabilityInputs({
     const tags = [...new Set(record.checks.flatMap(check => check.capabilities ?? []))]
     const unknown = tags.filter(cap => !ACTIVE_SET.has(cap))
     if (unknown.length) errors.push(label + ': unknown observed capabilities ' + unknown.join(', '))
-    const paired = tags.filter(cap => ACTIVE_SET.has(cap) && pairedCapabilityChecks(record, cap)).sort()
+    const paired = tags.filter(cap => ACTIVE_SET.has(cap) && distinctCapabilityChecks(record, cap)).sort()
     const native = managedCapabilities(managedProof, record)
     for (const scope of ['native', 'portable']) {
       const caps = paired.filter(cap => (scope === 'native') === native.includes(cap))
       if (caps.length === 0) continue
-      const denyChecks = caps.flatMap(cap => pairedCapabilityChecks(record, cap).deny)
+      const denyChecks = caps.flatMap(cap => distinctCapabilityChecks(record, cap).deny)
       const negatives = denyChecks.map(check => ({
         id: stableId(`negative|${record.runId}|${check.id}`),
         result: 'pass',
