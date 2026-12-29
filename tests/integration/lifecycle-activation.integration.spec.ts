@@ -9,7 +9,7 @@ import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
 import { execFileSync, fork, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { renameSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { renameSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { join } from 'node:path'
@@ -273,6 +273,15 @@ describe('S6-4 real activation and migration', () => {
 
   it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const timingStart = performance.now()
+    const markWorktree = (step: string) => {
+      if (variant === 'native-worktree') {
+        try {
+          writeSync(2, 'native-worktree ' + JSON.stringify({ step, parentMs: Math.round(performance.now() - timingStart) }) + '\n')
+        } catch { /* A closed diagnostic stream must not change the journey result. */ }
+      }
+    }
+    markWorktree('setup')
     const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'files-mode', 'skills-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
       'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli() : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
@@ -482,12 +491,14 @@ describe('S6-4 real activation and migration', () => {
         })
       }
       if (variant === 'native-worktree') {
+        markWorktree('git-setup')
         const primary = join(base, 'primary')
         execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: primary })
         execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
           '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'initial'], { cwd: primary })
         execFileSync('git', ['worktree', 'add', '-q', '-b', 'linked', join(base, 'linked')], { cwd: primary })
       }
+      markWorktree('launch')
       const handoff = variant.startsWith('handoff-')
       const child = await (async () => {
         if (!handoff) return supervisor.start()
@@ -516,6 +527,7 @@ describe('S6-4 real activation and migration', () => {
         expect(kill).toHaveBeenCalledTimes(1)
         return failed
       })()
+      markWorktree('started')
       if (cold && variant === 'shared-owner-first') {
         const concurrent = await openInstalledSupervisor(cold)
         try { expect(() => concurrent.start()).toThrow('activation-in-progress') }
@@ -1019,6 +1031,7 @@ describe('S6-4 real activation and migration', () => {
         expect(existsSync(join(fixture.outside, 'once.txt'))).toBe(false)
       } else if (variant === 'native-fixture' || variant === 'native-files' || variant === 'native-files-revocation' || variant === 'native-skills' || variant === 'native-worktree' || installed) {
         const ready = await child.ready
+        markWorktree('ready-result')
         if (!ready) await child.exited
         if (variant === 'native-fixture') {
           // Rebuild a fixed record. Never forward child text, paths, IDs or error details.
@@ -1058,6 +1071,7 @@ describe('S6-4 real activation and migration', () => {
         }
         expect(readFileSync(join(base, 'primary', 'dispatch.txt'), 'utf8')).toBe('isolated')
         expect(readFileSync(join(fixture.outside, 'once.txt'), 'utf8')).toBe('one-shot')
+        markWorktree('stop')
         expect(await child.stop(), 'Native child did not retire cleanly').toBe(true)
         expect(observe()).toMatchObject({ run: { phase: 'retired', proof: 32 },
           counts: { rev: variant === 'native-worktree' ? 9 : variant === 'native-skills' ? 5 : 3, grants: 0,
@@ -1071,6 +1085,7 @@ describe('S6-4 real activation and migration', () => {
       bytes = stableJson({ ...catalog, rules: [...catalog.rules].reverse() })
       evidencePin = { ...pin, catalog: sha256Hex(bytes) }
       expect(() => supervisor.start()).toThrow('installation-continuity-unknown')
+      markWorktree('verified')
     } finally { await supervisor.close() }
   }, 60_000)
 

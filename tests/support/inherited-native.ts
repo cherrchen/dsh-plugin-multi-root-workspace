@@ -16,7 +16,7 @@ import { worktreePromptAnswerSchema, worktreeResolveAnswerSchema } from '../../s
 import { primaryKey } from '../../src/roots.ts'
 import { readSidecar, SIDECAR_DIRECTORY, writeSidecar } from '../../src/worktrees/sidecar.ts'
 import { assertOutsideTempGrants } from './temp-workspace.ts'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
@@ -31,6 +31,16 @@ import { installWorktreeSettings } from '../../src/compat/worktree-settings.ts'
 import { executeTool, installToolExecutor } from './tool-executor.ts'
 
 export async function inheritedNativeFixture(base: string) {
+  // The supervisor inherits stderr. Emit each checkpoint before the next await,
+  // even when the child never reaches Ready. Child time includes module loading.
+  const markWorktree = (step: string) => {
+    if (process.argv[5] === 'native-worktree') {
+      try {
+        writeSync(2, 'native-worktree ' + JSON.stringify({ step, childMs: Math.round(performance.now()) }) + '\n')
+      } catch { /* A closed diagnostic stream must not change the journey result. */ }
+    }
+  }
+  markWorktree('init')
   if (process.platform === 'darwin') {
     process.env.TMPDIR = join(base, 'scratch')
     mkdirSync(process.env.TMPDIR, { mode: 0o700, recursive: true })
@@ -55,6 +65,7 @@ export async function inheritedNativeFixture(base: string) {
     writeFileSync(join(base, marker), 'yes', { flag: 'wx' })
     await world.dispose()
     await ctx.fiber.dispose()
+    markWorktree('released')
     if (process.argv[5] === 'shared-follower-delayed' || process.argv[5] === 'shared-follower-failed') {
       writeFileSync(join(base, 'exit-prepared'), 'yes', { flag: 'wx' })
       const until = Date.now() + 12_000
@@ -170,6 +181,7 @@ export async function inheritedNativeFixture(base: string) {
       }
       return { id: plan.id, digest: plan.digest, request: reviewed.length === 2 ? randomUUID() as typeof request : request }
     }
+    markWorktree('attach')
     phase = 'attach-authority'
     type Files = Omit<NonNullable<ReturnType<typeof supervisedFiles>>, 'skills'>
     type Skills = NonNullable<ReturnType<typeof supervisedFiles>>['skills']
@@ -427,6 +439,7 @@ export async function inheritedNativeFixture(base: string) {
         }
         return
       }
+      markWorktree('primary')
       phase = 'primary-write'
       const primaryWrite = await write(targetPath, 'isolated')
       if (primaryWrite.isError || readFileSync(targetPath, 'utf8') !== 'isolated') throw new Error('primary write failed')
@@ -466,6 +479,7 @@ export async function inheritedNativeFixture(base: string) {
         }
       }
       if (fault === 'native-worktree') {
+        markWorktree('git-discovery')
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised worktree origin')
         const discover = installedAuthority(ctx)!.management!.discoverWorktrees!
@@ -537,6 +551,7 @@ export async function inheritedNativeFixture(base: string) {
         } finally {
           api.admitExecution = admitWorktree
         }
+        markWorktree('prompt')
         const promptView = worktreePrompt
         const firstPrompt = await promptView()
         if (firstPrompt.prompts.length !== 1 || firstPrompt.viewRevision.length === 0) {
@@ -598,6 +613,7 @@ export async function inheritedNativeFixture(base: string) {
         }
         writeFileSync(join(base, 'search-refused'), 'yes', { flag: 'wx' })
       }
+      markWorktree('management')
       phase = 'management-contract'
       const sessionId = world.session.id
       const errors = [
@@ -708,6 +724,7 @@ export async function inheritedNativeFixture(base: string) {
         view.value.roots[0]?.path !== extra || view.value.roots[0]?.effectiveAccess !== 'read-write' ||
         !addedRoot.text.includes('Native write available')) throw new Error('command and panel disagree')
       const member = view.value.roots[0].id
+      markWorktree('member-tools')
       phase = 'extra-write'
       const exclusive = ctx.on('fs/write-intent', () => ({ kind: 'createIfAbsent' as const }))
       const added = await write(file, 'one-shot')
@@ -900,6 +917,7 @@ export async function inheritedNativeFixture(base: string) {
           writeFileSync(join(base, 'native-refresh'), JSON.stringify(observation), { flag: 'wx', mode: 0o600 })
         }
       }
+      markWorktree('member-remove')
       phase = 'remove-member'
       let removed: Awaited<ReturnType<typeof panel>>
       let panelGeneration = 0
@@ -1122,6 +1140,7 @@ export async function inheritedNativeFixture(base: string) {
         if (removedPreview.ok || removedPreview.value !== undefined) throw new Error('skillsPreview delivered a removed skill')
       }
       if (fault === 'native-worktree') {
+        markWorktree('review')
         phase = 'worktree-add'
         installWorktreeSettings(ctx, () => true, () => {})
         const origin = originOf(world.session.id)
@@ -1176,6 +1195,7 @@ export async function inheritedNativeFixture(base: string) {
         if (existsSync(join(base, 'legacy', SIDECAR_DIRECTORY))) {
           throw new Error('a drifted worktree add wrote a tracking sidecar')
         }
+        markWorktree('index-drift')
         const third = findLinked(await discover(origin.value, fileBudget()))
         if (!third) throw new Error('no third linked checkout proof')
         const indexFile = join(primary, '.git', 'index')
@@ -1222,6 +1242,7 @@ export async function inheritedNativeFixture(base: string) {
           candidate: sameProof,
           committed: (addition: Parameters<WorktreeRequest['committed']>[0]) => { additions.push(addition) },
         }
+        markWorktree('register')
         const pendingAdd = changeInstalledRoot(ctx, host, origin.value, emptyView, intent, confirmRoots,
           AbortSignal.timeout(30_000), request)
         intent.access = 'read-only'
@@ -1274,6 +1295,7 @@ export async function inheritedNativeFixture(base: string) {
           stillPruned.document.worktreeRoots.length !== 0) {
           throw new Error('a repeated list rewrote an already-pruned sidecar')
         }
+        markWorktree('reoffer')
         const reOffered = await promptNow()
         if (reOffered.prompts.length !== 1 || reOffered.prompts[0]!.path !== linked) {
           throw new Error('a removed checkout was not re-offered')
@@ -1333,6 +1355,7 @@ export async function inheritedNativeFixture(base: string) {
           throw new Error('a consumed prompt id was resolved again')
         }
         installWorktreeSettings(ctx, () => false, () => {})
+        markWorktree('unregister')
         const removedResolved = await panel('remove', { sessionId: world.session.id, id: resolveMember }, requestSignal())
         const disabledList = await list()
         const preserved = readSidecar(sidecarDir, primaryKey(primary), primary)
@@ -1379,6 +1402,7 @@ export async function inheritedNativeFixture(base: string) {
         // Explicit supervised cleanup: re-add the checkout, refuse while it
         // is present, refuse a path restored mid-approval, then remove only
         // the registration — the checkout on disk is never touched.
+        markWorktree('cleanup-register')
         const cleanupPrompt = await promptNow()
         if (cleanupPrompt.prompts.length !== 1 || cleanupPrompt.prompts[0]!.path !== linked) {
           throw new Error('a pruned checkout was not re-offered for cleanup')
@@ -1406,6 +1430,7 @@ export async function inheritedNativeFixture(base: string) {
           retrackedSidecar.document.worktreeRoots[0]!.rootId !== cleanupMember) {
           throw new Error('the re-added worktree was not tracked for cleanup')
         }
+        markWorktree('cleanup-present')
         const presentCleanup = await panel('worktreeRootsCleanup',
           { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
         if (!presentCleanup.ok || presentCleanup.value.removed.length !== 0 ||
@@ -1450,6 +1475,7 @@ export async function inheritedNativeFixture(base: string) {
           }
           // The first approval restores the checkout inside confirmRoots:
           // the submission must fail revision-conflict and commit nothing.
+          markWorktree('cleanup-stale')
           const staleCleanup = await panel('worktreeRootsCleanup',
             { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
           if (staleCleanup.ok || staleCleanup.error.code !== 'revision-conflict' ||
@@ -1483,6 +1509,7 @@ export async function inheritedNativeFixture(base: string) {
           } finally {
             if (driftOriginal.ok) writeSidecar(sidecarDir, primaryKey(primary), driftOriginal.document)
           }
+          markWorktree('cleanup-final')
           const finalCleanup = await panel('worktreeRootsCleanup',
             { sessionId: world.session.id, rootIds: [cleanupMember] }, requestSignal())
           const cleaned = readSidecar(sidecarDir, primaryKey(primary), primary)
@@ -1508,6 +1535,7 @@ export async function inheritedNativeFixture(base: string) {
           reviewed.join(',') !== 'add,add,add,add,access,remove,add,add,add,remove,add,remove,add,remove,remove,remove') {
           throw new Error('the worktree cleanup did not leave an empty registration')
         }
+        markWorktree('verified')
       }
       phase = 'complete'
     }
