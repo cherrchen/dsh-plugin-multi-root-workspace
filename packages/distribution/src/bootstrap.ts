@@ -1202,10 +1202,14 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     if (dispatchCheck && !invalidated) {
       try { invalidated = !dispatchCheck() } catch { invalidated = true }
     }
+    // The mandatory capability projection and the Authority axis describe
+    // one synchronous observation. Each call still probes the live connection.
+    const approved = attested?.approved()
+    const available = connectionAvailable()
     if (attested) {
       // A static certificate cannot stand in for the live dispatch guard.
-      const attached = attested.approved() && binding === originalBinding && (!!nativePlanA || !!enhancedProviders) && !!dispatchCheck && mountedDispatch.has(hostObject) &&
-        !invalidated && !disposed && !retirements.length && connectionAvailable()
+      const attached = approved && binding === originalBinding && (!!nativePlanA || !!enhancedProviders) && !!dispatchCheck && mountedDispatch.has(hostObject) &&
+        !invalidated && !disposed && !retirements.length && available
       verified = { context: attested.digest, capabilityEpoch: originalBinding.capabilityEpoch,
         enabled: attached ? [...mandatory] : [] }
     }
@@ -1230,7 +1234,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       authority: {
         role: liveRole,
         gen: liveGeneration,
-        connected: connectionAvailable(),
+        connected: available,
       },
       managed,
       ...(activationState === 'pending' ? { pendingRestart: true } : {}),
@@ -1279,11 +1283,16 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     return result.ok ? ok(result.value.state) : result
   }
 
-  const precheck = (callOptions: ManagedHostCallOptions = {}): Result<CompositionState> => {
+  const precheck = (callOptions?: ManagedHostCallOptions): Result<CompositionState> => {
     if (disposed) return fail('host-disposed', 'the managed host composition is disposed')
-    const result = gateManagedCall(callInput(callOptions))
+    const input = callInput(callOptions)
+    const result = gateManagedCall(input)
     if (result.ok) return ok(result.value.state)
-    if (result.error.code === 'admission-required') return ok(currentState())
+    // A bare health projection has no external operation resolver. Retain
+    // the post-resolution check whenever the caller supplied any options.
+    if (result.error.code === 'admission-required') {
+      return ok(callOptions === undefined ? deriveCompositionState(input.live) : currentState())
+    }
     return result
   }
 

@@ -178,7 +178,8 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
     const host = installed.host
     return !installed.retired && installed.identity === identity && host !== undefined && host === attached &&
-      host.connected && host.businessReady && connectedAtStartup?.() === true && host.facade === transport &&
+      // Both Owner and Follower check connected inside businessReady.
+      host.businessReady && connectedAtStartup?.() === true && host.facade === transport &&
       isDeepStrictEqual(host.profile, identity.profile) && host.generation === identity.generation && installed.policyCurrent?.() === true
   }
   const overlay = installed?.launch.enhanced

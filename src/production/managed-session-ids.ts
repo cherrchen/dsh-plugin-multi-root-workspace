@@ -8,6 +8,7 @@ import { isLosslessText, isValidUuid } from '@dsh-plugin-multi-root-workspace/do
 
 type Binding = { raw: OriginRef; wire: OriginRef; live: () => boolean }
 type Connection = {
+  sameChannel: () => boolean
   current: () => boolean
   sessions: WeakMap<Session, Binding>
   originals: Map<Id, Binding>
@@ -22,8 +23,9 @@ function start(host: AuthorityHost): Connection {
   const generation = host.generation
   const connected = host.captureConnection()
   const connection: Connection = {
-    current: () => connections.get(host) === connection && connected() && host.connected &&
+    sameChannel: () => connections.get(host) === connection && connected() &&
       host.facade === facade && host.generation === generation,
+    current: () => connection.sameChannel() && host.connected,
     sessions: new WeakMap(), originals: new Map(), reserved: new Map(),
   }
   connections.set(host, connection)
@@ -38,9 +40,13 @@ export function installedSessionRef(host: AuthorityHost, session: Session, raw: 
   if (!host.connected || host.profile.run !== raw.hostRun) {
     return fail('authority-changed', 'the original HostRun is unavailable')
   }
-  const prior = connections.get(host)
-  const table = prior?.current() ? prior : start(host)
-  if (!table.current()) return fail('authority-changed', 'the installed connection changed')
+  // The live lease was just checked. Recheck it after opening a new table,
+  // never reuse that check across lookups or a channel change.
+  let table = connections.get(host)
+  if (!table?.sameChannel()) {
+    table = start(host)
+    if (!table.current()) return fail('authority-changed', 'the installed connection changed')
+  }
   const bound = table.sessions.get(session)
   if (bound) {
     return bound.raw.session === raw.session && bound.raw.epoch === raw.epoch &&

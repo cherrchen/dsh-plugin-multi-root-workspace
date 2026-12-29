@@ -97,6 +97,15 @@ describe.each(['native', 'enhanced'] as const)('installed %s session identifiers
     expect(first.session).not.toBe(raw)
     expect(first.agent).toBe(first.session)
     expect(first.epoch).toBe(ref.epoch)
+    let observations = 0
+    let live = true
+    Object.defineProperty(f.host, 'connected', { get: () => { observations++; return live } })
+    expect(f.current(ref).session).toBe(first.session)
+    expect(observations).toBe(1)
+    live = false
+    expect(resolveRootLiveSession(f.ctx, ref)).toMatchObject({ ok: false, error: { code: 'authority-changed' } })
+    expect(observations).toBe(2)
+    live = true
     must(await f.read(ref))
     expect(f.bound()).toEqual(first)
     expect(f.transport.management.mock.calls.map(args => args[0])).toEqual([first, first])

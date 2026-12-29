@@ -181,9 +181,11 @@ describe('S6-4 real composition across two live Hosts', () => {
     expect(inert.precheck().ok).toBe(false)
     await inert.dispose()
     let probeFailed = false
+    let observations = 0
     const checked = must(createManagedHost({
       ...sharedOptions, profile: hostA.profile, providers: worldA, authority: hostA.facade,
       authorityLive: () => {
+        observations++
         if (probeFailed) throw new Error('probe unavailable')
         return hostA.authorityHost.connected
       },
@@ -194,7 +196,12 @@ describe('S6-4 real composition across two live Hosts', () => {
       enabled: ['identity.origin'] }
     must(checked.applyChange({ capabilities }))
     expect(checked.currentState().ready).toBe(true)
+    observations = 0
+    expect(must(checked.precheck()).ready).toBe(true)
+    expect(observations).toBe(1)
     probeFailed = true
+    expect(checked.precheck()).toMatchObject({ ok: false, error: { code: 'authority-unavailable' } })
+    expect(observations).toBe(2)
     expect(checked.currentState()).toMatchObject({ ready: false, health: 'degraded' })
     probeFailed = false
     must(checked.applyChange({ capabilities: { ...capabilities, context: null } }))
