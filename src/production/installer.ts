@@ -254,24 +254,71 @@ export async function openInstalledSupervisor(options: Management &
   const { locator, profile } = reservation
   const actual = await inspectProfileDirectory(dir, budget)
   if (!actual.ok || actual.value.locator !== locator || actual.value.anchor !== profile.anchor) reject()
+  const medium = observeInstallationMedium(legacyRoot)
+  if (medium.digest !== record.medium) reject()
+  // Retain the verified directory across management callbacks and later starts.
+  const candidates = new LocalReferenceTable<string>()
+  const physical = createPhysicalIdentity({ resolveCandidate: candidates })
+  const held = await physical.pin(candidates.bind(dir), budget)
+  if (!held.ok) reject()
+  let lost = false
+  const checkMedium = (authenticate = false) => {
+    if (lost) reject()
+    try {
+      const match = physical.compare(held.value, profile.anchor)
+      if (!match.ok || match.value !== 'same' || realpathSync.native(dir) !== held.value.canonical ||
+        !pinned() || coordinates(input) !== record.coordinates || realpathSync.native(root) !== root ||
+        !medium.current() || (authenticate && (canonicalJson(readInstallationPlan(journal)) !== canonicalJson(record) ||
+          observeInstallationMedium(legacyRoot).digest !== record.medium))) reject()
+    } catch {
+      lost = true
+      reject()
+    }
+  }
+  const checked = <T>(read: () => T, authenticate = false): T => {
+    checkMedium(authenticate)
+    try { return read() } finally { checkMedium() }
+  }
+  const catalog = () => checked(readVerifiedCatalog)
   const inspectCurrent = () => {
-    if (!pinned() || coordinates(input) !== record.coordinates || realpathSync.native(root) !== root ||
-      canonicalJson(readInstallationPlan(journal)) !== canonicalJson(record) ||
-      observeInstallationMedium(legacyRoot).digest !== record.medium) reject()
-    const { value, digest } = inspect(input, reservation)
+    const { value, digest } = checked(() => inspect(input, reservation), true)
     if (digest !== record.inspection || value.program !== program || !value.evidencePin) reject()
-    verifyInstalledModes(value.evidencePin, value.enhancedEvidencePin, readVerifiedCatalog(), { ...value, host })
+    verifyInstalledModes(value.evidencePin, value.enhancedEvidencePin, catalog(), { ...value, host })
     const { install, coreDigest, artifact, overlayDigest, evidencePin } = value
     return { install, coreDigest, artifact, overlayDigest, evidencePin,
       ...(value.enhancedEvidencePin !== undefined && { enhancedEvidencePin: value.enhancedEvidencePin }) }
   }
-  inspectCurrent()
-  requireLive(budget)
-  return openLaunchSupervisor({
-    root: journal, profile, host, entry, confirm, readVerifiedCatalog, inspect: inspectCurrent,
-    args, execArgv,
-    ...(input.desiredEnhancedVersion && { desiredEnhancedVersion: input.desiredEnhancedVersion }),
-    ...(input.confirmRestart && { confirmRestart: input.confirmRestart }),
-    authorityAddress: { program, journalDigest, root, endpointDirectory, config, health, locator, ...limitOption(input) },
-  })
+  try {
+    inspectCurrent()
+    requireLive(budget)
+    const supervisor = await openLaunchSupervisor({
+      root: journal, profile, host, entry, confirm, readVerifiedCatalog: catalog, inspect: inspectCurrent,
+      args, execArgv,
+      ...(input.desiredEnhancedVersion && { desiredEnhancedVersion: input.desiredEnhancedVersion }),
+      ...(input.confirmRestart && { confirmRestart: input.confirmRestart }),
+      authorityAddress: { program, journalDigest, root, endpointDirectory, config, health, locator, ...limitOption(input) },
+    })
+    let closing: Promise<void> | undefined
+    return {
+      ...supervisor,
+      close() {
+        // An incomplete drain still owns the pin. Allow the owner to retry.
+        return closing ??= supervisor.close().then(async () => {
+          // A failed release may already have consumed the descriptor. Keep
+          // the rejected promise even if the adapter would now report success.
+          try { await held.value.dispose() }
+          catch (cause) { throw new Error('retirement-incomplete', { cause }) }
+        }, error => {
+          closing = undefined
+          throw error
+        })
+      },
+    }
+  } catch (error) {
+    try { await held.value.dispose() }
+    catch (release) {
+      throw new AggregateError([error, release], 'retirement-incomplete', { cause: error })
+    }
+    throw error
+  }
 }

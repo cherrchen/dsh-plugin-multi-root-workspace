@@ -4,7 +4,7 @@ id: arch-managed-installation
 type: architecture
 status: current
 lang: zh
-date: 2026-12-28
+date: 2026-12-29
 ---
 
 # 受管安装与冷启动
@@ -111,6 +111,10 @@ date: 2026-12-28
 [监督器](../../packages/distribution/src/internal/supervisor.ts)在 `opening` 时再次核对程序、安装、目录及卸载状态。`started` 只报告业务回调已启动及退出调度所需的角色。受管进程在本地策略检查中只读核验原 HostRun 与激活记录。同伴提交启动回执时，单次只读连接对 SQLite 锁争用最多等待 100 毫秒。取不到当前记录仍拒绝，不缓存上次结论。任一监督器确认卸载并提交 `closing` 后，其他 Host 在下一次业务检查拒绝新操作，保留原连接的退役与回执查询。发起方只能停止自己持有的进程。监督器按已启动子进程的实际 Authority 角色先退役 Follower。其余进程的退出尚未全部证实时，Owner 发起卸载也保留退役连接，原监督器可在其他进程正常退出后以原计划重新确认并续办。角色回报只决定退出顺序，不代替退出证明。
 
 已安装的进程以 `starting` 预留，父端在 `opening` 事务内重新检查安装、卸载和意图版本，提交 `active` 后才允许子端执行服务回调。此时同一 Profile 与 Store 仍不允许另一进程同时装配。收到 `started` 后转为 `serving` 才允许后续附着或模式切换。若仅解除附着限制的写入失败，须重读确认原安装仍处于已批准的 `active`，保持已启动业务和正常退役能力，继续禁止其他进程附着。
+
+[冷启动入口](../../src/production/installer.ts)固定 Profile 句柄。安装检查与能力目录读取前后（含抛错）复核介质，观察到失配或失证才持续拒绝启动，改名被阻止或两次检查间已复原不能据此判定。原实例仍须退役。
+
+退役失败可重试关闭。释放句柄失败则结果未知，重复关闭沿用失败，不重试描述符。打开与释放均失败时，`retirement-incomplete` 的 `cause` 保留首因，`errors` 依次保留两项错误，管理方须核实清理。见[回归](../../tests/integration/installation-continuity.integration.spec.ts)。
 
 关闭监督器时先阻止本地新启动，并发关闭共享结果。历史 `uncertain` 不阻止后续健康进程正常退出，仍阻止签发卸载回执。
 

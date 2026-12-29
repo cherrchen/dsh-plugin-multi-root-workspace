@@ -54,6 +54,7 @@ jobs:
               tests/integration/migration.spec.ts
               tests/integration/profile-identity.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
+              tests/integration/installation-continuity.integration.spec.ts
           - lane: native-linux
             os: ubuntu-latest
             files: >-
@@ -67,6 +68,7 @@ jobs:
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/production-identity.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
+              tests/integration/installation-continuity.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
@@ -83,6 +85,7 @@ jobs:
               tests/e2e/authority-process.e2e.ts
               tests/integration/windows-authority.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
+              tests/integration/installation-continuity.integration.spec.ts
               tests/engineering/process-lifecycle.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
@@ -287,6 +290,12 @@ jobs:
             'does not publish a binding if the installation journal changes during the final exclusion check',
             'does not publish a binding if the legacy medium changes during the final exclusion check',
           ])
+          const coldHandoff = observe('tests/integration/installation-continuity.integration.spec.ts', [
+            'distinguishes a prevented rename from a lost Profile binding',
+            'rechecks a throwing second catalog read and drains the existing child without a clean receipt',
+            'retains an unknown release result without retrying the descriptor',
+            'retains the opening cause and the failed release together',
+          ])
           const migrationContinuity = observe('tests/integration/migration.spec.ts', [
             'recovers the installer reservation after cancellation without reclaiming the old domain (session re-entry during approval)',
             'recovers the installer reservation after cancellation without reclaiming the old domain (session re-entry during lookup)',
@@ -356,6 +365,7 @@ jobs:
             enhancedJourneys,
             retirementContinuity,
             installerContinuity,
+            coldHandoff,
             migrationContinuity,
           }) + '\n')
           appendFileSync(GITHUB_STEP_SUMMARY, [
@@ -396,6 +406,10 @@ jobs:
             for (const test of installerContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/installation-recovery.integration.spec.ts')
             assert.ok(row && row.passed === row.total && row.passed >= 15, 'installerContinuity')
+            assert.equal(coldHandoff?.length, 4)
+            for (const test of coldHandoff) assert.deepEqual(test.statuses, ['passed'], test.title)
+            const handoff = rows.find(test => test.file === 'tests/integration/installation-continuity.integration.spec.ts')
+            assert.ok(handoff && handoff.passed === handoff.total && handoff.passed >= 4, 'coldHandoff')
           }
           if (LANE === 'migration') {
             assert.equal(migrationContinuity?.length, 6)
