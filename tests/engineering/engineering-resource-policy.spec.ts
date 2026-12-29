@@ -159,6 +159,7 @@ describe('test groups', () => {
       'tests/integration/execution-platform.integration.spec.ts',
       'tests/integration/execution-runtime.integration.spec.ts',
       'tests/integration/installation-console.integration.spec.ts',
+      'tests/integration/installation-continuity.integration.spec.ts',
       'tests/integration/installation-recovery.integration.spec.ts',
       'tests/integration/installed-session-ids-stage6.integration.spec.ts',
       'tests/integration/production-composition.integration.spec.ts',

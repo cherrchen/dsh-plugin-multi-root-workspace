@@ -6,8 +6,8 @@ import { type, release } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import * as platform from '@dsh-plugin-multi-root-workspace/adapters/platform'
-import type { Anchored } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { LocalReferenceTable, type Anchored, type Budget, type PhysicalAnchor } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { canonicalJson, physicalAnchorDigest, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { installProfile, openInstalledSupervisor } from '../../src/production/launcher.ts'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { ensureWindowsUserOwner } from '../support/windows.ts'
@@ -45,7 +45,7 @@ async function fixture() {
     }),
   }
   ctx.provide('profileContext', { dir } as never)
-  await installProfile(ctx, options)
+  const { reservation } = await installProfile(ctx, options)
   // Synthetic verified catalog fixture for the real cold-start check;
   // identical construction to the lifecycle suite's installed variant.
   const artifact = sha256Hex('cli')
@@ -86,11 +86,32 @@ async function fixture() {
     readVerifiedCatalog: () => bytes,
   }
 
-  return { cold, dir, original: join(base, 'original') }
+  return { cold, dir, installed: reservation.profile.anchor, original: join(base, 'original') }
+}
+
+// A separate pin must never supply the sharing restriction under test.
+async function observeProfile(dir: string, budget: Budget, prior?: PhysicalAnchor) {
+  const refs = new LocalReferenceTable<string>()
+  const identity = platform.createPhysicalIdentity({ resolveCandidate: refs })
+  const result = await identity.pin(refs.bind(dir), budget)
+  if (!result.ok) throw new Error('profile probe failed: ' + result.error.code)
+  const held = result.value
+  try {
+    expect(identity.compareAnchor(held, held.anchor)).toEqual({ ok: true, value: 'same' })
+    const comparison = identity.compareAnchor(held, prior ?? held.anchor)
+    if (!comparison.ok) throw new Error('profile comparison failed: ' + comparison.error.code)
+    return { anchor: held.anchor, verdict: comparison.value }
+  } finally { await held.dispose() }
 }
 
 it('distinguishes a prevented rename from a lost Profile binding', async () => {
-  const { cold, dir, original } = await fixture()
+  const { cold, dir, original, installed } = await fixture()
+  const windows = process.platform === 'win32'
+  const prior = windows ? (await observeProfile(dir, cold.budget)).anchor : undefined
+  if (prior) expect(physicalAnchorDigest(prior) === installed).toBe(true)
+  let beforeMove = prior
+  let lost = false
+  let renameError: unknown
   const before = statSync(dir, { bigint: true })
   let replace = false
   const supervisor = await openInstalledSupervisor({
@@ -98,48 +119,94 @@ it('distinguishes a prevented rename from a lost Profile binding', async () => {
     readVerifiedCatalog() {
       if (replace) {
         replace = false
-        renameSync(dir, original)
+        // checked() can replace this error during its finally revalidation.
+        try { renameSync(dir, original) }
+        catch (error) {
+          renameError = error
+          throw error
+        }
+        if (windows) throw new Error('pinned Profile unexpectedly moved')
         mkdirSync(dir, { mode: 0o700 })
       }
       return cold.readVerifiedCatalog()
     },
   })
-  const windows = process.platform === 'win32'
   try {
     replace = true
-    if (windows) {
-      expect(() => supervisor.start()).toThrow(expect.objectContaining({
-        syscall: 'rename', path: dir, dest: original, code: expect.stringMatching(/^(?:EBUSY|EPERM|EACCES)$/u),
-      }))
-      expect(existsSync(original)).toBe(false)
+    if (prior) {
+      let reported: unknown
+      try { supervisor.start() } catch (error) { reported = error }
+      const failure = renameError as (NodeJS.ErrnoException & { dest?: string }) | undefined
+      const code = failure?.code
+      const denied = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES'
+      const moved = existsSync(original)
+      console.info('profile-rename', { attempted: !replace, moved, code: code && /^E[A-Z0-9]+$/u.test(code) ? code : 'unknown',
+        propagated: !!failure && reported === failure })
+      expect(replace).toBe(false)
+      expect(moved).toBe(false)
+      expect(denied && failure?.syscall === 'rename' && failure.path === dir && failure.dest === original).toBe(true)
       expect(statSync(dir, { bigint: true })).toMatchObject({ dev: before.dev, ino: before.ino })
-      const child = supervisor.start()
-      expect(await child.ready).toBe(true)
-      expect(await child.stop()).toBe(true)
+      const { anchor, verdict } = await observeProfile(dir, cold.budget, prior)
+      const sameObject = anchor.canonical === prior.canonical && anchor.volume === prior.volume && anchor.object === prior.object
+      beforeMove = anchor
+      lost = anchor.reuse !== prior.reuse
+      console.info('profile-recheck', { sameObject, reuseChanged: lost, verdict })
+      expect(sameObject).toBe(true)
+      if (lost) {
+        // Only independently observed changed reuse evidence explains a
+        // refusal on the same object. An unexplained refusal must fail.
+        expect(verdict).toBe('unprovable')
+        expect(reported instanceof Error && reported.message === 'installation-continuity-unknown').toBe(true)
+        expect(() => supervisor.start()).toThrow(/^installation-continuity-unknown$/u)
+      } else {
+        expect(verdict).toBe('same')
+        expect(reported === failure).toBe(true)
+        const child = supervisor.start()
+        expect(await child.ready).toBe(true)
+        expect(await child.stop()).toBe(true)
+      }
     } else {
-      expect(() => supervisor.start()).toThrow('installation-continuity-unknown')
+      expect(() => supervisor.start()).toThrow(/^installation-continuity-unknown$/u)
       rmSync(dir, { recursive: true })
       renameSync(original, dir)
-      expect(() => supervisor.start()).toThrow('installation-continuity-unknown')
+      expect(() => supervisor.start()).toThrow(/^installation-continuity-unknown$/u)
     }
     expect(replace).toBe(false)
   } finally { await supervisor.close() }
 
-  if (windows) {
-    // The denied move did not invalidate the installed binding. Reopen before
-    // any real rename, without running the one-shot installed child twice.
+  if (lost) {
+    await expect(openInstalledSupervisor(cold)).rejects.toThrow(/^installation-continuity-unknown$/u)
+    // Never start against lost evidence. Keep a real positive control with
+    // independent, intact media and its own one-shot child markers.
+    const control = await fixture()
+    const healthy = await openInstalledSupervisor(control.cold)
+    try {
+      const child = healthy.start()
+      expect(await child.ready).toBe(true)
+      expect(await child.stop()).toBe(true)
+    } finally { await healthy.close() }
+    const reopened = await openInstalledSupervisor(control.cold)
+    await reopened.close()
+  } else if (windows) {
     const unchanged = await openInstalledSupervisor(cold)
     await unchanged.close()
   }
   renameSync(dir, original)
   mkdirSync(dir, { mode: 0o700 })
-  await expect(openInstalledSupervisor(cold)).rejects.toThrow('installation-continuity-unknown')
+  await expect(openInstalledSupervisor(cold)).rejects.toThrow(/^installation-continuity-unknown$/u)
   rmSync(dir, { recursive: true })
   renameSync(original, dir)
   expect(statSync(dir, { bigint: true })).toMatchObject({ dev: before.dev, ino: before.ino })
-  if (windows) {
-    // The original NTFS object is back, but the rename changed its USN.
-    await expect(openInstalledSupervisor(cold)).rejects.toThrow('installation-continuity-unknown')
+  if (beforeMove) {
+    // Check the restored object independently even if the earlier attempt
+    // already invalidated the installed anchor.
+    const restored = await observeProfile(dir, cold.budget, beforeMove)
+    expect(restored.anchor.canonical === beforeMove.canonical).toBe(true)
+    expect(restored.anchor.volume === beforeMove.volume).toBe(true)
+    expect(restored.anchor.object === beforeMove.object).toBe(true)
+    expect(restored.anchor.reuse !== beforeMove.reuse).toBe(true)
+    expect(restored.verdict).toBe('unprovable')
+    await expect(openInstalledSupervisor(cold)).rejects.toThrow(/^installation-continuity-unknown$/u)
     return
   }
   const recovered = await openInstalledSupervisor(cold)

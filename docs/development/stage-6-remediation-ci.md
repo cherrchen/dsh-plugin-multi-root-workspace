@@ -55,13 +55,17 @@ Linux 的 Authority 作业还逐文件检查十三组专项，每个文件均须
 | [业务读取范围](../../tests/contracts/files-service-scope-stage6.spec.ts) | 10 | 模拟文件读取、监听、指令、LSP 和 Skills 的准入、取消与交付 |
 | [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |
 
+Windows 作业逐标题核对[两项 Win64 绑定回归](../../tests/integration/windows-bindings.spec.ts)，各须恰好通过一次，整份套件须全部通过。模拟调用只检查绑定复用、令牌复查和失败重试。实际耗时以同提交原生旅程为准。
+
 Windows 作业还运行[现有 OPS 兼容测试](../../tests/ops-compat.spec.ts)，单列准备阶段的九项拒绝。每项按完整标题核对且须通过，其他平台的条件跳过另列。
+
+驱动作业先构建本次检出，再运行[工程资源策略回归](../../tests/engineering/engineering-resource-policy.spec.ts)核对制品复用与测试分组。至少 18 项须全部通过，其中测试分组清单须恰好通过一次。
 
 这些检查只覆盖各自的交错顺序。受管 Host、平台执行、真实安装和独立信任证明另行取证。
 
 Linux 迁移作业、macOS 和 Windows 原生作业逐项核对[安装与中断恢复](../../tests/integration/installation-recovery.integration.spec.ts)的八个初始场景和七个安装连续性场景，每项须恰好通过一次，文件至少 15 项且须全部通过。Linux 迁移作业还逐项核对[迁移](../../tests/integration/migration.spec.ts)的六条路径，覆盖批准或查询期间原会话退出重入、查询时旧域来源失效，以及最后一次核验期间的同内容换源、文档变化和租约结束。该文件至少 50 项且须全部通过。夹具使用真实旧锁、登记服务和 SQLite，并模拟批准端口。结果只说明这些边界下的拒绝与续办行为，不能证明生产部署已经获批或旧写入方永久停写。
 
-上述三个作业还核对[冷交接](../../tests/integration/installation-continuity.integration.spec.ts)的四项用例，每项须恰好通过一次，整份文件不得有失败或跳过。检查覆盖目录改名、已有实例退役、句柄释放结果未知，以及打开和释放同时失败。NTFS 上改回原名后仍须拒绝已变化的旧锚点。
+上述三个作业还核对[冷交接](../../tests/integration/installation-continuity.integration.spec.ts)的四项用例，每项须恰好通过一次，整份文件不得有失败或跳过。检查覆盖目录改名、已有实例退役、句柄释放结果未知，以及打开和释放同时失败。NTFS 上用 `profile-rename` 核对系统拒绝与目录是否移动，再用 `profile-recheck` 独立核对物理对象和复用证据。拒绝改名本身不证明锚点失效。关闭后实际改名再复原，仍须拒绝已变化的旧锚点。
 
 Linux 迁移作业另做[安装前的证明检查](../../tests/engineering/managed-installation.spec.ts)。该文件须至少执行 31 项且全部通过。检查覆盖缺少批准、从操作参数传入来源、能力目录内容变化、部署端索引不符，以及安装、恢复和冷启交接时的失效。真实认证入口的缺证拒绝与模拟批准后的失效测试分别核算，仍须独立部署方提供[受管证明](../architecture/managed-installation.md)。
 

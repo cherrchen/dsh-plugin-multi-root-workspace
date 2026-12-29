@@ -4,7 +4,7 @@ import { lstatSync, readdirSync } from 'node:fs'
 import { basename, dirname, join, parse, resolve, sep } from 'node:path'
 import { fail, ok, type Lease, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { ProtectedStorePaths } from './protected-store.ts'
-import { loadHostKoffiSync } from './koffi.ts'
+import { loadHostKoffiSync, type HostKoffi, type KoffiFunction, type KoffiLibrary } from './koffi.ts'
 import { describeError } from './shared.ts'
 
 const ptr = (b: Buffer) => Number(b.readBigUInt64LE())
@@ -14,17 +14,36 @@ const required = (value: number, label: string) => {
   return value
 }
 
+function resolver(library: KoffiLibrary) {
+  const functions = new Map<string, KoffiFunction>()
+  return (prototype: string) => {
+    const existing = functions.get(prototype)
+    if (existing) return existing
+    const bound = library.func(prototype)
+    functions.set(prototype, bound)
+    return bound
+  }
+}
+
+// Only DLL resolvers belong to the host. Token and object state stay per operation.
+const bindings = new WeakMap<HostKoffi, { k: ReturnType<typeof resolver>; a: ReturnType<typeof resolver> }>()
+
+function systemBindings(host: HostKoffi) {
+  let pair = bindings.get(host)
+  if (!pair) {
+    pair = { k: resolver(host.load('kernel32.dll')), a: resolver(host.load('advapi32.dll')) }
+    bindings.set(host, pair)
+  }
+  return pair
+}
+
 /** Load the Win64 kernel and security APIs from the host runtime. */
 export function windowsNative() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Win64 required')
-  const koffi = loadHostKoffiSync() as unknown as {
-    load(path: string): { func(prototype: string): (...args: (number | Buffer | null)[]) => number }
+  const koffi = loadHostKoffiSync() as HostKoffi & {
     decode(address: number, type: string, length: number): string
   }
-  const kernel = koffi.load('kernel32.dll')
-  const security = koffi.load('advapi32.dll')
-  const k = (p: string) => kernel.func(p)
-  const a = (p: string) => security.func(p)
+  const { k, a } = systemBindings(koffi)
   const close = k('int CloseHandle(intptr)')
   const free = k('intptr LocalFree(intptr)')
   const error = k('uint GetLastError()')

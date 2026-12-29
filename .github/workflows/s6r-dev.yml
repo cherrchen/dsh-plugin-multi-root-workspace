@@ -84,6 +84,7 @@ jobs:
             files: >-
               tests/e2e/authority-process.e2e.ts
               tests/integration/windows-authority.spec.ts
+              tests/integration/windows-bindings.spec.ts
               tests/integration/installation-recovery.integration.spec.ts
               tests/integration/installation-continuity.integration.spec.ts
               tests/engineering/process-lifecycle.spec.ts
@@ -114,6 +115,7 @@ jobs:
               tests/engineering/certification-tui-cleanup.spec.ts
               tests/engineering/process-lifecycle.spec.ts
               tests/workflows.spec.ts
+              tests/engineering/engineering-resource-policy.spec.ts
     env:
       CI: 'true'
       FORCE_COLOR: '0'
@@ -135,6 +137,9 @@ jobs:
           node-version: 24.22.3
           cache: pnpm
       - run: node scripts/ci/install-runtime.mjs
+      - name: Build the current checkout before verifying artifact reuse
+        if: matrix.lane == 'drivers'
+        run: pnpm build
       - name: Run selected tests on an isolated runner
         shell: bash
         run: |
@@ -323,6 +328,10 @@ jobs:
           const reminderPersistence = casePaths('tests/integration/worktree-reminder-persistence.spec.ts')
           const managedSsh = casePaths('tests/contracts/managed-ssh-stage6.spec.ts')
           const managedOps = casePaths('tests/contracts/managed-ops-stage6.spec.ts')
+          const winBindings = observe('tests/integration/windows-bindings.spec.ts', [
+            'shares Win64 bindings while rechecking each token and rebuilding both descriptors',
+            'isolates hosts and DLLs and retries failed symbol resolution',
+          ])
           const windowsOps = casePaths('tests/ops-compat.spec.ts')
           const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
@@ -358,7 +367,7 @@ jobs:
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
-            authorityProtocol, managedSsh, managedOps, windowsOps,
+            authorityProtocol, managedSsh, managedOps, windowsOps, winBindings,
             reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
             managedNeeds, managedDispatch, hostDispatch, certification: false,
             nativeJourneys,
@@ -509,6 +518,10 @@ jobs:
             for (const test of [...panel, ...ssh]) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'authority-windows') {
+            assert.equal(winBindings?.length, 2)
+            for (const test of winBindings) assert.deepEqual(test.statuses, ['passed'], test.title)
+            const bindingSuite = rows.find(test => test.file === 'tests/integration/windows-bindings.spec.ts')
+            assert.ok(bindingSuite && bindingSuite.passed === bindingSuite.total, 'winBindings')
             const refusals = windowsOps?.filter(test => test.ancestorTitles[0] === 'Windows OPS preparation refusal')
             assert.equal(refusals?.length, 9)
             assert.equal(caseDigest(refusals),
@@ -519,6 +532,10 @@ jobs:
             for (const test of cleanup) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'drivers') {
+            const resourcePolicy = rows.find(test => test.file === 'tests/engineering/engineering-resource-policy.spec.ts')
+            assert.ok(resourcePolicy && resourcePolicy.passed === resourcePolicy.total && resourcePolicy.passed >= 18)
+            const inventory = observe(resourcePolicy.file, ['classifies every collected test file exactly once'])
+            assert.deepEqual(inventory?.[0].statuses, ['passed'], 'test group inventory')
             assert.equal(statRace?.length, 2)
             for (const test of statRace) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
