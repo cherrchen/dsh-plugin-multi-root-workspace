@@ -50,6 +50,10 @@ date: 2026-12-24
 
 **车道与状态。** `scripts/run-certification.mjs` 的 `artifact` 模式只运行双制品静态/一致性检查；`status` 输出当前覆盖与阻塞；`lanes` 先校验冻结 19 条车道结构，再按 profile 选择目标运行并汇总。缺少真实前置条件的车道返回 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，无替代品；TUI 记录默认 `SOURCE_MAPPING_UNVERIFIED`，只有在 CI 通过 [`scripts/lib/tui-provenance.mjs`](../../scripts/lib/tui-provenance.mjs) 验证精确 tarball 的 npm provenance 后才记录 `verified`，否则永不生成认证能力证据。
 
+**CLI 失败分类。** 普通安装与取消无法证明受管能力。缺少独立观察或必要的允许、拒绝与零副作用证明时，执行器阻断通过。单独的清理失败、启动异常或无效事件不能封存为产品失败。已有实测失败时保留该结果，另记清理错误。无 PID 的启动错误在后续关闭通知到达时仍保留首因。
+
+**驱动诊断。** 仅当内置驱动路径与观察者匹配时，Desktop 和 TUI 的 `preflight`、`artifact`、`isolation` 三类 `blocked` 事件及 Desktop 的 `sandbox` 事件（`observed`）按 `not-run` 记录。该映射保留诊断原因，不能作为受管观察。执行器校验事件元数据并对输出脱敏，拒绝不合规的证明事件。
+
 **后端证据。** 执行器在清理隔离目录前对 SQLite WAL、flock、Unix socket、Windows 命名管道复用平台探针，独立要求允许、拒绝和无副作用断言，探针不替代 Host 自身的断言。请求参数不能充当后端证据。CLI 与 Web 共用真实 OpenSSH peer/连接拒绝、loopback `sshd` 只读 SFTP 和 Windows disposable guest 的 SFTP/WSL Bridge 夹具；Web 远程后端在所选用例自身检查之外输出固定 `web-backend-openssh-*`、`web-backend-ssh-sftp-*` 与 `web-backend-wsl-bridge-*` 检查，执行器只接受全部 allow/deny/零副作用检查均通过的组合。仅有 peer 解析或 OpenSSH 拒绝记录不能计为 SFTP 传输或 WSL Bridge，也不能替代 Windows、Web 或远端工具授权证据。
 
 **Web 认证。** ACC-HOST-018 在 Chromium 中打开实际安装包的设置卡，选择 Enhanced、重载、确认偏好保留，再切回 Native，并核对实效标记。ACC-PLAT-016 在混装和不支持版本的 Web 子进程结束、输出流关闭后读取拒绝诊断。启动 URL 先到不代表诊断已输出，输出溢出或清理超时不能判为成功。

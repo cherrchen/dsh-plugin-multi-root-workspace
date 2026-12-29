@@ -1,4 +1,8 @@
-import { execFileSync } from 'node:child_process'
+import * as desktopDriver from '../../scripts/lib/certification-drivers/desktop.mjs'
+import * as tuiDriver from '../../scripts/lib/certification-drivers/tui.mjs'
+import { EventEmitter } from 'node:events'
+import * as spawnLib from '../../scripts/lib/spawn-child.mjs'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -27,6 +31,66 @@ import {
   validateLanes,
 } from '../../scripts/run-certification.mjs'
 import { main as certifyHostMain } from '../../scripts/certify-host.mjs'
+
+vi.mock('node:child_process', async original => {
+  const real = await original<typeof import('node:child_process')>()
+  return { ...real, spawn: vi.fn(real.spawn), spawnSync: vi.fn(real.spawnSync) }
+})
+
+it.each([123456, undefined])('shares pending stops and caches unconfirmed exit for pid %s', async pid => {
+  const child = Object.assign(new EventEmitter(), { pid, stdout: null, stderr: null })
+  vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>)
+  const terminate = vi.spyOn(spawnLib, 'terminateGroup').mockResolvedValue(undefined)
+  if (process.platform === 'win32' && pid !== undefined) {
+    vi.mocked(spawnSync).mockReturnValue({ status: 0 } as ReturnType<typeof spawnSync>)
+  }
+  vi.useFakeTimers()
+  try {
+    const proc = startSupervisedProcess('fixture', [])
+    const pending = [proc.stop(), proc.stop(), proc.stop({ retry: true })]
+    await vi.advanceTimersByTimeAsync(5001)
+    for (const stop of pending) expect(await stop).toMatchObject({ ok: false, timeout: true })
+    expect(await proc.stop()).toEqual(await pending[0])
+    expect(proc.exitInfo()).toBeUndefined()
+    const retry = proc.stop({ retry: true })
+    child.emit('close', 1, null)
+    expect(await retry).toMatchObject({ ok: true, code: 1 })
+    expect(await proc.stop()).toEqual(await retry)
+    if (process.platform !== 'win32') expect(terminate).toHaveBeenCalledTimes(pid === undefined ? 0 : 2)
+  } finally {
+    vi.useRealTimers()
+    vi.mocked(spawnSync).mockReset()
+  }
+})
+
+it.each(['after', 'pending', 'between'])('keeps the first no-PID launch failure when stop is %s', async order => {
+  const child = new EventEmitter()
+  vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>)
+  const proc = startSupervisedProcess('fixture', [])
+  const pending = order === 'pending' ? proc.stop() : undefined
+  child.emit('error', new Error('spawn failed'))
+  const between = order === 'between' ? proc.stop() : undefined
+  child.emit('close', -2, null)
+  const first = pending ?? between ?? proc.stop({ retry: true })
+  const failure = { ok: false, error: 'spawn failed' }
+  for (const stop of [first, proc.stop(), proc.stop({ retry: true })]) expect(await stop).toMatchObject(failure)
+  expect(await proc.exited).toMatchObject({ error: 'spawn failed' })
+  expect(proc.exitInfo()).toEqual({ code: -2, signal: null })
+  expect(await proc.stop()).toMatchObject(failure)
+  const retry = proc.stop({ retry: true })
+  for (const stop of [retry, proc.stop(), proc.stop({ retry: true })]) expect(await stop).toMatchObject({ ok: true, code: -2 })
+})
+
+it('does not cache an error as confirmed termination', async () => {
+  const child = new EventEmitter()
+  vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>)
+  const proc = startSupervisedProcess('fixture', [])
+  child.emit('error', new Error('spawn failed'))
+  expect(await proc.stop()).toMatchObject({ ok: false, error: 'spawn failed' })
+  child.emit('close', 1, null)
+  expect(await proc.stop()).toMatchObject({ ok: false, error: 'spawn failed' })
+  expect(await proc.stop({ retry: true })).toMatchObject({ ok: true, code: 1 })
+})
 
 const SCOPED = '@dsh-electron/dsh-plugin-multi-root-workspace'
 const ALIAS = 'dsh-plugin-multi-root-workspace'
@@ -298,6 +362,124 @@ describe('certification execution', () => {
     }
   }, 30_000)
 
+  const invalidEvents = {
+    rawKind: { kind: 'Error: SYNTHETIC_CANARY' },
+    rawObserver: { observer: 'Error: SYNTHETIC_CANARY' },
+    extra: { detail: 'Error: SYNTHETIC_CANARY' },
+    extraKey: { 'Error: SYNTHETIC_CANARY': true },
+    misplaced: { checkId: 'cold' },
+    rawCheckId: { kind: 'managed-observation', observer: 'independent', checkId: 'Error: SYNTHETIC_CANARY',
+      time: '2026-01-01T00:00:00Z', expect: 'installed', actual: 'missing', output: '{}' },
+    kind: { kind: 'Bearer SYNTHETIC_CANARY' },
+    time: { time: 'Authorization: Bearer SYNTHETIC_CANARY' },
+    calendar: { time: '2026-02-30T00:00:00Z' },
+    observer: { observer: 'self' },
+    fixture: { observer: 'fixture' },
+    output: { output: null },
+    emptyKind: { kind: '  ' },
+    malformed: { time: '2026-01-01' },
+    oversized: { kind: 'managed-observation', observer: 'independent', checkId: 'cold',
+      time: '2026-01-01T00:00:00Z', expect: 'installed', actual: 'missing', output: 'x'.repeat(4097) },
+    result: { result: 'unknown' },
+    expect: { expect: false },
+    actual: { actual: null },
+    ...Object.fromEntries(['blocked', 'observed'].map(result => [`managed-${result}`, {
+      kind: 'managed-observation', observer: 'independent', checkId: 'cold', result,
+      time: '2026-01-01T00:00:00Z', expect: 'installed', actual: 'missing', output: '{}',
+    }])),
+    managed: { kind: 'managed-observation', result: 'pass' },
+  }
+  it.each([...Object.keys(invalidEvents), 'blocked', 'not-run', 'cleanup', 'empty', 'not-run-cleanup', 'failed-check', 'both', 'conflict', 'throw', 'staging', 'pure-cleanup', 'missing', 'secret', 'scratch', 'drift', 'stop'])('keeps CLI observation status separate from cleanup (%s)', async scenario => {
+    const target = { id: 'CT-cli-fixture', host: 'cli', platform: process.platform,
+      dshVersion: 'dsh-' + DSH_VERSION, artifact: 'dsh', modes: ['native'], backends: ['seatbelt'] }
+    const fixture = certificationFixture({ target })
+    let reads = 0
+    const archives: unknown[] = []
+    const report = await runCertifyHost({ targetId: target.id, allRequired: true }, {
+      root: fixture.root,
+      persistCertificationRecord: async args => {
+        archives.push(args.archiveLines, args.checks)
+        return await persistCertificationRecord(args)
+      },
+      scratchBase: scenario === 'scratch' ? join(fixture.root, 'SYNTHETIC_CANARY') : undefined,
+      gitIdentity: () => {
+        const source = fixture.manifest.provenance.source
+        if (++reads > 1 && scenario === 'secret') throw new Error('Authorization: Bearer SYNTHETIC_CANARY')
+        return { testedCommit: source.commit, testedTree: reads > 1 && scenario === 'drift' ? '4'.repeat(40) : source.tree, dirty: false }
+      },
+      buildRequirements: () => ({
+        requirements: [
+          { targetId: target.id, caseId: 'ACC-HOST-019', version: DSH_VERSION, obligations: [] },
+          { targetId: target.id, mode: 'native' },
+          { targetId: target.id, artifactName: SCOPED },
+          { targetId: target.id, artifactName: ALIAS },
+          { targetId: target.id, backend: 'seatbelt' },
+        ],
+        targets: [target], supportMatrix: [DSH_VERSION], errors: [],
+      }),
+      loadDriver: async () => ({
+        HOST: 'cli', SUPPORTED_CASES: ['ACC-HOST-019'],
+        preflight: async () => ({ ok: true, reasons: [], details: {} }),
+        runCase: async () => {
+          if (scenario === 'throw') throw new Error('driver unavailable')
+          if (scenario === 'stop') return {
+            status: 'fail', infrastructureFailure: true, cleanup: { ok: false, processStopped: false },
+            checks: [{ ...testChecks('stop')[0], id: 'cli-driver-execution', kind: 'protocol', result: 'fail' }],
+            events: [], observation: 'first stop failed',
+          }
+          if (scenario === 'pure-cleanup' || scenario === 'missing') return {
+            status: 'pass', checks: testChecks('ok').slice(0, scenario === 'missing' ? 1 : 2),
+            events: [], observation: 'fixture', cleanup: { ok: scenario !== 'pure-cleanup' },
+          }
+          const invalid = invalidEvents[scenario as keyof typeof invalidEvents]
+          const failed = invalid !== undefined || ['both', 'failed-check', 'conflict', 'staging', 'secret', 'drift'].includes(scenario)
+          return {
+            infrastructureFailure: scenario === 'staging',
+            status: scenario === 'staging' ? 'fail' : scenario.startsWith('not-run') || scenario === 'conflict' ? 'not-run' : 'blocked',
+            checks: ['empty', 'not-run', 'not-run-cleanup'].includes(scenario) ? [] : [{
+              id: 'cold', kind: 'state', assertion: 'cold install', expected: 'installed',
+              actual: failed ? 'missing' : 'installed', result: failed ? 'fail' : 'pass',
+            }],
+            events: [{ kind: 'cleanup', actual: 'Bearer SYNTHETIC_CANARY', result: 'fail',
+              output: { token: 'SYNTHETIC_CANARY' }, ...invalid }],
+            observation: 'missing independent observations',
+            cleanup: ['cleanup', 'empty', 'not-run-cleanup', 'both'].includes(scenario)
+              ? { ok: false, errors: ['stop failed Bearer SYNTHETIC_CANARY'] } : { ok: true },
+          }
+        },
+      }),
+    })
+    expect(report.executions).toHaveLength(2)
+    expect(report.status).toBe(['blocked', 'not-run'].includes(scenario) ? 'BLOCKED' : 'FAIL')
+    for (const execution of report.executions) {
+      expect(JSON.stringify([report, archives])).not.toContain('SYNTHETIC_CANARY')
+      if (Object.hasOwn(invalidEvents, scenario)) {
+        expect(archives).toHaveLength(0)
+        expect(execution).toMatchObject({ sealed: false, status: 'fail', infrastructureFailure: true })
+        expect(execution).toMatchObject({ reason: 'invalid event from driver' })
+        continue
+      }
+      if (['pure-cleanup', 'missing', 'secret', 'scratch', 'drift', 'stop'].includes(scenario)) {
+        expect(execution.sealed).toBe(false)
+        if (scenario === 'stop') expect(execution.observation).toBe('first stop failed')
+        if (['secret', 'drift'].includes(scenario)) expect(execution.status).toBe('fail')
+        else expect(execution.infrastructureFailure).toBe(true)
+        continue
+      }
+      const measuredFailure = ['failed-check', 'both'].includes(scenario)
+      const notRun = scenario.startsWith('not-run') || scenario === 'conflict'
+      expect(execution.status).toBe(measuredFailure || scenario === 'throw' || scenario === 'staging' ? 'fail' : notRun ? 'not-run' : 'blocked')
+      expect(execution.sealed).toBe(measuredFailure)
+      if (['cleanup', 'empty', 'not-run-cleanup', 'both'].includes(scenario)) {
+        expect(execution).toMatchObject({
+          infrastructureFailure: true, observation: 'missing independent observations',
+          cleanup: { driver: { errors: ['stop failed Bearer [REDACTED]'] } },
+        })
+      }
+    }
+    expect(report.certified).toBe(false)
+  }, 30_000)
+
   it('seals only executed PASS cases with exact identity, obligations, redacted archive and cleanup', async () => {
     const fixture = certificationFixture()
     const requirements = [
@@ -441,6 +623,60 @@ describe('certification execution', () => {
     expect(report.executions).toEqual([])
     expect(persistCalls).toBe(0)
     expect(report.reasons.join('\n')).toMatch(/unexecuted|no executable/u)
+  }, 30_000)
+
+  it.each(['desktop', 'tui', 'sandbox'])('preserves built-in diagnostics (%s)', async scenario => {
+    const tui = scenario === 'tui'
+    const host = tui ? 'tui' : 'desktop'
+    const version = tui ? 'tui-0.20.2' : DSH_VERSION
+    const target = {
+      id: 'CT-' + host + '-fixture', host, platform: process.platform, dshVersion: version,
+      artifact: tui ? 'tui-npm' : 'dsh-electron', modes: ['native'], backends: ['seatbelt'],
+    }
+    const fixture = certificationFixture({ target })
+    const archives: unknown[] = []
+    const report = await runCertifyHost({ targetId: target.id, allRequired: true }, {
+      root: fixture.root,
+      buildRequirements: () => ({
+        requirements: [
+          { targetId: target.id, caseId: 'ACC-HOST-003', version, obligations: [] },
+          { targetId: target.id, mode: 'native' },
+          { targetId: target.id, artifactName: SCOPED },
+          { targetId: target.id, artifactName: ALIAS },
+          { targetId: target.id, backend: 'seatbelt' },
+        ],
+        targets: [target], supportMatrix: [DSH_VERSION], errors: [],
+      }),
+      loadDriver: async () => ({
+        HOST: host, SUPPORTED_CASES: ['ACC-HOST-003'],
+        preflight: async () => ({ ok: true, reasons: [], details: {} }),
+        runCase: async context => {
+          if (scenario === 'sandbox') return {
+            status: 'fail', checks: [{ ...testChecks(context.caseId)[0], result: 'fail' }],
+            events: [desktopDriver.event('desktop-driver', 'sandbox', 'enabled', 'explicit opt-out', 'observed')],
+            observation: 'measured failure', cleanup: { ok: true },
+          }
+          // Force the real driver's early return before any host launch.
+          return (tui ? tuiDriver : desktopDriver).runCase({
+            ...context, target: { ...target, host: 'mismatch' }, runtime: { ok: true },
+          })
+        },
+      }),
+      persistCertificationRecord: async args => {
+        archives.push(args.archiveLines)
+        return await persistCertificationRecord(args)
+      },
+    })
+    expect(report.executions, JSON.stringify(report.reasons)).toHaveLength(2)
+    expect(report.certified).toBe(false)
+    if (scenario === 'sandbox') {
+      expect(archives).toHaveLength(2)
+      for (const lines of archives) expect(lines).toContainEqual(expect.objectContaining({ kind: 'sandbox', result: 'not-run' }))
+    } else {
+      expect(report.reasons.join(' ')).toContain('target axes do not match this host')
+      expect(report.status).toBe('BLOCKED')
+      expect(archives).toHaveLength(0)
+    }
   }, 30_000)
 
   it.each([true, false])('keeps TUI mapping unverified and requires a backend observation (present %s)', async observed => {

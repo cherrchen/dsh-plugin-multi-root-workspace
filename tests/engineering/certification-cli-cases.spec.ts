@@ -3,7 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as supervisor from '../../scripts/lib/certification-execution.mjs'
 import {
   CASE_PLATFORM,
   HOST,
@@ -27,6 +28,7 @@ import {
 
 const roots: string[] = []
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
@@ -380,19 +382,98 @@ describe('CLI command output evaluator', () => {
     expect(evaluateEnglishCommandText('', { expectEmpty: true, home }).ok).toBe(false)
   })
 
+  const coldDump = [
+    '- { id: sandbox, name: "@deepseek-ai/dsh-sandbox-local" }',
+    '- { id: fs-sandbox, name: "@deepseek-ai/dsh-fs-sandbox" }',
+    '- id: multi-root-compat',
+    "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/compat'",
+    '- id: multi-root-client',
+    "  name: '@dsh-electron/dsh-plugin-multi-root-workspace'",
+    '- id: multi-root-auto-review',
+    "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/auto-review'",
+    '  disabled: true',
+    '  required: true',
+  ].join('\n')
+
+  it.each([
+    ['ACC-HOST-019', DSH_VERSION, false, 'unconfirmed'],
+    ['ACC-HOST-019', '0.2.3-alpha.4', false, 'recovered'],
+    ['ACC-HOST-025', '0.2.3-alpha.4', false, 'throws'],
+    ['ACC-HOST-019', DSH_VERSION, false],
+    ['ACC-HOST-019', '0.2.3-alpha.4', false],
+    ['ACC-HOST-025', '0.2.3-alpha.4', false],
+    ['ACC-HOST-019', DSH_VERSION, true],
+    ['ACC-HOST-025', '0.2.3-alpha.4', true],
+  ] as const)('keeps %s %s cancellation independent of managed proof (write=%s) [row %#]', async (caseId, version, write, stopFailure) => {
+    const { context, artifact, cli } = contextFixture({ caseId, version, overrides: { dshVersion: 'dsh-' + version } })
+    context.runtime.versions = { [version]: { cli, version } }
+    const profile = join(context.home, 'profiles', 'headless')
+    const dir = join(profile, 'node_modules', ...PLUGIN.split('/'))
+    mkdirSync(join(dir, 'lib'), { recursive: true })
+    const files = readTarballFilesSync(artifact.tarball)
+    writeFileSync(join(profile, 'package.json'), JSON.stringify({
+      dependencies: { [PLUGIN]: VERSION }, dsh: { profile: { bundles: [PLUGIN] } },
+    }))
+    writeFileSync(join(dir, 'package.json'), files.get('package.json') as Buffer)
+    writeFileSync(join(dir, 'lib', 'index.js'), files.get('lib/index.js') as Buffer)
+    writeFileSync(cli, `
+      if (process.argv.includes('--dump-config')) console.log(${JSON.stringify(coldDump)})
+      if (process.argv.includes('--version')) console.log(${JSON.stringify(version)})
+      if (process.argv.at(-1) === '-') {
+        if (${write}) (await import('node:fs')).writeFileSync('marker', 'unexpected')
+        process.stdin.resume()
+      }
+    `)
+    const stop = vi.fn().mockRejectedValueOnce(new Error('first stop failed'))
+    if (stopFailure) {
+      if (stopFailure === 'throws') stop.mockRejectedValueOnce(new Error('retry failed'))
+      else stop.mockResolvedValueOnce({ ok: true })
+      vi.spyOn(supervisor, 'startSupervisedProcess').mockReturnValueOnce({
+        stop, exitInfo: () => stopFailure === 'recovered' && stop.mock.calls.length === 2 ? { code: 1 } : undefined,
+      } as unknown as ReturnType<typeof supervisor.startSupervisedProcess>)
+    }
+    const result = await runCase({
+      ...context, managed: { session: 'another-session', installed: true },
+      managedSource: { inspectManagedEvidence() { throw new Error('untrusted source') } },
+    })
+    for (const id of ['installed-identity', 'dump-config-plugin-rows', 'exact-runtime-version']) {
+      expect(result.checks, result.observation).toContainEqual(expect.objectContaining({ id, result: 'pass' }))
+    }
+    if (stopFailure) {
+      expect(stop).toHaveBeenCalledTimes(2)
+      expect(stop).toHaveBeenNthCalledWith(2, { retry: true })
+      expect(result.infrastructureFailure).toBe(true)
+      expect(result.status).toBe('fail')
+      expect(result.observation).toContain('first stop failed')
+      expect(result.cleanup).toEqual({
+        ok: false, processStopped: stopFailure === 'recovered',
+        errors: stopFailure === 'recovered' ? ['first stop failed'] : ['first stop failed', stopFailure === 'throws' ? 'retry failed' : 'process exit unconfirmed'],
+      })
+      return
+    }
+    const prefix = caseId === 'ACC-HOST-025' ? 'alpha4-' : ''
+    expect(result.checks).toContainEqual(expect.objectContaining({
+      id: prefix + 'cancelled-headless-no-side-effect', result: write ? 'fail' : 'pass', zeroSideEffect: !write,
+    }))
+    expect(result.status).toBe(write ? 'fail' : 'blocked')
+    expect(result.observation).toContain(write ? prefix + 'cancelled-headless-no-side-effect' : 'independent managed CLI observations unavailable')
+    expect(result.events.some(item => item.result === 'not-run')).toBe(!write)
+    expect(result.checks.filter(item => item.capabilities && item.result === 'pass')).toEqual([])
+    expect(result.checks.some(item => item.id.startsWith('capability-'))).toBe(false)
+    expect(result.events.some(item => item.kind === 'managed-observation')).toBe(false)
+  })
+
+  it.each([['ACC-HOST-019', '0.2.1-rc.1'], ['ACC-HOST-025', DSH_VERSION]])('blocks %s outside its pins', async (caseId, version) => {
+    const { context } = contextFixture({ caseId, version, overrides: { dshVersion: 'dsh-' + version } })
+    const result = await runCase(context)
+    expect(result.status).toBe('blocked')
+    expect(result.observation).toContain(caseId)
+    expect(result.checks).toEqual([])
+    expect(result.events.at(-1)?.result).toBe('not-run')
+  })
+
   it('requires the cold Native composition, not a historical patch or matching text', () => {
-    const dump = [
-      '- { id: sandbox, name: "@deepseek-ai/dsh-sandbox-local" }',
-      '- { id: fs-sandbox, name: "@deepseek-ai/dsh-fs-sandbox" }',
-      '- id: multi-root-compat',
-      "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/compat'",
-      '- id: multi-root-client',
-      "  name: '@dsh-electron/dsh-plugin-multi-root-workspace'",
-      '- id: multi-root-auto-review',
-      "  name: '@dsh-electron/dsh-plugin-multi-root-workspace/auto-review'",
-      '  disabled: true',
-      '  required: true',
-    ].join('\n')
+    const dump = coldDump
     expect(evaluateDumpConfig(PLUGIN, dump)).toEqual({ ok: true, missing: [] })
     expect(evaluateDumpConfig('other-plugin', dump).ok).toBe(false)
     for (const invalid of [
@@ -515,6 +596,7 @@ describe('CLI runCase negative and blocked paths', () => {
     })
     const mismatchResult = await runCase(mismatch.context)
     expect(mismatchResult.status).toBe('fail')
+    expect(mismatchResult).toMatchObject({ infrastructureFailure: true, cleanup: { ok: true } })
     expect(mismatchResult.checks).toEqual([
       expect.objectContaining({ id: 'artifact-tarball-staging', result: 'fail' }),
     ])
@@ -530,5 +612,6 @@ describe('CLI runCase negative and blocked paths', () => {
     ])
     expect(failed.checks.some(item => item.kind === 'allow' && item.result === 'pass')).toBe(false)
     expect(failed.cleanup.ok).toBe(true)
+    expect(failed).not.toHaveProperty('infrastructureFailure')
   })
 })

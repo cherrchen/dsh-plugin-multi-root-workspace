@@ -255,6 +255,7 @@ export function startSupervisedProcess(command, args, options = {}) {
   let bytes = 0
   let overflow = false
   let exitInfo
+  let launchFailure
   const child = spawn(command, args, {
     cwd: options.cwd,
     env: options.env ?? { ...process.env },
@@ -279,7 +280,9 @@ export function startSupervisedProcess(command, args, options = {}) {
   }
   const exited = new Promise(resolveExit => {
     child.once('error', error => {
-      exitInfo = { code: 1, signal: null, error: error instanceof Error ? error.message : String(error) }
+      const failure = { code: 1, signal: null, error: error instanceof Error ? error.message : String(error) }
+      if (child.pid === undefined && exitInfo === undefined) launchFailure = failure
+      exitInfo ??= failure
       resolveExit(exitInfo)
     })
     child.once('close', (code, signal) => {
@@ -287,7 +290,29 @@ export function startSupervisedProcess(command, args, options = {}) {
       resolveExit(exitInfo)
     })
   })
-  let stopped = false
+  let pendingStop
+  let lastStop
+  async function stopOnce() {
+    if (child.pid !== undefined && (exitInfo === undefined || exitInfo.error !== undefined)) {
+      if (process.platform === 'win32') {
+        try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { try { child.kill() } catch { /* best effort */ } }
+      } else {
+        try {
+          await terminateGroup(child.pid, policy.cleanupGraceMs)
+        } catch {
+          try { child.kill('SIGKILL') } catch { /* best effort */ }
+        }
+      }
+    }
+    // close confirms cleanup, but cannot erase the first failed launch.
+    if (lastStop === undefined && launchFailure !== undefined) return { ok: false, ...launchFailure }
+    const result = exitInfo ?? await Promise.race([
+      exited,
+      new Promise(resolveSleep => setTimeout(() => resolveSleep({ code: 1, signal: null, timeout: true }),
+        child.pid === undefined ? 1000 : 5000)),
+    ])
+    return { ok: !result.timeout && result.error === undefined, ...result }
+  }
   return {
     child,
     pid: child.pid,
@@ -297,31 +322,16 @@ export function startSupervisedProcess(command, args, options = {}) {
     overflow: () => overflow,
     exitInfo: () => exitInfo,
     exited,
-    async stop() {
-      if (stopped) return { ok: true, ...exitInfo }
-      stopped = true
-      if (child.pid === undefined) {
-        const result = await Promise.race([exited, new Promise(resolveSleep => setTimeout(() => resolveSleep({ code: 1, signal: null }), 1000))])
-        return { ok: true, ...result }
+    async stop({ retry = false } = {}) {
+      if (pendingStop !== undefined) return pendingStop
+      if (lastStop !== undefined && (!retry || lastStop.ok)) return lastStop
+      pendingStop = stopOnce()
+      try {
+        lastStop = await pendingStop
+        return lastStop
+      } finally {
+        pendingStop = undefined
       }
-      if (process.platform === 'win32') {
-        try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { try { child.kill() } catch { /* best effort */ } }
-      } else if (exitInfo === undefined) {
-        try {
-          await terminateGroup(child.pid, policy.cleanupGraceMs)
-        } catch {
-          try { child.kill('SIGKILL') } catch { /* best effort */ }
-        }
-      }
-      let result = exitInfo
-      if (result === undefined) {
-        result = await Promise.race([
-          exited,
-          new Promise(resolveSleep => setTimeout(() => resolveSleep({ code: 1, signal: null, timeout: true }), 5000)),
-        ])
-      }
-      const alive = result.timeout === true
-      return { ok: !alive, ...result }
     },
   }
 }
@@ -621,20 +631,59 @@ function normalizeCheck(raw, fallbackId, env) {
   return normalized
 }
 
+const eventFields = new Set(['observer', 'time', 'kind', 'expect', 'actual', 'result', 'output'])
+const eventIdentifier = /^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$/u
+
 function normalizeEvent(raw, observer, env) {
-  const event = ensureObject(raw) ?? {}
-  const output = typeof event.output === 'string' ? event.output : JSON.stringify(event.output ?? '')
+  const event = ensureObject(raw)
+  if (!event) throw new Error('invalid event')
+  // Optional diagnostics may omit fields. Never synthesize independent proof.
+  const managed = event.kind === 'managed-observation'
+  // Only managed observations extend the driver envelope. Diagnostics belong in output.
+  if (Object.keys(event).some(key => !eventFields.has(key) && !(managed && key === 'checkId')) ||
+    (event.kind !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(event.kind)) ||
+    (event.observer !== undefined && event.observer !== observer && !eventIdentifier.test(event.observer))) {
+    throw new Error('invalid event metadata')
+  }
+  const safe = redactValue(event, env)
+  for (const key of eventFields) {
+    if (!managed && !Object.hasOwn(event, key)) continue
+    if (key === 'output' && !managed && typeof event.output === 'object' && event.output !== null) continue
+    if (typeof event[key] !== 'string') throw new Error('invalid event field')
+    if (['observer', 'time', 'kind', 'result'].includes(key) &&
+      (!event[key].trim() || safe[key] !== event[key])) throw new Error('invalid event metadata')
+  }
+  if (managed && (typeof event.checkId !== 'string' || !eventIdentifier.test(event.checkId) ||
+    !eventIdentifier.test(event.observer) || /^(?:runtime|plugin|model|unknown)$/iu.test(event.observer) ||
+    ['checkId', 'expect', 'actual', 'output'].some(key => event[key] !== safe[key]) ||
+    Buffer.byteLength(event.output) > DEFAULT_EVENT_OUTPUT_BYTES)) {
+    throw new Error('invalid event proof')
+  }
+  // Built-in diagnostics describe a precondition or sandbox setting, never proof.
+  const diagnostic = !managed && ['desktop', 'tui'].some(host =>
+    observer === `scripts/lib/certification-drivers/${host}.mjs` && event.observer === `${host}-driver` &&
+    ((event.result === 'blocked' && ['preflight', 'artifact', 'isolation'].includes(event.kind)) ||
+      (host === 'desktop' && event.result === 'observed' && event.kind === 'sandbox')))
+  if (['self', 'fixture'].includes(event.observer?.trim().toLowerCase()) ||
+    (!diagnostic && event.result !== undefined && !['pass', 'fail', 'not-run'].includes(event.result))) {
+    throw new Error('invalid event observer or result')
+  }
+  if (event.time !== undefined) {
+    const date = event.time.slice(0, 10)
+    if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(event.time) ||
+      !Number.isFinite(Date.parse(event.time)) || new Date(date).toISOString().slice(0, 10) !== date) {
+      throw new Error('invalid event time')
+    }
+  }
   return {
-    ...redactValue(event, env),
-    observer: typeof event.observer === 'string' && event.observer !== '' && event.observer !== 'self' && event.observer !== 'fixture'
-      ? redactText(event.observer, env)
-      : observer,
-    time: typeof event.time === 'string' && event.time !== '' ? event.time : new Date().toISOString(),
-    kind: typeof event.kind === 'string' && event.kind !== '' ? event.kind : 'observation',
-    expect: typeof event.expect === 'string' ? event.expect : '',
-    actual: typeof event.actual === 'string' ? event.actual : '',
-    result: ['pass', 'fail', 'not-run'].includes(event.result) ? event.result : 'not-run',
-    output: boundedText(output, DEFAULT_EVENT_OUTPUT_BYTES, env),
+    ...safe,
+    observer: safe.observer ?? redactText(observer, env),
+    time: safe.time ?? new Date().toISOString(),
+    kind: safe.kind ?? 'observation',
+    expect: safe.expect ?? '',
+    actual: safe.actual ?? '',
+    result: diagnostic ? 'not-run' : safe.result ?? 'not-run',
+    output: boundedText(safe.output ?? '', DEFAULT_EVENT_OUTPUT_BYTES, env),
   }
 }
 
@@ -646,7 +695,7 @@ function eventFrom(observer, kind, expect, actual, result, output, env, extra = 
     expect,
     actual,
     result,
-    output: typeof output === 'string' ? output : JSON.stringify(output ?? ''),
+    output: output ?? '',
     ...extra,
   }, observer, env)
 }
@@ -907,8 +956,8 @@ export async function runCertifyHost(options = {}, overrides = {}) {
   let identity
   try {
     identity = overrides.gitIdentity !== undefined ? await overrides.gitIdentity(root) : gitIdentity(root)
-  } catch (error) {
-    preflightReasons.push(`cannot read Git identity: ${error instanceof Error ? error.message : String(error)}`)
+  } catch {
+    preflightReasons.push('cannot read Git identity')
   }
   if (identity?.dirty === true) preflightReasons.push('refusing certification execution/sealing from a dirty working tree')
   preflightEventDetails.testedCommit = identity?.testedCommit ?? null
@@ -1192,18 +1241,19 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     let scratchRoot
     try {
       scratchRoot = mkdtempSync(join(scratchBase, 'dsh-cert-'))
-    } catch (error) {
+    } catch {
       executions.push({
         ...entry,
         status: 'blocked',
         sealed: false,
-        reason: `cannot create isolated scratch root: ${error instanceof Error ? error.message : String(error)}`,
+        ...(host === 'cli' ? { infrastructureFailure: true } : {}),
+        reason: 'cannot create isolated scratch root',
       })
       reasons.push(`case ${entry.caseId}: cannot create isolated scratch root`)
       continue
     }
     const home = join(scratchRoot, 'home')
-    mkdirSync(home, { recursive: true })
+
     const context = {
       root,
       target,
@@ -1233,19 +1283,22 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     let rawResult
     let thrown
     let backendProof
+    let homeReady = false
     try {
+      mkdirSync(home, { recursive: true })
+      homeReady = true
       rawResult = await driver.runCase(context)
       if (rawResult?.status === 'pass') backendProof = await supplementalBackendProof(context, rawResult.checks)
     } catch (error) {
-      thrown = error instanceof Error ? error.message : String(error)
+      thrown = homeReady ? (error instanceof Error ? error.message : String(error)) : 'cannot create isolated home'
     }
     let residue = false
     let cleanupError
     try {
       rmSync(scratchRoot, { recursive: true, force: true })
       residue = existsSync(scratchRoot)
-    } catch (error) {
-      cleanupError = error instanceof Error ? error.message : String(error)
+    } catch {
+      cleanupError = 'scratch root removal failed'
       residue = existsSync(scratchRoot)
     }
     const driverObserver = `scripts/lib/certification-drivers/${host}.mjs`
@@ -1317,6 +1370,11 @@ export async function runCertifyHost(options = {}, overrides = {}) {
 
     let status = sanitized.status
     const checks = [...sanitized.checks]
+    let cliInfrastructure = host === 'cli' && (invalidReason !== undefined || rawResult?.infrastructureFailure === true)
+    const cliFailure = host === 'cli' && checks.some(item => item.result === 'fail')
+    // Only failures observed before adding runner diagnostics can justify a CLI FAIL record.
+    if (cliFailure && (status === 'blocked' || status === 'pass')) status = 'fail'
+    if (host === 'cli' && status === 'fail' && !cliFailure) cliInfrastructure = true
     const cleanupReportedOk = ensureObject(sanitized.cleanup)?.ok
     const cleanupOk = !residue && cleanupError === undefined && cleanupReportedOk !== false
     if (!cleanupOk) {
@@ -1328,7 +1386,7 @@ export async function runCertifyHost(options = {}, overrides = {}) {
         actual: residue ? 'scratch root still exists' : cleanupError ?? 'driver reported cleanup failure',
         result: 'fail',
       })
-      if (status === 'pass') status = 'fail'
+      if (status === 'pass') status = host === 'cli' ? 'blocked' : 'fail'
     } else {
       checks.push({
         id: 'cleanup-scratch-root',
@@ -1342,7 +1400,11 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     if (status === 'pass') {
       const passProblem = assertPassEvidence(checks)
       if (passProblem !== undefined) {
-        status = 'fail'
+        status = host === 'cli' ? 'blocked' : 'fail'
+        if (host === 'cli') {
+          cliInfrastructure = true
+          invalidReason = passProblem
+        }
         checks.push({
           id: 'pass-evidence-complete',
           kind: 'protocol',
@@ -1353,10 +1415,15 @@ export async function runCertifyHost(options = {}, overrides = {}) {
         })
       }
     }
-    const driverEvents = Array.isArray(sanitized.events)
-      ? sanitized.events.map(event => normalizeEvent(event, driverObserver, env))
-      : []
-    events.push(...driverEvents)
+    let invalidEvent = false
+    try {
+      if (rawResult?.events !== undefined && !Array.isArray(rawResult.events)) throw new Error('invalid event list')
+      events.push(...sanitized.events.map(event => normalizeEvent(event, driverObserver, env)))
+    } catch {
+      invalidEvent = true
+      invalidReason ??= 'invalid event from driver'
+      if (status === 'pass') status = 'blocked'
+    }
     // A supplemental probe cannot supply a missing Host allow/deny assertion.
     if (status === 'pass' && backendProof !== undefined) {
       const detail = redactText(JSON.stringify(backendProof), env).slice(0, 1200)
@@ -1371,7 +1438,8 @@ export async function runCertifyHost(options = {}, overrides = {}) {
         invalidReason = detail
       }
     }
-    events.push(eventFrom(observer, 'cleanup', 'scratch root removed after case', cleanupOk ? 'removed' : 'residue remains',
+    const cleanupActual = host === 'cli' && !cleanupOk && !residue ? 'cleanup failed' : cleanupOk ? 'removed' : 'residue remains'
+    events.push(eventFrom(observer, 'cleanup', 'scratch root removed after case', cleanupActual,
       cleanupOk ? 'pass' : 'fail', { residue, cleanupError, driverCleanup: sanitized.cleanup ?? {} }, env))
 
     const execution = {
@@ -1386,25 +1454,48 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     }
     if (invalidReason !== undefined) execution.reason = invalidReason
 
+    if (host === 'cli') {
+      execution.observation = sanitized.observation
+      if (!cleanupOk) {
+        execution.cleanup = redactValue({ residue, cleanupError, driver: sanitized.cleanup }, env)
+        execution.infrastructureFailure = true
+        reasons.push(`case ${entry.caseId} cleanup failed: ${JSON.stringify(execution.cleanup)}`)
+      }
+      if (cliInfrastructure || (cliFailure && status === 'not-run')) {
+        execution.infrastructureFailure = true
+        execution.reason = invalidReason ?? (cliInfrastructure ? sanitized.observation : 'not-run conflicts with a failed check')
+        reasons.push(`case ${entry.caseId}: ${execution.reason}`)
+        executions.push(execution)
+        continue
+      }
+    }
+
+    if (invalidEvent) {
+      execution.infrastructureFailure = true
+      reasons.push(`case ${entry.caseId}: invalid event from driver`)
+      executions.push(execution)
+      continue
+    }
     if (status === 'pass' || status === 'fail') {
+      const unsealedStatus = host === 'cli' && status === 'fail' ? 'fail' : 'blocked'
       // Re-check the tree immediately before sealing; a dirty tree can never seal.
       let sealIdentity
       try {
         sealIdentity = overrides.gitIdentity !== undefined ? await overrides.gitIdentity(root) : gitIdentity(root)
-      } catch (error) {
+      } catch {
         sealIdentity = undefined
-        execution.reason = `cannot verify clean Git tree before sealing: ${error instanceof Error ? error.message : String(error)}`
+        execution.reason = 'cannot verify clean Git tree before sealing'
       }
       if (sealIdentity?.dirty === true) {
-        execution.status = 'blocked'
+        execution.status = unsealedStatus
         execution.reason = 'refusing to seal certification evidence from a dirty working tree'
         reasons.push(`case ${entry.caseId}: ${execution.reason}`)
       } else if (sealIdentity === undefined) {
-        execution.status = 'blocked'
+        execution.status = unsealedStatus
         execution.reason = execution.reason ?? 'cannot verify clean Git tree before sealing'
         reasons.push(`case ${entry.caseId}: ${execution.reason}`)
       } else if (sealIdentity.testedCommit !== identity?.testedCommit || sealIdentity.testedTree !== identity?.testedTree) {
-        execution.status = 'blocked'
+        execution.status = unsealedStatus
         execution.reason = 'Git commit/tree changed while certification cases were running'
         reasons.push(`case ${entry.caseId}: ${execution.reason}`)
       } else {
@@ -1486,7 +1577,7 @@ export async function runCertifyHost(options = {}, overrides = {}) {
     coverageError = error instanceof Error ? error.message : String(error)
   }
 
-  const executedFail = executions.some(item => item.status === 'fail') || records.some(record => record.status === 'FAIL')
+  const executedFail = executions.some(item => item.status === 'fail' || item.infrastructureFailure === true) || records.some(record => record.status === 'FAIL')
   const allPlanSealedPass = plan.length > 0
     && executions.length === plan.length
     && executions.every(item => item.status === 'pass' && item.sealed === true)

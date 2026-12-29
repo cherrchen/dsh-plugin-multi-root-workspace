@@ -49,7 +49,7 @@ import {
   startSupervisedProcess,
 } from '../certification-execution.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
-import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
+import { isolatedStorePrivate } from './mandatory-capabilities.mjs'
 import {
   findExecutable,
   probeGuestSftp,
@@ -359,25 +359,32 @@ export function stageArtifactTarball(artifact) {
     return { ok: false, reasons: [`artifact tarball does not exist: ${artifact.tarball}`] }
   }
   const directory = mkdtempSync(join(tmpdir(), 'dsh-cert-a-'))
+  function rejectStage(reason) {
+    try {
+      rmSync(directory, { recursive: true, force: true })
+      return { ok: false, reasons: [reason] }
+    } catch {
+      return { ok: false, reasons: [reason], directory, cleanupError: 'staging directory removal failed' }
+    }
+  }
   try {
     const staged = join(directory, 'a.tgz')
     const before = sha256File(artifact.tarball)
     if (typeof artifact.tarballSha256 === 'string' && artifact.tarballSha256 !== '' && before !== artifact.tarballSha256) {
-      rmSync(directory, { recursive: true, force: true })
-      return { ok: false, reasons: [`artifact tarball sha256 differs from manifest: ${before}`] }
+      return rejectStage(`artifact tarball sha256 differs from manifest: ${before}`)
     }
     copyFileSync(artifact.tarball, staged)
     const after = sha256File(staged)
     const bytes = statSync(staged).size
     if (after !== before) {
-      return { ok: false, reasons: [`staged tarball digest mismatch: ${after} != ${before}`] }
+      return rejectStage(`staged tarball digest mismatch: ${after} != ${before}`)
     }
     if (typeof artifact.bytes === 'number' && artifact.bytes !== bytes) {
-      return { ok: false, reasons: [`artifact tarball bytes differ from manifest: ${bytes}`] }
+      return rejectStage(`artifact tarball bytes differ from manifest: ${bytes}`)
     }
     return { ok: true, staged, directory, sha256: after, bytes }
-  } catch (error) {
-    return { ok: false, reasons: [`cannot stage artifact tarball: ${errorText(error)}`], directory }
+  } catch {
+    return rejectStage('cannot stage artifact tarball')
   }
 }
 
@@ -622,7 +629,7 @@ function blockedResult(reason, events, environment = {}) {
   return {
     status: 'blocked',
     checks: [],
-    events: [...events, event('precondition', 'real CLI Host preconditions satisfied', reason, 'fail', reason)],
+    events: [...events, event('precondition', 'real CLI Host preconditions satisfied', reason, 'not-run', reason)],
     observation: `CLI Host preconditions are not satisfied: ${redactText(reason)}`,
     cleanup: { ok: true, processStopped: false },
     sourceMapping: 'verified',
@@ -630,13 +637,13 @@ function blockedResult(reason, events, environment = {}) {
   }
 }
 
-function failResult(reason, checks, events, environment = {}) {
+function failResult(reason, checks, events, environment = {}, cleanup = { ok: true, processStopped: false }) {
   return {
     status: 'fail',
     checks,
     events,
     observation: redactText(reason),
-    cleanup: { ok: true, processStopped: false },
+    cleanup,
     sourceMapping: 'verified',
     ...(Object.keys(environment).length === 0 ? {} : { environment }),
   }
@@ -666,6 +673,12 @@ function validateRunContext(context) {
     reasons.push(`case ${context.caseId} requires an exact target version, got support-matrix`)
   }
   const version = normalizeVersion(String(context.version ?? ''))
+  if (context.caseId === 'ACC-HOST-019' && !['0.2.2-rc.5', '0.2.3-alpha.4'].includes(version)) {
+    reasons.push('ACC-HOST-019 requires a separate exact rc.5 or alpha.4 run')
+  }
+  if (context.caseId === 'ACC-HOST-025' && version !== '0.2.3-alpha.4') {
+    reasons.push('ACC-HOST-025 requires the exact 0.2.3-alpha.4 lane')
+  }
   if (version === '' || version === 'support-matrix') reasons.push(`exact context version is required, got ${JSON.stringify(context.version)}`)
   if (typeof context.dshVersion === 'string' && normalizeVersion(context.dshVersion) !== version) {
     reasons.push(`context version ${context.version} differs from context dshVersion ${context.dshVersion}`)
@@ -712,9 +725,13 @@ async function runExactCliVersion(cli, context, policy) {
   }
 }
 
-async function installPackedArtifact(context, runtimeEntry, policy, events) {
+async function installPackedArtifact(context, runtimeEntry, policy, events, cleanup) {
   const staged = stageArtifactTarball(context.artifact)
   if (!staged.ok) {
+    if (staged.cleanupError !== undefined) {
+      cleanup.ok = false
+      cleanup.errors.push(redactText(staged.cleanupError, context.env))
+    }
     const checkResult = check(
       'artifact-tarball-staging',
       'artifact',
@@ -723,7 +740,7 @@ async function installPackedArtifact(context, runtimeEntry, policy, events) {
       staged.reasons.join('; '),
       'fail',
     )
-    return { ok: false, status: 'fail', checks: [checkResult], events }
+    return { ok: false, status: 'fail', infrastructureFailure: true, checks: [checkResult], events, observation: staged.reasons.join('; ') }
   }
   try {
     const cli = runtimeEntry.cli
@@ -836,7 +853,12 @@ async function installPackedArtifact(context, runtimeEntry, policy, events) {
       installed,
     }
   } finally {
-    if (staged.directory !== undefined) rmSync(staged.directory, { recursive: true, force: true })
+    try {
+      if (staged.directory !== undefined) rmSync(staged.directory, { recursive: true, force: true })
+    } catch {
+      cleanup.ok = false
+      cleanup.errors.push('staging directory removal failed')
+    }
   }
 }
 
@@ -1981,7 +2003,32 @@ async function runHost022(context, runtime, env, policy, events) {
   return { checks }
 }
 
-async function runHost025(context, runtime, policy, events) {
+// A repeated supervisor stop may acknowledge an earlier request without an exit.
+async function stopCli(child, cleanup, env, retry = false) {
+  try {
+    const result = await child.stop({ retry })
+    if (!result.ok || result.timeout || child.exitInfo() === undefined) {
+      throw new Error(result.timeout ? 'stop timed out' : 'process exit unconfirmed')
+    }
+    cleanup.processStopped = true
+    return result
+  } catch (error) {
+    cleanup.ok = false
+    cleanup.errors.push(redactText(errorText(error), env))
+    throw error
+  }
+}
+
+async function retryCliStop(child, cleanup, env) {
+  if (child === undefined || cleanup.processStopped) return
+  try {
+    await stopCli(child, cleanup, env, true)
+  } catch {
+    // stopCli recorded the failure. Keep the original exception.
+  }
+}
+
+async function runHost025(context, runtime, policy, events, cleanup) {
   const checks = []
   const version = normalizeVersion(String(context.version))
   const targetVersion = normalizeVersion(String(context.target?.dshVersion ?? ''))
@@ -2007,12 +2054,11 @@ async function runHost025(context, runtime, policy, events) {
     stdin: 'pipe',
     maxBytes: Math.min(policy.maxLogBytes, 4 * 1024 * 1024),
   })
-  let stopped
   try {
     await new Promise(resolveDelay => setTimeout(resolveDelay, 1200))
     const earlyExit = spawned.exitInfo()
     const aliveBeforeTerminate = earlyExit === undefined
-    stopped = await spawned.stop()
+    const stopped = await stopCli(spawned, cleanup, context.env)
     const after = cancellationSideEffectSnapshot(home, workspace)
     const sideEffectFree = before === after
     const terminated = stopped.ok === true && stopped.timeout !== true && aliveBeforeTerminate
@@ -2030,11 +2076,9 @@ async function runHost025(context, runtime, policy, events) {
       sideEffectFree,
     ))
   } finally {
-    if (stopped === undefined) {
-      try { await spawned.stop() } catch { /* ignored; cleanup reports below */ }
-    }
+    await retryCliStop(spawned, cleanup, context.env)
   }
-  return { checks, processStopped: stopped?.ok === true }
+  return { checks }
 }
 
 // ---------------------------------------------------------------------------
@@ -2055,7 +2099,7 @@ export async function runCase(contextInput) {
   try {
     policy = resolveResourcePolicy(context?.env ?? {})
   } catch (error) {
-    return failResult(`resource policy is invalid: ${errorText(error)}`, [check('cli-driver-execution', 'protocol', 'driver resolves a valid resource policy', 'valid policy', errorText(error), 'fail')], events, environment)
+    return { infrastructureFailure: true, ...failResult(`resource policy is invalid: ${errorText(error)}`, [check('cli-driver-execution', 'protocol', 'driver resolves a valid resource policy', 'valid policy', errorText(error), 'fail')], events, environment) }
   }
   const validation = validateRunContext(context)
   if (validation.length > 0) return blockedResult(validation.join('; '), events, environment)
@@ -2065,28 +2109,35 @@ export async function runCase(contextInput) {
   if (!existsSync(runtime.cli)) return blockedResult(`exact DSH CLI entry is missing: ${runtime.cli}`, events, environment)
 
   const baseContext = baseCaseContext(context, runtime)
-  const workspace = makeWorkspace(context)
+  let workspace
+  try {
+    workspace = makeWorkspace(context)
+  } catch {
+    return { ...blockedResult('cannot prepare isolated CLI workspace', events, environment), infrastructureFailure: true }
+  }
   context.workspace = workspace.workspace
   context.profileDir = baseContext.profileDir
   context.pluginRoot = baseContext.pluginRoot
   context.target = target
 
+  const cleanup = { ok: true, processStopped: false, errors: [] }
   let install
   try {
-    install = await installPackedArtifact({ ...context, workspace: workspace.workspace }, runtime, policy, events)
+    install = await installPackedArtifact({ ...context, workspace: workspace.workspace }, runtime, policy, events, cleanup)
   } catch (error) {
     const reason = redactText(errorText(error), context.env)
     events.push(event('error', 'CLI driver completes without an unexpected error', reason, 'fail', reason))
     checks.push(check('cli-driver-execution', 'protocol', 'real CLI Host driver completes all assertions', 'structured checks', reason.slice(0, 800), 'fail'))
-    return failResult(`real CLI Host driver failed for ${target.id} ${caseId}: ${reason}`, checks, events, environment)
+    return { infrastructureFailure: true, ...failResult(`real CLI Host driver failed for ${target.id} ${caseId}: ${reason}`, checks, events, environment, cleanup) }
   }
   if (install.ok !== true) {
     return {
-      status: install.status === 'fail' ? 'fail' : 'fail',
+      status: 'fail',
+      ...(install.infrastructureFailure ? { infrastructureFailure: true } : {}),
       checks: [...checks, ...install.checks],
       events: install.events,
       observation: install.observation ?? `artifact preparation failed for ${target.id} ${caseId}`,
-      cleanup: { ok: true, processStopped: false },
+      cleanup,
       sourceMapping: 'verified',
       environment,
     }
@@ -2096,8 +2147,6 @@ export async function runCase(contextInput) {
 
   let extraChecks = []
   let blockedReason
-  let cleanupOk = true
-  let processStopped = false
   try {
     if (caseId === 'ACC-HOST-019') {
       // Preserve the original real cancellation path and its check/event identity.
@@ -2119,8 +2168,7 @@ export async function runCase(contextInput) {
         await new Promise(resolveDelay => setTimeout(resolveDelay, 1200))
         const earlyExit = spawned.exitInfo()
         const aliveBeforeTerminate = earlyExit === undefined
-        const stopped = await spawned.stop()
-        processStopped = stopped.ok === true
+        const stopped = await stopCli(spawned, cleanup, context.env)
         const after = cancellationSideEffectSnapshot(home, ws)
         const sideEffectFree = before === after
         const terminated = stopped.ok === true && stopped.timeout !== true && aliveBeforeTerminate
@@ -2140,9 +2188,7 @@ export async function runCase(contextInput) {
           ),
         })
       } finally {
-        if (spawned !== undefined && processStopped !== true) {
-          try { const stopped = await spawned.stop(); processStopped = stopped.ok === true } catch { cleanupOk = false }
-        }
+        await retryCliStop(spawned, cleanup, context.env)
       }
     } else if (caseId === 'ACC-HOST-005') {
       const result = await runHost005(context, runtime, env, policy, events)
@@ -2153,10 +2199,9 @@ export async function runCase(contextInput) {
       extraChecks = result.checks
       blockedReason = result.blockedReason
     } else if (caseId === 'ACC-HOST-025') {
-      const result = await runHost025(context, runtime, policy, events)
+      const result = await runHost025(context, runtime, policy, events, cleanup)
       extraChecks = result.checks
       blockedReason = result.blockedReason
-      processStopped = result.processStopped === true
     } else if (SUPPORT_MATRIX_CASES.has(caseId)) {
       const result = await runSupportMatrixCase(caseId, context, runtime, env, policy, events)
       extraChecks = result.checks
@@ -2170,38 +2215,33 @@ export async function runCase(contextInput) {
     }
     // Preserve the case outcome independently. An unrelated backend probe
     // cannot supply a missing allow or denial for the Host case itself.
-    if (!blockedReason && target.id === 'CT-cli-win32-rc5' && process.platform === 'win32'
+    const hostReady = extraChecks.every(c => c.result === 'pass')
+      && extraChecks.some(c => c.kind === 'allow')
+      && extraChecks.some(c => c.kind === 'deny' && c.zeroSideEffect === true && c.denialCode)
+    if (!blockedReason && hostReady && target.id === 'CT-cli-win32-rc5' && process.platform === 'win32'
       && ['openssh', 'ssh-sftp', 'wsl-bridge'].includes(backend) && env.S66_WINDOWS_GUEST
       && env.GITHUB_ACTIONS === 'true' && env.S66_RUNNER === 'github-hosted' && env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
-      const hostChecks = [...checks, ...extraChecks]
-      if (!hostChecks.some(c => c.kind === 'allow' && c.result === 'pass')
-        || !hostChecks.some(c => c.kind === 'deny' && c.result === 'pass' && c.zeroSideEffect && c.denialCode)) {
-        throw new Error('missing independent Host allow/deny evidence')
-      }
       const guest = JSON.parse(env.S66_WINDOWS_GUEST)
       const proof = await probeGuestSftp(context, runtime, env, policy, {
         backend, guest, pluginRoot: context.pluginRoot,
       })
-      if (proof.blockedReason !== undefined) throw new Error(proof.blockedReason)
-      const obs = proof.obs
-      const read = proof.read === true
-      const diagnostic = proof.diagnostic
-      extraChecks.push(check('packed-' + backend + '-read', 'allow', 'installed Windows backend reads pinned SFTP data',
-        'SFTP v3 and matching bytes', read ? 'matched' : diagnostic, read ? 'pass' : 'fail'))
-      extraChecks.push(denyCheck('packed-' + backend + '-deny', 'protected guest sample cannot be removed',
-        'SSH_FX_PERMISSION_DENIED', String(obs?.denial), obs?.denial === 3, 'sftp-permission-denied', obs?.unchanged === true))
-      if (backend === 'wsl-bridge') {
-        extraChecks.push(denyCheck('packed-wsl-stale', 'ACKed Bridge refuses a stale binding before opening a session',
-          'binding-changed', String(obs?.staleDenied), obs?.staleDenied === true, 'binding-changed', obs?.staleDenied === true))
+      if (proof.blockedReason !== undefined) blockedReason = proof.blockedReason
+      else {
+        const obs = proof.obs
+        const read = proof.read === true
+        const diagnostic = proof.diagnostic
+        extraChecks.push(check('packed-' + backend + '-read', 'allow', 'installed Windows backend reads pinned SFTP data',
+          'SFTP v3 and matching bytes', read ? 'matched' : diagnostic, read ? 'pass' : 'fail'))
+        extraChecks.push(denyCheck('packed-' + backend + '-deny', 'protected guest sample cannot be removed',
+          'SSH_FX_PERMISSION_DENIED', String(obs?.denial), obs?.denial === 3, 'sftp-permission-denied', obs?.unchanged === true))
+        if (backend === 'wsl-bridge') {
+          extraChecks.push(denyCheck('packed-wsl-stale', 'ACKed Bridge refuses a stale binding before opening a session',
+            'binding-changed', String(obs?.staleDenied), obs?.staleDenied === true, 'binding-changed', obs?.staleDenied === true))
+        }
       }
     }
-    if (!blockedReason && ['CT-cli-darwin-rc5', 'CT-cli-linux-rc5'].includes(target.id)
+    if (!blockedReason && hostReady && ['CT-cli-darwin-rc5', 'CT-cli-linux-rc5'].includes(target.id)
       && (backend === 'ssh-sftp' || backend === 'openssh')) {
-      const hostChecks = [...checks, ...extraChecks]
-      if (!hostChecks.some(c => c.kind === 'allow' && c.result === 'pass')
-        || !hostChecks.some(c => c.kind === 'deny' && c.result === 'pass' && c.zeroSideEffect && c.denialCode)) {
-        throw new Error('missing independent Host allow/deny evidence')
-      }
       if (caseId !== 'ACC-PLAT-018') {
         const ssh = await probePosixSsh(context, runtime, env, policy, events)
         blockedReason = ssh.blockedReason
@@ -2216,57 +2256,36 @@ export async function runCase(contextInput) {
   } catch (error) {
     const reason = redactText(errorText(error), context.env)
     events.push(event('error', 'CLI driver completes without an unexpected error', reason, 'fail', reason))
-    checks.push(check('cli-driver-execution', 'protocol', 'real CLI Host driver completes all assertions', 'structured checks', reason.slice(0, 800), 'fail'))
-    return failResult(`real CLI Host driver failed for ${target.id} ${caseId}: ${reason}`, [...checks, ...extraChecks], events, environment)
+    const observed = [...checks, ...extraChecks]
+    const measuredFailure = observed.some(item => item.result === 'fail')
+    observed.push(check('cli-driver-execution', 'protocol', 'real CLI Host driver completes all assertions', 'structured checks', reason.slice(0, 800), 'fail'))
+    return {
+      ...failResult(`real CLI Host driver failed for ${target.id} ${caseId}: ${reason}`, observed, events, environment, cleanup),
+      ...(!measuredFailure ? { infrastructureFailure: true } : {}),
+    }
   }
 
-  if (blockedReason !== undefined) {
-    return blockedResult(blockedReason, events, {
-      backend,
-      ...(typeof target?.platform === 'string' ? { platform: target.platform } : {}),
-      ...(typeof target?.host === 'string' ? { host: target.host } : {}),
-      ...(typeof mode === 'string' ? { mode } : {}),
-      ...(typeof context?.version === 'string' ? { dshVersion: normalizeVersion(context.version) } : {}),
-      ...(typeof target?.artifact === 'string' ? { hostArtifact: target.artifact } : {}),
-    })
-  }
   checks.push(...extraChecks)
-  const cliAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
-  const cliDenyProof = checks.some(item => item.kind === 'deny' && item.result === 'pass' && item.zeroSideEffect === true)
-  const privateStore = isolatedStorePrivate(context.scratchRoot, context.home)
-  const workspaceBound = typeof context.workspace === 'string' && existsSync(context.workspace)
-  checks.push(...mandatoryCapabilityChecks({
-    'identity.origin': install.ok === true && workspaceBound,
-    'composition.guard': install.ok === true && cliAllowProof && cliDenyProof,
-    'authority.live': install.ok === true && cliAllowProof && privateStore,
-    'store.private': privateStore,
-    'admission.ordered': install.ok === true && cliAllowProof && cliDenyProof,
-    'dispatch.bound': cliDenyProof,
-  }, {
-    'identity.origin': { installed: install.ok === true, workspaceBound, workspace: context.workspace },
-    'composition.guard': { installed: install.ok === true, cliAllowProof, cliDenyProof },
-    'authority.live': { installed: install.ok === true, cliAllowProof, isolatedStore: privateStore },
-    'store.private': { isolatedStore: privateStore, home: context.home, scratchRoot: context.scratchRoot },
-    'admission.ordered': { installed: install.ok === true, cliAllowProof, cliDenyProof },
-    'dispatch.bound': { cliDenyProof, denyCount: checks.filter(item => item.kind === 'deny' && item.result === 'pass').length },
-  }))
-  const failed = checks.some(item => item.result !== 'pass')
-  const hasAllow = checks.some(item => item.kind === 'allow' && item.result === 'pass')
-  const denies = checks.filter(item => item.kind === 'deny' && item.result === 'pass')
-  const denyValid = denies.length > 0 && denies.every(item =>
-    typeof item.denialCode === 'string' && item.denialCode !== '' && item.zeroSideEffect === true)
-  const status = failed || !hasAllow || !denyValid ? 'fail' : 'pass'
-  if (!hasAllow) checks.push(check('cli-pass-allow-evidence', 'protocol', 'PASS requires allow evidence', 'allow check', 'none', 'fail'))
-  if (!denyValid) checks.push(check('cli-pass-deny-evidence', 'protocol', 'PASS requires deny evidence with fixed denialCode and zeroSideEffect', 'deny checks', JSON.stringify(denies), 'fail'))
-  const finalChecks = checks
+  // Cold installation and cancellation exercise the ordinary CLI only. The
+  // deployment's read-only index refers to sealed records and cannot supply
+  // pre-seal observations. Never take a substitute from the driver context.
+  const isolated = isolatedStorePrivate(context.scratchRoot, context.home)
+  const workspaceExists = typeof context.workspace === 'string' && existsSync(context.workspace)
+  checks.push(check('cli-scratch-isolation', 'state', 'CLI workspace exists and storage stays in scratch',
+    'existing workspace and isolated storage', JSON.stringify({ workspaceExists, isolated }),
+    workspaceExists && isolated ? 'pass' : 'fail'))
+  const failures = checks.filter(item => item.result === 'fail').map(item => item.id)
+  const failed = failures.length > 0
+  const missing = blockedReason ?? 'independent managed CLI observations unavailable'
+  if (!failed) events.push(event('precondition', 'independent CLI case observations', missing, 'not-run', missing))
   return {
-    status,
-    checks: finalChecks,
+    status: failed ? 'fail' : 'blocked',
+    checks,
     events,
-    observation: status === 'pass'
-      ? `real CLI Host on ${target.id} (${context.artifact.name}@${context.artifact.version}, ${context.version}, ${mode}/${backend}) installed the packed artifact, verified content identity, and exercised ${caseId} with real allow/deny evidence`
-      : `real CLI Host on ${target.id} failed ${caseId} on ${context.version} (${mode}/${backend})`,
-    cleanup: { ok: cleanupOk, processStopped, errors: cleanupOk ? [] : ['cleanup failed'] },
+    observation: failed
+      ? `real CLI Host on ${target.id} failed ${caseId} on ${context.version} (${mode}/${backend}): ${failures.join(', ')}`
+      : redactText(missing, context.env),
+    cleanup,
     sourceMapping: 'verified',
     environment: {
       platform: target.platform,
