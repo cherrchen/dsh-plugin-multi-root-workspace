@@ -4,7 +4,7 @@ id: dev-build-test-release
 type: development
 status: current
 lang: zh
-date: 2026-12-27
+date: 2026-12-29
 ---
 
 # 构建、测试与发版门禁
@@ -91,6 +91,8 @@ CI 的 `releases` job 只运行 `resources:check`、静态 `resources:gate -- --
 ### 构建与测试顺序
 
 `pnpm test` 必须在 `pnpm build` 之后：`tests/client-bundle.spec.ts` 断言构建产物 `lib/client.js`；`tests/windows-multi-root.spec.ts` 的原生用例加载 `lib/sandbox.js`，以便定位同目录的 `lib/windows-runner.js`。从 `src/` 加载 provider 不能作为发布制品的执行验证。`lib/` 被 gitignore；`prepare` 走同一 `scripts/build.mjs` 入口（首次安装时完整构建，已有匹配制品时复用），随后的 `pnpm build` 不会重复构建。`pnpm build` 的声明、打包与声明校验各自在独立进程中完成，阶段退出后才启动下一个。
+
+[声明构建](../../scripts/lib/declaration-project.mjs)在 `node_modules/.cache/types/emit-{host,client}/` 分别保存原始声明和 `project.tsbuildinfo`，两者共同参与完整性校验。校验失败或上次编译中断、失败时，仅对应项目冷编译。在 TypeScript 判定大小写不敏感的平台上，若 `src/` 下的文件或父目录与缓存声明路径仅大小写不同，也对该项目冷编译。此检查依赖当前两个项目的 `rootDir` 和 `.ts`、`.tsx` 输出布局，升级 TypeScript 时须复核构建信息格式和路径比较规则。导入路径的大小写须与磁盘拼写一致。每次成功编译后按本次项目图剔除已脱离的声明，并从子目录向上移除空目录，即使源文件仍在。两个项目都成功后重建 `lib/types/`，先复制 host，再由 client 覆盖同名文件，最后组装 Auto Review 声明并处理引用。
 
 覆盖率阈值、分组 glob 与下调规则只由[验证门禁](./verification-gates.md)拥有；本文件不复制数值。覆盖率只对完整套件有意义，过滤运行低于阈值不算失败证据。
 

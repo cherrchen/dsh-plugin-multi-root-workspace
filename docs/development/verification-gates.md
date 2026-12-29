@@ -87,7 +87,8 @@ CI：
 
 ## 检查与预期结果
 
-- `pnpm test:coverage` 的四个分组全部通过后合并并退出 0，打印合并后的全局与分组的覆盖率摘要；低于任一阈值、分组失败或原始文件缺失时退出 1，错误行点名具体 glob。合并门禁通过后同时执行 `coverage:denominator`：将 `analyzeCoverageMap()` 的 424 个生产文件与合并后的 Istanbul 路径对账，要求 417 个 required 文件全部入分母（含 zero-hit）、7 个静态排除（独立 runner、vendored upstream、当前 pin 非活跃 Auto Review 代际）均指真实生产文件，并拒绝额外记录、过期排除或任何非空临时豁免；`vitest.config.ts` 与审计共用 `scripts/lib/coverage-denominator.mjs`。
+- `pnpm test:coverage` 在四个分组全部通过后合并结果，打印全局与分组摘要。低于任一阈值、分组失败或原始文件缺失时退出 1，错误行点名具体 glob。
+- 合并门禁通过后执行 `coverage:denominator`。以当前检出的 `analyzeCoverageMap()` 生产文件清单为准，按开发 pin 的静态排除规则划分 `required` 和 `excluded`，两者之和须等于 `total`。每个必需文件都须在合并后的 Istanbul 报告中有记录，零命中也计入分母。静态排除项（独立进程入口、上游副本、当前 pin 非活跃的 Auto Review 代际）须对应真实生产文件，即使出现在报告中也不计入分母。缺少必需文件、出现清单外记录、排除项过期或临时豁免非空均失败。`vitest.config.ts` 与审计共用 [覆盖率分母规则](../../scripts/lib/coverage-denominator.mjs)。
 - `pnpm imports:check` 输出源文件数、可达模块数与已知运行时环；出现新的运行时环、未解析相对导入、Host barrel 静态 optional peer（含子路径）、runner 非 Node builtin 静态导入（`isBuiltin`，裸名与 `node:` 均识别）或浏览器 Node builtin 静态导入时退出 1。
 - `pnpm test:agent` 退出码与 Vitest 一致；成功时只打印退出码、files/tests、duration、跳过原因与日志路径，失败时额外打印 `Failed Tests` 块（最多 160 行），完整输出在 `.test-logs/`。
 - `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser` 各退出 0；前者覆盖面板对话框布局与滚动，后者覆盖远端根菜单、远端树绘制、展开 RPC 与 withheld 行禁用态。
