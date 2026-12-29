@@ -73,6 +73,7 @@ export const AUTHORITY_OPS = [
   'refresh',
   'list',
   'management',
+  'worktree-reminders',
   'remote-grants',
   'plan',
   'confirm',
@@ -135,6 +136,7 @@ export type WireRequest = WireEnvelope &
   (
     | { op: 'refresh'; origin: OriginRef }
     | { op: 'list'; origin: OriginRef }
+    | { op: 'worktree-reminders'; origin: OriginRef; reminder: ReminderRequest }
     | { op: 'management'; origin: OriginRef }
     | { op: 'remote-grants'; origin: OriginRef }
     | { op: 'plan'; origin: OriginRef | null; change: Change }
@@ -170,6 +172,7 @@ export type WireReply = WireEnvelope &
 
 /** Value carried by a successful reply; operation determines its exact type. */
 export type WireValue =
+  | ReminderView
   | readonly RemoteGrantRecord[]
   | Admission
   | ExecutionProjection
@@ -934,6 +937,73 @@ function parseView(value: unknown, label: string): Result<View> {
   return ok({ key: key.value, version: version.value, rows: rows.value })
 }
 
+type ReminderCandidate = Readonly<{ id: string; proof: string }>
+type ReminderStamp = Readonly<{ revision: number; epoch: string }>
+export type ReminderRequest = Readonly<{ candidates: readonly ReminderCandidate[] }> & (
+  | { readonly op: 'read' }
+  | (ReminderStamp & { readonly op: 'ignore' | 'reset' })
+  | (ReminderStamp & { readonly op: 'snooze'; readonly mode: '7d' | '30d' | 'until-new-worktree' })
+)
+export type ReminderView = ReminderStamp & Readonly<{ ignored: readonly string[]; snoozed: readonly string[] }>
+
+function candidateId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-8[a-f0-9]{3}-[a-f0-9]{12}$/u.test(value)
+}
+
+function reminderStamp(value: Record<string, unknown>): Result<ReminderStamp> {
+  const { revision, epoch } = value
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0 || !hashValue(epoch)) {
+    return reject('invalid reminder stamp')
+  }
+  return ok({ revision, epoch })
+}
+
+export function parseReminderRequest(value: unknown): Result<ReminderRequest> {
+  if (!isRecord(value)) return reject('invalid reminder')
+  const { op } = value
+  const keys = ['op', 'candidates']
+  if (op !== 'read') keys.push('revision', 'epoch')
+  if (op === 'snooze') keys.push('mode')
+  if (!exactKeys(value, keys, []) || !Array.isArray(value.candidates)) return reject('invalid reminder fields')
+  const candidates: ReminderCandidate[] = []
+  const ids = new Set<string>()
+  for (const item of value.candidates) {
+    if (!isRecord(item) || !exactKeys(item, ['id', 'proof'], []) || !candidateId(item.id) ||
+      !hashValue(item.proof) || ids.has(item.id)) return reject('invalid reminder candidate')
+    ids.add(item.id)
+    candidates.push({ id: item.id, proof: item.proof })
+  }
+  if (op === 'read') return ok({ op, candidates })
+  const stamp = reminderStamp(value)
+  if (!stamp.ok) return stamp
+  if ((op === 'reset') !== (ids.size === 0)) return reject('invalid reminder selection')
+  if (op === 'ignore' || op === 'reset') return ok({ op, candidates, ...stamp.value })
+  const { mode } = value
+  if (op !== 'snooze' || (mode !== '7d' && mode !== '30d' && mode !== 'until-new-worktree')) {
+    return reject('invalid reminder operation')
+  }
+  return ok({ op, candidates, mode, ...stamp.value })
+}
+
+export function parseReminderView(value: unknown): Result<ReminderView> {
+  const record = recordOf(value, 'reminders', ['revision', 'epoch', 'ignored', 'snoozed'])
+  if (!record.ok) return record
+  const stamp = reminderStamp(record.value)
+  if (!stamp.ok) return stamp
+  const { ignored, snoozed } = record.value
+  if (!Array.isArray(ignored) || !Array.isArray(snoozed) ||
+    ![ignored, snoozed].every(ids => ids.every(candidateId) && new Set(ids).size === ids.length)) {
+    return reject('invalid reminder projection')
+  }
+  return ok({ ...stamp.value, ignored: [...ignored], snoozed: [...snoozed] })
+}
+
+export function matchesReminder(request: ReminderRequest, view: ReminderView): boolean {
+  const ids = new Set(request.candidates.map(candidate => candidate.id))
+  return (request.op === 'read' || (view.epoch === request.epoch && view.revision === request.revision + 1)) &&
+    [...view.ignored, ...view.snoozed].every(id => ids.has(id))
+}
+
 function parseManagementRow(value: unknown, label: string): Result<ManagementRow> {
   const row = recordOf(value, label, ['member', 'incarnation', 'path', 'skillsEnabled', 'addedAt', 'restoreRequired'], ['storedAlias', 'aliasId'])
   if (!row.ok) return row
@@ -1273,6 +1343,7 @@ function parseDenial(value: unknown, label: string): Result<Denial> {
 const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   refresh: ['origin'],
   list: ['origin'],
+  'worktree-reminders': ['origin', 'reminder'],
   management: ['origin'],
   'remote-grants': ['origin'],
   plan: ['origin', 'change'],
@@ -1296,9 +1367,10 @@ const OP_FIELDS: Readonly<Record<AuthorityOp, readonly string[]>> = {
   'bind-interaction': ['plan'],
 }
 
-const OP_VALUES: Readonly<Record<AuthorityOp, 'ssh' | 'execution' | 'management' | 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
+const OP_VALUES: Readonly<Record<AuthorityOp, 'reminders' | 'ssh' | 'execution' | 'management' | 'remote-grants' | 'view' | 'plan' | 'opaque' | 'receipt' | 'receipt-or-null' | 'admission' | 'u64' | 'cancelled' | 'barrier-accepted' | 'block-recorded' | 'unbound'>> = {
   refresh: 'view',
   list: 'view',
+  'worktree-reminders': 'reminders',
   management: 'management',
   'remote-grants': 'remote-grants',
   plan: 'plan',
@@ -1369,6 +1441,13 @@ function parseEnvelope(raw: Record<string, unknown>, op: AuthorityOp, reply: boo
 
 function parseOpFields(raw: Record<string, unknown>, op: AuthorityOp): Result<Omit<WireRequest, keyof WireEnvelope>> {
   switch (op) {
+    case 'worktree-reminders': {
+      const origin = parseOriginRef(raw.origin, 'origin')
+      if (!origin.ok) return origin
+      const reminder = parseReminderRequest(raw.reminder)
+      if (!reminder.ok) return reminder
+      return ok({ op, origin: origin.value, reminder: reminder.value })
+    }
     case 'refresh':
     case 'remote-grants':
     case 'management':
@@ -1577,6 +1656,7 @@ function parseReplyValue(value: unknown, op: AuthorityOp): Result<WireValue> {
     case 'remote-grants': return listOf(value, 'value', parseRemoteGrant)
     case 'execution': return parseExecutionProjection(value)
     case 'ssh': return parseSshEvidence(value)
+    case 'reminders': return parseReminderView(value)
     case 'management': return parseManagementView(value)
     case 'view':
       return parseView(value, 'value')

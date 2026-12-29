@@ -28,6 +28,11 @@ jobs:
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/contracts/managed-call-ids-stage6.spec.ts
               tests/contracts/authority-protocol.spec.ts
+              tests/managed-worktree-reminders.spec.ts
+              tests/integration/managed-worktree-reminder-admission.spec.ts
+              tests/integration/worktree-reminder-session.spec.ts
+              tests/integration/worktree-reminders.spec.ts
+              tests/integration/worktree-reminder-persistence.spec.ts
               tests/contracts/managed-ssh-stage6.spec.ts
               tests/contracts/managed-ops-stage6.spec.ts
               tests/contracts/managed-operation-needs-stage6.spec.ts
@@ -302,6 +307,11 @@ jobs:
           const managedSessions = casePaths('tests/contracts/managed-session-ids-stage6.spec.ts')
           const managedCalls = casePaths('tests/contracts/managed-call-ids-stage6.spec.ts')
           const authorityProtocol = casePaths('tests/contracts/authority-protocol.spec.ts')
+          const reminderPanel = casePaths('tests/managed-worktree-reminders.spec.ts')
+          const reminderAdmission = casePaths('tests/integration/managed-worktree-reminder-admission.spec.ts')
+          const reminderSession = casePaths('tests/integration/worktree-reminder-session.spec.ts')
+          const reminderProcesses = casePaths('tests/integration/worktree-reminders.spec.ts')
+          const reminderPersistence = casePaths('tests/integration/worktree-reminder-persistence.spec.ts')
           const managedSsh = casePaths('tests/contracts/managed-ssh-stage6.spec.ts')
           const managedOps = casePaths('tests/contracts/managed-ops-stage6.spec.ts')
           const windowsOps = casePaths('tests/ops-compat.spec.ts')
@@ -340,6 +350,7 @@ jobs:
             rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
             authorityProtocol, managedSsh, managedOps, windowsOps,
+            reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
             managedNeeds, managedDispatch, hostDispatch, certification: false,
             nativeJourneys,
             enhancedJourneys,
@@ -431,9 +442,24 @@ jobs:
             assert.equal(authorityContracts?.length, 107)
             assert.equal(caseDigest(authorityContracts),
               '638a9b942e167c64eddb1db1a75288950e2ec39638145824839304d028a1fa9e', 'Authority contract cases changed')
-            assert.equal(authorityProtocol?.length, 28)
+            assert.equal(authorityProtocol?.length, 30)
             assert.equal(caseDigest(authorityProtocol),
-              '9728db489b1338959cf587fe46f46bb8ca67da281233acb60f7c94a62874e9cc', 'Authority protocol cases changed')
+              '1dbbcbcf75098388576b42254cf54f04fcbc125320c61ac49eba8c6c46675624', 'Authority protocol cases changed')
+            assert.equal(reminderPanel?.length, 28)
+            assert.equal(caseDigest(reminderPanel),
+              '22321002dbdacb711dbfa82b9d9c36d865da824f297bf4d929176f426c50237e', 'reminderPanel cases changed')
+            assert.equal(reminderAdmission?.length, 1)
+            assert.equal(caseDigest(reminderAdmission),
+              '698ff76bec9862eb34277e06b9628285bfbcce6f6e611c4dde113386ee8ea612', 'reminderAdmission cases changed')
+            assert.equal(reminderSession?.length, 2)
+            assert.equal(caseDigest(reminderSession),
+              'd003ac4a93bfe3e1054106fc03944485c417ec187fb8fefc965ffeb2a519f12c', 'reminderSession cases changed')
+            assert.equal(reminderProcesses?.length, 2)
+            assert.equal(caseDigest(reminderProcesses),
+              '88caf531b1d7b0c5081ffeeca9f65bcae54380df6bdc486ea18749d584610174', 'reminderProcesses cases changed')
+            assert.equal(reminderPersistence?.length, 2)
+            assert.equal(caseDigest(reminderPersistence),
+              '707b941b999532ad6e26b158411558de96c17f57171fa50c4d81ed28388bf2f8', 'reminderPersistence cases changed')
             assert.equal(managedNeeds?.length, 60)
             assert.equal(caseDigest(managedNeeds),
               '57874781bbc85fcb404ecfd1ce1990b6a3169a4e638762c33d5386702fe94be2', 'installed operation requirements changed')

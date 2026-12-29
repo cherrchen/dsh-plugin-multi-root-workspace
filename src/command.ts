@@ -1333,10 +1333,17 @@ async function dispatchPanelRequest(
           }
           return { ok: true, value: { removed, skipped, roots: refreshed.value } }
         }
-        if (call.endpoint !== 'worktreePrompt' || call.fresh === true || bridge === undefined) {
+        if (bridge === undefined) {
           throw new WorktreeError('worktree/not-available', 'worktree root suggestions are not mounted in this composition')
         }
-        return { ok: true, value: await bridge.prompt(call.sessionId, signal) }
+        switch (call.endpoint) {
+          case 'worktreePrompt': return { ok: true, value: await bridge.prompt(call.sessionId, signal, call.fresh === true) }
+          case 'worktreePromptSeen': return { ok: true, value: await bridge.seen(call.sessionId, call.promptIds ?? [], signal) }
+          case 'worktreePromptReset': return { ok: true, value: await bridge.reset(call.sessionId, signal) }
+          case 'worktreePromptWait': return { ok: true, value: await bridge.wait(call.sessionId, call.seenViewRevision, signal) }
+          case 'worktreePromptResolve': return { ok: true, value: await bridge.resolve(call, signal) }
+          default: throw new WorktreeError('worktree/not-available', 'worktree operation unavailable')
+        }
       }
       const parsed = parsePanelCall(endpoint, payload)
       if (!parsed.ok) return panelParseFailure(endpoint, payload, parsed.message)

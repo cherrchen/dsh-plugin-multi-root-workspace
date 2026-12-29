@@ -23,7 +23,7 @@ import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import type { FeatureComposition } from './internal/feature-composition.ts'
 import { managedFiles, type SupervisedFiles, type SupervisedSkills } from './internal/managed-files.ts'
-import { managedWorktreeDiscovery, type SupervisedWorktreeDiscovery } from './internal/managed-worktrees.ts'
+import { managedWorktreeDiscovery, attachReminders, type ReminderConsumer, type TranslateReminderOrigin, type SupervisedWorktreeDiscovery } from './internal/managed-worktrees.ts'
 import type { ManagedOpsSource } from './internal/managed-ops.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
 import { authorizeLaunch, claimEvidence, mandatory, matchesEvidence, type issueEvidence } from './internal/launch-evidence.ts'
@@ -196,6 +196,8 @@ export type AuthorityHostOptions = {
   readonly maxAdditionalRoots?: number
   readonly planTtlMs?: number
 }
+
+const reminderPeers = new WeakMap<AuthorityHost, OwnerInstance | FollowerInstance>()
 
 /** One running Authority host and its unified business entry. */
 export type AuthorityHost = {
@@ -500,7 +502,7 @@ async function openAuthorityHost(
   }
   const valid = () => !options.boundariesCurrent || options.boundariesCurrent()
   let shutdown: Promise<void> | undefined
-  const host = (): AuthorityHost => ({
+  const makeHost = (): AuthorityHost => ({
     get role() { return stateView().role },
     profile,
     get facade() { return stateView().facade },
@@ -534,6 +536,13 @@ async function openAuthorityHost(
       return shutdown
     },
   })
+
+  const host = () => {
+    const result = makeHost()
+    const peer = state.owner ?? state.follower
+    if (peer && supervised) reminderPeers.set(result, peer)
+    return result
+  }
 
   let paths: ProtectedStorePaths
   try {
@@ -1673,11 +1682,18 @@ export function supervisedFiles(
 
 const boundWorktreeReaders = new WeakSet<ManagedHost>()
 
-/** Only the original supervised Owner Host exposes one narrow read-only Git
- * worktree discovery port, after its Files port is already bound. It returns
- * the port or undefined and never hands the raw run to a caller. */
+export type { ReminderRequest, ReminderView } from '@dsh-plugin-multi-root-workspace/authority/owner'
+
+export function bindManagedReminders(host: AuthorityHost, discovery: SupervisedWorktreeDiscovery,
+  consume: ReminderConsumer, translate: TranslateReminderOrigin): boolean {
+  const peer = reminderPeers.get(host)
+  return !!peer && attachReminders(discovery, host, peer, consume, translate)
+}
+
 export type { SupervisedWorktreeDiscovery } from './internal/managed-worktrees.ts'
 
+/** Both supervised roles may discover after Files binding. Only the Owner
+ * can obtain an add guard. The raw dispatch stays private. */
 export function supervisedWorktreeDiscovery(
   ticket: ReturnType<typeof issueEvidence>,
   host: ManagedHost,
@@ -1689,7 +1705,7 @@ export function supervisedWorktreeDiscovery(
   const certified = certifiedDispatch.get(host)
   const ops = supervisedOps.get(host)
   if (!dispatch || !certified || !ops || !boundFileReaders.has(host) ||
-    host.binding.role !== 'owner' || boundWorktreeReaders.has(host)) {
+    (host.binding.role !== 'owner' && host.binding.role !== 'follower') || boundWorktreeReaders.has(host)) {
     return undefined
   }
   const serving = () => supervisedDispatch.get(ticket) === dispatch && certifiedDispatch.get(host) === certified &&

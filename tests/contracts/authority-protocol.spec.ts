@@ -75,8 +75,17 @@ const verification = {
   admission: { call: remote.call, stamps: [version], snapshot: hash, rights: [], deny: [] },
 }
 
+const candidate = { id: '11111111-1111-4111-8111-111111111111', proof: hash }
+const reminderStamp = { revision: 0, epoch: hash }
+const selection = { candidates: [candidate], ...reminderStamp }
+
 // Independent positive fixtures for each legal request body and successful reply.
 const examples: Record<AuthorityOp, [object[], unknown[]]> = {
+  'worktree-reminders': [[
+    { op: 'read', candidates: [candidate] }, { op: 'ignore', ...selection },
+    { op: 'reset', ...reminderStamp, candidates: [] },
+    ...['7d', '30d', 'until-new-worktree'].map(mode => ({ op: 'snooze', mode, ...selection })),
+  ].map(reminder => ({ origin, reminder })), [{ ...reminderStamp, ignored: [candidate.id], snoozed: [] }]],
   refresh: [[{ origin }], [view]],
   list: [[{ origin }], [view]],
   management: [[{ origin }], [{ kind: 'management', key, version, rows: [{
@@ -157,6 +166,17 @@ describe('Authority v2 typed request and reply contract', () => {
       const reply = checkCodec(parseWireReply, body)
       expect(encodeWireReply(reply)).toStrictEqual({ request: envelope.requestId, body })
     }
+  })
+
+  it('rejects paths, incomplete or duplicate proofs and mismatched reminder fields', () => {
+    for (const reminder of [
+      { op: 'read', ...selection }, { op: 'read', candidates: [{ ...candidate, path: '/private' }] },
+      { op: 'read', candidates: [{ id: candidate.id }] }, { op: 'read', candidates: [candidate, candidate] },
+      { op: 'ignore', ...selection, mode: '7d' }, { op: 'reset', ...selection },
+      { op: 'ignore', ...selection, revision: -1 }, { op: 'ignore', ...selection, epoch: '' },
+      { op: 'snooze', ...selection }, { op: 'snooze', ...selection, mode: 'forever' },
+      { op: 'add', ...selection }, { op: 'cleanup', ...selection },
+    ]) expect(parseWireRequest({ ...envelope, op: 'worktree-reminders', origin, reminder }).ok).toBe(false)
   })
 
   it('keeps private SSH verification separate from local execution and public admission', () => {

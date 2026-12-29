@@ -9,11 +9,12 @@ export { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distri
 import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
-import { takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { bindManagedReminders, takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
 import { createManagedSkillsPanel } from './managed-skills-panel.ts'
 import { createManagedWorktreePanel } from './managed-worktree-panel.ts'
-import { bindManagedWorktreeTracker } from './managed-worktree-tracker.ts'
+import { sessionProposalRef } from './managed-session-ids.ts'
+import { bindManagedWorktreeTracker, consumeManagedReminders } from './managed-worktree-tracker.ts'
 export { stageAuthorityLaunch }
 
 export function stageInheritedAuthority(ctx: Context): void {
@@ -109,11 +110,15 @@ export async function serveInheritedHost(load: LoadWorld) {
           })
           const { apply } = await import('../command.ts')
           await world.ctx.plugin({ name: 'managed-supervised-roots', inject: ['commands', 'sandboxPolicy'], apply })
-          // The durable B tracker is reachable only through the private guard
-          // wrap in managed-change — never through the controller, panel, Host
-          // facade or any discovery result. It keys on startup.host, the exact
-          // AuthorityHost managed-change resolves — not instance.host.
-          if (instance.discoverWorktrees && startup.host) bindManagedWorktreeTracker(startup.host, legacyRoot)
+          // Bind the sidecar only to the original Owner. Both roles translate
+          // the DSH Session through their own live Authority connection.
+          const peer = startup.host
+          if (instance.discoverWorktrees) {
+            if (!peer) throw new Error('invalid-composition')
+            if (peer.role === 'owner') bindManagedWorktreeTracker(peer, legacyRoot)
+            if (!bindManagedReminders(peer, instance.discoverWorktrees, consumeManagedReminders,
+              ref => sessionProposalRef(peer, ref))) throw new Error('invalid-composition')
+          }
         }
         await world.start(instance.host, instance.originOf, instance.files, instance.skills)
       },

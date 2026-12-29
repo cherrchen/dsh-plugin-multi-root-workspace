@@ -4,7 +4,7 @@ id: contract-worktree
 type: contract
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-29
 ---
 
 # 合同：Worktree 附加根建议
@@ -30,6 +30,10 @@ date: 2026-12-08
 **INV-WORKTREE-004 不自动增删。** 发现与提示不写根注册表。登记只发生在用户确认后，经 Registry `addNew` 在按主根串行的 owner 队列内完成完整复验；等待期间任何变化使该项 `prompt-stale` 并跳过，其余项继续。清理只删除映射匹配、路径确认缺失且身份未变的受跟踪 worktree 根。
 
 **INV-WORKTREE-005 提示生命周期。** 自动检查只在客户端当前 session 从空/其他变为有效 session 时发生一次，纯查询、无副作用；页面重挂、切换设置、面板 `list`、`notify`、`fs.watch` 事件、定时器、focus 与重连都不得发起 fresh 检查或自动打开 Dialog。Toast 非模态；「查看」才打开确认 Dialog；「稍后」的延迟属于 workspace 共享 sidecar，由 Host 时钟换算。
+
+受管 Host 的 `fresh` 不创建目录或文件，也不标记已展示。`seen` 只在当前 Host 内按工作区跨会话去重；普通关闭只影响本次 Host，推迟只过滤自动提示，手动查看仍可确认。永久忽略、推迟和重置由原 Owner 串行复核来源、开关代次、候选证明和 sidecar 版本，沿用同一文件并保留 B 映射。重置清除提醒与本 Host 的展示记录，旧提示 ID 失效。Follower 缺少受信提醒端口时停止提示，不直接读写文件或回退到旧 Registry。提醒操作不产生根授权。
+
+客户端拆批时，只有本次忽略、推迟或 B 映射的已确认连续写入可沿用未处理项的 ID，仍须逐项核对候选与主检出证明。外部版本变化、代次变化和重置使旧 ID 失效。等待中的查询不得覆盖较新的展示记录；关闭开关立即结束等待。已激活但没有提示时，首次等待或视图未变返回超时，已展示的提示消失则返回 `stale`。
 
 **INV-WORKTREE-006 提示与授权的对应。** 候选默认 `inherit`，用户可逐行改为 `read-only` / `read-write`；登记是 workspace 级的，同一 Workspace 的其他可写会话获得相同访问级别。主 checkout 候选的授权范围包含主 checkout 源码树与共享 Git 元数据；`read-only` 会话只出现普通 worktree 候选；`danger-full-access` 会话不出现提示。主 checkout 候选的路径可能只是 store 的父目录而非真正 checkout，确认框必须披露该歧义，用户确认的是所见路径。提示中的 `effectiveAccess` 必须反映当前模式。
 
@@ -62,8 +66,8 @@ date: 2026-12-08
 | INV-WORKTREE-001 | 默认关闭；缺失设置不启用；关闭时零发现/零 sidecar | [src/worktrees.ts](../../src/worktrees.ts)、[src/compat/worktree-settings.ts](../../src/compat/worktree-settings.ts) | [tests/worktrees-discovery.spec.ts](../../tests/worktrees-discovery.spec.ts)、[tests/worktrees-write.spec.ts](../../tests/worktrees-write.spec.ts)、[tests/client-worktree.spec.tsx](../../tests/client-worktree.spec.tsx) | verified |
 | INV-WORKTREE-002 | 只读 Git 元数据、不启动 Git；不可证明布局 inactive | [src/worktrees/repository.ts](../../src/worktrees/repository.ts)、[src/worktrees/fs-safe.ts](../../src/worktrees/fs-safe.ts)、[src/worktrees/config.ts](../../src/worktrees/config.ts) | [tests/worktrees-metadata.spec.ts](../../tests/worktrees-metadata.spec.ts)、[tests/worktrees-discovery.spec.ts](../../tests/worktrees-discovery.spec.ts) | verified |
 | INV-WORKTREE-003 | 候选绑定 common/admin；主 checkout 需回指证明；separate-git-dir 派生 B 候选 | [src/worktrees/common.ts](../../src/worktrees/common.ts)、[src/worktrees/inventory.ts](../../src/worktrees/inventory.ts) | [tests/worktrees-common.spec.ts](../../tests/worktrees-common.spec.ts)、[tests/worktrees-common-owner.spec.ts](../../tests/worktrees-common-owner.spec.ts)、[tests/worktrees-metadata.spec.ts](../../tests/worktrees-metadata.spec.ts) | verified |
-| INV-WORKTREE-004 | 不自动增删；owner 队列复验；stale 项跳过 | [src/worktrees.ts](../../src/worktrees.ts)、[src/worktrees/owner.ts](../../src/worktrees/owner.ts)、[src/registry.ts](../../src/registry.ts) | [tests/worktrees-owner.spec.ts](../../tests/worktrees-owner.spec.ts)、[tests/worktrees-write.spec.ts](../../tests/worktrees-write.spec.ts) | verified |
-| INV-WORKTREE-005 | 每次激活一次 passive 检查；无定时/事件 fresh | [src/worktrees.ts](../../src/worktrees.ts)、[src/worktrees-contract.ts](../../src/worktrees-contract.ts) | [tests/worktrees-discovery.spec.ts](../../tests/worktrees-discovery.spec.ts)、[tests/client-worktree.spec.tsx](../../tests/client-worktree.spec.tsx) | verified |
+| INV-WORKTREE-004 | 不自动增删；owner 队列复验；stale 项跳过 | [src/worktrees.ts](../../src/worktrees.ts)、[src/worktrees/owner.ts](../../src/worktrees/owner.ts)、[src/registry.ts](../../src/registry.ts)、[受管新增](../../src/production/managed-change.ts) | [提交准入](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[tests/worktrees-owner.spec.ts](../../tests/worktrees-owner.spec.ts)、[tests/worktrees-write.spec.ts](../../tests/worktrees-write.spec.ts) | verified |
+| INV-WORKTREE-005 | 每次激活一次 passive 检查；无定时/事件 fresh | [src/worktrees.ts](../../src/worktrees.ts)、[src/worktrees-contract.ts](../../src/worktrees-contract.ts)、[受管面板](../../src/production/managed-worktree-panel.ts)、[提醒状态](../../src/production/managed-worktree-reminders.ts) | [tests/managed-worktree-reminders.spec.ts](../../tests/managed-worktree-reminders.spec.ts)、[tests/worktrees-discovery.spec.ts](../../tests/worktrees-discovery.spec.ts)、[tests/client-worktree.spec.tsx](../../tests/client-worktree.spec.tsx) | verified |
 | INV-WORKTREE-006 | 访问级别、workspace 级登记、主 checkout 范围与路径歧义披露 | [src/worktrees.ts](../../src/worktrees.ts)、[src/contract.ts](../../src/contract.ts) | [tests/worktrees-write.spec.ts](../../tests/worktrees-write.spec.ts)、[tests/worktrees-owner.spec.ts](../../tests/worktrees-owner.spec.ts)、[tests/worktrees-git.e2e.ts](../../tests/worktrees-git.e2e.ts) | partial |
 | INV-WORKTREE-007 | 只清理 B 类受跟踪根；缺失且身份匹配才删除 | [src/registry.ts](../../src/registry.ts)、[src/worktrees/sidecar.ts](../../src/worktrees/sidecar.ts) | [tests/worktrees-sidecar.spec.ts](../../tests/worktrees-sidecar.spec.ts)、[tests/worktrees-owner.spec.ts](../../tests/worktrees-owner.spec.ts) | verified |
 | INV-WORKTREE-008 | 关闭停止动作、作废旧 ID；owner 门禁 fail closed | [src/worktrees.ts](../../src/worktrees.ts)、[src/worktrees/watch.ts](../../src/worktrees/watch.ts) | [tests/worktrees-audit-regressions.spec.ts](../../tests/worktrees-audit-regressions.spec.ts)、[tests/worktrees-owner.spec.ts](../../tests/worktrees-owner.spec.ts) | verified |

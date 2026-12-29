@@ -48,6 +48,8 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 
 **启动与选主。** `startAuthorityHost` 先调用 `verifyProtectedStore` 验证 `<root>/stores/store-<sha256(store)>/{registry.sqlite,store.lease}` 与 `<root>/identity/{identity.sqlite,install.key}`，再创建平台 Lease、按宿主选择物理身份提供者、SQLite 打开器与认证传输。Owner 路径严格按“取得内核 Lease → 按 locator 核对 active、Profile、物理锚、Store、epoch 及高水位存在性 → 打开 SQLite 并核对 Store epoch → 恢复（`quick_check`、索引对账、代际递增）→ 校验并推进 `identity.sqlite` 高水位（超前、同 revision 摘要冲突、有提交但缺高水位或未连续验证的追赶均隔离并拒绝启动）→ 旧 host_run 标为 `uncertain` → 监听端点”顺序；失败时先释放 Store 再释放 Lease，被隔离的 Store 保持封存且不服务写入。若 Lease 已被另一存活进程持有，组合根只创建 Follower 并经认证传输附加；Follower 只核验布局，不打开 SQLite 连接。组合根将 Profile、locator、锚、Store 和 epoch 的摘要绑定到任期密钥，两个 Host 各自报告健康摘要。Owner 对附着再验 Index、租约及 Store 元数据。
 
+**受管提醒。** [worktree-reminders](../../tests/integration/worktree-reminders.spec.ts) 只传候选 ID 与 Git 证明，写另带代次、修订及适用模式。Owner 在原队列重验受管连接、来源、租约、预算、开关与检出，调用本机消费者。仅返回代次、修订与命中的忽略和推迟 ID。缺证拒绝，Follower 不写侧文件。
+
 **私有管理投影。** 经维护者授权，在 Authority v2 的封闭操作表新增只读 `management`。Owner 在同一工作区队列、同次读取和物理重判内按成员顺序组合登记时路径、别名、Skills、时间、授权实例及本代恢复状态。内部必填的 `restoreRequired` 与[写准入](../../packages/authority/src/admission.ts)共用[任期和授权实例判定](../../packages/authority/src/restore.ts)。只读项不得标为待恢复，缺少标记的旧投影拒绝。Owner 自用与 Follower 共用严格解码，跨 Store、HostRun、代次、修订、行序或成员重复均拒绝。原 `list` 和 `refresh` 仍只返回精简视图。旧端不认识新操作时拒绝，禁止回读 JSON 拼装。
 
 **私有执行投影。** 仅本地调用可使用 Authority v2 的 `execution`。Owner 在同次排队准入内返回调用、来源、模式、能力摘要、准入和逐成员执行行。双方[严格解码](../../packages/authority/src/protocol.ts)，校验代次、修订、授权实例、目标权限及拒绝边界，重算快照摘要及绑定完整来源（包括有效工作目录）和调用的私有摘要。公开 `admit` 仍仅返回 Admission。该投影不进入命令、面板或公开 MemberView。
@@ -116,11 +118,11 @@ Owner 读取 Store 快照后再次核验 Index 的 Profile、活动状态、定�
 Follower 一旦失证就立即封住本地请求并释放失效通道，使 Owner 撤下活登记。重连或销毁前等待所有释放完成，包括对端先关闭、握手迟回和拒绝的通道。释放失败时保留原拒绝原因，停止该实例后续连接，最终销毁报告清理未完成。
 
 - 端口：[`packages/application/src/ports.ts`](../../packages/application/src/ports.ts)。
-- 存储：[`packages/adapters/src/sqlite.ts`](../../packages/adapters/src/sqlite.ts)；测试 [`tests/integration/sqlite-storage.spec.ts`](../../tests/integration/sqlite-storage.spec.ts)与 [`sqlite-recovery.spec.ts`](../../tests/integration/sqlite-recovery.spec.ts)。
-- 平台：[`packages/adapters/src/platform.ts`](../../packages/adapters/src/platform.ts)；测试 [`platform-lease.spec.ts`](../../tests/integration/platform-lease.spec.ts)、[`platform-creation.spec.ts`](../../tests/integration/platform-creation.spec.ts)、[`physical-identity.spec.ts`](../../tests/integration/physical-identity.spec.ts)。
-- IPC：[`packages/adapters/src/ipc.ts`](../../packages/adapters/src/ipc.ts)；测试 [`ipc-protocol.spec.ts`](../../tests/integration/ipc-protocol.spec.ts)与 [`ipc-peer-auth.spec.ts`](../../tests/integration/ipc-peer-auth.spec.ts)（12 条；严格正例 1 条在本机受限宿主 `NOT_RUN`，专用 CI 三平台通过）。
-- Authority：[`packages/authority/src/owner.ts`](../../packages/authority/src/owner.ts)、[`follower.ts`](../../packages/authority/src/follower.ts)；共享合同 [`tests/contracts/authority.spec.ts`](../../tests/contracts/authority.spec.ts)、真实适配集成 [`tests/integration/authority-owner.spec.ts`](../../tests/integration/authority-owner.spec.ts)、独立进程 [`tests/e2e/authority-process.e2e.ts`](../../tests/e2e/authority-process.e2e.ts)。
-- 迁移与 Profile：[`legacy-json.ts`](../../packages/authority/src/legacy-json.ts)、[`migration.ts`](../../packages/authority/src/migration.ts)、[`profile.ts`](../../packages/authority/src/profile.ts)；测试 [`tests/contracts/migration.spec.ts`](../../tests/contracts/migration.spec.ts)、[`tests/integration/migration.spec.ts`](../../tests/integration/migration.spec.ts)、[`profile-identity.spec.ts`](../../tests/integration/profile-identity.spec.ts)。
-- 组合根：[`packages/distribution/src/bootstrap.ts`](../../packages/distribution/src/bootstrap.ts)；测试 [`tests/integration/authority-facade.spec.ts`](../../tests/integration/authority-facade.spec.ts)。
+- 存储：[`tests/integration/sqlite-storage.spec.ts`](../../tests/integration/sqlite-storage.spec.ts)与 [`sqlite-recovery.spec.ts`](../../tests/integration/sqlite-recovery.spec.ts)。
+- 平台：[`platform-lease.spec.ts`](../../tests/integration/platform-lease.spec.ts)、[`platform-creation.spec.ts`](../../tests/integration/platform-creation.spec.ts)、[`physical-identity.spec.ts`](../../tests/integration/physical-identity.spec.ts)。
+- IPC：[`ipc-protocol.spec.ts`](../../tests/integration/ipc-protocol.spec.ts)与 [`ipc-peer-auth.spec.ts`](../../tests/integration/ipc-peer-auth.spec.ts)（12 条；严格正例 1 条在本机受限宿主 `NOT_RUN`，专用 CI 三平台通过）。
+- Authority：共享合同 [`tests/contracts/authority.spec.ts`](../../tests/contracts/authority.spec.ts)、真实适配集成 [`tests/integration/authority-owner.spec.ts`](../../tests/integration/authority-owner.spec.ts)、独立进程 [`tests/e2e/authority-process.e2e.ts`](../../tests/e2e/authority-process.e2e.ts)。
+- 迁移与 Profile：[`tests/contracts/migration.spec.ts`](../../tests/contracts/migration.spec.ts)、[`tests/integration/migration.spec.ts`](../../tests/integration/migration.spec.ts)、[`profile-identity.spec.ts`](../../tests/integration/profile-identity.spec.ts)。
+- 组合根：[`tests/integration/authority-facade.spec.ts`](../../tests/integration/authority-facade.spec.ts)。
 - 在 S6-2 受测提交上复现阶段退出时运行 `node scripts/check-stage-exit.mjs --stage S6-2`。CI 的 [Authority 车道](../../.github/workflows/authority-runtime.yml)逐项核对三平台正例及跨进程接管并保留运行记录。
 - 覆盖率按 [coverage-thresholds.mjs](../../scripts/lib/coverage-thresholds.mjs) 核验。

@@ -8,8 +8,7 @@
  * never throws or retries. No read or write happens outside these guarded
  * calls.
  *
- * The tracker is reachable ONLY through {@link trackedWorktreeGuard} and
- * {@link reconcileManagedWorktrees}: it is bound once to the exact
+ * The tracker is bound once to the exact
  * AuthorityHost at launch and is never placed on the startup controller, the
  * panel, the Host facade or any discovery result, so no client or
  * intermediate can invoke it with fabricated facts.
@@ -26,10 +25,13 @@ import { existingStoreIdentity } from '../authority/native.ts'
 import type { WorktreeRootView } from '../contract.ts'
 import { primaryKey, samePath } from '../roots.ts'
 import {
-  readSidecar, sidecarPath, SIDECAR_DIRECTORY, writeSidecar,
+  emptySidecar, readSidecar, sidecarPath, SIDECAR_DIRECTORY, writeSidecar,
   type WorktreeMapping, type WorktreeSidecarDocument,
 } from '../worktrees/sidecar.ts'
 import type { WorktreeAddition, WorktreeCandidate } from './managed-change.ts'
+import { applyReminder, projectReminders, type ReminderRequest, type ReminderView } from './managed-worktree-reminders.ts'
+import { pathRelation } from '@dsh-plugin-multi-root-workspace/domain'
+import { productionPlatform } from './identity.ts'
 import { installedAuthority } from './installed-authority.ts'
 import { sessionProposalRef } from './managed-session-ids.ts'
 import { productionRootContext } from './root-context.ts'
@@ -42,6 +44,8 @@ type AddGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1] & {
 type RemoveGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1] & { kind: 'remove' }
 type PrimaryProof = Readonly<{ current: () => boolean; recheck: (b: Budget) => Promise<Result<true>> }>
 type ManagedWorktreeTracker = Readonly<{
+  reminders: (view: ManagementView, candidates: readonly WorktreeCandidate[], request: ReminderRequest,
+    held: () => boolean) => Omit<ReminderView, 'epoch'> | undefined
   track: (primary: string, candidate: WorktreeCandidate, addition: WorktreeAddition, rev: string) => void
   reconcile: (view: ManagementView, enabled: () => boolean) => void
   lookup: (primary: string, member: string) => WorktreeMapping | undefined
@@ -83,15 +87,19 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
    * directory or file returns silently — no mkdir, no empty write. */
   const update = (primary: string, create: boolean, gate: (() => boolean) | undefined,
     change: (doc: WorktreeSidecarDocument) => WorktreeSidecarDocument | undefined,
-    onStableRead?: () => void): void => {
+    onStableRead?: () => void,
+    delivered?: (document: WorktreeSidecarDocument) => void): void => {
     try {
       if (!sameMedium()) return warn()
       const key = primaryKey(primary)
       const target = sidecarPath(directory, key)
+      const absent = () => {
+        if (delivered && sameMedium() && gate?.()) delivered(emptySidecar(key, primary))
+      }
       let dirInfo = stat(directory)
       if (dirInfo === undefined && pinnedDirectory !== undefined) return warn()
       if (dirInfo === undefined) {
-        if (!create) return
+        if (!create) return absent()
         // A racing creator (EEXIST) is not trusted: the directory identity
         // is pinned on first sight and every later call must observe the
         // SAME directory, including refusing its disappearance.
@@ -107,7 +115,7 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
       if (pinnedDirectory === undefined) pinnedDirectory = dirId
       else if (pinnedDirectory.dev !== dirId.dev || pinnedDirectory.ino !== dirId.ino) return warn()
       const fileInfo = stat(target)
-      if (fileInfo === undefined && !create) return
+      if (fileInfo === undefined && !create) return absent()
       if (fileInfo !== undefined && !fileAcceptable(fileInfo)) return warn()
       const pinned = fileInfo === undefined ? undefined : fileIdentity(fileInfo)
       const result = readSidecar(directory, key, primary)
@@ -115,7 +123,7 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
       const document = result.document
       if (!Number.isSafeInteger(document.revision) || document.revision < 0) return warn()
       const changed = change(document)
-      if (changed === undefined && onStableRead === undefined) return
+      if (changed === undefined && onStableRead === undefined && !delivered) return
       // Recheck medium, directory and file identity before the write (or a
       // stable read): the document just read must still be the same file in
       // the same place, and the caller's original condition must still hold.
@@ -129,10 +137,12 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
         return warn()
       }
       if (changed === undefined) {
-        if (result.exists) onStableRead!()
+        if (result.exists) onStableRead?.()
+        delivered?.(document)
         return
       }
       writeSidecar(directory, key, changed)
+      delivered?.(changed)
     } catch {
       warn()
     }
@@ -146,6 +156,7 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
       || !Number.isSafeInteger(Number(rev))) {
       return warn()
     }
+    let written: WorktreeSidecarDocument | undefined
     update(primary, true, undefined, document => {
       const revision = document.revision + 1
       if (!Number.isSafeInteger(revision)
@@ -164,12 +175,15 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
         registryEpoch: gen,
         registryRevision: Number(rev),
       }
-      return {
+      written = {
         ...document,
         revision,
         ignored: document.ignored.filter(entry => entry.key !== String(candidate.id) && !samePath(entry.path, addition.path)),
         worktreeRoots: [...document.worktreeRoots, mapping],
       }
+      return written
+    }, undefined, document => {
+      if (document === written) trackedRevisions.set(candidate, { member: addition.memberId, revision: document.revision })
     })
   }
 
@@ -236,10 +250,64 @@ function createManagedWorktreeTracker(root: string, gen: string): ManagedWorktre
     return stable && found !== undefined ? Object.freeze({ ...found }) : undefined
   }
 
-  return Object.freeze({ track, reconcile, lookup })
+  const reminders: ManagedWorktreeTracker['reminders'] = (view, candidates, request, held) => {
+    if (String(view.version.gen) !== gen || !held()) return undefined
+    const now = Date.now()
+    let written: WorktreeSidecarDocument | undefined
+    let answer: Omit<ReminderView, 'epoch'> | undefined
+    const write = request.op !== 'read'
+    update(view.key.primarySpelling, write && request.revision === 0, held, document => {
+      if (!write || !held()) return undefined
+      written = applyReminder(document, candidates, request, now)
+      return written
+    }, undefined, document => {
+      if (held() && (!write || document === written)) {
+        answer = projectReminders(document, candidates, now)
+      }
+    })
+    return answer
+  }
+
+  return Object.freeze({ track, reconcile, lookup, reminders })
+}
+
+// The post-commit hook is the only place that can attribute a sidecar
+// revision to this exact B addition. Never infer it from a later read.
+const trackedRevisions = new WeakMap<WorktreeCandidate, { member: string; revision: number }>()
+
+export function takeTrackedRevision(candidate: WorktreeCandidate, member: string): number | undefined {
+  const tracked = trackedRevisions.get(candidate)
+  trackedRevisions.delete(candidate)
+  return tracked?.member === member ? tracked.revision : undefined
 }
 
 const trackers = new WeakMap<AuthorityHost, ManagedWorktreeTracker>()
+
+/** Run only from the existing Owner guard recheck. Re-entering the queue
+ * via the reminder RPC here would deadlock. The captured currency check
+ * pins the original connection, switch epoch, session and request budget.
+ * Keep current() unchanged: the post-commit B hook advances the revision
+ * before the committed addition is collected. */
+export function guardReminderRevision(host: AuthorityHost, view: ManagementView, guard: AddGuard,
+  expected: Readonly<{ revision: number; current: () => boolean }>,
+): AddGuard {
+  const tracker = trackers.get(host)
+  const { revision, current } = expected
+  return Object.freeze({
+    ...guard,
+    async recheck(budget: Budget) {
+      const checked = await guard.recheck(budget)
+      if (!checked.ok) return checked
+      const held = () => host.role === 'owner' && trackers.get(host) === tracker && current() &&
+        guard.current() && !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
+      if (!tracker || !held() ||
+        tracker.reminders(view, [], { op: 'read', candidates: [] }, held)?.revision !== revision || !held()) {
+        return fail<never>('plan-mismatch', 'the worktree reminder changed before admission')
+      }
+      return checked
+    },
+  })
+}
 
 /** Bind the private tracker to the exact AuthorityHost, once, at launch. */
 export function bindManagedWorktreeTracker(host: AuthorityHost, root: string): void {
@@ -276,13 +344,14 @@ export function trackedWorktreeGuard(
  * guard still holds: the same startup, host, controller, connection, live
  * session, proposal binding, captured switch check, admitted primary proof
  * and budget. Called from the explicit managed `list` path and from the
- * supervised cleanup target lookup — never from a fresh worktreePrompt. The
+ * supervised cleanup, and for reminder reads and explicit changes. The
  * snapshot read succeeds whether or not the consume ran; nothing about the
  * sidecar crosses back to the caller.
  */
 async function orderedWorktrees<T>(
   ctx: Context, ref: OriginRef, budget: Budget,
   consume: (view: ManagementView, tracker: ManagedWorktreeTracker, proof: PrimaryProof, held: () => boolean) => T,
+  checks: readonly AddGuard[] = [],
 ): Promise<T | undefined> {
   const startup = installedAuthority(ctx)
   const host = startup?.host
@@ -316,8 +385,17 @@ async function orderedWorktrees<T>(
   const proof = primary.value
   try {
     let observed: T | undefined
-    const result = await snapshot(origin, budget, proof.recheck, view => {
-      const held = () => valid() && proof.current()
+    const result = await snapshot(origin, budget, async b => {
+      const admitted = await proof.recheck(b)
+      if (!admitted.ok) return admitted
+      for (const check of checks) {
+        if (!valid() || !check.current()) return fail('stale-authorization', 'expired reminder')
+        const checked = await check.recheck(b)
+        if (!checked.ok) return checked
+      }
+      return admitted
+    }, view => {
+      const held = () => valid() && proof.current() && checks.every(check => check.current())
       if (held()) observed = consume(view, tracker, proof, held)
     })
     if (!result.ok || !valid() || !proof.current()) return undefined
@@ -432,4 +510,42 @@ export async function cleanupTarget(
     })
     return Object.freeze({ view, guard })
   })
+}
+
+
+/** Only the authenticated Owner queue may supply this view and these verified candidates. */
+export function consumeManagedReminders(host: AuthorityHost, view: ManagementView,
+  candidates: readonly WorktreeCandidate[], request: ReminderRequest, held: () => boolean,
+): Omit<ReminderView, 'epoch'> | undefined {
+  if (host.role !== 'owner' || !held() || candidates.length !== request.candidates.length ||
+    new Set(candidates.map(row => row.id)).size !== candidates.length ||
+    (request.op === 'reset' && candidates.length !== 0) ||
+    (request.op !== 'read' && request.op !== 'reset' && !candidates.length)) return undefined
+  const roots = [view.key.primarySpelling, ...view.rows.map(row => row.path)]
+  const platform = productionPlatform()
+  if (!candidates.every((candidate, index) => candidate.id === request.candidates[index]?.id &&
+    candidate.proof === request.candidates[index]?.proof &&
+    roots.every(root => pathRelation(candidate.canonical, root, platform) === 'disjoint'))) return undefined
+  return trackers.get(host)?.reminders(view, candidates, request, held)
+}
+
+/** Local Owner adapter until the trusted distribution port is mounted. */
+export async function localReminders(ctx: Context, host: AuthorityHost, ref: OriginRef, budget: Budget,
+  rows: readonly { candidate: WorktreeCandidate; origin: OriginRef }[], request: ReminderRequest,
+  epoch: string, current: () => boolean,
+): Promise<ReminderView | undefined> {
+  const discover = installedAuthority(ctx)?.management?.discoverWorktrees
+  if (!discover || host.role !== 'owner' || !current() || (request.op !== 'read' && request.epoch !== epoch)) return
+  const checks: AddGuard[] = []
+  if (request.op !== 'read') {
+    for (const row of rows) {
+      const guard = discover.guard(row.origin, row.candidate)
+      if (!guard.ok) return
+      checks.push(guard.value)
+    }
+  }
+  const answer = await orderedWorktrees(ctx, ref, budget, (view, _tracker, _proof, held) =>
+    consumeManagedReminders(host, view, rows.map(row => row.candidate), request, () =>
+      current() && held() && (request.op !== 'read' || rows.every(row => discover.current(row.origin, row.candidate)))), checks)
+  return answer && current() ? { ...answer, epoch } : undefined
 }

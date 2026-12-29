@@ -106,6 +106,7 @@ import {
   MAX_CONTROL_REMAINING_MS,
   narrowBudget,
   parseManagementView,
+  parseReminderRequest, parseReminderView, matchesReminder, type ReminderRequest, type ReminderView,
   parseExecutionProjection,
   parseSshInvocation,
   parseWireRequest,
@@ -296,8 +297,17 @@ export type WorktreeAddition = Readonly<{
   access: Access
 }>
 
+export type { ReminderRequest, ReminderView } from './protocol.ts'
+
+// The binding is an opaque per-origin identity. No connection, callback or
+// checkout path is received from the requesting Host.
+type ReminderHandler = (binding: object, primary: string, view: ManagementView, request: ReminderRequest,
+  budget: Budget, held: () => boolean) => Promise<ReminderView | undefined>
+
 /** Running Authority Owner handle. */
 export type AuthorityOwner = Owned & {
+  bindReminders(handler: ReminderHandler): boolean
+  reminders(ref: OriginRef, b: Budget, request: ReminderRequest): Task<ReminderView>
   readonly facade: AuthorityControlFacade
   proposeRestore(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
   proposeMigration(selection: Opaque, origin: OriginRef, b: Budget): Task<Plan>
@@ -1632,12 +1642,55 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     })
   }
 
+  let reminderHandler: ReminderHandler | undefined
+  const reminderBindings = new WeakMap<Origin, object>()
+  const staleReminder = () => fail<never>('stale-authorization', 'the worktree reminder is stale')
+
+  async function doReminders(connection: ConnectionState, ref: OriginRef, b: Budget, input: ReminderRequest): Task<ReminderView> {
+    const handler = reminderHandler
+    const origin = resolveLiveOrigin(connection, ref)
+    if (!origin.ok) return origin
+    if (!handler || !registered(connection)) return staleReminder()
+    const request = parseReminderRequest(input)
+    if (!request.ok) return request
+    const registration = registrations.get(connection.hostRun)
+    const run = registration?.record
+    const runtime = o.runtimes.get(connection.hostRun)
+    const domain = run?.domains.find(d => workspaceKeyEquals(d.key, origin.value.key))
+    if (!run?.bindingDigest || !domain || !runtime) return registrationLost()
+    const context = {
+      origin: origin.value, originVersion: connection.origins.get(ref.session)!.version,
+      profile: connection.profile, gen: o.generation, runtime, binding: run.bindingDigest, domain,
+    }
+    const trusted = () => registration === registrations.get(connection.hostRun) &&
+      servingManagedHost(connection, context, run)
+    if (!trusted()) return registrationLost()
+    const binding = reminderBindings.get(origin.value) ?? {}
+    reminderBindings.set(origin.value, binding)
+    let result: Result<ReminderView> = staleReminder()
+    const read = await doReadView(connection, origin.value, b, true, undefined, undefined, async (primary, view, current) => {
+      const held = () => trusted() && current()
+      if (!held()) return
+      try {
+        const response = await handler(binding, primary, view, request.value, b, held)
+        const parsed = parseReminderView(response)
+        if (held() && parsed.ok && matchesReminder(request.value, parsed.value)) result = parsed
+      } catch {
+        result = staleReminder()
+      }
+    })
+    return read.ok ? result : read
+  }
+
+  type ReminderTurn = (primary: string, view: ManagementView, held: () => boolean) => Promise<void>
+  function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true,
+    recheck: undefined, consume: undefined, reminder: ReminderTurn): Promise<Result<ManagementView>>
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget): Promise<Result<View>>
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true): Promise<Result<ManagementView>>
   function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management: true,
     recheck: (b: Budget) => Task<true>, consume: (view: ManagementView) => void): Promise<Result<ManagementView>>
   async function doReadView(connection: ConnectionState, origin: Origin, b: Budget, management = false,
-    recheck?: (b: Budget) => Task<true>, consume?: (view: ManagementView) => void): Promise<Result<View | ManagementView>> {
+    recheck?: (b: Budget) => Task<true>, consume?: (view: ManagementView) => void, reminder?: ReminderTurn): Promise<Result<View | ManagementView>> {
     const started = ready()
     if (!started.ok) return started
     const bound = liveBoundOrigin(connection, origin)
@@ -1694,7 +1747,23 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         })
       }
       const parsed = parseManagementView({ kind: 'management', key, version: stamp, rows })
-      if (!parsed.ok || consume === undefined) return parsed
+      if (!parsed.ok) return parsed
+      if (consume === undefined) {
+        if (reminder) {
+          const held = () => {
+            if (!registered(connection) || !recheckBinding(connection, bound.value, b).ok ||
+              !ready().ok || !o.lease?.assertHeld().ok) return false
+            const info = o.store?.info(o.lease)
+            const root = primaryDirectory(key)
+            return info?.ok === true && info.value.gen === meta.gen && info.value.rev === meta.rev &&
+              root.ok && root.value === primary.value
+          }
+          if (!held()) return staleReminder()
+          await reminder(primary.value, structuredClone(parsed.value), held)
+          if (!held()) return staleReminder()
+        }
+        return parsed
+      }
       if (recheck === undefined) return fail('invalid-ref', 'the management consumer requires an activity proof')
       // The caller's own liveness proof (the admitted primary checkout) is
       // re-admitted here — still inside the queued turn, never inside a
@@ -3230,7 +3299,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
   // A channel transcript and a Host registration describe different identities.
   // Resolve both from the original objects. A caller-supplied process or binding
   // digest cannot substitute for the supervised attachment.
-  function servingSshHost(connection: ConnectionState, context: SshContext, run: HostRunRecord): boolean {
+  function servingManagedHost(connection: ConnectionState, context: Omit<SshContext, 'invocation' | 'channel' | 'requestId'>, run: HostRunRecord): boolean {
     try {
       const witness = orderedInstallation?.()
       const { runtime, origin, domain } = context
@@ -3285,7 +3354,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     }
     const current = (record = run) => {
       try {
-        return servingSshHost(connection, context, record) && canonicalJson(request) === canonicalJson(invocation)
+        return servingManagedHost(connection, context, record) && canonicalJson(request) === canonicalJson(invocation)
       } catch { return false }
     }
     if (!current()) return registrationLost()
@@ -3318,6 +3387,8 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         return dispatched(await doReadView(connection, origin.value, b), value => value)
       }
       case 'remote-grants': return dispatched(await readRemoteGrants(connection, request.origin, b), value => value)
+      case 'worktree-reminders':
+        return dispatched(await doReminders(connection, request.origin, b, request.reminder), value => value)
       case 'management': {
         const origin = resolveLiveOrigin(connection, request.origin)
         if (!origin.ok) return { ok: false, error: origin.error, outcome: 'none' }
@@ -3880,6 +3951,12 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
 
   return {
     facade,
+    bindReminders(handler) {
+      if (reminderHandler || typeof handler !== 'function') return false
+      reminderHandler = handler
+      return true
+    },
+    reminders: (ref, b, request) => doReminders(o.selfConnection, ref, b, request),
     proposeRestore: (selection, origin, b) => doPropose(o.selfConnection, { kind: 'restore', selection }, origin, b),
     proposeMigration: (selection, origin, b) => doPropose(o.selfConnection, { kind: 'migrate', selection }, origin, b),
     proposeWorktree: (change, guard, b) => {

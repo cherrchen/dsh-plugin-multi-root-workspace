@@ -584,13 +584,14 @@ export async function inheritedNativeFixture(base: string) {
           throw new Error('an injected path reached worktreePrompt')
         }
         const freshPrompt = await panel('worktreePrompt', { sessionId: world.session.id, fresh: true }, requestSignal())
-        if (freshPrompt.ok || freshPrompt.error.code !== 'worktree/not-available') {
-          throw new Error('a fresh worktree probe was offered on the installed Host')
+        if (!freshPrompt.ok || !isDeepStrictEqual(worktreePromptAnswerSchema.parse(freshPrompt.value), firstPrompt)) {
+          throw new Error('a passive worktree probe changed the live offer')
         }
         const unseen = await panel('worktreePromptSeen',
           { sessionId: world.session.id, promptIds: [offer.id] }, requestSignal())
-        if (unseen.ok || unseen.error.code !== 'worktree/not-available') {
-          throw new Error('an unimplemented worktree operation was offered')
+        if (!unseen.ok || !isDeepStrictEqual(unseen.value, { seen: 1 }) ||
+          (await panel('worktreePromptSeen', { sessionId: world.session.id, promptIds: [offer.id] }, AbortSignal.abort())).ok) {
+          throw new Error('an active offer was not claimed or a cancelled claim was accepted')
         }
         installWorktreeSettings(ctx, () => false, () => {})
         installWorktreeSettings(ctx, () => true, () => {})

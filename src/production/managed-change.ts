@@ -6,7 +6,7 @@ import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/appli
 import type { AuthorityHost, ManagedHost, SupervisedWorktreeDiscovery } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
 import { sessionProposalRef } from './managed-session-ids.ts'
-import { trackedWorktreeGuard } from './managed-worktree-tracker.ts'
+import { guardReminderRevision, trackedWorktreeGuard } from './managed-worktree-tracker.ts'
 import { productionRootContext } from './root-context.ts'
 import { managedSessionOrigin, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootHostSessions } from './root-gate.ts'
 
@@ -28,7 +28,11 @@ function receiptScope(managed: ManagedHost, key: ManagementView['key']) {
 export type WorktreeCandidate = Parameters<SupervisedWorktreeDiscovery['guard']>[1]
 type WorktreeGuard = Parameters<NonNullable<AuthorityHost['proposeWorktree']>>[1]
 export type WorktreeAddition = Extract<ReturnType<NonNullable<AuthorityHost['takeWorktreeAddition']>>, { ok: true }>['value']
-export type WorktreeRequest = Readonly<{ candidate: WorktreeCandidate; committed: (addition: WorktreeAddition) => void }>
+export type WorktreeRequest = Readonly<{
+  candidate: WorktreeCandidate
+  committed: (addition: WorktreeAddition) => void
+  reminder?: Readonly<{ revision: number; current: () => boolean }>
+}>
 
 export type ConfirmRoots = (review: {
   lookup: ReceiptLookup
@@ -55,6 +59,7 @@ export async function changeInstalledRoot(
   intent = structuredClone(intent)
   const candidateInput = worktree?.candidate
   const committed = worktree?.committed
+  const reminder = worktree?.reminder
   if (worktree !== undefined && (!candidateInput || typeof committed !== 'function')) {
     return fail('invalid-ref', 'a worktree request requires a candidate and committed callback')
   }
@@ -143,6 +148,7 @@ export async function changeInstalledRoot(
           ? trackedWorktreeGuard(host, origin.key.primarySpelling, candidateInput!, issued.value, attached)
           : issued.value
         if (guard === undefined) return fail('authority-unavailable', 'worktree tracking unavailable')
+        if (reminder) guard = guardReminderRevision(host, view, guard, reminder)
       }
       const candidate = await api.bindCandidate(path, budget)
       if (!candidate.ok) return candidate

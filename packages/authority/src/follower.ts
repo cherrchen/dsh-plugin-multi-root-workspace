@@ -55,6 +55,7 @@ import {
   parseSshInvocation,
   parseWireReply,
   parseWireRequest,
+  matchesReminder, parseReminderRequest, type ReminderRequest, type ReminderView,
   remainingMsForBudget,
   sshResult,
   validateReplyBinding,
@@ -97,6 +98,7 @@ export type AuthorityFollowerOptions = {
 
 /** Running Authority Follower handle. */
 export type AuthorityFollower = Owned & {
+  reminders(ref: OriginRef, b: Budget, request: ReminderRequest): Task<ReminderView>
   readonly facade: AuthorityControlFacade
   /** Business readiness is independent of transport availability for receipt queries. */
   readonly businessReady: boolean
@@ -336,7 +338,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       return fail('peer-rejected', 'the Authority reply was malformed: ' + decoded.error.message)
     }
     if (reply.request !== requestId || decoded.value.requestId !== requestId ||
-      (op === 'ssh' && decoded.value.channel !== envelope.channel)) {
+      ((op === 'ssh' || op === 'worktree-reminders') && decoded.value.channel !== envelope.channel)) {
       return fail('peer-rejected', 'a late or mismatched reply was dropped')
     }
     const binding = validateReplyBinding(decoded.value, {
@@ -945,6 +947,25 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
 
   return {
     facade,
+    async reminders(ref, b, input) {
+      const origin = knownOriginFor(ref)
+      const registration = sshRegistration
+      const channel = f.channel
+      const trusted = () => !!origin && !!channel && !!registration && registration === sshRegistration &&
+        sshRegistrationCurrent?.(structuredClone(registration)) === true && sshOrigins.get(origin) === channel &&
+        !pendingBindings.has(origin.session) && knownOriginFor(ref) === origin && this.businessReady
+      if (!origin || !trusted()) return fail('session-stale', 'reminder origin unavailable')
+      const request = parseReminderRequest(input)
+      if (!request.ok) return request
+      const connected = this.captureConnection()
+      const result = await send<ReminderView>('worktree-reminders',
+        { origin: originRefOf(origin), reminder: request.value }, b, false)
+      if (!result.ok) return result
+      if (!checkBudget(b).ok || !connected() || !trusted() || !matchesReminder(request.value, result.value)) {
+        return fail('authority-changed', 'reminder projection changed')
+      }
+      return result
+    },
     proposeRestore: (selection, origin, b) => doPropose({ kind: 'restore', selection }, b, { ...origin }),
     captureConnection() {
       const channel = f.channel
