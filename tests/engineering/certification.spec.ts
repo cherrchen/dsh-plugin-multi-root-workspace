@@ -1,11 +1,13 @@
+import { spawnSync } from 'node:child_process'
+import { parse } from 'yaml'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { aggregateSealedEvidence } from '../../scripts/ci/verify-s66-evidence.mjs'
+import { join, resolve } from 'node:path'
+import { aggregateSealedEvidence, writeAggregateReport } from '../../scripts/ci/verify-s66-evidence.mjs'
 import { normalizeTarball, rowsDigest } from '../../scripts/lib/certification-artifact.mjs'
 import { archiveFixture, dualFixture } from '../support/certification-artifact.ts'
-import { certificationFlagsDigest, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
+import { certificationFlagsDigest, gitIdentity, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import { describe, expect, it } from 'vitest'
 import {
@@ -107,9 +109,76 @@ const target: CertificationTarget = {
   backends: ['seatbelt', 'sqlite-wal'],
 }
 
+function checkAtomicPublication(parent: string, rejected: string) {
+  const root = join(parent, 'atomic')
+  mkdirSync(root)
+  const file = join(root, 'report.json')
+  // Fault injection is confined to a child process and a rejected report.
+  const script = [
+    "import fs from 'node:fs'",
+    "import { syncBuiltinESMExports } from 'node:module'",
+    "import { writeAggregateReport } from './scripts/ci/verify-s66-evidence.mjs'",
+    "const [file, mode, rejected] = process.argv.slice(1)",
+    "const write = fs.writeFileSync",
+    "fs.writeFileSync = (fd, bytes) => {",
+    "  if (mode === 'compete') write(file, 'competitor', {flag: 'wx'})",
+    "  write(fd, mode === 'short' ? bytes.subarray(0, 1) : bytes)",
+    "}",
+    "syncBuiltinESMExports()",
+    "try { writeAggregateReport(file, JSON.parse(fs.readFileSync(rejected, 'utf8'))) }",
+    "catch (error) { if (mode === 'short' ? error.message === 'incomplete aggregate write' : error.code === 'EEXIST') process.exit(0) }",
+    "process.exit(1)",
+  ].join('\n')
+  for (const mode of ['short', 'compete']) {
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script, file, mode, rejected])
+    expect(run.status).toBe(0)
+    expect(readdirSync(root)).toEqual(mode === 'short' ? [] : ['report.json'])
+  }
+  expect(readFileSync(file, 'utf8')).toBe('competitor')
+}
+
+function checkFailurePublication(root: string, rejected: string, sha: string, workflow: { runId: string; attempt: number },
+  aggregate: Awaited<ReturnType<typeof aggregateSealedEvidence>>) {
+  const { steps } = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs.gate
+  const step = steps.find((item: { id?: string }) => item.id === 's66-aggregate')
+  if (!existsSync(join(root, 'scripts'))) symlinkSync(resolve('scripts'), join(root, 'scripts'), 'junction')
+  // Run the literal YAML in isolation. Only the first command is a failed
+  // writer. The second command uses the real verifier and all three originals.
+  const stub = 'function node() { cat sample.json > "$4"; return 17; }\n'
+  const output = join(root, 'workflow-output')
+  function publish(data: unknown, env: Record<string, string> = {}) {
+    rmSync(output, { force: true })
+    writeFileSync(join(root, 'sample.json'), JSON.stringify(data, null, 2) + '\n')
+    const run = spawnSync('bash', ['-c', stub + step.run], { cwd: root, env: {
+      PATH: process.env.PATH, GITHUB_OUTPUT: 'workflow-output', RUNNER_TEMP: '.', S66_RESULT: 'success',
+      GITHUB_SHA: sha, GITHUB_RUN_ID: workflow.runId, GITHUB_RUN_ATTEMPT: String(workflow.attempt),
+      DSH_CERT_MATRIX_PROFILE: aggregate.profile, ...env,
+    } })
+    expect(run.status).toBe(17)
+    return existsSync(output) ? readFileSync(output, 'utf8').trim() : ''
+  }
+  const first = aggregate.shards[0]!
+  const report = publish(aggregate)
+  expect(report).toMatch(/^report=.*s66-coverage\.json$/u)
+  expect(readFileSync(join(root, report.slice(7)))).toEqual(readFileSync(rejected))
+  if (aggregate.profile !== 'full') return
+  for (const patch of [{ GITHUB_SHA: 'a'.repeat(40) }, { GITHUB_RUN_ID: '123457' }, { GITHUB_RUN_ATTEMPT: '4' },
+    { DSH_CERT_MATRIX_PROFILE: 'dsh-0.2.2-rc.5' }]) expect(publish(aggregate, patch)).toBe('')
+  const swapped = { ...first, registrySha256: HASH('a') }
+  expect(publish({ ...aggregate, shards: [swapped, ...aggregate.shards.slice(1)] })).toBe('')
+  const meta = join(root, 's66-evidence', 's66-evidence-darwin', 's66-meta.json')
+  const original = readFileSync(meta)
+  writeFileSync(meta, original.toString() + '\n')
+  expect(publish(aggregate)).toBe('')
+  writeFileSync(meta, original)
+}
+
 describe('certification records', () => {
   it('recomputes cross-platform coverage and rejects changed archives and unsupported claims', async () => {
     const root = mkdtempSync(join(tmpdir(), 'shards-'))
+    // A real checkout identity anchors the upload comparison. These isolated
+    // test archives lack any management proof and can only yield a rejection.
+    const { testedCommit: COMMIT, testedTree: TREE } = gitIdentity()
     const dirs = new Map<string, string>()
     const plan = buildCertificationRequirements(undefined, { profile: 'full' })
     const digest = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -133,7 +202,7 @@ describe('certification records', () => {
       const core = rowsDigest(scopedRows.filter(entry => entry.path === 'package/lib/core.js'))
       let archive = ''
       for (const platform of ['darwin', 'linux', 'win32'] as const) {
-        const dir = join(root, platform)
+        const dir = join(root, 's66-evidence', 's66-evidence-' + platform)
         dirs.set(platform, dir)
         const runs = join(dir, 'certification/runs')
         mkdirSync(runs, { recursive: true })
@@ -148,12 +217,12 @@ describe('certification records', () => {
           writeFileSync(join(dir, pkg.tarball), readFileSync(join(root, pkg.tarball)))
           const runId = randomUUID()
           const record = createCertificationRecord(input({
-            runId, targetId: 'CT-cli-' + platform + '-rc5',
+            runId, specCommit: COMMIT, testedCommit: COMMIT, testedTree: TREE, targetId: 'CT-cli-' + platform + '-rc5',
             obligations: registry || platform === 'darwin' ? [] : [platform === 'linux' ? 'VOR-06' : 'VOR-07'],
             caseId: registry ? 'ACC-HOST-005' : { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform],
             environment: { ...row.environment, host: 'cli', platform, backend: { darwin: 'seatbelt', linux: 'bwrap', win32: 'windows-acl' }[platform] },
             build: { ...row.build, flagsDigest: certificationFlagsDigest(pair.build, { ...row.environment, platform }) },
-            artifact: { ...row.artifact, coreDigest: core, name: pkg.name, bytes: pkg.bytes, tarballSha256: pkg.sha256,
+            artifact: { ...row.artifact, sourceCommit: COMMIT, sourceTree: TREE, coreDigest: core, name: pkg.name, bytes: pkg.bytes, tarballSha256: pkg.sha256,
               packageDigest: pkg.name === row.artifact.name ? pair.normalized.scopedDigest : pair.normalized.aliasDigest },
             archive: { path: `.engineering/certification/runs/${runId}.jsonl`, sha256: digest('{}\n'), bytes: 3 },
           }))
@@ -169,15 +238,24 @@ describe('certification records', () => {
           manifestSha256: digest(JSON.stringify(pair)), registrySha256: digest(JSON.stringify({ schema: 1, records })),
         })
         save('cli-rc5.json', { records: records.slice(0, 2) })
-        save('certification-check.json', {
-          currentRecords: 4, records: 4,
-          verdicts: assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) }),
+        const verdicts = assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) })
+        const check = {
+          schema: 1, status: 'NOT_RUN', staleRecords: 0, currentRecords: 4, records: 4, testedCommit: COMMIT, testedTree: TREE,
+          profile: plan.profile, targets: verdicts.length, requirements: plan.requirements.length,
+          covered: verdicts.reduce((sum, row) => sum + row.covered, 0), certified: 0, certification: false, verdicts,
+        }
+        save('certification-check.json', check)
+        const gates = Object.fromEntries(['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression']
+          .map(id => [id, { ok: false }]))
+        save('formal-certification.json', {
+          ok: false, errors: ['formal certification failed'], testedCommit: COMMIT, testedTree: TREE, certification: check,
+          capability: { ok: false, gates, managedIndexSha256: null, errors: ['missing independent management approval and observations'] },
         })
       }
       const aggregate = await aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })
       await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow, attempt: 1 }))
         .rejects.toThrow('meta attempt mismatch')
-      const runnerFile = join(root, 'darwin', 's66-meta.json')
+      const runnerFile = join(dirs.get('darwin')!, 's66-meta.json')
       const runner = readFileSync(runnerFile, 'utf8')
       writeFileSync(runnerFile, JSON.stringify({ ...JSON.parse(runner), abi: '140' }))
       await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
@@ -186,14 +264,68 @@ describe('certification records', () => {
       expect(aggregate).toMatchObject({ ...workflow, profile: 'full', records: 12, certified: 0, targets: 19, covered: 18 })
       expect(aggregate.formal).toMatchObject({ ok: false, certified: 0, targets: 19 })
       expect(aggregate.capability.ok).toBe(false)
+      expect(aggregate.capability.errors).toContain('missing independent management approval and observations')
+      expect(aggregate.capability.managedIndexSha256).toBeNull()
+      const rejected = join(root, 's66-coverage.json')
+      for (const fields of [{ unknown: 'diagnostic' }, { errors: ['free text'] }, { gates: { schema: { issues: ['private'] } } }]) {
+        expect(() => writeAggregateReport(rejected, { ...aggregate, capability: { ...aggregate.capability, ...fields } }))
+          .toThrow('unsafe aggregate diagnostics withheld')
+      }
+      for (const change of [{ sha: undefined }, { tree: null }, { runId: undefined }, { attempt: 0 }, { capability: {} },
+        { shards: [null, null, null] }, { shards: Array(3).fill(aggregate.shards[0]) },
+        { shards: aggregate.shards.map(row => ({ ...row, manifestSha256: undefined })) }]) {
+        expect(() => writeAggregateReport(rejected, { ...aggregate, ...change })).toThrow('unsafe aggregate diagnostics withheld')
+      }
+      writeAggregateReport(rejected, aggregate)
+      checkFailurePublication(root, rejected, COMMIT, workflow, aggregate)
+      checkAtomicPublication(root, rejected)
+      // The strict profile also retains an intact failure. Only the coverage
+      // projections differ, the input records and missing approval are unchanged.
+      const rc5 = buildCertificationRequirements(undefined, { profile: 'dsh-0.2.2-rc.5' })
+      const originals = new Map<string, Buffer>()
+      for (const dir of dirs.values()) {
+        for (const name of ['certification-check.json', 'formal-certification.json']) {
+          const file = join(dir, name)
+          const original = readFileSync(file)
+          originals.set(file, original)
+          const report = JSON.parse(original.toString())
+          const check = name === 'certification-check.json' ? report : report.certification
+          const records = JSON.parse(readFileSync(join(dir, 'certification/index.json'), 'utf8')).records
+          const artifactManifest = normalizeDualManifest(dir, JSON.parse(readFileSync(join(dir, 'dual-manifest.json'), 'utf8')))
+          const verdicts = assessCertificationCoverage(records, rc5.targets, { ...rc5, artifactManifest })
+          Object.assign(check, { profile: rc5.profile, targets: verdicts.length, requirements: rc5.requirements.length,
+            covered: verdicts.reduce((sum, row) => sum + row.covered, 0), verdicts })
+          writeFileSync(file, JSON.stringify(report))
+        }
+      }
+      const strict = await aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'dsh-0.2.2-rc.5', ...workflow })
+      expect(strict.formal.ok).toBe(false)
+      expect(strict.capability.managedIndexSha256).toBeNull()
+      const strictRejected = join(root, 'rc5-coverage.json')
+      writeAggregateReport(strictRejected, strict)
+      checkFailurePublication(root, strictRejected, COMMIT, workflow, strict)
+      for (const [file, original] of originals) writeFileSync(file, original)
+      expect(() => writeAggregateReport(rejected, aggregate)).toThrow(/EEXIST/u)
+      expect(readFileSync(rejected, 'utf8')).toBe(JSON.stringify(aggregate, null, 2) + '\n')
+      // Reject reuse of the original shard as its own authorization before
+      // opening any management index. No independent approval is available.
+      const first = aggregate.shards[0]!
+      for (const authorizationSha256 of [first.metaSha256, first.registrySha256, first.manifestSha256]) {
+        const managedSource = {
+          inspectManagedEvidence: () => ({ authorizationSha256 }),
+          readManagedEvidence: () => { throw new Error('unexpected index read') },
+        }
+        await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow, managedSource }))
+          .rejects.toThrow('shard evidence cannot authorize its own use')
+      }
       for (const shard of aggregate.shards) {
-        const manifest = readFileSync(join(root, shard.platform, 'dual-manifest.json'), 'utf8')
+        const manifest = readFileSync(join(dirs.get(shard.platform)!, 'dual-manifest.json'), 'utf8')
         expect(shard.manifestSha256).toBe(digest(manifest))
         expect(shard.artifacts.map(entry => entry.coreDigest)).toEqual([core, core])
         expect(shard.artifacts.map(entry => entry.packageDigest)).toEqual([rowsDigest(scopedRows), rowsDigest(aliasRows)])
         expect(shard.artifacts.some(entry => 'tarball' in entry)).toBe(false)
       }
-      const firstManifest = join(root, 'darwin', 'dual-manifest.json')
+      const firstManifest = join(dirs.get('darwin')!, 'dual-manifest.json')
       const originalManifest = readFileSync(firstManifest, 'utf8')
       const changed = JSON.parse(originalManifest)
       changed.provenance.normalized.scopedDigest = changed.normalized.scopedDigest = HASH('5')
@@ -205,13 +337,13 @@ describe('certification records', () => {
         .rejects.toThrow('package fingerprint mismatch')
       writeFileSync(firstManifest, originalManifest)
       writeFileSync(runnerFile, runner)
-      const index = join(root, 'darwin', 'certification/index.json')
+      const index = join(dirs.get('darwin')!, 'certification/index.json')
       const retained = readFileSync(index, 'utf8')
       writeFileSync(index, retained + '\n')
       await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
         .rejects.toThrow('conflicts with this workflow attempt')
       writeFileSync(index, retained)
-      const lane = join(root, 'linux', 'certification-lanes.json')
+      const lane = join(dirs.get('linux')!, 'certification-lanes.json')
       const original = readFileSync(lane)
       writeFileSync(lane, JSON.stringify({ results: [] }))
       await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })).rejects.toThrow('missing sealed Registry lane')
@@ -219,8 +351,24 @@ describe('certification records', () => {
       writeFileSync(archive, '[]\n')
       await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })).rejects.toThrow('archive sha256 mismatch')
       writeFileSync(archive, '{}\n')
-      const file = join(root, 'linux', 'certification-check.json')
+      const file = join(dirs.get('linux')!, 'certification-check.json')
       const forged = JSON.parse(readFileSync(file, 'utf8'))
+      const formalFile = join(dirs.get('linux')!, 'formal-certification.json')
+      const formalBytes = readFileSync(formalFile)
+      const different = JSON.parse(formalBytes.toString())
+      const rows = different.certification.verdicts
+      const partial = rows.find((row: { covered: number }) => row.covered > 0)
+      partial.covered--
+      rows.find((row: { covered: number }) => row !== partial && row.covered === 0).covered++
+      writeFileSync(formalFile, JSON.stringify(different))
+      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+        .rejects.toThrow('formal and registry coverage mismatch')
+      writeFileSync(formalFile, formalBytes)
+      for (const fields of [{ covered: 0 }, { requirements: 558 }, { profile: undefined }]) {
+        writeFileSync(file, JSON.stringify({ ...forged, ...fields }))
+        await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+          .rejects.toThrow('invalid shard certification totals or profile')
+      }
       forged.verdicts[0].certified = true
       writeFileSync(file, JSON.stringify(forged))
       await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })).rejects.toThrow('Invalid shard verdict')

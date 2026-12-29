@@ -10,9 +10,10 @@
  * outside the exact certified target/artifact. This command never writes files.
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import {
   CATALOG_FILE,
   REPO_ROOT,
@@ -100,6 +101,44 @@ function emptyCertification(identity, manifestLabel) {
   }
 }
 
+// Keep the administrator's original receiver and both read ports across
+// callbacks and asynchronous shard checks. Only the proof reader can validate
+// the index and observations. This binding never supplies an approval.
+export function bindManagedSource(options) {
+  if (!Object.hasOwn(options, 'managedSource')) return undefined
+  const source = options.managedSource
+  if (source === undefined) return undefined
+  const inspect = source?.inspectManagedEvidence
+  const read = source?.readManagedEvidence
+  if (typeof inspect !== 'function' || typeof read !== 'function') {
+    throw new Error('missing independent management source')
+  }
+  const attached = () => {
+    if (!Object.hasOwn(options, 'managedSource') || options.managedSource !== source ||
+      source.inspectManagedEvidence !== inspect || source.readManagedEvidence !== read) {
+      throw new Error('independent management source changed')
+    }
+  }
+  let pin
+  return Object.freeze({
+    inspectManagedEvidence() {
+      attached()
+      const current = structuredClone(inspect.call(source))
+      attached()
+      if (!current || typeof current !== 'object') throw new Error('missing independent management approval')
+      if (pin === undefined) pin = structuredClone(current)
+      else if (!isDeepStrictEqual(current, pin)) throw new Error('management approval changed during review')
+      return current
+    },
+    readManagedEvidence() {
+      attached()
+      const bytes = read.call(source)
+      attached()
+      return bytes
+    },
+  })
+}
+
 /**
  * Evaluate the strict formal certification gate without writing anything.
  * @returns structured `{ok,errors,testedCommit,testedTree,supported,conditional,certification,capability}`.
@@ -107,6 +146,17 @@ function emptyCertification(identity, manifestLabel) {
 export function checkFormalCertification(root = REPO_ROOT, options = {}) {
   const errors = []
   const capabilityErrors = []
+  let managedSource
+  try {
+    managedSource = bindManagedSource(options)
+  } catch {
+    capabilityErrors.push('missing independent management source')
+  }
+  if (managedSource && ['identity', 'targets', 'cases', 'records'].some(key => options[key] !== undefined)) {
+    capabilityErrors.push('managed certification requires the clean checkout and sealed registry')
+    managedSource = undefined
+  }
+  if (managedSource) root = realpathSync.native(root)
   let identity
   if (options.identity !== undefined) identity = options.identity
   else {
@@ -198,6 +248,9 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
       certificationResult.missing = uniqueStrings([...missingVerdicts, ...extraMissing])
       certificationResult.conflicts = uniqueStrings(conflicts)
       certificationResult.distributions = distributions
+      certificationResult.profile = check.profile
+      certificationResult.requirements = check.requirements
+      certificationResult.covered = check.covered
       certificationResult.verdicts = verdicts
 
       if (!certificationResult.certification) errors.push('certification registry does not certify all targets for the current commit/tree')
@@ -224,7 +277,7 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
   let inputs
   try {
     inputs = loadCapabilityInputs(root, {
-      managedSource: options.managedSource,
+      managedSource,
       identity,
       manifest,
       targets,
@@ -427,12 +480,50 @@ export function checkFormalCertification(root = REPO_ROOT, options = {}) {
   }
 }
 
+// Gate diagnostics may contain runner paths, evidence text or exception
+// details. The public CLI and aggregate carry only fixed codes and counts.
+export function publicCapabilityGates(gates = {}) {
+  return Object.fromEntries(['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression']
+    .map(name => {
+      const gate = gates[name]
+      const ok = gate?.ok === true
+      return [name, ok ? { ok, code: 'ok', issues: [] }
+        : { ok, code: 'failed', issueCount: Array.isArray(gate?.issues) ? gate.issues.length : 0 }]
+    }))
+}
+
+function publicFormalReport(result) {
+  const { certification, capability } = result
+  const { certification: complete, manifestPresent, testedCommit, testedTree, targets, certified, records,
+    currentRecords, staleRecords, profile, requirements, covered } = certification
+  const { ok, supported, conditional, contexts, evidence, counts, verdicts, unverifiedSourceSupported,
+    catalogPresent, managedIndexSha256, observations } = capability
+  const missingApproval = 'missing independent management approval and observations'
+  return {
+    ok: result.ok, testedCommit: result.testedCommit, testedTree: result.testedTree, supported, conditional,
+    errors: result.errors.length ? ['formal certification failed'] : [], errorCount: result.errors.length,
+    certification: {
+      certification: complete, manifestPresent, testedCommit, testedTree, targets, certified, records, currentRecords,
+      staleRecords, profile, requirements, covered, status: certification.status,
+      missing: certification.missing, conflicts: certification.conflicts,
+      verdicts: certification.verdicts.map(({ targetId, status, certified, required, covered }) =>
+        ({ targetId, status, certified, required, covered })),
+    },
+    capability: {
+      ok, supported, conditional, contexts, evidence, counts, verdicts, unverifiedSourceSupported,
+      catalogPresent, managedIndexSha256, observations, gates: publicCapabilityGates(capability.gates),
+      errors: capability.errors.includes(missingApproval) ? [missingApproval] : capability.errors.length ? ['invalid capability inputs'] : [],
+      errorCount: capability.errors.length,
+    },
+  }
+}
+
 export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
   let options
   try {
     options = parseArgs(argv)
-  } catch (error) {
-    console.error(`[certification:gate] ${error.message}`)
+  } catch {
+    console.error('[certification:gate] invalid arguments')
     console.error(USAGE)
     return 2
   }
@@ -473,6 +564,7 @@ export function main(argv = process.argv.slice(2), root = REPO_ROOT) {
       },
     }
   }
+  result = publicFormalReport(result)
   if (options.json) {
     console.log(JSON.stringify(result, null, 2))
   } else {

@@ -154,6 +154,7 @@ describe('test groups', () => {
       'tests/integration/features-remote.integration.spec.ts',
       'tests/integration/features-review.integration.spec.ts',
       'tests/integration/features-worktrees.integration.spec.ts',
+      'tests/integration/file-effects-stage6.integration.spec.ts',
       'tests/integration/execution-fs.integration.spec.ts',
       'tests/integration/execution-native.integration.spec.ts',
       'tests/integration/execution-platform.integration.spec.ts',

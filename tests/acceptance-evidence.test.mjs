@@ -2046,7 +2046,7 @@ test('an archived managed index cannot supply independent approval or three-plat
   const pin = { authority: 'isolated-admin', authorizationSha256: sha256('isolated negative test'),
     indexSha256: coverage.capability.managedIndexSha256 }
   const verify = (managedSource, subject = candidate, receipt = checked, evidenceDirectory) =>
-    verifyManagedCoverage(root, subject, receipt, { managedSource, evidenceDirectory })
+    verifyManagedCoverage(process.cwd(), subject, receipt, { managedSource, evidenceDirectory })
   // Only pre-flight rejection paths. No approval or positive managed proof
   // is constructed by this test or by the candidate CLI.
   const malformed = fields => ({ inspectManagedEvidence: () => ({ ...pin, ...fields }),
@@ -2054,12 +2054,27 @@ test('an archived managed index cannot supply independent approval or three-plat
   for (const source of [undefined, pin.indexSha256, pin, coverage.capability, { inspectManagedEvidence: () => pin }]) {
     await assert.rejects(verify(source), /missing independent management source/)
   }
-  for (const change of [{ authority: '' }, { authority: run.executor.toUpperCase() }, { indexSha256: sha256('unrelated') },
+  for (const change of [{ fixture: true }, { authority: '' }, { authority: run.executor.toUpperCase() }, { indexSha256: sha256('unrelated') },
     { authorizationSha256: '' }, { authorizationSha256: pin.indexSha256 }, { authorizationSha256: review.ci.coverageSha256 },
-    { authorizationSha256: review.identitySha256 }, { authorizationSha256: review.ci.jobsSha256 }]) {
+    { authorizationSha256: review.identitySha256 }, { authorizationSha256: review.ci.jobsSha256 },
+    ...coverage.shards.flatMap(shard => [shard.metaSha256, shard.manifestSha256, shard.registrySha256]
+      .map(authorizationSha256 => ({ authorizationSha256 })))]) {
     await assert.rejects(verify(malformed(change)), /independent approval mismatch/)
   }
   const source = malformed()
+  await assert.rejects(verifyManagedCoverage(root, candidate, checked, { managedSource: source }),
+    /candidate checkout mismatch/)
+  await assert.rejects(verifyManagedCoverage(process.cwd(), candidate, checked, Object.create({ managedSource: source })),
+    /missing independent management source/)
+  for (const field of ['managedSource', 'inspectManagedEvidence', 'readManagedEvidence']) {
+    const management = { managedSource: malformed() }
+    management.managedSource.inspectManagedEvidence = () => {
+      if (field === 'managedSource') management.managedSource = malformed()
+      else management.managedSource[field] = malformed()[field]
+      return pin
+    }
+    await assert.rejects(verifyManagedCoverage(process.cwd(), candidate, checked, management), /management source changed/)
+  }
   for (const change of [{ dirty: true }, { commit: 'a'.repeat(40) }, { tree: 'b'.repeat(40) }]) {
     await assert.rejects(verify(source, { ...candidate, ...change }), /candidate or attempt mismatch/)
   }
@@ -2089,7 +2104,7 @@ test('an archived managed index cannot supply independent approval or three-plat
   }
   const rejectRoles = (executor, change = {}) => {
     // Truncated index entries intentionally lack every managed observation.
-    const bytes = Buffer.from(JSON.stringify({ authority: pin.authority, authorizationSha256: pin.authorizationSha256,
+    const bytes = Buffer.from(JSON.stringify({ schema: 1, authority: pin.authority, authorizationSha256: pin.authorizationSha256,
       testedCommit: candidate.commit, testedTree: candidate.tree, runs: [{ executor }], ...change }))
     const indexSha256 = sha256(bytes)
     const report = { ...coverage, capability: { ...coverage.capability, managedIndexSha256: indexSha256 } }
@@ -2099,7 +2114,8 @@ test('an archived managed index cannot supply independent approval or three-plat
   for (const executor of [review.finalSigner, run.review.reviewer, review.reviews.hosts.reviewer, pin.authority]) {
     await assert.rejects(rejectRoles(executor.toUpperCase()), /managed executor cannot review or sign/)
   }
-  for (const change of [{ authority: run.executor }, { testedCommit: 'e'.repeat(40) }, { testedTree: 'c'.repeat(40) }]) {
+  for (const change of [{ schema: 2 }, { fixture: true }, { authority: run.executor },
+    { testedCommit: 'e'.repeat(40) }, { testedTree: 'c'.repeat(40) }]) {
     await assert.rejects(rejectRoles(run.executor, change), /management approval or candidate/)
   }
 })

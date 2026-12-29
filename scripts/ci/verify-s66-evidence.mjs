@@ -12,18 +12,19 @@
  */
 
 import { assessCertificationCoverage } from '../../packages/distribution/src/internal/certification.ts'
+import { bindManagedSource, publicCapabilityGates } from '../check-formal-certification.mjs'
 import { gitIdentity, recordArtifactMatchesManifest, REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
 import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
-import { resolveCertificationProfile, targetsForProfile } from '../lib/certification-profile.mjs'
+import { resolveCertificationProfile } from '../lib/certification-profile.mjs'
 import { loadCapabilityInputs, managedObservations, readCapabilitySurfaces } from '../lib/capability-inputs.mjs'
 import { MANDATORY_CAPABILITIES, buildCatalog, matchesTuiBackend, runSixGates } from '../lib/capability-catalog.mjs'
 import { currentDualManifest, verifyArchiveFingerprints } from '../lib/certification-artifact.mjs'
 import { readSupportVersions } from '../lib/acceptance-matrix.mjs'
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, existsSync, linkSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { release as osRelease, type as osType } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
@@ -48,18 +49,28 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/u
 const CERTIFICATION_STATUSES = Object.freeze(['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN', 'UNVERIFIED'])
 const FORMAL_CAPABILITY_GATES = Object.freeze(['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression'])
 
-function certificationTargetContext(options = {}) {
-  const profile = resolveCertificationProfile(CERTIFICATION_REPO_ROOT, {
-    profile: options.profile,
-    env: options.env,
-  })
-  const targets = targetsForProfile(CERTIFICATION_REPO_ROOT, profile)
+// The verifier imports executable policy from this checkout. A different
+// checkout cannot supply the data half of that policy, even at the same SHA.
+const checkout = realpathSync.native(CERTIFICATION_REPO_ROOT)
+export function candidateCheckout(root = checkout) {
+  if (realpathSync.native(root) !== checkout) throw new Error('candidate checkout mismatch')
+  return checkout
+}
+
+export function assertManagedCandidate(root, sha, tree) {
+  const current = gitIdentity(candidateCheckout(root))
+  if (current.dirty || current.testedCommit !== sha || current.testedTree !== tree) {
+    throw new Error('managed candidate changed or dirty')
+  }
+}
+
+function certificationTargetContext(plan) {
+  if (plan.errors.length) throw new Error('invalid candidate certification plan')
+  const { targets, profile, requirements } = plan
+  const slots = new Map()
+  for (const { targetId } of requirements) slots.set(targetId, (slots.get(targetId) ?? 0) + 1)
   return {
-    profile: {
-      id: profile.id,
-      expectedTargets: profile.expectedTargets,
-      expectedSlots: profile.expectedSlots,
-    },
+    profile, slots,
     targets,
     targetIds: targets.map(target => target.id),
     targetById: new Map(targets.map(target => [target.id, target])),
@@ -130,6 +141,7 @@ function isSha256(value) {
 }
 
 function readJson(path) {
+  if (!lstatSync(path).isFile()) throw new Error('invalid evidence file')
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 
@@ -154,7 +166,7 @@ function findArtifactDirs(directory) {
     if (depth > 3) return
     for (const entry of readdirSync(path)) {
       const child = join(path, entry)
-      if (!statSync(child).isDirectory()) continue
+      if (!lstatSync(child).isDirectory()) continue
       if (existsSync(join(child, 's66-meta.json'))) found.push(child)
       else walk(child, depth + 1)
     }
@@ -793,6 +805,48 @@ function verifyCertificationLanesReport(report, meta, expectedSha, expectedTree,
   }
 }
 
+function checkSlotTotals(report, context, label, errors) {
+  if (!isDeepStrictEqual(report.profile, context.profile)) errors.push(label + ' profile mismatch')
+  const rows = report.verdicts
+  if (!Array.isArray(rows) || rows.length !== context.expectedCount ||
+    new Set(rows.map(row => row?.targetId)).size !== context.expectedCount ||
+    rows.some(row => !context.slots.has(row?.targetId) || row.required !== context.slots.get(row.targetId) ||
+      !isFiniteCount(row.covered) || row.covered > row.required || (row.status === 'PASS' && row.covered !== row.required))) {
+    errors.push(label + ' invalid per-target slots')
+    return
+  }
+  if (report.certified !== rows.filter(row => row.certified === true && row.status === 'PASS').length) {
+    errors.push(label + ' certified total mismatch')
+  }
+  if (report.requirements !== context.profile.expectedSlots ||
+    report.requirements !== rows.reduce((sum, row) => sum + row.required, 0) ||
+    report.covered !== rows.reduce((sum, row) => sum + row.covered, 0)) errors.push(label + ' slot total mismatch')
+  for (const counts of [report.counts, report.frozen]) {
+    if (counts !== undefined && (counts?.targets !== report.targets || counts?.requirements !== report.requirements ||
+      (counts === report.counts && ['covered', 'certified', 'records', 'currentRecords', 'staleRecords']
+        .some(key => counts[key] !== report[key])))) {
+      errors.push(label + ' inconsistent registry counts')
+    }
+  }
+}
+
+// The registry and formal gate project the same coverage. Their diagnostics
+// can differ, and the order of the targets carries no meaning.
+function sameCoverage(check, formal) {
+  if (!isPlainObject(check) || !isPlainObject(formal) || !Array.isArray(check.verdicts) || !Array.isArray(formal.verdicts) ||
+    check.verdicts.length !== formal.verdicts.length || !isDeepStrictEqual(check.profile, formal.profile)) return false
+  const counts = ['records', 'currentRecords', 'staleRecords', 'targets', 'certified', 'requirements', 'covered']
+  if (counts.some(key => !isFiniteCount(check[key]) || check[key] !== formal[key]) ||
+    check.currentRecords + check.staleRecords !== check.records || (check.currentRecords === 0 && check.covered > 0) ||
+    ['testedCommit', 'testedTree', 'status', 'certification'].some(key => check[key] !== formal[key])) return false
+  const byId = new Map(formal.verdicts.map(row => [row?.targetId, row]))
+  return byId.size === check.verdicts.length && check.verdicts.every(row => {
+    const other = byId.get(row?.targetId)
+    return isPlainObject(row) && isPlainObject(other) &&
+      ['required', 'covered', 'status', 'certified'].every(key => row[key] === other[key])
+  })
+}
+
 function verifyCertificationCheckReport(report, meta, expectedSha, expectedTree, errors, targetContext) {
   const label = meta.platform
   const expectedCount = targetContext.expectedCount
@@ -801,6 +855,7 @@ function verifyCertificationCheckReport(report, meta, expectedSha, expectedTree,
     return
   }
   if (report.schema !== 1) errors.push(`${label}: certification check schema must be 1`)
+  checkSlotTotals(report, targetContext, label + ': certification check', errors)
   if (report.testedCommit === undefined) errors.push(`${label}: certification check report lacks testedCommit`)
   else requireEqual(report.testedCommit, expectedSha, `${label} certification check commit`, errors)
   if (report.testedTree === undefined) errors.push(`${label}: certification check report lacks testedTree`)
@@ -981,6 +1036,7 @@ function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree
   if (!isPlainObject(certification)) {
     errors.push(`${label}: formal certification lacks certification coverage`)
   } else {
+    checkSlotTotals(certification, targetContext, label + ': formal certification', errors)
     if (certification.testedCommit === undefined) errors.push(`${label}: formal certification coverage lacks testedCommit`)
     else requireEqual(certification.testedCommit, expectedSha, `${label} formal certification coverage commit`, errors)
     if (certification.testedTree === undefined) errors.push(`${label}: formal certification coverage lacks testedTree`)
@@ -1099,6 +1155,10 @@ function verifyFormalCertificationReport(report, meta, expectedSha, expectedTree
     if (typeof capability.ok !== 'boolean') {
       errors.push(`${label}: formal certification capability ok must be a boolean`)
     }
+    const indexDigest = capability.managedIndexSha256
+    if ((capability.ok === true || (indexDigest !== undefined && indexDigest !== null)) && !isSha256(indexDigest)) {
+      errors.push(`${label}: formal certification lacks a valid managed index digest`)
+    }
     const gates = capability.gates
     let allGatesOk = true
     if (!isPlainObject(gates)) {
@@ -1180,6 +1240,9 @@ function workflowIdentity(options = {}) {
   return { runId, attempt }
 }
 
+const OS_BUILD = /^(?:(?:Darwin|Windows_NT|Linux) )?\d{1,5}\.\d{1,5}\.\d{1,6}(?:-\d{1,6}-(?:azure|generic|aws))?$/u
+const ARCHES = ['x64', 'arm64', 'ia32', 'arm', 'ppc64', 's390x', 'riscv64', 'loong64']
+
 function checkRunnerMetadata(meta, platform, sha, tree, workflow, errors) {
   if (meta.schema !== 1) errors.push('s66-meta schema must be 1')
   if (!PLATFORMS.includes(meta.platform)) errors.push(`unknown meta platform ${String(meta.platform)}`)
@@ -1191,14 +1254,20 @@ function checkRunnerMetadata(meta, platform, sha, tree, workflow, errors) {
   }
   if (typeof meta.node !== 'string' || !/^\d+\.\d+\.\d+$/u.test(meta.node) ||
     typeof meta.abi !== 'string' || !/^[1-9]\d*$/u.test(meta.abi) ||
-    typeof meta.arch !== 'string' || !/^[a-z0-9_]+$/u.test(meta.arch) ||
-    typeof meta.osBuild !== 'string' || !meta.osBuild.trim()) errors.push(`${platform} meta runner environment is invalid`)
+    !ARCHES.includes(meta.arch) ||
+    typeof meta.osBuild !== 'string' || !OS_BUILD.test(meta.osBuild)) errors.push(`${platform} meta runner environment is invalid`)
 }
 
 function verifyPlatformArtifact(directory, platform, expectedSha, expectedTree, targetContext, workflow) {
   const errors = []
   const meta = readJson(join(directory, 's66-meta.json'))
   checkRunnerMetadata(meta, platform, expectedSha, expectedTree, workflow, errors)
+
+  const index = join(directory, 'certification', 'index.json')
+  if (existsSync(index) && (!lstatSync(join(directory, 'certification')).isDirectory() ||
+    !lstatSync(index).isFile() || sha256File(index) !== meta.registrySha256)) {
+    errors.push(platform + ' meta registry sha256 mismatch')
+  }
 
   const stageFile = join(directory, 'stage-exit.json')
   if (!existsSync(stageFile)) errors.push(`${meta.platform}: missing stage-exit.json`)
@@ -1269,8 +1338,13 @@ function verifyPlatformArtifact(directory, platform, expectedSha, expectedTree, 
       seenTarballs.add(pkg.tarball)
       if (!isSha256(pkg.sha256)) errors.push(`${meta.platform}: ${pkg.name} tarball sha256 is invalid`)
       if (!Number.isInteger(pkg.bytes) || pkg.bytes <= 0) errors.push(`${meta.platform}: ${pkg.name} tarball bytes is invalid`)
+      const stat = lstatSync(file)
+      if (!stat.isFile()) {
+        errors.push(`${meta.platform}: invalid tarball media`)
+        continue
+      }
       const actualHash = sha256File(file)
-      const actualBytes = statSync(file).size
+      const actualBytes = stat.size
       requireEqual(actualHash, pkg.sha256, `${meta.platform} ${pkg.name} tarball sha256`, errors)
       requireEqual(actualBytes, pkg.bytes, `${meta.platform} ${pkg.name} tarball bytes`, errors)
       artifactHashes.set(pkg.name, pkg.sha256)
@@ -1363,6 +1437,10 @@ function verifyPlatformArtifact(directory, platform, expectedSha, expectedTree, 
     ? undefined
     : verifyFormalCertificationReport(formalReport, meta, expectedSha, expectedTree, errors, targetContext)
 
+  if (!sameCoverage(certificationCheckReport, formalReport?.certification)) {
+    errors.push(platform + ': formal and registry coverage mismatch')
+  }
+
   const capabilityFile = join(directory, 'capability-check.json')
   if (!existsSync(capabilityFile)) errors.push(`${meta.platform}: missing capability-check.json`)
   else {
@@ -1394,10 +1472,12 @@ function verifyPlatformArtifact(directory, platform, expectedSha, expectedTree, 
 // the three shards. Cross-platform tarball equality is checked by the caller.
 export async function aggregateSealedEvidence(directories, sha, tree, options = {}) {
   const settings = typeof options === 'string' ? { profile: options } : (options ?? {})
-  const root = settings.root ?? CERTIFICATION_REPO_ROOT
+  const root = candidateCheckout(settings.root)
   const workflow = workflowIdentity(settings)
+  const managedSource = bindManagedSource(settings)
+  const approval = managedSource?.inspectManagedEvidence()
   const plan = buildCertificationRequirements(root, settings.profile === undefined ? {} : { profile: settings.profile })
-  if (plan.errors.length) throw new Error(plan.errors.join('; '))
+  const context = certificationTargetContext(plan)
   const { dshBaseline } = resolveCertificationProfile(root, { profile: plan.profile.id })
   const records = []
   let artifactManifest
@@ -1407,7 +1487,8 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
     const dir = directories.get(platform)
     const metaFile = join(dir, 's66-meta.json')
     const registryFile = join(dir, 'certification', 'index.json')
-    if (!lstatSync(metaFile).isFile() || !lstatSync(registryFile).isFile()) throw new Error(platform + ': invalid shard media')
+    if (!lstatSync(dir).isDirectory() || !lstatSync(join(dir, 'certification')).isDirectory() ||
+      !lstatSync(metaFile).isFile() || !lstatSync(registryFile).isFile()) throw new Error(platform + ': invalid shard media')
     const metaBody = readFileSync(metaFile)
     const metaSha256 = createHash('sha256').update(metaBody).digest('hex')
     const meta = JSON.parse(metaBody.toString('utf8'))
@@ -1421,6 +1502,9 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
     const registrySha256 = sha256File(registryFile)
     if (meta.manifestSha256 !== manifestSha256 || meta.registrySha256 !== registrySha256) {
       throw new Error(platform + ': manifest or certification index conflicts with this workflow attempt')
+    }
+    if ([metaSha256, manifestSha256, registrySha256].includes(approval?.authorizationSha256)) {
+      throw new Error(platform + ': shard evidence cannot authorize its own use')
     }
     const pair = normalizeDualManifest(dir, JSON.parse(body.toString('utf8')))
     const { buildKey, inputDigest, libDigest, provenance } = pair
@@ -1489,6 +1573,13 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
       if (claimed?.certified !== v.certified || claimed.status !== v.status || claimed.covered !== v.covered
         || claimed.required !== v.required || v.status === 'FAIL') throw new Error('Invalid shard verdict for ' + v.targetId)
     }
+    verifyCertificationCheckReport(report, meta, sha, tree, errors, context)
+    if (errors.length) throw new Error(platform + ': invalid shard certification totals or profile')
+    const formalReport = readJson(join(dir, 'formal-certification.json'))
+    verifyFormalCertificationReport(formalReport, meta, sha, tree, errors, context)
+    if (errors.length || !sameCoverage(report, formalReport?.certification)) {
+      throw new Error(platform + ': formal and registry coverage mismatch')
+    }
     const { arch, node, abi, osBuild } = meta
     const artifacts = pair.artifacts.map(({ name, version, bytes, tarballSha256, coreDigest, packageDigest }) =>
       ({ name, version, bytes, tarballSha256, coreDigest, packageDigest }))
@@ -1500,6 +1591,7 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
       metaSha256, registrySha256, manifestSha256, buildKey, inputDigest, libDigest, artifacts })
     records.push(...shard)
   }
+  if (managedSource) assertManagedCandidate(root, sha, tree)
   const verdicts = assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest })
   if (verdicts.some(v => v.status === 'FAIL')) throw new Error('Conflicting cross-platform certification evidence')
   const certifiedTargets = verdicts.filter(v => v.certified === true && v.status === 'PASS').length
@@ -1508,7 +1600,7 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
   let capabilitySummary = { ok: false, mandatory, counts: null, verdicts: null, gates: {}, unverifiedSourceSupported: 0, errors: [] }
   try {
     const inputs = loadCapabilityInputs(root, {
-      managedSource: settings.managedSource,
+      managedSource,
       archiveFile: record => join(directories.get(record.environment.platform), 'certification', 'runs', record.runId + '.jsonl'),
       profile: plan.profile.id,
       records,
@@ -1544,11 +1636,8 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
         if (verdict?.status === 'SUPPORTED' || verdict?.status === 'CONDITIONAL') unverifiedSourceSupported += 1
       }
     }
-    const gateSummary = Object.fromEntries(Object.entries(gates.gates ?? {}).map(([name, gate]) => [
-      name,
-      { ok: gate.ok === true, code: gate.code, issues: Array.isArray(gate.issues) ? gate.issues.slice(0, 12) : [] },
-    ]))
-    const errors = [...inputs.errors]
+    const gateSummary = publicCapabilityGates(gates.gates)
+    const errors = inputs.errors.length ? ['invalid capability inputs'] : []
     if (!inputs.managedProof) errors.push('missing independent management approval and observations')
     const ok = gates.ok === true && errors.length === 0 && unverifiedSourceSupported === 0
     if (ok && allCertified && inputs.contexts.length) {
@@ -1572,23 +1661,13 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
       evidence: inputs.evidence.length,
       links: inputs.links.length,
     }
-  } catch (error) {
-    capabilitySummary = {
-      ...capabilitySummary,
-      errors: [`aggregate capability computation failed: ${error instanceof Error ? error.message : String(error)}`],
-    }
+  } catch {
+    capabilitySummary.errors = ['aggregate capability computation failed']
   }
+  if (managedSource) assertManagedCandidate(root, sha, tree)
   const formalErrors = []
-  if (!allCertified) formalErrors.push(`certified target count ${certifiedTargets}/${verdicts.length} is incomplete`)
-  if (capabilitySummary.ok !== true) {
-    const failedGates = Object.entries(capabilitySummary.gates ?? {})
-      .filter(([, gate]) => gate?.ok !== true)
-      .map(([name, gate]) => `${name}: ${(gate.issues ?? []).map(issue => issue.reason).slice(0, 3).join('; ') || gate.code || 'failed'}`)
-    const inputErrors = Array.isArray(capabilitySummary.errors) && capabilitySummary.errors.length > 0
-      ? capabilitySummary.errors.slice(0, 3).join('; ')
-      : ''
-    formalErrors.push(`aggregate capability gates are not all green${failedGates.length > 0 ? ` (${failedGates.join(' | ')})` : ''}${inputErrors === '' ? '' : ` (${inputErrors})`}`)
-  }
+  if (!allCertified) formalErrors.push('incomplete certification coverage')
+  if (!capabilitySummary.ok) formalErrors.push('aggregate capability gates failed')
   const formal = {
     ok: formalErrors.length === 0,
     certified: certifiedTargets,
@@ -1609,25 +1688,232 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
   }
 }
 
+export function originalShards(directory) {
+  const names = PLATFORMS.map(os => 's66-evidence-' + os)
+  if (typeof directory !== 'string' || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() ||
+    !isDeepStrictEqual(readdirSync(directory).sort(), names) ||
+    names.some(name => !lstatSync(join(directory, name)).isDirectory())) {
+    throw new Error('missing independent three-platform evidence directory')
+  }
+  const root = realpathSync.native(directory)
+  // Never let a nested link redirect a reader outside the preserved originals.
+  const pending = [root]
+  while (pending.length) {
+    const parent = pending.pop()
+    for (const entry of readdirSync(parent, { withFileTypes: true })) {
+      if (entry.isDirectory()) pending.push(join(parent, entry.name))
+      else if (!entry.isFile()) throw new Error('invalid platform evidence media')
+    }
+  }
+  return new Map(PLATFORMS.map(os => [os, join(root, 's66-evidence-' + os)]))
+}
+
+function aggregateDestination(directory, file) {
+  originalShards(directory)
+  const evidence = lstatSync(directory, { bigint: true })
+  const parent = realpathSync.native(dirname(resolve(file)))
+  if (!lstatSync(parent).isDirectory()) throw new Error('invalid aggregate parent')
+  // Compare directory identity, including aliases on case-insensitive volumes.
+  for (let path = parent; ; path = dirname(path)) {
+    const stat = lstatSync(path, { bigint: true })
+    if (stat.dev === evidence.dev && stat.ino === evidence.ino) throw new Error('aggregate must be outside evidence')
+    if (dirname(path) === path) break
+  }
+  const output = join(parent, basename(resolve(file)))
+  if (lstatSync(output, { throwIfNoEntry: false })) throw new Error('aggregate already exists')
+  return output
+}
+
+const publicErrors = new Set(['invalid capability inputs', 'missing independent management approval and observations',
+  'aggregate capability computation failed', 'incomplete certification coverage', 'aggregate capability gates failed'])
+const publicKeys = new Set([
+  'schema', 'sha', 'tree', 'runId', 'attempt', 'profile', 'shards', 'records', 'targets', 'certified', 'covered',
+  'requirements', 'verdicts', 'capability', 'formal', 'ok', 'errors', 'supported', 'mandatory', 'counts', 'gates',
+  'unverifiedSourceSupported', 'managedIndexSha256', 'observations', 'contexts', 'evidence', 'links', 'code', 'issueCount', 'issues',
+  'targetId', 'platform', 'host', 'mode', 'packageName', 'missing', 'status', 'required', 'conflicts', 'recordRunId', 'reason',
+  'arch', 'node', 'abi', 'osBuild', 'metaSha256', 'registrySha256', 'manifestSha256', 'buildKey', 'inputDigest', 'libDigest',
+  'artifacts', 'name', 'version', 'bytes', 'tarballSha256', 'coreDigest', 'packageDigest',
+  ...MANDATORY_CAPABILITIES, ...FORMAL_CAPABILITY_GATES, 'SUPPORTED', 'UNSUPPORTED', 'UNVERIFIED', 'CONDITIONAL',
+])
+
+function completeInventory(summary) {
+  const { sha, tree, runId, attempt, shards, capability, formal } = summary
+  if (![sha, tree].every(value => typeof value === 'string' && /^[0-9a-f]{40}$/u.test(value)) ||
+    typeof runId !== 'string' || !/^[1-9]\d*$/u.test(runId) || !Number.isSafeInteger(Number(runId)) ||
+    !Number.isSafeInteger(attempt) || attempt < 1 || !Array.isArray(shards) || shards.length !== PLATFORMS.length) return false
+  const byPlatform = new Map(shards.map(row => [row?.platform, row]))
+  for (const platform of PLATFORMS) {
+    const row = byPlatform.get(platform)
+    if (!row || !isFiniteCount(row.records) || row.records === 0 ||
+      !['metaSha256', 'manifestSha256', 'registrySha256', 'buildKey', 'inputDigest', 'libDigest'].every(key => isSha256(row[key])) ||
+      !['arch', 'osBuild', 'node', 'abi'].every(key => typeof row[key] === 'string') ||
+      !Array.isArray(row.artifacts) || row.artifacts.length !== EXPECTED_PACKAGES.length) return false
+    for (const { name } of EXPECTED_PACKAGES) {
+      const pkg = row.artifacts.find(entry => entry?.name === name)
+      if (!pkg || typeof pkg.version !== 'string' || !isFiniteCount(pkg.bytes) || pkg.bytes === 0 ||
+        ![pkg.tarballSha256, pkg.coreDigest, pkg.packageDigest].every(isSha256)) return false
+    }
+  }
+  if (summary.records !== shards.reduce((sum, row) => sum + row.records, 0) ||
+    !isPlainObject(capability) || typeof capability.ok !== 'boolean' || !listOfStrings(capability.errors) ||
+    !isPlainObject(capability.counts) || !isDeepStrictEqual(capability.counts, capability.verdicts) ||
+    !['SUPPORTED', 'CONDITIONAL', 'UNSUPPORTED', 'UNVERIFIED'].every(key => isFiniteCount(capability.counts[key])) ||
+    !['contexts', 'evidence', 'links', 'unverifiedSourceSupported'].every(key => isFiniteCount(capability[key])) ||
+    !Array.isArray(capability.observations) || !capability.observations.length ||
+    !MANDATORY_CAPABILITIES.every(id => ['SUPPORTED', 'UNVERIFIED'].includes(capability.mandatory?.[id])) ||
+    !FORMAL_CAPABILITY_GATES.every(id => typeof capability.gates?.[id]?.ok === 'boolean') ||
+    !(isSha256(capability.managedIndexSha256) || (capability.managedIndexSha256 === null && !capability.ok))) return false
+  return formal.capability === capability.ok && formal.supported === capability.counts.SUPPORTED &&
+    listOfStrings(formal.errors) && formal.ok === (capability.ok && summary.certified === summary.targets) &&
+    formal.ok === (formal.errors.length === 0)
+}
+
+// Only typed, public fields may cross the upload boundary. Slot identifiers
+// must be the exact serialized keys generated by the candidate plan.
+function publicAggregate(summary) {
+  if (!isPlainObject(summary) || !isPlainObject(summary.formal) || typeof summary.formal.ok !== 'boolean') return false
+  if (!['full', 'dsh-0.2.2-rc.5'].includes(summary.profile) || summary.schema !== 1 || !completeInventory(summary)) return false
+  const plan = buildCertificationRequirements(checkout, { profile: summary.profile })
+  const context = certificationTargetContext(plan)
+  const errors = []
+  checkSlotTotals({ ...summary, profile: plan.profile }, context, 'aggregate', errors)
+  if (errors.length || summary.targets !== context.expectedCount || !isPlainObject(summary.capability) ||
+    ['targets', 'requirements', 'certified', 'covered'].some(key => summary[key] !== summary.formal[key])) return false
+  const slots = new Set(assessCertificationCoverage([], plan.targets, plan).flatMap(row => row.missing))
+  const allowed = {
+    errors: text => publicErrors.has(text),
+    sha: text => /^[a-f0-9]{40}$/u.test(text), tree: text => /^[a-f0-9]{40}$/u.test(text),
+    runId: text => /^[1-9]\d{0,15}$/u.test(text), abi: text => /^[1-9]\d{0,4}$/u.test(text),
+    recordRunId: text => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(text),
+    node: text => /^\d+\.\d+\.\d+$/u.test(text), version: text => /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/u.test(text),
+    osBuild: text => OS_BUILD.test(text), arch: text => ARCHES.includes(text), platform: text => PLATFORMS.includes(text),
+    packageName: text => EXPECTED_PACKAGES.some(pkg => pkg.name === text),
+    name: text => EXPECTED_PACKAGES.some(pkg => pkg.name === text),
+    targetId: text => context.targetById.has(text), profile: text => text === plan.profile.id,
+    mode: text => ['native', 'enhanced'].includes(text), host: text => ['cli', 'web', 'desktop', 'tui'].includes(text),
+    missing: text => slots.has(text) || MANDATORY_CAPABILITIES.includes(text), conflicts: text => slots.has(text),
+    status: text => CERTIFICATION_STATUSES.includes(text) || text === 'OBSERVED',
+    code: text => ['ok', 'failed'].includes(text),
+    reason: text => ['missing certification requirements', 'explicitly not certified', 'SOURCE_MAPPING_UNVERIFIED',
+      'incomplete or failing certification evidence', 'conflicting certification evidence'].includes(text),
+  }
+  function valid(key, value) {
+    if (key === 'issues') return Array.isArray(value) && value.length === 0
+    if (Array.isArray(value)) return value.every(item => valid(key, item))
+    if (isPlainObject(value)) return Object.entries(value).every(([field, item]) => publicKeys.has(field) && valid(field, item))
+    if (typeof value !== 'string') return value === null || typeof value === 'boolean' || isFiniteCount(value)
+    if (MANDATORY_CAPABILITIES.includes(key)) return ['SUPPORTED', 'UNVERIFIED'].includes(value)
+    if (key.endsWith('Sha256') || key.endsWith('Digest') || key === 'buildKey') return isSha256(value)
+    return allowed[key]?.(value) === true
+  }
+  return valid('', summary)
+}
+
+// Derive the candidate and attempt from the runner, never from the upload.
+function uploadIdentity() {
+  const { testedCommit: sha, testedTree: tree } = gitIdentity(checkout)
+  if (sha !== process.env.GITHUB_SHA) throw new Error('aggregate candidate mismatch')
+  return { sha, tree, ...workflowIdentity(), profile: resolveCertificationProfile(checkout).id }
+}
+
+function checkedUpload(file) {
+  const bytes = readFileSyncChecked(file)
+  const summary = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  if (!publicAggregate(summary) || !bytes.equals(Buffer.from(JSON.stringify(summary, null, 2) + '\n'))) return
+  const identity = uploadIdentity()
+  if (Object.entries(identity).every(([key, value]) => summary[key] === value)) return { identity, bytes }
+}
+
+// This synchronous check only validates the envelope. CI must additionally
+// verify its originals with verifyAggregateUpload before exposing a path.
+export function completeAggregateFile(file) {
+  try {
+    return checkedUpload(file) !== undefined
+  } catch {
+    return false
+  }
+}
+
+// Re-open this attempt's three originals and compare the exact bytes to what
+// the ordinary CI reader can independently reproduce. This grants no approval.
+export async function verifyAggregateUpload(file, directory) {
+  try {
+    const checked = checkedUpload(file)
+    if (!checked) return false
+    const { identity, bytes } = checked
+    const { sha, tree, profile, runId, attempt } = identity
+    const actual = await aggregateSealedEvidence(originalShards(directory), sha, tree, { root: checkout, profile, runId, attempt })
+    return bytes.equals(Buffer.from(JSON.stringify(actual, null, 2) + '\n')) &&
+      isDeepStrictEqual(identity, uploadIdentity()) && bytes.equals(readFileSyncChecked(file))
+  } catch {
+    return false
+  }
+}
+
+function readFileSyncChecked(file) {
+  if (!lstatSync(file).isFile()) throw new Error('invalid aggregate media')
+  return readFileSync(file)
+}
+
+export function writeAggregateReport(file, summary) {
+  if (lstatSync(file, { throwIfNoEntry: false })) throw Object.assign(new Error('EEXIST: aggregate exists'), { code: 'EEXIST' })
+  const bytes = Buffer.from(JSON.stringify(summary, null, 2) + '\n')
+  if (!publicAggregate(JSON.parse(bytes))) throw new Error('unsafe aggregate diagnostics withheld')
+  const temporary = join(dirname(file), '.s66-' + randomUUID())
+  const fd = openSync(temporary, 'wx', 0o600)
+  try {
+    try {
+      writeFileSync(fd, bytes)
+    } finally {
+      closeSync(fd)
+    }
+    if (!readFileSyncChecked(temporary).equals(bytes)) throw new Error('incomplete aggregate write')
+    // link, unlike rename, fails atomically if another writer won.
+    linkSync(temporary, file)
+  } finally {
+    unlinkSync(temporary)
+  }
+}
+
 export async function verifyS66Evidence(directory, options = {}) {
-  const root = resolve(directory)
-  if (!existsSync(root)) throw new Error(`evidence directory is missing: ${root}`)
-  const targetContext = certificationTargetContext(options)
+  let root
+  try {
+    root = candidateCheckout(options.root)
+  } catch {
+    return { ok: false, errors: ['candidate checkout mismatch'] }
+  }
+  const evidence = resolve(directory)
+  const targetContext = certificationTargetContext(buildCertificationRequirements(root, { profile: options.profile, env: options.env }))
   const sha = options.sha ?? (options.env ?? process.env).GITHUB_SHA
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/u.test(sha)) throw new Error('GITHUB_SHA must be a full lowercase commit SHA')
   let tree = options.tree
   if (tree === undefined) {
-    const result = spawnSync('git', ['rev-parse', '--verify', `${sha}^{tree}`], { encoding: 'utf8' })
+    const result = spawnSync('git', ['-C', root, 'rev-parse', '--verify', `${sha}^{tree}`], { encoding: 'utf8' })
     if (result.status !== 0) throw new Error(`cannot resolve tree for ${sha}: ${result.stderr.trim()}`)
     tree = result.stdout.trim()
   }
   if (!/^[0-9a-f]{40}$/u.test(tree)) throw new Error('Git tree must be a full lowercase object id')
   const workflow = workflowIdentity(options)
-  const directories = findArtifactDirs(root)
+  const { requireCertified, aggregate } = options
+  const output = aggregate && (options.managedSource === undefined || requireCertified === true)
+    ? aggregateDestination(evidence, aggregate) : undefined
+  if (output) {
+    if (options.managedSource !== undefined) assertManagedCandidate(root, sha, tree)
+    else {
+      const identity = gitIdentity(root)
+      if (identity.testedCommit !== sha || identity.testedTree !== tree) throw new Error('aggregate candidate mismatch')
+    }
+  }
+  const directories = output ? PLATFORMS.map(os => join(evidence, 's66-evidence-' + os)) : findArtifactDirs(evidence)
   const seen = new Map()
   const errors = []
   for (const directory of directories) {
     const meta = readJson(join(directory, 's66-meta.json'))
+    const logical = 's66-evidence-' + meta.platform
+    const original = [logical, sha, workflow.runId, workflow.attempt].join('-')
+    if (basename(directory).startsWith('s66-evidence-') && ![logical, original].includes(basename(directory))) {
+      errors.push('platform directory mismatch for ' + meta.platform)
+    }
     if (seen.has(meta.platform)) errors.push(`duplicate platform artifact for ${meta.platform}`)
     else seen.set(meta.platform, directory)
   }
@@ -1685,14 +1971,19 @@ export async function verifyS66Evidence(directory, options = {}) {
       }
     }
   }
-  if (options.requireCertified && !options.aggregate) errors.push('--require-certified requires --aggregate')
+  if (requireCertified && !aggregate) errors.push('--require-certified requires --aggregate')
+  if (options.managedSource !== undefined && (!aggregate || requireCertified !== true)) {
+    errors.push('managed verification requires --aggregate and --require-certified')
+  }
   let aggregateSummary
-  if (!errors.length && options.aggregate) {
+  if (!errors.length && aggregate) {
     aggregateSummary = await aggregateSealedEvidence(seen, sha, tree, {
-      profile: targetContext.profile.id, ...workflow, managedSource: options.managedSource,
+      root, profile: targetContext.profile.id, ...workflow, managedSource: bindManagedSource(options),
     })
-    writeFileSync(options.aggregate, JSON.stringify(aggregateSummary, null, 2) + '\n', { flag: 'wx' })
-    if (options.requireCertified && aggregateSummary.formal?.ok !== true) {
+    if (aggregateDestination(evidence, aggregate) !== output) throw new Error('aggregate destination changed')
+    if (options.managedSource !== undefined) assertManagedCandidate(root, sha, tree)
+    writeAggregateReport(output, aggregateSummary)
+    if (requireCertified && aggregateSummary.formal?.ok !== true) {
       const detail = Array.isArray(aggregateSummary.formal?.errors) ? aggregateSummary.formal.errors.join('; ') : 'aggregate formal certification failed'
       errors.push(`aggregate formal certification is not complete: ${detail}`)
     }
@@ -1709,22 +2000,26 @@ async function main(args) {
     if (!existsSync(directory)) throw new Error(`meta directory is missing: ${directory}`)
     const sha = process.env.GITHUB_SHA
     if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/u.test(sha)) throw new Error('GITHUB_SHA is required to write S6-6 metadata')
-    const identity = gitIdentity()
+    const root = candidateCheckout(process.cwd())
+    const identity = gitIdentity(root)
     if (identity.dirty || identity.testedCommit !== sha) throw new Error('S6-6 metadata requires a clean same-commit checkout')
-    const staged = currentDualManifest(CERTIFICATION_REPO_ROOT)
+    const staged = currentDualManifest(root)
     const manifestSha256 = sha256File(join(directory, 'dual-manifest.json'))
     if (!staged || manifestSha256 !== sha256File(staged.manifestFile)) {
       throw new Error('S6-6 metadata requires the active staged dual manifest')
     }
     // CI copies the append-only registry into certification/ immediately
     // after this check. Bind the original bytes before transfer.
-    const registrySha256 = sha256File(join(CERTIFICATION_REPO_ROOT, '.engineering', 'certification', 'index.json'))
+    const registrySha256 = sha256File(join(root, '.engineering', 'certification', 'index.json'))
     const meta = {
       manifestSha256, registrySha256,
       schema: 1, sha, tree: identity.testedTree, ...workflowIdentity(), platform,
       arch: process.arch, node: process.versions.node, abi: process.versions.modules, osBuild: osType() + ' ' + osRelease(),
-      source: basename(directory), generatedAt: new Date().toISOString(),
+      source: 's66-evidence', generatedAt: new Date().toISOString(),
     }
+    const errors = []
+    checkRunnerMetadata(meta, platform, sha, identity.testedTree, workflowIdentity(), errors)
+    if (errors.length) throw new Error('invalid runner metadata')
     writeFileSync(join(directory, 's66-meta.json'), `${JSON.stringify(meta, null, 2)}\n`, { flag: 'wx' })
     console.log(JSON.stringify(meta))
     return 0
@@ -1755,13 +2050,14 @@ async function main(args) {
   }
   if (!directory) throw new Error('usage: node scripts/ci/verify-s66-evidence.mjs [--write-meta <dir> <platform>] [<evidence-dir>] [--aggregate <file>] [--profile <id>] [--require-certified]')
   const result = await verifyS66Evidence(directory, {
+    root: process.cwd(),
     ...(aggregate === undefined ? {} : { aggregate }),
     ...(profile === undefined ? {} : { profile }),
     requireCertified,
   })
-  console.log(JSON.stringify(result, null, 2))
+  console.log(JSON.stringify({ ok: result.ok, platforms: result.results?.length ?? 0, errors: result.errors.length }))
   if (!result.ok) {
-    for (const error of result.errors) console.error(`[ci:s66-evidence] ${error}`)
+    console.error('[ci:s66-evidence] evidence verification failed')
     return 1
   }
   console.log(`[ci:s66-evidence] verified all 3 platform S6-6 artifacts at ${result.sha} tree ${result.tree}`)
@@ -1772,7 +2068,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     process.exitCode = await main(process.argv.slice(2))
   } catch (error) {
-    console.error(`[ci:s66-evidence] ${error instanceof Error ? error.message : String(error)}`)
+    console.error(error.message?.startsWith('unknown argument:') ? '[ci:s66-evidence] unknown argument' : '[ci:s66-evidence] verification failed')
     process.exitCode = 1
   }
 }

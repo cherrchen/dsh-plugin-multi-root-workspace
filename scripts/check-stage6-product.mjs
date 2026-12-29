@@ -3,18 +3,20 @@ import { computeMetafileDigest } from './lib/build-metafile.mjs'
 import { currentDualManifest, verifyArtifactPair } from './lib/artifact-parity.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { loadRegistry, validateAcceptance, validateStage6 } from './check-acceptance.mjs'
+import { bindManagedSource, checkFormalCertification } from './check-formal-certification.mjs'
+import { verifyS66Evidence, aggregateSealedEvidence, candidateCheckout, assertManagedCandidate, originalShards } from './ci/verify-s66-evidence.mjs'
 import { decisionAxesValidator, historyDigest, identityKey, independent, isGovernanceRun, MAX_EVIDENCE_BYTES, readBounded, sameIdentity, verifiedProductHistory, sha256 } from './lib/acceptance-evidence.mjs'
 import { MANDATORY_CAPABILITIES } from './lib/capability-catalog.mjs'
 import { planMatrix } from './ci/plan.mjs'
 import { expandMatrix } from './lib/acceptance-matrix.mjs'
 import { assertStage6Scope, stage6ProductTrace } from './lib/stage6-trace.mjs'
 import { TUI_ADAPTATION_BASELINE, TUI_NPM_INTEGRITY_SHA512, TUI_PACKAGE_NAME, TUI_VERSION } from './lib/tui-provenance.mjs'
-import { CERTIFICATION_ARTIFACTS, checkCertificationRegistry, normalizeDualManifest,
+import { CERTIFICATION_ARTIFACTS, checkCertificationRegistry, gitIdentity, normalizeDualManifest,
   readSealedDirectory, readValidatedCertificationRecords } from './lib/certification.mjs'
 import { frozenAcceptanceDigest } from './lib/certification-profile.mjs'
 
@@ -310,75 +312,20 @@ function verifyCoverageReceipt(ci, candidate, certification, manifest, rows, dat
   return coverage
 }
 
-// A digest in the archive is a cross-check only. Each verifier reads the
-// originals using the independent administrator's read ports. No CLI option
-// or repository file can supply those ports.
-export async function verifyManagedCoverage(root, candidate, checked, { managedSource: source, evidenceDirectory } = {}) {
-  if (typeof source?.inspectManagedEvidence !== 'function' || typeof source.readManagedEvidence !== 'function') {
-    throw new Error('missing independent management source')
-  }
-  const { coverage, review, executors, reviewers } = checked
-  const { ci } = review
-  const pin = structuredClone(source.inspectManagedEvidence())
-  if (!independent(pin?.authority) || executors.has(identityKey(pin.authority)) ||
-    !validDigest(pin.authorizationSha256) || !validDigest(pin.indexSha256) ||
-    [pin.indexSha256, ci.coverageSha256, ci.evidenceSha256, ci.jobsSha256, review.identitySha256,
-      review.scopeSha256, review.historySha256].includes(pin.authorizationSha256) ||
-    pin.indexSha256 !== coverage.capability.managedIndexSha256) throw new Error('independent approval mismatch')
-  const { commit: sha, tree } = candidate
-  const { runId, attempt } = ci
-  const workflow = { sha, tree, runId, attempt, profile }
-  if (candidate.dirty !== false || ci.commit !== sha || ci.tree !== tree ||
-    Object.keys(workflow).some(key => workflow[key] !== coverage[key])) {
-    throw new Error('managed coverage candidate or attempt mismatch')
-  }
-  const { PLATFORMS, verifyS66Evidence, aggregateSealedEvidence } = await import('./ci/verify-s66-evidence.mjs')
-  const directories = new Map()
-  if (!validText(evidenceDirectory) || !lstatSync(evidenceDirectory, { throwIfNoEntry: false })?.isDirectory() ||
-    !isDeepStrictEqual(readdirSync(evidenceDirectory).sort(), PLATFORMS.map(os => 's66-evidence-' + os))) {
-    throw new Error('missing independent three-platform evidence directory')
-  }
-  for (const platform of PLATFORMS) {
-    const dir = join(evidenceDirectory, 's66-evidence-' + platform)
+function originalDirectories(evidenceDirectory, coverage) {
+  const directories = originalShards(evidenceDirectory)
+  for (const [platform, dir] of directories) {
     const shard = coverage.shards.find(entry => entry.platform === platform)
-    if (!lstatSync(dir).isDirectory() || sha256(readBounded(join(dir, 's66-meta.json'))) !== shard?.metaSha256) {
+    if (sha256(readBounded(join(dir, 's66-meta.json'))) !== shard?.metaSha256) {
       throw new Error('independent platform shard mismatch')
     }
-    directories.set(platform, dir)
   }
-  // Compare every inspection made by both K2C readers to the same
-  // externally supplied approval, including its authority and basis.
-  const managedSource = {
-    inspectManagedEvidence() {
-      const current = structuredClone(source.inspectManagedEvidence())
-      if (!isDeepStrictEqual(current, pin)) throw new Error('management approval changed during review')
-      return current
-    },
-    readManagedEvidence() {
-      // Certification executors can be absent from the product-run roster.
-      // Compare their identities against every review and the final signer.
-      const bytes = source.readManagedEvidence()
-      if (!Buffer.isBuffer(bytes) || bytes.length > MAX_EVIDENCE_BYTES || sha256(bytes) !== pin.indexSha256) {
-        throw new Error('unbound management index')
-      }
-      const index = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-      if (index?.authority !== pin.authority || index.authorizationSha256 !== pin.authorizationSha256 ||
-        index.testedCommit !== sha || index.testedTree !== tree ||
-        !Array.isArray(index.runs) || !index.runs.length) throw new Error('mismatched management approval or candidate')
-      for (const row of index.runs) {
-        if (!independent(row?.executor, review.finalSigner, pin.authority) || reviewers.has(identityKey(row.executor))) {
-          throw new Error('managed executor cannot review or sign evidence')
-        }
-      }
-      return bytes
-    },
-  }
-  managedSource.inspectManagedEvidence()
-  managedSource.readManagedEvidence()
-  managedSource.inspectManagedEvidence()
-  const originals = await verifyS66Evidence(evidenceDirectory, workflow)
-  if (!originals.ok) throw new Error('independent platform evidence check failed')
-  const { checkFormalCertification } = await import('./check-formal-certification.mjs')
+  return directories
+}
+
+function verifyRestoredCertification(root, managedSource, directories, coverage) {
+  const { sha, tree } = coverage
+  const pin = managedSource.inspectManagedEvidence()
   const local = checkFormalCertification(root, { profile, managedSource })
   if (!local.ok || local.testedCommit !== sha || local.testedTree !== tree ||
     local.capability.managedIndexSha256 !== pin.indexSha256 || local.certification.currentRecords !== coverage.records ||
@@ -396,12 +343,120 @@ export async function verifyManagedCoverage(root, candidate, checked, { managedS
     }
   }
   if (restored.size) throw new Error('unmatched restored certification records')
+  return local
+}
+
+// Called by the independent management process after sealing. The CI
+// aggregate precedes the gate receipt. Only the later product review can
+// consume that receipt, and it must name these exact aggregate bytes.
+export async function certifyManagedStage6(root, management = {}, { runId, attempt, aggregate } = {}) {
+  const managedSource = bindManagedSource(management)
+  if (!managedSource) throw new Error('missing independent management source')
+  root = candidateCheckout(root)
+  const pin = managedSource.inspectManagedEvidence()
+  if (pin.fixture === true || !independent(pin.authority) || !validDigest(pin.authorizationSha256) ||
+    !validDigest(pin.indexSha256) || pin.indexSha256 === pin.authorizationSha256) {
+    throw new Error('independent approval mismatch')
+  }
+  const originals = management.evidenceDirectory
+  if (!validText(aggregate) || !validText(originals) || runId === undefined || attempt === undefined) {
+    throw new Error('missing managed workflow inputs')
+  }
+  originalShards(originals)
+  const evidenceDirectory = realpathSync.native(originals)
+  const { testedCommit: sha, testedTree: tree, dirty } = gitIdentity(root)
+  if (dirty) throw new Error('managed certification requires a clean candidate')
+  const result = await verifyS66Evidence(evidenceDirectory, {
+    root, sha, tree, runId, attempt, profile, aggregate, requireCertified: true, managedSource,
+  })
+  const coverage = result.aggregate
+  if (!result.ok || coverage?.formal?.ok !== true || coverage.capability.managedIndexSha256 !== pin.indexSha256) {
+    throw new Error('independent platform certification failed')
+  }
+  const directories = originalDirectories(evidenceDirectory, coverage)
+  const formal = verifyRestoredCertification(root, managedSource, directories, coverage)
+  const coverageSha256 = sha256(JSON.stringify(coverage, null, 2) + '\n')
+  if (sha256(readBounded(aggregate)) !== coverageSha256) throw new Error('managed aggregate changed')
+  managedSource.inspectManagedEvidence()
+  assertManagedCandidate(root, sha, tree)
+  return Object.freeze({
+    formal, coverageSha256,
+    async reconcileProduct(file, digest) {
+      assertManagedCandidate(root, sha, tree)
+      managedSource.inspectManagedEvidence()
+      const body = readBounded(file)
+      if (sha256(body) !== digest || JSON.parse(body).ci?.coverageSha256 !== coverageSha256) {
+        throw new Error('independent review does not bind this managed aggregate')
+      }
+      const product = await reconcile(root, file, digest, { managedSource, evidenceDirectory })
+      assertManagedCandidate(root, sha, tree)
+      return product
+    },
+  })
+}
+
+// A digest in the archive is a cross-check only. Each verifier reads the
+// originals using the independent administrator's read ports. No CLI option
+// or repository file can supply those ports.
+export async function verifyManagedCoverage(root, candidate, checked, management = {}) {
+  const source = bindManagedSource(management)
+  if (!source) throw new Error('missing independent management source')
+  root = candidateCheckout(root)
+  const evidenceDirectory = management.evidenceDirectory
+  const { coverage, review, executors, reviewers } = checked
+  const { ci } = review
+  const pin = source.inspectManagedEvidence()
+  if (!independent(pin?.authority) || pin.fixture === true || executors.has(identityKey(pin.authority)) ||
+    !validDigest(pin.authorizationSha256) || !validDigest(pin.indexSha256) ||
+    [pin.indexSha256, ci.coverageSha256, ci.evidenceSha256, ci.jobsSha256, review.identitySha256,
+      review.scopeSha256, review.historySha256].includes(pin.authorizationSha256) ||
+    coverage.shards.some(shard => [shard.metaSha256, shard.registrySha256, shard.manifestSha256].includes(pin.authorizationSha256)) ||
+    pin.indexSha256 !== coverage.capability.managedIndexSha256) throw new Error('independent approval mismatch')
+  const { commit: sha, tree } = candidate
+  const { runId, attempt } = ci
+  const workflow = { sha, tree, runId, attempt, profile }
+  if (candidate.dirty !== false || ci.commit !== sha || ci.tree !== tree ||
+    Object.keys(workflow).some(key => workflow[key] !== coverage[key])) {
+    throw new Error('managed coverage candidate or attempt mismatch')
+  }
+  const directories = originalDirectories(evidenceDirectory, coverage)
+  // Compare every inspection made by both K2C readers to the same
+  // externally supplied approval, including its authority and basis.
+  const managedSource = {
+    inspectManagedEvidence: source.inspectManagedEvidence,
+    readManagedEvidence() {
+      // Certification executors can be absent from the product-run roster.
+      // Compare their identities against every review and the final signer.
+      const bytes = source.readManagedEvidence()
+      if (!Buffer.isBuffer(bytes) || bytes.length > MAX_EVIDENCE_BYTES || sha256(bytes) !== pin.indexSha256) {
+        throw new Error('unbound management index')
+      }
+      const index = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+      if (index?.schema !== 1 || index.fixture === true || index.authority !== pin.authority || index.authorizationSha256 !== pin.authorizationSha256 ||
+        index.testedCommit !== sha || index.testedTree !== tree ||
+        !Array.isArray(index.runs) || !index.runs.length) throw new Error('mismatched management approval or candidate')
+      for (const row of index.runs) {
+        if (!independent(row?.executor, review.finalSigner, pin.authority) || reviewers.has(identityKey(row.executor))) {
+          throw new Error('managed executor cannot review or sign evidence')
+        }
+      }
+      return bytes
+    },
+  }
+  managedSource.inspectManagedEvidence()
+  managedSource.readManagedEvidence()
+  managedSource.inspectManagedEvidence()
+  assertManagedCandidate(root, sha, tree)
+  const originals = await verifyS66Evidence(realpathSync.native(evidenceDirectory), { ...workflow, root })
+  if (!originals.ok) throw new Error('independent platform evidence check failed')
+  verifyRestoredCertification(root, managedSource, directories, coverage)
   const actual = await aggregateSealedEvidence(directories, sha, tree, { root, profile, runId, attempt, managedSource })
   if (actual.formal?.ok !== true || actual.capability?.managedIndexSha256 !== pin.indexSha256 ||
     !isDeepStrictEqual(JSON.parse(JSON.stringify(actual)), coverage) ||
     !isDeepStrictEqual(managedSource.inspectManagedEvidence(), pin)) {
     throw new Error('independently recomputed managed coverage mismatch')
   }
+  assertManagedCandidate(root, sha, tree)
   return pin.indexSha256
 }
 
@@ -960,10 +1015,16 @@ export function obligationStatus(id, decision, linked) {
 }
 
 export async function reconcile(root = process.cwd(), file, digest, management = {}) {
+  root = candidateCheckout(root)
+  // Pin the external port before opening the candidate pair asynchronously.
+  const managedSource = file && digest ? bindManagedSource(management) : undefined
+  const evidenceDirectory = management.evidenceDirectory
+  managedSource?.inspectManagedEvidence()
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
   const candidate = { commit: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}'),
     dirty: Boolean(git('status', '--porcelain', '--untracked-files=all')), spec: frozenAcceptanceDigest(root).digest,
     obligationsSha256: sha256(readFileSync(join(root, 'scripts/acceptance/obligations.json'))) }
+  if (managedSource) assertManagedCandidate(root, candidate.commit, candidate.tree)
   const registry = loadRegistry(root)
   const { cases, obligations: { obligations } } = registry
   const counts = partition(cases)
@@ -980,7 +1041,8 @@ export async function reconcile(root = process.cwd(), file, digest, management =
   const checked = verifyReview(file, digest, candidate, runs, historySha256, certification, manifest,
     cases.filter(item => item.verification.implementation_stage === 'stage-6'), root)
   const review = checked?.review
-  const managedIndexSha256 = checked ? await verifyManagedCoverage(root, candidate, checked, management) : null
+  const managedIndexSha256 = checked
+    ? await verifyManagedCoverage(root, candidate, checked, { managedSource, evidenceDirectory }) : null
   const receipts = checked?.receipts ?? stage6ProductTrace(root).receipts
   const history = productHistory(runs, candidate, certification, review?.ci)
   const validAxes = decisionAxesValidator(root)
@@ -1031,13 +1093,32 @@ export async function reconcile(root = process.cwd(), file, digest, management =
     history, cases: detail, obligations: links, expansions: matrix.expansions }
 }
 
+// Preserve the public registry and design denominators. Runtime identities,
+// narrative review material and local build inputs stay with the manager.
+function publicProductReport(report) {
+  const { graph, history, cases } = report
+  return {
+    ...report,
+    graph: { status: graph.status, digest: graph.digest, missing: graph.missing, fixtureCount: graph.fixtures?.length },
+    history: history.map(({ caseId, runId, evidence, currentCandidate, status }) =>
+      ({ caseId, runSha256: sha256(runId), evidence, currentCandidate, status })),
+    cases: cases.map(({ id, stage, status, level, refs, assertions }) => ({
+      id, stage, status, level, refs,
+      assertions: assertions.map(({ index, status, observations }) => ({
+        index, status, observations: observations.map(({ runId, result, actualSha256, current, runStatus }) =>
+          ({ runSha256: sha256(runId), result, actualSha256, current, runStatus })),
+      })),
+    })),
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const report = await reconcile(process.cwd(), process.argv[2], process.argv[3])
-    console.log(JSON.stringify(report))
+    console.log(JSON.stringify(publicProductReport(report)))
     if (report.status !== 'PASS') process.exitCode = 1
-  } catch (error) {
-    console.error(JSON.stringify({ status: 'FAIL', error: error.message }))
+  } catch {
+    console.error(JSON.stringify({ status: 'FAIL', error: 'product-reconciliation-failed' }))
     process.exitCode = 1
   }
 }

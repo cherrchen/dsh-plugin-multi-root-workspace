@@ -4,7 +4,7 @@ id: arch-distribution-certification
 type: architecture
 status: current
 lang: zh
-date: 2026-12-24
+date: 2026-12-30
 ---
 
 # 架构：发行认证执行器、封存证据与能力注册表（S6-6E/F/G）
@@ -58,7 +58,11 @@ date: 2026-12-24
 
 **Web 认证。** ACC-HOST-018 在 Chromium 中打开实际安装包的设置卡，选择 Enhanced、重载、确认偏好保留，再切回 Native，并核对实效标记。ACC-PLAT-016 在混装和不支持版本的 Web 子进程结束、输出流关闭后读取拒绝诊断。启动 URL 先到不代表诊断已输出，输出溢出或清理超时不能判为成功。
 
-**受管观测。** 独立来源、原件复核与证据等级见[受管观察核验](./distribution-managed-observation.md)。
+**封存前的来源检查。** `runCertifyHost` 按[冻结用例](../../scripts/acceptance/cases/5f-d-host.json)和[能力定义](../../scripts/lib/capability-catalog.mjs)区分 CLI 命令与平台检查。命令用例、登记或实测检查要求原生证明的用例，缺少独立运行期观察时均阻断通过。普通平台检查（如 `ACC-PLAT-010`）仍按原条件封存，不能据此认定受管能力。封存后的只读索引不能补发运行期观察。
+
+四类 Host 在转换检查和身份之前逐项核对原始事件。驱动自报 `managed-observation` 或事件顶层 `checkId` 时整次拒封，畸形检查不能掩盖来源违规。驱动抛错、声明基础设施异常、结果无效、通过证据不足或仅清理失败时，不合成产品 FAIL。驱动捕获异常后返回的完成检查不能单独证明产品失败。已有基础设施首因或缺失的通过条件优先于附带的事件错误。合法实测失败仍按原条件封存。
+
+拒封时若同次还有实测失败，公开的 `diagnostics` 只列失败检查、合法事件与无效项的数量，并分别列出前 16 项失败检查和合法事件的固定分类与结果。检查编号按失败顺序生成。观察和清理摘要只用预定义原因、计数及状态，不转发驱动自由文本、序列化内容或路径。见[封存前拒绝测试](../../tests/engineering/certification-preseal.spec.ts)与[受管观察核验](./distribution-managed-observation.md)。
 
 **能力注册表。** 默认生成器以 `checkCertificationRegistry` 的逐目标裁定为准。未认证目标的部分 PASS 保留上下文、原始证据和链接，规则仍为 UNVERIFIED。只有正式分母全部通过且输入无错误时，才从同一已认证目标的证据生成正向规则。单平台可保留已认证目标的裁定和证据链接，不能发布全局支持声明。 `capability-inputs.mjs` 读取已校验封存记录，仅接受绑定当前 commit/tree 与当前 manifest 的 PASS，并映射到目标上下文/证据；TUI `SOURCE_MAPPING_UNVERIFIED` 记录保持未验证上下文，npm-provenance `verified` 记录可参与认证。`capability-catalog.mjs` 的 `generateCatalog` 生成注册表，`runSixGates` 依次执行 schema、completeness、evidence、condition、consistency、regression；`check-capabilities.mjs generate --allow-not-run` 在缺少真实运行证据时诚实生成含 UNVERIFIED 的目录，`check` 报告缺口并失败。
 

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { parse } from 'yaml'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -517,6 +517,50 @@ describe('CI workflow gates', () => {
       { pattern: 'ci-group-*' + artifactSuffix, path: 'ci-results', 'merge-multiple': false },
       { pattern: 's66-evidence-*' + artifactSuffix, path: 's66-evidence', 'merge-multiple': false },
     ])
+  })
+
+  it('keeps a rejected aggregate from the current attempt without masking its failure', () => {
+    const { steps } = parse(read('.github/workflows/ci.yml')).jobs.gate
+    const verify = steps.find((step: { id?: string }) => step.id === 's66-aggregate')
+    const upload = steps.find((step: { with?: { name?: string } }) => step.with?.name === 's66-coverage' + artifactSuffix)
+    expect(verify).not.toHaveProperty('continue-on-error')
+    expect(verify.run).toContain('set -- --require-certified')
+    expect(verify.run).toContain('mktemp -d "$RUNNER_TEMP/')
+    expect(verify.run).toContain('verify-s66-evidence.mjs s66-evidence --aggregate "$report" "$@" || status=$?')
+    expect(verify.run).toContain('if [ -s "$report" ] && command node')
+    expect(verify.run).toContain('await verifyAggregateUpload(process.argv[1], "s66-evidence")')
+    expect(verify.run).toContain('echo "report=$report" >> "$GITHUB_OUTPUT"')
+    expect(verify.run.trim().endsWith('exit "$status"')).toBe(true)
+    expect(upload.if).toBe("always() && steps.s66-aggregate.outputs.report != ''")
+    expect(upload.with.path).toBe('${{ steps.s66-aggregate.outputs.report }}')
+    expect(upload.with['if-no-files-found']).toBe('error')
+  })
+
+  it('withholds incomplete aggregates in the actual shell and preserves failure status', () => {
+    const { steps } = parse(read('.github/workflows/ci.yml')).jobs.gate
+    const step = steps.find((item: { id?: string }) => item.id === 's66-aggregate')
+    mkdirSync('.engineering', { recursive: true })
+    const dir = mkdtempSync('.engineering/s66-shell-')
+    try {
+      const stub = [
+        'function node() {',
+        '  [ "$5" = "--require-certified" ] || return 47',
+        '  if [ -n "$DATA" ]; then printf "%s\\n" "$DATA" > "$4"; fi',
+        '  return "$STATUS"',
+        '}',
+      ].join('\n')
+      const failures = ['{"formal":{"ok":false}}', '', '{', '{}', '{"formal":{"ok":false,"errors":["private"]}}']
+      for (const [index, data] of [...failures, '{'].entries()) {
+        const status = index === failures.length ? '0' : '17'
+        const output = dir + '/output-' + index
+        const run = spawnSync('bash', ['-c', stub + '\n' + step.run], {
+          env: { ...process.env, GITHUB_OUTPUT: output, RUNNER_TEMP: dir, S66_RESULT: 'success',
+            DATA: data, STATUS: status, DSH_CERT_MATRIX_PROFILE: 'dsh-0.2.2-rc.5' },
+        })
+        expect(run.status).toBe(status === '0' ? 1 : 17)
+        expect(existsSync(output)).toBe(false)
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
   it('checks every directory before restoring logical names for the existing gate', () => {

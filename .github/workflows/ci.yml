@@ -640,17 +640,31 @@ jobs:
         run: |
           node --input-type=module -e 'import { refactorLane, certificationProfile } from "./scripts/ci/plan.mjs"; if (refactorLane()) console.log("DSH_CERT_MATRIX_PROFILE=" + certificationProfile())' >> "$GITHUB_ENV"
       - name: Require same-commit S6-6 distribution and stage-exit evidence
+        id: s66-aggregate
         env:
           S66_RESULT: ${{ needs.s66.result }}
         run: |
+          set -euo pipefail
           test "$S66_RESULT" = success
-          extra=()
-          if [ "${DSH_CERT_MATRIX_PROFILE:-}" = "dsh-0.2.2-rc.5" ]; then extra+=(--require-certified); fi
-          node scripts/ci/verify-s66-evidence.mjs s66-evidence --aggregate s66-coverage.json "${extra[@]}"
+          set --
+          if [ "${DSH_CERT_MATRIX_PROFILE:-}" = "dsh-0.2.2-rc.5" ]; then set -- --require-certified; fi
+          report="$(mktemp -d "$RUNNER_TEMP/s66.XXXXXXXX")/s66-coverage.json"
+          status=0
+          node scripts/ci/verify-s66-evidence.mjs s66-evidence --aggregate "$report" "$@" || status=$?
+          if [ -s "$report" ] && command node --input-type=module -e '
+            import { verifyAggregateUpload } from "./scripts/ci/verify-s66-evidence.mjs"
+            if (!await verifyAggregateUpload(process.argv[1], "s66-evidence")) process.exitCode = 1
+          ' "$report"; then
+            echo "report=$report" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 0 ]; then
+            exit 1
+          fi
+          exit "$status"
       - uses: actions/upload-artifact@v4
+        if: always() && steps.s66-aggregate.outputs.report != ''
         with:
           name: s66-coverage-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: s66-coverage.json
+          path: ${{ steps.s66-aggregate.outputs.report }}
           if-no-files-found: error
           retention-days: 7
       - name: Require exact success for every planned image and version

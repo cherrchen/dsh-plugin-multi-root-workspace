@@ -20,6 +20,8 @@ import { arch as osArch, release as osRelease, tmpdir, type as osType } from 'no
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CERTIFICATION_ARTIFACTS } from '../../packages/distribution/src/internal/certification.ts'
+import hostCases from '../acceptance/cases/5f-d-host.json' with { type: 'json' }
+import { OPTIONAL_CAPABILITIES } from './capability-catalog.mjs'
 import {
   checkCertificationRegistry,
   gitIdentity,
@@ -36,6 +38,11 @@ import { openTarGz } from './tar.mjs'
 export const CERTIFICATION_EXECUTION_SCHEMA = 1
 export const CERTIFICATION_DRIVER_HOSTS = Object.freeze(['web', 'desktop', 'tui', 'cli'])
 const DEFAULT_EVENT_OUTPUT_BYTES = 4096
+// CLI Host cases exercise managed commands. A platform check can stand alone
+// only when neither its frozen obligations nor the actual checks need native proof.
+const needsNativeProof = cap => !OPTIONAL_CAPABILITIES.includes(cap)
+const portableCliCases = new Set(hostCases.filter(item => item.group === 'platform' &&
+  item.applicability.hosts.includes('cli') && !item.capabilities?.some(needsNativeProof)).map(item => item.id))
 const SENSITIVE_KEY = /^(?:authorization|cookie|set-cookie|token|authtoken|access_token|api_key|apikey|password|secret|session_token|refresh_token|client_secret)$/iu
 const QUERY_SECRET = /([?&](?:token|authToken|access_token|api_key|apikey|key|secret|password|code)=)([^&#\s"'<>]+)/giu
 
@@ -609,6 +616,8 @@ async function loadDriverModule(root, host) {
   return driver
 }
 
+const checkKinds = new Set(['allow', 'deny', 'state', 'artifact', 'protocol', 'side-effect', 'absence', 'sequence'])
+
 function normalizeCheck(raw, fallbackId, env) {
   const check = ensureObject(raw)
   if (check === undefined) throw new Error(`check ${fallbackId} must be an object`)
@@ -623,10 +632,18 @@ function normalizeCheck(raw, fallbackId, env) {
     actual: redactText(check.actual, env),
     result: check.result,
   }
+  if (!checkKinds.has(normalized.kind) || !['pass', 'fail', 'not-run'].includes(normalized.result)) {
+    throw new Error('invalid check kind or result')
+  }
   if (typeof check.denialCode === 'string') normalized.denialCode = redactText(check.denialCode, env)
   if (typeof check.zeroSideEffect === 'boolean') normalized.zeroSideEffect = check.zeroSideEffect
-  if (Array.isArray(check.capabilities) && check.capabilities.every(value => typeof value === 'string')) {
-    normalized.capabilities = [...new Set(check.capabilities)]
+  const capabilities = check.capabilities
+  if (capabilities !== undefined) {
+    const ids = Array.isArray(capabilities) ? [...new Set(capabilities)] : []
+    if (!ids.length || !ids.every(value => typeof value === 'string' && /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/u.test(value))) {
+      throw new Error(`check ${fallbackId} has invalid capabilities`)
+    }
+    normalized.capabilities = ids
   }
   return normalized
 }
@@ -635,32 +652,26 @@ const eventFields = new Set(['observer', 'time', 'kind', 'expect', 'actual', 're
 const eventIdentifier = /^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$/u
 
 function normalizeEvent(raw, observer, env) {
-  const event = ensureObject(raw)
-  if (!event) throw new Error('invalid event')
-  // Optional diagnostics may omit fields. Never synthesize independent proof.
-  const managed = event.kind === 'managed-observation'
-  // Only managed observations extend the driver envelope. Diagnostics belong in output.
-  if (Object.keys(event).some(key => !eventFields.has(key) && !(managed && key === 'checkId')) ||
+  if (!ensureObject(raw)) throw new Error('invalid event')
+  // Driver and runner diagnostics have no independent provenance. Reserve the
+  // observation kind and checkId even when the entire envelope looks valid.
+  if ('checkId' in raw || raw.kind === 'managed-observation') throw new Error('invalid event provenance')
+  const event = { ...raw }
+  if (event.kind === 'managed-observation' || Object.keys(event).some(key => !eventFields.has(key)) ||
     (event.kind !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(event.kind)) ||
     (event.observer !== undefined && event.observer !== observer && !eventIdentifier.test(event.observer))) {
     throw new Error('invalid event metadata')
   }
   const safe = redactValue(event, env)
   for (const key of eventFields) {
-    if (!managed && !Object.hasOwn(event, key)) continue
-    if (key === 'output' && !managed && typeof event.output === 'object' && event.output !== null) continue
+    if (!Object.hasOwn(event, key)) continue
+    if (key === 'output' && typeof event.output === 'object' && event.output !== null) continue
     if (typeof event[key] !== 'string') throw new Error('invalid event field')
     if (['observer', 'time', 'kind', 'result'].includes(key) &&
       (!event[key].trim() || safe[key] !== event[key])) throw new Error('invalid event metadata')
   }
-  if (managed && (typeof event.checkId !== 'string' || !eventIdentifier.test(event.checkId) ||
-    !eventIdentifier.test(event.observer) || /^(?:runtime|plugin|model|unknown)$/iu.test(event.observer) ||
-    ['checkId', 'expect', 'actual', 'output'].some(key => event[key] !== safe[key]) ||
-    Buffer.byteLength(event.output) > DEFAULT_EVENT_OUTPUT_BYTES)) {
-    throw new Error('invalid event proof')
-  }
   // Built-in diagnostics describe a precondition or sandbox setting, never proof.
-  const diagnostic = !managed && ['desktop', 'tui'].some(host =>
+  const diagnostic = ['desktop', 'tui'].some(host =>
     observer === `scripts/lib/certification-drivers/${host}.mjs` && event.observer === `${host}-driver` &&
     ((event.result === 'blocked' && ['preflight', 'artifact', 'isolation'].includes(event.kind)) ||
       (host === 'desktop' && event.result === 'observed' && event.kind === 'sandbox')))
@@ -728,18 +739,20 @@ function tuiIdentityFrom(result, env, target) {
   return redactValue(identity, env)
 }
 
-function sanitizeResult(result, target, entry, context, env) {
+function sanitizeResult(result, target, entry, checks, env) {
   const raw = ensureObject(result)
   if (raw === undefined) throw new Error('driver runCase did not return an object')
-  if (!['pass', 'fail', 'blocked', 'not-run'].includes(raw.status)) {
-    throw new Error(`driver runCase returned invalid status ${JSON.stringify(raw.status)}`)
-  }
   const status = raw.status
-  const rawChecks = Array.isArray(raw.checks) ? raw.checks : []
-  if ((status === 'pass' || status === 'fail') && rawChecks.length === 0) {
+  if (!['pass', 'fail', 'blocked', 'not-run'].includes(status)) throw new Error('invalid driver status')
+  if (raw.infrastructureFailure !== undefined && typeof raw.infrastructureFailure !== 'boolean') {
+    throw new Error('invalid infrastructure flag')
+  }
+  if (raw.cleanup !== undefined && typeof ensureObject(raw.cleanup)?.ok !== 'boolean') {
+    throw new Error('invalid cleanup result')
+  }
+  if ((status === 'pass' || status === 'fail') && checks.length === 0) {
     throw new Error(`driver ${status} result must carry checks`)
   }
-  const checks = rawChecks.map((item, index) => normalizeCheck(item, `${entry.caseId}-${index}`, env))
   const resultEnvironment = ensureObject(raw.environment) ?? {}
   for (const fixed of ['platform', 'host', 'mode', 'dshVersion', 'hostArtifact', 'backend']) {
     if (resultEnvironment[fixed] === undefined) continue
@@ -774,12 +787,9 @@ function sanitizeResult(result, target, entry, context, env) {
   }
   return {
     status,
-    checks,
-    events: Array.isArray(raw.events) ? raw.events : [],
     observation: typeof raw.observation === 'string' && raw.observation.trim() !== ''
       ? redactText(raw.observation, env)
       : `host ${target.host} case ${entry.caseId} on ${target.id} (${entry.mode}/${entry.backend})`,
-    cleanup: ensureObject(raw.cleanup),
     environment: {
       platform: target.platform,
       arch: typeof resultEnvironment.arch === 'string' && resultEnvironment.arch !== '' ? resultEnvironment.arch : osArch(),
@@ -808,6 +818,111 @@ function assertPassEvidence(checks) {
     if (deny.zeroSideEffect !== true) return 'PASS deny check requires zeroSideEffect:true'
   }
   return undefined
+}
+
+// A malformed sibling must neither hide a provenance violation nor erase
+// another check's measured failure. Only a completely valid batch may seal.
+function readDriverItems(items, normalize) {
+  const valid = []
+  let invalid = 0
+  if (items === undefined) return { valid, invalid }
+  if (!Array.isArray(items)) return { valid, invalid: 1 }
+  for (let i = 0; i < items.length; i++) {
+    try {
+      valid.push(normalize(items[i], i))
+    } catch {
+      invalid++
+    }
+  }
+  return { valid, invalid }
+}
+
+// These are fixed public reasons, never prefixes for arbitrary driver text.
+const infrastructureReasons = new Set(['lost process ownership', 'first stop failed'])
+const publicObservations = new Set([
+  ...infrastructureReasons,
+  'missing independent observations',
+  'independent managed CLI observations unavailable',
+  'pending plan requires the supervised CLI command and receipt ports',
+  'CLI Host preconditions are not satisfied: Enhanced CLI requires the exact Linux alpha.4 Host lane and a known package',
+  'CLI Host preconditions are not satisfied: Enhanced activation is not exposed by the real CLI Host; only Native mode can be certified',
+  'TUI certification blocked: TUI target axes do not match this host',
+  'Desktop certification blocked: desktop target axes do not match this host',
+])
+
+// Built-in catch blocks may themselves return a failed completion check.
+// It cannot be the sole evidence for a product failure.
+const completionChecks = new Set(['cli-driver-execution', 'web-driver-execution', 'desktop-probe', 'tui-probe'])
+
+function inspectDriverResult(raw, target, entry, env) {
+  const observer = `scripts/lib/certification-drivers/${target.host}.mjs`
+  const events = readDriverItems(raw?.events, event => normalizeEvent(event, observer, env))
+  const checks = readDriverItems(raw?.checks, (check, i) => normalizeCheck(check, `${entry.caseId}-${i}`, env))
+  const failedChecks = checks.valid.filter(check => check.result === 'fail' && !completionChecks.has(check.id))
+  const failed = failedChecks.length > 0
+  let result
+  try {
+    result = sanitizeResult(raw, target, entry, checks.valid, env)
+  } catch {
+    // Keep the independent event verdict and valid measurements below.
+  }
+  let status = result?.status ?? (failed ? 'fail' : 'blocked')
+  if (failed && (status === 'pass' || (target.host === 'cli' && status === 'blocked'))) status = 'fail'
+  const observation = raw?.observation
+  let reason
+  if (raw?.infrastructureFailure === true || (!failed && checks.valid.some(check => check.result === 'fail'))) {
+    reason = infrastructureReasons.has(observation) ? observation : 'driver infrastructure failure'
+  } else if (status === 'not-run' && failed) {
+    reason = 'not-run conflicts with a failed check'
+  } else if (status === 'pass' && !checks.invalid) {
+    reason = assertPassEvidence(checks.valid)
+  }
+  if (events.invalid) reason ??= 'invalid event from driver'
+  if (checks.invalid) reason ??= 'invalid check from driver'
+  if (!result) reason ??= 'invalid driver result'
+  if (status === 'fail' && !failed) reason ??= 'FAIL requires a failed driver check'
+  if (reason && status === 'pass') status = 'blocked'
+  if (reason && failed && status === 'blocked') status = 'fail'
+  return {
+    result, checks, events, status, reason, failedChecks, cleanup: ensureObject(raw?.cleanup),
+    observation: publicObservations.has(observation) ? observation : undefined,
+  }
+}
+
+const diagnosticKinds = new Set(['state', 'observation', 'cleanup', 'preflight', 'artifact', 'isolation', 'sandbox', 'backend'])
+const diagnosticLimit = 16
+
+function failureDiagnostics({ failedChecks, checks, events }) {
+  return {
+    failedCheckCount: failedChecks.length, invalidCheckCount: checks.invalid,
+    eventCount: events.valid.length, invalidEventCount: events.invalid,
+    failedChecks: failedChecks.slice(0, diagnosticLimit).map((check, i) => ({
+      id: `failure-${i + 1}`, kind: check.kind, result: 'fail', actual: 'failed',
+    })),
+    events: events.valid.slice(0, diagnosticLimit).map(event => ({
+      kind: diagnosticKinds.has(event.kind) ? event.kind : 'other', result: event.result,
+    })),
+  }
+}
+
+function executionReport(execution, inspected) {
+  if (execution.sealed || !inspected?.failedChecks.length) return execution
+  return { ...execution, diagnostics: failureDiagnostics(inspected) }
+}
+
+function cleanupSummary(cleanup, env) {
+  const errors = Array.isArray(cleanup?.errors) ? cleanup.errors : []
+  // Desktop and TUI failures include local paths. Count them without reading their text.
+  const errorCount = errors.length + (Array.isArray(cleanup?.failures) ? cleanup.failures.length : 0)
+  return {
+    ok: cleanup?.ok === true,
+    errorCount,
+    errors: Array.from({ length: Math.min(errorCount, diagnosticLimit) }, (_, i) => {
+      const error = errors[i]
+      return typeof error === 'string' && redactText(error, env) === 'stop failed Bearer [REDACTED]'
+        ? 'stop failed Bearer [REDACTED]' : 'driver cleanup failed'
+    }),
+  }
 }
 
 /** Do not turn a requested backend name into proof by copying it into the
@@ -1280,17 +1395,24 @@ export async function runCertifyHost(options = {}, overrides = {}) {
       eventFrom(observer, 'preflight', 'target preflight passed', 'preflight passed', 'pass',
         { targetId: target.id, version: entry.version, mode: entry.mode, artifactName: entry.artifactName, backend: entry.backend }, env),
     ]
-    let rawResult
-    let thrown
+    let inspected
     let backendProof
-    let homeReady = false
+    let failure = 'cannot create isolated home'
     try {
       mkdirSync(home, { recursive: true })
-      homeReady = true
-      rawResult = await driver.runCase(context)
-      if (rawResult?.status === 'pass') backendProof = await supplementalBackendProof(context, rawResult.checks)
-    } catch (error) {
-      thrown = homeReady ? (error instanceof Error ? error.message : String(error)) : 'cannot create isolated home'
+      failure = 'driver runCase threw'
+      const raw = await driver.runCase(context)
+      failure = 'invalid driver result'
+      inspected = inspectDriverResult(raw, target, entry, env)
+      if (inspected.status === 'pass') {
+        failure = 'backend probe threw'
+        backendProof = await supplementalBackendProof(context, inspected.checks.valid)
+      }
+    } catch {
+      if (inspected) {
+        inspected.reason = failure
+        inspected.status = 'blocked'
+      }
     }
     let residue = false
     let cleanupError
@@ -1301,129 +1423,49 @@ export async function runCertifyHost(options = {}, overrides = {}) {
       cleanupError = 'scratch root removal failed'
       residue = existsSync(scratchRoot)
     }
-    const driverObserver = `scripts/lib/certification-drivers/${host}.mjs`
-    let sanitized
-    let invalidReason
-    if (thrown !== undefined) {
-      invalidReason = `driver runCase threw: ${redactText(thrown, env)}`
-      sanitized = {
-        status: 'fail',
-        checks: [{
-          id: 'driver-runCase-completion',
-          kind: 'protocol',
-          assertion: 'driver runCase returns a structured result',
-          expected: 'structured result',
-          actual: `threw: ${redactText(thrown, env).slice(0, 800)}`,
-          result: 'fail',
-        }],
-        events: [],
-        observation: `driver threw during ${entry.caseId} on ${target.id}`,
-        cleanup: undefined,
-        environment: {
-          platform: target.platform,
-          arch,
-          osBuild: `${osType()} ${osRelease()}`,
-          node: process.versions.node,
-          abi: process.versions.modules,
-          host,
-          mode: entry.mode,
-          dshVersion: entry.envVersion,
-          hostArtifact: target.artifact,
-          backend: entry.backend,
-        },
-        sourceMapping: host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : 'verified',
-      }
-    } else {
-      try {
-        sanitized = sanitizeResult(rawResult, target, entry, context, env)
-      } catch (error) {
-        invalidReason = `driver result is invalid: ${redactText(error instanceof Error ? error.message : String(error), env)}`
-        sanitized = {
-          status: 'fail',
-          checks: [{
-            id: 'driver-result-shape',
-            kind: 'protocol',
-            assertion: 'driver result carries valid checks and exact identity',
-            expected: 'valid structured result',
-            actual: `invalid: ${redactText(error instanceof Error ? error.message : String(error), env).slice(0, 800)}`,
-            result: 'fail',
-          }],
-          events: [],
-          observation: `payload invalid for ${entry.caseId} on ${target.id}`,
-          cleanup: undefined,
-          environment: {
-            platform: target.platform,
-            arch,
-            osBuild: `${osType()} ${osRelease()}`,
-            node: process.versions.node,
-            abi: process.versions.modules,
-            host,
-            mode: entry.mode,
-            dshVersion: entry.envVersion,
-            hostArtifact: target.artifact,
-            backend: entry.backend,
-          },
-          sourceMapping: host === 'tui' ? 'SOURCE_MAPPING_UNVERIFIED' : 'verified',
-        }
-      }
+    const sanitized = inspected?.result
+    const cleanupOk = !residue && cleanupError === undefined && inspected?.cleanup?.ok !== false
+    const execution = {
+      caseId: entry.caseId,
+      version: entry.version,
+      envVersion: entry.envVersion,
+      mode: entry.mode,
+      artifactName: entry.artifactName,
+      backend: entry.backend,
+      status: inspected?.status ?? 'fail',
+      sealed: false,
+    }
+    const observation = inspected?.observation
+    if (host === 'cli' && observation) execution.observation = observation
+    if (!cleanupOk) {
+      execution.cleanup = { residue, cleanupError, driver: cleanupSummary(inspected?.cleanup, env) }
+      execution.infrastructureFailure = true
+      reasons.push(`case ${entry.caseId} cleanup failed`)
+      if (execution.status === 'pass') execution.status = 'blocked'
+    }
+    // Infrastructure and protocol errors cannot manufacture a product FAIL.
+    // Report only closed summaries. Never archive even the valid siblings.
+    if (!sanitized || inspected.reason || (!cleanupOk && !inspected.failedChecks.length)) {
+      execution.infrastructureFailure = true
+      execution.reason = inspected?.reason ?? (inspected ? 'cleanup failed' : failure)
+      reasons.push(`case ${entry.caseId}: ${execution.reason}`)
+      executions.push(executionReport(execution, inspected))
+      continue
     }
 
-    let status = sanitized.status
-    const checks = [...sanitized.checks]
-    let cliInfrastructure = host === 'cli' && (invalidReason !== undefined || rawResult?.infrastructureFailure === true)
-    const cliFailure = host === 'cli' && checks.some(item => item.result === 'fail')
-    // Only failures observed before adding runner diagnostics can justify a CLI FAIL record.
-    if (cliFailure && (status === 'blocked' || status === 'pass')) status = 'fail'
-    if (host === 'cli' && status === 'fail' && !cliFailure) cliInfrastructure = true
-    const cleanupReportedOk = ensureObject(sanitized.cleanup)?.ok
-    const cleanupOk = !residue && cleanupError === undefined && cleanupReportedOk !== false
-    if (!cleanupOk) {
-      checks.push({
-        id: 'cleanup-scratch-root',
-        kind: 'side-effect',
-        assertion: 'driver cleanup removes every child/browser/temp artifact',
-        expected: 'no scratch residue',
-        actual: residue ? 'scratch root still exists' : cleanupError ?? 'driver reported cleanup failure',
-        result: 'fail',
-      })
-      if (status === 'pass') status = host === 'cli' ? 'blocked' : 'fail'
-    } else {
-      checks.push({
-        id: 'cleanup-scratch-root',
-        kind: 'side-effect',
-        assertion: 'driver cleanup removes every child/browser/temp artifact',
-        expected: 'no scratch residue',
-        actual: 'scratch root removed and driver cleanup ok',
-        result: 'pass',
-      })
-    }
-    if (status === 'pass') {
-      const passProblem = assertPassEvidence(checks)
-      if (passProblem !== undefined) {
-        status = host === 'cli' ? 'blocked' : 'fail'
-        if (host === 'cli') {
-          cliInfrastructure = true
-          invalidReason = passProblem
-        }
-        checks.push({
-          id: 'pass-evidence-complete',
-          kind: 'protocol',
-          assertion: 'PASS carries allow+deny checks with zero-side-effect deny proof',
-          expected: 'allow and deny pass checks',
-          actual: passProblem,
-          result: 'fail',
-        })
-      }
-    }
-    let invalidEvent = false
-    try {
-      if (rawResult?.events !== undefined && !Array.isArray(rawResult.events)) throw new Error('invalid event list')
-      events.push(...sanitized.events.map(event => normalizeEvent(event, driverObserver, env)))
-    } catch {
-      invalidEvent = true
-      invalidReason ??= 'invalid event from driver'
-      if (status === 'pass') status = 'blocked'
-    }
+    let status = execution.status
+    let invalidReason
+    const checks = inspected.checks.valid
+    checks.push({
+      id: 'cleanup-scratch-root',
+      kind: 'side-effect',
+      assertion: 'driver cleanup removes every child/browser/temp artifact',
+      expected: 'no scratch residue',
+      actual: cleanupOk ? 'scratch root removed and driver cleanup ok'
+        : residue ? 'scratch root still exists' : cleanupError ?? 'driver reported cleanup failure',
+      result: cleanupOk ? 'pass' : 'fail',
+    })
+    for (const event of inspected.events.valid) events.push(event)
     // A supplemental probe cannot supply a missing Host allow/deny assertion.
     if (status === 'pass' && backendProof !== undefined) {
       const detail = redactText(JSON.stringify(backendProof), env).slice(0, 1200)
@@ -1435,47 +1477,22 @@ export async function runCertifyHost(options = {}, overrides = {}) {
       events.push(eventFrom(observer, 'backend', entry.backend, detail, backendProof.status, backendProof.details, env))
       if (backendProof.status !== 'pass') {
         status = backendProof.status === 'not-run' ? 'blocked' : 'fail'
-        invalidReason = detail
+        invalidReason = status === 'blocked' ? 'backend proof unavailable' : 'backend proof failed'
       }
+    }
+    // There is no independently administered pre-seal CLI collector here.
+    // Neither driver pairs nor a later index over sealed records can supply it.
+    if (host === 'cli' && status === 'pass' && (!portableCliCases.has(entry.caseId) ||
+      checks.some(check => check.capabilities?.some(needsNativeProof)))) {
+      status = 'blocked'
+      invalidReason = 'independent managed CLI observations unavailable'
     }
     const cleanupActual = host === 'cli' && !cleanupOk && !residue ? 'cleanup failed' : cleanupOk ? 'removed' : 'residue remains'
     events.push(eventFrom(observer, 'cleanup', 'scratch root removed after case', cleanupActual,
-      cleanupOk ? 'pass' : 'fail', { residue, cleanupError, driverCleanup: sanitized.cleanup ?? {} }, env))
+      cleanupOk ? 'pass' : 'fail', { residue, cleanupError, driverCleanup: inspected.cleanup ?? {} }, env))
 
-    const execution = {
-      caseId: entry.caseId,
-      version: entry.version,
-      envVersion: entry.envVersion,
-      mode: entry.mode,
-      artifactName: entry.artifactName,
-      backend: entry.backend,
-      status,
-      sealed: false,
-    }
+    execution.status = status
     if (invalidReason !== undefined) execution.reason = invalidReason
-
-    if (host === 'cli') {
-      execution.observation = sanitized.observation
-      if (!cleanupOk) {
-        execution.cleanup = redactValue({ residue, cleanupError, driver: sanitized.cleanup }, env)
-        execution.infrastructureFailure = true
-        reasons.push(`case ${entry.caseId} cleanup failed: ${JSON.stringify(execution.cleanup)}`)
-      }
-      if (cliInfrastructure || (cliFailure && status === 'not-run')) {
-        execution.infrastructureFailure = true
-        execution.reason = invalidReason ?? (cliInfrastructure ? sanitized.observation : 'not-run conflicts with a failed check')
-        reasons.push(`case ${entry.caseId}: ${execution.reason}`)
-        executions.push(execution)
-        continue
-      }
-    }
-
-    if (invalidEvent) {
-      execution.infrastructureFailure = true
-      reasons.push(`case ${entry.caseId}: invalid event from driver`)
-      executions.push(execution)
-      continue
-    }
     if (status === 'pass' || status === 'fail') {
       const unsealedStatus = host === 'cli' && status === 'fail' ? 'fail' : 'blocked'
       // Re-check the tree immediately before sealing; a dirty tree can never seal.
@@ -1532,23 +1549,20 @@ export async function runCertifyHost(options = {}, overrides = {}) {
             sourceMapping: record.sourceMapping,
             archive: record.archive.path,
           })
-        } catch (error) {
+        } catch {
           execution.status = 'fail'
-          execution.reason = `persist failed: ${redactText(error instanceof Error ? error.message : String(error), env)}`
+          execution.reason = 'persist failed'
           reasons.push(`case ${entry.caseId}: ${execution.reason}`)
         }
       }
-    } else if (status === 'blocked') {
-      const detail = invalidReason ?? sanitized.observation
-      reasons.push(`case ${entry.caseId} blocked${detail === undefined || detail === '' ? '' : `: ${detail.slice(0, 400)}`}`)
-    } else if (status === 'not-run') {
-      const detail = invalidReason ?? sanitized.observation
-      reasons.push(`case ${entry.caseId} not-run${detail === undefined || detail === '' ? '' : `: ${detail.slice(0, 400)}`}`)
+    } else if (status === 'blocked' || status === 'not-run') {
+      const detail = invalidReason ?? observation
+      reasons.push(`case ${entry.caseId} ${status}${detail ? `: ${detail}` : ''}`)
     }
     if (status === 'fail') {
       reasons.push(`case ${entry.caseId} failed${invalidReason === undefined ? '' : `: ${invalidReason}`}`)
     }
-    executions.push(execution)
+    executions.push(executionReport(execution, inspected))
   }
 
   if (unexecuted.length > 0) {

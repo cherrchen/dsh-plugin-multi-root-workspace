@@ -1,17 +1,21 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { artifactFlagsDigest, currentDualManifest } from '../../scripts/lib/artifact-parity.mjs'
+import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import { certificationFlagsDigest } from '../../scripts/lib/certification.mjs'
 import { artifactKey } from '../../scripts/lib/artifact-store.mjs'
 import { dualFixture } from '../support/certification-artifact.ts'
 import { stagePair } from '../../scripts/ci/shared-pair.mjs'
-import { verifyS66Evidence as verifyWorkflow } from '../../scripts/ci/verify-s66-evidence.mjs'
+import { checkFormalCertification } from '../../scripts/check-formal-certification.mjs'
+import { certifyManagedStage6, reconcile } from '../../scripts/check-stage6-product.mjs'
+import { aggregateSealedEvidence, assertManagedCandidate, completeAggregateFile, verifyS66Evidence as verifyWorkflow, writeAggregateReport } from '../../scripts/ci/verify-s66-evidence.mjs'
 
 const workflow = { runId: '123456', attempt: 3 }
-const runner = { node: '24.22.3', abi: '137', osBuild: 'fixture', arch: 'x64' }
+const runner = { node: '24.22.3', abi: '137', osBuild: '24.6.0', arch: 'x64' }
 const verifyS66Evidence = (root: string, options: { sha: string; tree: string; profile?: string }) =>
   verifyWorkflow(root, { ...workflow, ...options })
 const SHA = 'a'.repeat(40)
@@ -22,6 +26,8 @@ const TARGETS: { id: string; host: string }[] = JSON.parse(
   readFileSync(new URL('../../scripts/acceptance/certification.json', import.meta.url), 'utf8'),
 ).targets
 const TARGET_IDS = TARGETS.map(target => target.id)
+const full = buildCertificationRequirements(undefined, { profile: 'full' })
+const rc5 = buildCertificationRequirements(undefined, { profile: 'dsh-0.2.2-rc.5' })
 const FORMAL_GATES = ['schema', 'completeness', 'evidence', 'condition', 'consistency', 'regression']
 const roots: string[] = []
 
@@ -103,6 +109,9 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
   const root = scratch()
   const fixtureTargets = options.targets ?? TARGETS
   const fixtureTargetIds = fixtureTargets.map(target => target.id)
+  const plan = fixtureTargets.length === 11 ? rc5 : full
+  const totals = { profile: plan.profile, requirements: plan.requirements.length, covered: 0 }
+  const required = (id: string) => plan.requirements.filter(row => row.targetId === id).length
   for (const platform of ['darwin', 'linux', 'win32']) {
     const directory = join(root, `s66-evidence-${platform}`)
     mkdirSync(directory, { recursive: true })
@@ -474,6 +483,7 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
       checkVerdicts = checkVerdicts.slice(0, -1)
     }
     const certificationCheck = {
+      ...totals,
       schema: 1,
       status: 'NOT_RUN',
       certification: checkCertification,
@@ -488,7 +498,7 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
       distributions: { PASS: 0, FAIL: 0, BLOCKED: 0, NOT_RUN: checkTargets, UNVERIFIED: 0 },
       missing: [...fixtureTargetIds],
       conflicts: [],
-      verdicts: checkVerdicts,
+      verdicts: checkVerdicts.map(row => ({ ...row, required: required(row.targetId), covered: row.certified ? required(row.targetId) : 0 })),
     }
     if (options.missingCertificationCheck !== true) {
       writeFileSync(join(directory, 'certification-check.json'), JSON.stringify(certificationCheck))
@@ -522,6 +532,7 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
       ? { targetId, status: 'PASS', certified: true, required: 1, covered: 1 }
       : { targetId, status: 'NOT_RUN', certified: false, reason: 'no exact certification evidence' })
     const formalCertification = {
+      ...totals,
       manifest: 'dual-manifest.json',
       manifestPresent: true,
       certification: formalComplete,
@@ -538,7 +549,7 @@ function fixture(options: FixtureOptions & { targets?: typeof TARGETS } = {}): s
       distributions: formalComplete
         ? { PASS: fixtureTargetIds.length, FAIL: 0, BLOCKED: 0, NOT_RUN: 0, UNVERIFIED: 0 }
         : { PASS: 0, FAIL: 0, BLOCKED: 0, NOT_RUN: fixtureTargetIds.length, UNVERIFIED: 0 },
-      verdicts: coverageVerdicts,
+      verdicts: coverageVerdicts.map(row => ({ ...row, required: required(row.targetId), covered: row.certified ? required(row.targetId) : 0 })),
     }
     const formalGates = Object.fromEntries(FORMAL_GATES.map(name => [
       name,
@@ -601,6 +612,209 @@ describe('S6-6 same-commit evidence gate', () => {
       const result = await verifyS66Evidence(root, options)
       expect(result.ok).toBe(false)
       expect(result.errors.join(' ')).toContain('win32 meta')
+    }
+  })
+
+  it('rejects a different checkout before using its inputs or calling the administrator', async () => {
+    const other = scratch()
+    const request = { ...workflow, root: other, sha: SHA, tree: TREE }
+    const forbidden = () => { throw new Error('unexpected administrator access') }
+    const managedSource = { inspectManagedEvidence: forbidden, readManagedEvidence: forbidden }
+    expect((await verifyWorkflow(other, request)).errors).toEqual(['candidate checkout mismatch'])
+    await expect(aggregateSealedEvidence(new Map(), SHA, TREE, { ...request, managedSource })).rejects.toThrow('candidate checkout mismatch')
+    await expect(certifyManagedStage6(other, { managedSource })).rejects.toThrow('candidate checkout mismatch')
+    await expect(reconcile(other, 'review.json', hash('review'), { managedSource })).rejects.toThrow('candidate checkout mismatch')
+    expect(() => assertManagedCandidate(process.cwd(), SHA, TREE)).toThrow('managed candidate changed or dirty')
+  })
+
+  it('refuses to create an aggregate in the originals, through an alias, or with extra media', async () => {
+    const root = fixture()
+    const dir = scratch()
+    const link = join(dir, 'alias')
+    const shard = join(root, 's66-evidence-linux')
+    symlinkSync(shard, link, 'junction')
+    const verify = (aggregate: string) => verifyWorkflow(root, { ...workflow, aggregate, sha: SHA, tree: TREE })
+    for (const parent of [root, shard, link]) {
+      const file = join(parent, 'report.json')
+      await expect(verify(file)).rejects.toThrow('outside evidence')
+      expect(existsSync(file)).toBe(false)
+    }
+    const existing = join(dir, 'original')
+    writeFileSync(existing, 'retained')
+    await expect(verify(existing)).rejects.toThrow('already exists')
+    expect(readFileSync(existing, 'utf8')).toBe('retained')
+    const file = join(dir, 'coverage.json')
+    await expect(verify(file)).rejects.toThrow('aggregate candidate mismatch')
+    symlinkSync(dir, join(shard, 'nested-link'), 'junction')
+    await expect(verify(file)).rejects.toThrow('invalid platform evidence media')
+    rmSync(join(shard, 'nested-link'))
+    mkdirSync(join(root, 'extra'))
+    await expect(verify(file)).rejects.toThrow('three-platform evidence directory')
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('requires profile and actual frozen slot totals on check and formal reports', async () => {
+    const root = fixture()
+    for (const name of ['certification-check', 'formal-certification']) {
+      const file = join(root, 's66-evidence-linux', name + '.json')
+      const original = readFileSync(file, 'utf8')
+      for (const field of ['profile', 'requirements', 'covered', 'redistributed', 'duplicate', 'excess']) {
+        const report = JSON.parse(original)
+        const check = name === 'certification-check' ? report : report.certification
+        const [first, second] = check.verdicts
+        if (field === 'profile') delete check.profile
+        if (field === 'requirements') check.requirements--
+        if (field === 'covered') check.covered++
+        if (field === 'redistributed') { first.required--; second.required++ }
+        if (field === 'duplicate') second.targetId = first.targetId
+        if (field === 'excess') check.covered = first.covered = first.required + 1
+        writeFileSync(file, JSON.stringify(report))
+        const result = await verifyS66Evidence(root, { sha: SHA, tree: TREE })
+        expect(result.errors.join(' ')).toMatch(/profile mismatch|per-target slots|slot total mismatch/u)
+      }
+      writeFileSync(file, original)
+    }
+  })
+
+  it('compares the two coverage projections by target and record census, independent of row order', async () => {
+    const root = fixture()
+    const file = join(root, 's66-evidence-linux', 'formal-certification.json')
+    const body = readFileSync(file, 'utf8')
+    const verify = () => verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    const reordered = JSON.parse(body)
+    reordered.certification.verdicts.reverse()
+    writeFileSync(file, JSON.stringify(reordered))
+    expect((await verify()).ok).toBe(true)
+    for (const fault of ['count', 'stale', 'missing', 'coverage', 'status', 'target']) {
+      const report = JSON.parse(body)
+      const check = report.certification
+      if (fault === 'count') check.records = check.currentRecords = 1
+      if (fault === 'stale') check.records = check.staleRecords = 1
+      if (fault === 'missing') delete check.currentRecords
+      if (fault === 'coverage') check.covered = check.verdicts[0].covered = 1
+      if (fault === 'status') check.status = 'BLOCKED'
+      if (fault === 'target') check.verdicts[0].status = 'BLOCKED'
+      writeFileSync(file, JSON.stringify(report))
+      expect((await verify()).errors).toContain('linux: formal and registry coverage mismatch')
+    }
+  })
+
+  it('withholds free text and mounted or UNC paths from CLI logs and metadata', async () => {
+    const root = fixture()
+    const file = join(root, 's66-evidence-linux', 's66-meta.json')
+    const meta = JSON.parse(readFileSync(file, 'utf8'))
+    for (const osBuild of ['/mnt/review-fixture/path', '\\\\fixture\\share\\file', 'unstructured marker']) {
+      writeFileSync(file, JSON.stringify({ ...meta, osBuild }))
+      expect((await verifyS66Evidence(root, { sha: SHA, tree: TREE })).ok).toBe(false)
+    }
+    const marker = 'private-diagnostic-marker'
+    for (const args of [['scripts/ci/verify-s66-evidence.mjs', '--' + marker],
+      ['scripts/ci/verify-s66-evidence.mjs', join(root, marker)],
+      ['scripts/check-formal-certification.mjs', '--json', '--manifest', marker]]) {
+      const run = spawnSync(process.execPath, args, { encoding: 'utf8' })
+      expect(run.status).toBe(1)
+      expect(run.stdout + run.stderr).not.toContain(marker)
+    }
+    for (const text of ['{"formal":{"ok":false},"extra":"private-diagnostic-marker"}',
+      '{"formal":"private-diagnostic-marker","formal":{"ok":false}}']) {
+      writeFileSync(file, text + '\n')
+      expect(completeAggregateFile(file)).toBe(false)
+    }
+  })
+
+  it('never treats a managed request as a report-only or partial check', async () => {
+    const root = fixture()
+    const aggregate = join(root, 'coverage.json')
+    const request = { sha: SHA, tree: TREE, ...workflow, managedSource: { indexSha256: hash('untrusted') } }
+    for (const flags of [{}, { aggregate }, { requireCertified: true }]) {
+      const result = await verifyWorkflow(root, { ...request, ...flags })
+      expect(result.ok).toBe(false)
+      expect(result.errors).toContain('managed verification requires --aggregate and --require-certified')
+      expect(existsSync(aggregate)).toBe(false)
+    }
+  })
+
+  it('requires the independent process and explicit attempt before opening the approved index', async () => {
+    const evidenceDirectory = scratch()
+    const request = { ...workflow, aggregate: join(scratch(), 'coverage.json') }
+    const pin = { authority: 'isolated-admin', authorizationSha256: hash('negative test'), indexSha256: hash('absent') }
+    let reads = 0
+    const source = { inspectManagedEvidence: () => pin, readManagedEvidence: () => ++reads }
+    for (const management of [{}, { evidenceDirectory, managedSource: pin }, Object.create({ managedSource: source })]) {
+      await expect(certifyManagedStage6(process.cwd(), management, request)).rejects.toThrow('missing independent management source')
+    }
+    const management = { evidenceDirectory, managedSource: source }
+    for (const missing of ['runId', 'attempt', 'aggregate']) {
+      await expect(certifyManagedStage6(process.cwd(), management, { ...request, [missing]: undefined }))
+        .rejects.toThrow('missing managed workflow inputs')
+    }
+    for (const change of [{ fixture: true }, { authority: 'self' }, { authorizationSha256: pin.indexSha256 }]) {
+      const managedSource = { ...source, inspectManagedEvidence: () => ({ ...pin, ...change }) }
+      await expect(certifyManagedStage6(process.cwd(), { evidenceDirectory, managedSource }, request))
+        .rejects.toThrow('independent approval mismatch')
+    }
+    source.inspectManagedEvidence = () => {
+      management.managedSource = { ...source }
+      return pin
+    }
+    await expect(certifyManagedStage6(process.cwd(), management, request)).rejects.toThrow('management source changed')
+    expect(existsSync(request.aggregate)).toBe(false)
+    expect(reads).toBe(0)
+  })
+
+  it('withholds sensitive diagnostics before creating the aggregate upload', () => {
+    const output = join(scratch(), 's66-coverage.json')
+    for (const issue of ['Bearer example', 'token=example', '/mnt/review-fixture/path', '\\\\fixture\\share\\file', 'opaque', { password: 'example' }, join(tmpdir(), 'private-run')]) {
+      expect(() => writeAggregateReport(output, { formal: { ok: false, errors: [issue] } }))
+        .toThrow('unsafe aggregate diagnostics withheld')
+      expect(existsSync(output)).toBe(false)
+    }
+  })
+
+  it('refuses caller-supplied identity or record sets before consulting a managed source', () => {
+    let calls = 0
+    const managedSource = { inspectManagedEvidence: () => ++calls, readManagedEvidence: () => ++calls }
+    for (const override of [{ identity: { testedCommit: SHA, testedTree: TREE, dirty: false } },
+      { records: [] }, { targets: [] }, { cases: [] }]) {
+      const result = checkFormalCertification(process.cwd(), { profile: 'dsh-0.2.2-rc.5', managedSource, ...override })
+      expect(result.ok).toBe(false)
+      expect(result.capability.errors).toContain('managed certification requires the clean checkout and sealed registry')
+      expect(result.capability.managedIndexSha256).toBeNull()
+    }
+    expect(calls).toBe(0)
+  })
+
+  it('rejects exchanged platform originals even when all three metadata files are present', async () => {
+    const root = fixture()
+    const linux = join(root, 's66-evidence-linux')
+    const win32 = join(root, 's66-evidence-win32')
+    renameSync(linux, join(root, 'swap'))
+    renameSync(win32, linux)
+    renameSync(join(root, 'swap'), win32)
+    const result = await verifyS66Evidence(root, { sha: SHA, tree: TREE })
+    expect(result.ok).toBe(false)
+    expect(result.errors.join(' ')).toContain('platform directory mismatch')
+  })
+
+  it('checks the reported profile and refuses unsupported claims of independent approval', async () => {
+    const root = fixture()
+    const dir = join(root, 's66-evidence-linux')
+    const file = join(dir, 'certification-check.json')
+    const original = readFileSync(file)
+    for (const profile of [{ id: 'dsh-0.2.2-rc.5', expectedTargets: 11, expectedSlots: 215 },
+      { id: 'full', expectedTargets: 19, expectedSlots: 215 }]) {
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(original.toString()), profile }))
+      expect((await verifyS66Evidence(root, { sha: SHA, tree: TREE })).errors.join(' ')).toContain('profile mismatch')
+    }
+    writeFileSync(file, original)
+    const formal = join(dir, 'formal-certification.json')
+    const report = JSON.parse(readFileSync(formal, 'utf8'))
+    report.capability.ok = true
+    for (const key of FORMAL_GATES) report.capability.gates[key].ok = true
+    for (const managedIndexSha256 of [undefined, null, 'self']) {
+      report.capability.managedIndexSha256 = managedIndexSha256
+      writeFileSync(formal, JSON.stringify(report))
+      expect((await verifyS66Evidence(root, { sha: SHA, tree: TREE })).errors.join(' ')).toContain('managed index digest')
     }
   })
 
