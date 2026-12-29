@@ -22,10 +22,13 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
+  opendirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -39,6 +42,7 @@ import { pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { parse } from 'yaml'
 import { ALIAS_PACKAGE_NAME, SCOPED_PACKAGE_NAME } from '../artifact-parity.mjs'
+import { readBounded } from '../bounded-read.mjs'
 import { ensureProfileCopyImport } from '../dsh-runtime.mjs'
 import {
   boundedText,
@@ -46,7 +50,6 @@ import {
   reportedDshVersion,
   redactText,
   runBounded,
-  startSupervisedProcess,
 } from '../certification-execution.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
 import { isolatedStorePrivate } from './mandatory-capabilities.mjs'
@@ -62,6 +65,9 @@ import {
 } from './remote-fixtures.mjs'
 
 export { findExecutable, probeSshRefusal } from './remote-fixtures.mjs'
+// Private deployment entry points. runCase has no authority to attach a
+// deployment, and never interprets these diagnostics as managed evidence.
+export { createCliPlanProbe, inspectRetiredCliStore } from './cli-plan.mjs'
 
 export const HOST = 'cli'
 
@@ -503,7 +509,8 @@ export function buildCliChildEnv(context) {
     DSH_HOME: context.home,
     DSH_TELEMETRY_DISABLED: '1',
     DSH_PERMISSION_MODE: 'workspace-write',
-    DSH_MULTI_ROOT_MODE: context.mode ?? 'native',
+    // A requested lane is not an activation intent. The ordinary install always starts cold.
+    DSH_MULTI_ROOT_MODE: 'native',
     DSH_MULTI_ROOT_COMPAT: 'enforce',
   }
 }
@@ -609,20 +616,95 @@ export async function preflight(context) {
   }
 }
 
-/**
- * Side-effect snapshot for a real cancellation run. The launcher itself writes
- * its root include and takes its store-wide kernel lease lock on startup; those
- * are launcher facts, not plugin grant/receipt/marker writes. Everything else
- * (store documents, markers, profile changes, workspace writes) is compared.
- */
-function cancellationSideEffectSnapshot(home, workspace, profile = 'headless') {
-  const homeEntries = snapshotDirectory(home).filter(entry =>
-    !entry.startsWith(`profiles/${profile}/cordis.yml:`)
-    && !/^storages\/[^/]+\.lock:/u.test(entry))
-  return JSON.stringify({
-    home: homeEntries,
-    workspace: snapshotDirectory(workspace),
-  })
+// Compare exact relative names, including the installed tree and pnpm store.
+// A partial walk can reveal a change but cannot establish equality.
+function coldSnapshot(home, workspace, artifact, staged, policy) {
+  const entries = new Map()
+  let complete = true
+  const listed = new Set()
+  let remaining = policy.temporaryBytes
+  let budget = MAX_TARBALL_MEMBERS
+  function visit(path, key, depth) {
+    try {
+      const stat = lstatSync(path, { bigint: true })
+      const identity = { dev: stat.dev, ino: stat.ino, mode: stat.mode }
+      entries.set(key, identity)
+      if (stat.isDirectory()) {
+        if (depth >= 32) { complete = false; return }
+        const directory = opendirSync(path)
+        try {
+          for (let entry; (entry = directory.readSync());) {
+            if (--budget < 0) { complete = false; return }
+            if (entry.name.includes('\uFFFD')) { complete = false; continue }
+            visit(join(path, entry.name), key + '/' + entry.name, depth + 1)
+          }
+          listed.add(key)
+        } finally { directory.closeSync() }
+      } else if (stat.isSymbolicLink()) {
+        if (depth === 0) complete = false
+        identity.link = readlinkSync(path, 'base64')
+      } else if (stat.isFile()) {
+        identity.ctime = stat.ctimeNs
+        remaining -= Number(stat.size)
+        if (remaining >= 0) identity.digest = sha256Buffer(readBounded(path, policy.maxFileReadBytes))
+        else complete = false
+      } else complete = false
+    } catch (error) {
+      complete = false
+      if (!entries.has(key) && error.code !== 'ENOENT') entries.set(key, null)
+    }
+  }
+  visit(workspace, 'workspace', 0)
+  visit(home, 'home', 0)
+  visit(artifact.tarball, 'artifact', 0)
+  visit(staged.staged, 'staged', 0)
+  // A partial sibling subtree does not hide a new or missing direct entry.
+  const absent = key => !entries.has(key) && (!key.includes('/') || listed.has(key.slice(0, key.lastIndexOf('/'))))
+  return { entries, complete, absent }
+}
+
+function coldEffects(before, after, cleanup) {
+  const root = 'home/profiles/headless/cordis.yml'
+  // Both pins generate precisely PROFILE_ROOT_CONFIG on first use.
+  if (before.absent(root) &&
+    after.entries.get(root)?.digest === 'c300dcf2ebc5f02062d6591268d29d3db6fe45e0cb138f5467276fe2ba06076e') {
+    after.entries.delete(root)
+  }
+  let changed = false
+  for (const [key, value] of after.entries) {
+    const previous = before.entries.get(key)
+    if (!previous || !value) {
+      if (before.absent(key)) changed = true
+      continue
+    }
+    // Missing digest means an incomplete read, not a content mismatch.
+    if (previous.dev !== value.dev || previous.ino !== value.ino || previous.mode !== value.mode ||
+      previous.ctime !== value.ctime || previous.link !== value.link ||
+      (previous.digest && value.digest && previous.digest !== value.digest)) changed = true
+  }
+  for (const key of before.entries.keys()) {
+    if (after.absent(key)) changed = true
+  }
+  const complete = before.complete && after.complete && cleanup.processStopped
+  return {
+    complete,
+    check: check('cli-cold-config-effects', 'state', 'ordinary configuration read preserves profile, installed files and workspace',
+      'unchanged', changed ? (complete ? 'changed' : 'changed, incomplete') : complete ? 'unchanged' : 'incomplete',
+      changed ? 'fail' : complete ? 'pass' : 'not-run'),
+  }
+}
+
+function exactCliCase(context) {
+  return context.caseId === 'ACC-HOST-019' || context.caseId === 'ACC-HOST-025'
+}
+
+/** Only a routing decision. It conveys neither a desired mode nor approval. */
+export function enhancedCliCase(context) {
+  const { target, artifact, version } = context
+  return exactCliCase(context) && context.mode === 'enhanced' && target.id === 'CT-cli-linux-alpha4'
+    && target.platform === 'linux' && target.host === 'cli' && target.artifact === 'dsh'
+    && normalizeVersion(target.dshVersion) === '0.2.3-alpha.4' && normalizeVersion(version) === '0.2.3-alpha.4'
+    && [SCOPED_PACKAGE_NAME, ALIAS_PACKAGE_NAME].includes(artifact.name)
 }
 
 function blockedResult(reason, events, environment = {}) {
@@ -810,26 +892,41 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
       'pass',
     )
 
-    const dump = await runBounded(process.execPath, [cli, '--profile', 'headless', '--dump-config'], {
+    const args = [cli, '--profile', 'headless', '--dump-config']
+    const options = {
       cwd: workspace,
       env: childEnv,
       timeoutMs: policy.timeoutMs,
       maxBytes: Math.min(policy.maxLogBytes, 16 * 1024 * 1024),
-    })
+    }
+    const snapshot = () => coldSnapshot(home, workspace, context.artifact, staged, policy)
+    const before = exactCliCase(context) ? snapshot() : undefined
+    const dump = before ? await supervisedDump(args, options, cleanup) : await runBounded(process.execPath, args, options)
+    const effects = before && coldEffects(before, snapshot(), cleanup)
     const dumpEvaluation = evaluateDumpConfig(context.artifact.name, dump.stdout)
     const composed = dump.code === 0 && !dump.timedOut && dumpEvaluation.ok
-    const observed = dump.timedOut ? 'timeout' : dump.code !== 0 ? `exit ${dump.code}` :
-      dumpEvaluation.ok ? 'cold Native composition' : `invalid: ${dumpEvaluation.missing.join(', ')}`
+    const observed = dump.interruption ?? (dump.timedOut ? 'timeout' : dump.code !== 0 ? `exit ${dump.code}` :
+      dumpEvaluation.ok ? 'cold Native composition' : `invalid: ${dumpEvaluation.missing.join(', ')}`)
+    const result = dump.interruption ? 'not-run' : composed ? 'pass' : 'fail'
     events.push(event('config', 'headless --dump-config composes the cold Native rows', observed,
-      composed ? 'pass' : 'fail', `${dump.stdoutTail}\n${dump.stderrTail}`))
+      result, `${dump.stdoutTail}\n${dump.stderrTail}`))
     const dumpCheck = check(
       'dump-config-plugin-rows',
       'allow',
       'real dsh --profile headless --dump-config includes the installed plugin composed rows',
       'exit 0 with both native providers and exactly the three cold rows of this artifact',
-      observed,
-      composed ? 'pass' : 'fail',
+      observed, result,
     )
+    if (effects && (dump.interruption || !effects.complete)) {
+      const checks = [identityCheck, dumpCheck, effects.check]
+      const failures = checks.filter(item => item.result === 'fail').map(item => item.id)
+      const reasons = [...failures, dump.interruption, ...cleanup.errors]
+      if (!effects.complete) reasons.push('incomplete CLI configuration snapshot')
+      return {
+        ok: false, checks, events, observation: 'CLI preparation failed: ' + reasons.filter(Boolean).join(', '),
+        ...(failures.length === 0 && { infrastructureFailure: true }),
+      }
+    }
     const versionCheckRun = await runExactCliVersion(cli, context, policy)
     events.push(event('runtime', 'exact target DSH CLI reports context.version', versionCheckRun.found ?? versionCheckRun.run.stdoutTail,
       versionCheckRun.ok ? 'pass' : 'fail', `${versionCheckRun.run.stdoutTail}\n${versionCheckRun.run.stderrTail}`))
@@ -841,10 +938,14 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
       versionCheckRun.found ?? `exit ${versionCheckRun.run.code}`,
       versionCheckRun.ok ? 'pass' : 'fail',
     )
+    const checks = [identityCheck, dumpCheck, versionCheck]
+    if (effects) checks.push(effects.check)
+    const failures = checks.filter(item => item.result === 'fail')
     return {
-      ok: identityCheck.result === 'pass' && dumpCheck.result === 'pass' && versionCheck.result === 'pass',
-      status: identityCheck.result === 'pass' && dumpCheck.result === 'pass' && versionCheck.result === 'pass' ? 'ok' : 'fail',
-      checks: [identityCheck, dumpCheck, versionCheck],
+      ok: failures.length === 0,
+      status: failures.length === 0 ? 'ok' : 'fail',
+      ...(failures.length > 0 && { observation: 'CLI preparation failed: ' + failures.map(item => item.id).join(', ') }),
+      checks,
       events,
       profileDir,
       home,
@@ -2003,82 +2104,30 @@ async function runHost022(context, runtime, env, policy, events) {
   return { checks }
 }
 
-// A repeated supervisor stop may acknowledge an earlier request without an exit.
-async function stopCli(child, cleanup, env, retry = false) {
-  try {
-    const result = await child.stop({ retry })
-    if (!result.ok || result.timeout || child.exitInfo() === undefined) {
-      throw new Error(result.timeout ? 'stop timed out' : 'process exit unconfirmed')
-    }
-    cleanup.processStopped = true
-    return result
-  } catch (error) {
+// A finite dump needs the same owned group/Job teardown as installation,
+// including on a normal exit with descendants still alive. Keep an observed
+// POSIX exit distinct from a later cleanup failure in runBounded.
+async function supervisedDump(args, options, cleanup) {
+  let exit
+  const dump = await runBounded(process.execPath, args, {
+    ...options, cleanup: true,
+    onSpawn(child) {
+      child.once('close', (code, signal) => { exit = { code, signal } })
+    },
+  }).catch(error => ({ error: errorText(error), stdout: '', stdoutTail: '', stderrTail: '' }))
+  const interrupted = / (?:timed out after \d+ ms|interrupted by (?:SIGINT|SIGTERM|cancelled))$/u.test(dump.error ?? '')
+  cleanup.processStopped = !!exit && (!dump.error || interrupted)
+  if (!cleanup.processStopped) {
     cleanup.ok = false
-    cleanup.errors.push(redactText(errorText(error), env))
-    throw error
+    cleanup.errors.push(redactText(dump.error || 'process exit unconfirmed', options.env))
   }
-}
-
-async function retryCliStop(child, cleanup, env) {
-  if (child === undefined || cleanup.processStopped) return
-  try {
-    await stopCli(child, cleanup, env, true)
-  } catch {
-    // stopCli recorded the failure. Keep the original exception.
+  if (dump.overflow || dump.timedOut || interrupted || dump.signal || exit?.signal) {
+    dump.interruption = dump.overflow ? 'output limit exceeded' : dump.timedOut ? 'timeout' : 'CLI configuration read interrupted'
+  } else if (dump.error || !exit) {
+    if (process.platform !== 'win32' && Number.isInteger(exit?.code) && (exit.code > 0 || dump.code !== undefined)) dump.code = exit.code
+    else dump.interruption = 'CLI configuration read unconfirmed'
   }
-}
-
-async function runHost025(context, runtime, policy, events, cleanup) {
-  const checks = []
-  const version = normalizeVersion(String(context.version))
-  const targetVersion = normalizeVersion(String(context.target?.dshVersion ?? ''))
-  const exactAlpha4 = version === '0.2.3-alpha.4' && targetVersion === '0.2.3-alpha.4' && runtime.version === '0.2.3-alpha.4'
-  if (!exactAlpha4) {
-    return { checks, blockedReason: `ACC-HOST-025 requires the exact 0.2.3-alpha.4 lane, got context=${context.version} target=${context.target?.dshVersion} runtime=${runtime.version}` }
-  }
-  checks.push(check(
-    'alpha4-exact-runtime-lane',
-    'allow',
-    'CLI runtime and target are the exact 0.2.3-alpha.4 lane, separate from rc.5',
-    '0.2.3-alpha.4',
-    JSON.stringify({ contextVersion: context.version, targetVersion: context.target?.dshVersion, runtimeVersion: runtime.version, cli: runtime.cli }),
-    'pass',
-  ))
-  // Strengthen the exact lane with a real cancellation refusal under alpha4 semantics: no receipt/store side effect.
-  const { home, workspace } = makeWorkspace(context)
-  mkdirSync(join(home, 'storages'), { recursive: true })
-  const before = cancellationSideEffectSnapshot(home, workspace)
-  const spawned = startSupervisedProcess(process.execPath, [runtime.cli, '--profile', 'headless', '-'], {
-    cwd: workspace,
-    env: buildCliChildEnv(context),
-    stdin: 'pipe',
-    maxBytes: Math.min(policy.maxLogBytes, 4 * 1024 * 1024),
-  })
-  try {
-    await new Promise(resolveDelay => setTimeout(resolveDelay, 1200))
-    const earlyExit = spawned.exitInfo()
-    const aliveBeforeTerminate = earlyExit === undefined
-    const stopped = await stopCli(spawned, cleanup, context.env)
-    const after = cancellationSideEffectSnapshot(home, workspace)
-    const sideEffectFree = before === after
-    const terminated = stopped.ok === true && stopped.timeout !== true && aliveBeforeTerminate
-    events.push(event('cancel', 'alpha4 exact lane cancellation leaves no store/receipt side effect',
-      JSON.stringify({ aliveBeforeTerminate, stopped: stopped.ok, signal: stopped.signal ?? null, sideEffectFree }),
-      terminated && sideEffectFree && aliveBeforeTerminate ? 'pass' : 'fail',
-      `${spawned.stdout().slice(-2000)}\n${spawned.stderr().slice(-2000)}`))
-    checks.push(denyCheck(
-      'alpha4-cancelled-headless-no-side-effect',
-      'non-interactive cancellation on exact alpha4 terminates without plugin store/grant/receipt writes',
-      'terminated; no side effects',
-      JSON.stringify({ aliveBeforeTerminate, stopped: stopped.ok, signal: stopped.signal ?? null, sideEffectFree }),
-      terminated && sideEffectFree && aliveBeforeTerminate,
-      'cancellation-no-side-effect',
-      sideEffectFree,
-    ))
-  } finally {
-    await retryCliStop(spawned, cleanup, context.env)
-  }
-  return { checks }
+  return dump
 }
 
 // ---------------------------------------------------------------------------
@@ -2103,7 +2152,9 @@ export async function runCase(contextInput) {
   }
   const validation = validateRunContext(context)
   if (validation.length > 0) return blockedResult(validation.join('; '), events, environment)
-  if (mode === 'enhanced') return blockedResult('Enhanced activation is not exposed by the real CLI Host; only Native mode can be certified', events, environment)
+  if (mode === 'enhanced' && !enhancedCliCase(context)) {
+    return blockedResult('Enhanced CLI requires the exact Linux alpha.4 Host lane and a known package', events, environment)
+  }
   const runtime = runtimeEntryFor(context)
   if (runtime === undefined) return blockedResult(`exact DSH CLI runtime for ${context.version} is unavailable`, events, environment)
   if (!existsSync(runtime.cli)) return blockedResult(`exact DSH CLI entry is missing: ${runtime.cli}`, events, environment)
@@ -2148,58 +2199,25 @@ export async function runCase(contextInput) {
   let extraChecks = []
   let blockedReason
   try {
-    if (caseId === 'ACC-HOST-019') {
-      // Preserve the original real cancellation path and its check/event identity.
-      const founded = makeWorkspace(context)
-      const home = founded.home
-      const ws = founded.workspace
-      mkdirSync(join(home, 'storages'), { recursive: true })
-      const before = cancellationSideEffectSnapshot(home, ws)
-      events.push(event('cancel', 'spawn real headless waiting for stdin task then terminate', 'starting headless -', 'pass',
-        JSON.stringify({ cli: runtime.cli, profile: 'headless', args: ['--profile', 'headless', '-'] })))
-      let spawned
-      try {
-        spawned = startSupervisedProcess(process.execPath, [runtime.cli, '--profile', 'headless', '-'], {
-          cwd: ws,
-          env,
-          stdin: 'pipe',
-          maxBytes: Math.min(policy.maxLogBytes, 4 * 1024 * 1024),
-        })
-        await new Promise(resolveDelay => setTimeout(resolveDelay, 1200))
-        const earlyExit = spawned.exitInfo()
-        const aliveBeforeTerminate = earlyExit === undefined
-        const stopped = await stopCli(spawned, cleanup, context.env)
-        const after = cancellationSideEffectSnapshot(home, ws)
-        const sideEffectFree = before === after
-        const terminated = stopped.ok === true && stopped.timeout !== true && aliveBeforeTerminate
-        events.push(event('cancel', 'terminated headless invocation leaves no store/grant/receipt side effect',
-          JSON.stringify({ aliveBeforeTerminate, stopped: stopped.ok, code: stopped.code ?? null, signal: stopped.signal ?? null, sideEffectFree }),
-          terminated && sideEffectFree && aliveBeforeTerminate ? 'pass' : 'fail',
-          `${spawned.stdout().slice(-2000)}\n${spawned.stderr().slice(-2000)}`))
-        extraChecks.push({
-          ...denyCheck(
-            'cancelled-headless-no-side-effect',
-            'non-interactive cancellation terminates the real headless CLI without plugin store/grant/receipt writes',
-            'terminated; no store/grant/receipt files',
-            JSON.stringify({ aliveBeforeTerminate, stopped: stopped.ok, code: stopped.code ?? null, signal: stopped.signal ?? null, sideEffectFree }),
-            terminated && sideEffectFree && aliveBeforeTerminate,
-            'cancellation-no-side-effect',
-            sideEffectFree,
-          ),
-        })
-      } finally {
-        await retryCliStop(spawned, cleanup, context.env)
+    if (exactCliCase(context)) {
+      if (caseId === 'ACC-HOST-025') {
+        extraChecks.push(check('alpha4-exact-runtime-lane', 'state', 'independent exact alpha.4 runtime',
+          '0.2.3-alpha.4', runtime.version, runtime.version === '0.2.3-alpha.4' ? 'pass' : 'fail'))
       }
+      // manageCertifiedProfile selects rc.5 only. No management process,
+      // restart confirmation or inherited Host is attached to this entry.
+      // Never read a replacement from context, the environment or a dump.
+      blockedReason = mode === 'enhanced'
+        ? 'Linux alpha.4 Enhanced requires independently approved dual-mode pins, desired version and supervised restart'
+        : caseId === 'ACC-HOST-019'
+          ? 'pending plan requires the supervised CLI command and receipt ports'
+          : 'alpha.4 requires an independently managed CLI command and tool trace'
     } else if (caseId === 'ACC-HOST-005') {
       const result = await runHost005(context, runtime, env, policy, events)
       extraChecks = result.checks
       blockedReason = result.blockedReason
     } else if (caseId === 'ACC-HOST-022') {
       const result = await runHost022(context, runtime, env, policy, events)
-      extraChecks = result.checks
-      blockedReason = result.blockedReason
-    } else if (caseId === 'ACC-HOST-025') {
-      const result = await runHost025(context, runtime, policy, events, cleanup)
       extraChecks = result.checks
       blockedReason = result.blockedReason
     } else if (SUPPORT_MATRIX_CASES.has(caseId)) {
@@ -2266,7 +2284,7 @@ export async function runCase(contextInput) {
   }
 
   checks.push(...extraChecks)
-  // Cold installation and cancellation exercise the ordinary CLI only. The
+  // Cold installation exercises the ordinary CLI only. The
   // deployment's read-only index refers to sealed records and cannot supply
   // pre-seal observations. Never take a substitute from the driver context.
   const isolated = isolatedStorePrivate(context.scratchRoot, context.home)

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -12,6 +12,7 @@ import {
   buildCliChildEnv,
   cleanCliEnv,
   digestFileMap,
+  enhancedCliCase,
   evaluateDumpConfig,
   evaluateEnglishCommandText,
   findExecutable,
@@ -198,7 +199,7 @@ describe('CLI certified case coverage', () => {
     expect(CASE_PLATFORM['ACC-PLAT-009']).toBe('darwin')
     expect(CASE_PLATFORM['ACC-PLAT-017']).toBe('win32')
     expect(CASE_PLATFORM['ACC-PLAT-018']).toBe('darwin')
-    expect(CASE_PLATFORM['ACC-HOST-019']).toBeUndefined()
+    expect(CASE_PLATFORM).not.toHaveProperty('ACC-HOST-019')
   })
 })
 
@@ -254,6 +255,7 @@ describe('CLI artifact and identity helpers', () => {
     const staged = stageArtifactTarball(artifact)
     try {
       expect(staged.ok).toBe(true)
+      if (!('staged' in staged)) throw new Error('stage failed')
       expect(staged.sha256).toBe(artifact.tarballSha256)
       expect(staged.bytes).toBe(artifact.bytes)
       expect(staged.staged).not.toContain(root)
@@ -263,6 +265,7 @@ describe('CLI artifact and identity helpers', () => {
     }
     const mismatch = stageArtifactTarball({ ...artifact, tarballSha256: '0'.repeat(64) })
     expect(mismatch.ok).toBe(false)
+    if (!('reasons' in mismatch)) throw new Error('missing staging diagnosis')
     expect(mismatch.reasons.join('\n')).toMatch(/sha256 differs/u)
   })
 
@@ -282,9 +285,9 @@ describe('CLI artifact and identity helpers', () => {
     expect(env.DSH_HOME).toBe('/tmp/isolated-home')
     expect(env.DSH_TELEMETRY_DISABLED).toBe('1')
     expect(env.DSH_PERMISSION_MODE).toBe('workspace-write')
-    expect(env.KEEP_ME).toBe('yes')
+    expect(env).toHaveProperty('KEEP_ME', 'yes')
     for (const key of ['DEEPSEEK_API_KEY', 'DEEPSEEK_BASE_URL', 'DEEPSEEK_API_KEY_FILE', 'DSH_TOKEN']) {
-      expect(env[key]).toBeUndefined()
+      expect(env).not.toHaveProperty(key)
     }
   })
 
@@ -297,6 +300,22 @@ describe('CLI artifact and identity helpers', () => {
 })
 
 describe('CLI preflight and exact-axis validation', () => {
+  it.each(['ACC-HOST-019', 'ACC-HOST-025'].flatMap(caseId =>
+    [PLUGIN, 'dsh-plugin-multi-root-workspace'].map(name => [caseId, name] as const),
+  ))('routes %s on Linux alpha.4 for %s without activating by environment', (caseId, name) => {
+    const { context } = contextFixture({
+      caseId, version: '0.2.3-alpha.4', artifactOverrides: { name },
+      overrides: { id: 'CT-cli-linux-alpha4', platform: 'linux', dshVersion: 'dsh-0.2.3-alpha.4' },
+    })
+    const input = { ...context, mode: 'enhanced', env: { DSH_MULTI_ROOT_MODE: 'enhanced' } }
+    expect(enhancedCliCase(input)).toBe(true)
+    expect(buildCliChildEnv(input).DSH_MULTI_ROOT_MODE).toBe('native')
+    expect(enhancedCliCase({ ...input, caseId: 'ACC-HOST-005' })).toBe(false)
+    expect(enhancedCliCase({ ...input, version: DSH_VERSION })).toBe(false)
+    expect(enhancedCliCase({ ...input, artifact: { name: 'unknown' } })).toBe(false)
+    expect(enhancedCliCase({ ...input, target: { ...input.target, platform: 'darwin' } })).toBe(false)
+  })
+
   it('accepts one exact matching target/runtime/artifact and rejects mismatched axes', async () => {
     const fixture = contextFixture()
     const base = {
@@ -312,7 +331,7 @@ describe('CLI preflight and exact-axis validation', () => {
     }
     const ok = await preflight(base)
     expect(ok.ok).toBe(true)
-    expect(ok.details.tools.pnpm).toBeTruthy()
+    expect(ok.details.tools?.pnpm).toBeTruthy()
 
     expect((await preflight({ ...base, backend: 'bwrap' })).ok).toBe(false)
     expect((await preflight({ ...base, mode: 'enhanced', target: target({ modes: ['native'] }) })).ok).toBe(false)
@@ -396,15 +415,29 @@ describe('CLI command output evaluator', () => {
   ].join('\n')
 
   it.each([
-    ['ACC-HOST-019', DSH_VERSION, false, 'unconfirmed'],
-    ['ACC-HOST-019', '0.2.3-alpha.4', false, 'recovered'],
-    ['ACC-HOST-025', '0.2.3-alpha.4', false, 'throws'],
-    ['ACC-HOST-019', DSH_VERSION, false],
-    ['ACC-HOST-019', '0.2.3-alpha.4', false],
-    ['ACC-HOST-025', '0.2.3-alpha.4', false],
-    ['ACC-HOST-019', DSH_VERSION, true],
-    ['ACC-HOST-025', '0.2.3-alpha.4', true],
-  ] as const)('keeps %s %s cancellation independent of managed proof (write=%s) [row %#]', async (caseId, version, write, stopFailure) => {
+    ['ACC-HOST-019', DSH_VERSION, false, 'missing-close'],
+    ['ACC-HOST-019', '0.2.3-alpha.4', false, 'cleanup'],
+    ['ACC-HOST-025', '0.2.3-alpha.4', true, 'cleanup'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'incomplete'],
+    ['ACC-HOST-019', DSH_VERSION, true, 'incomplete'],
+    ['ACC-HOST-019', DSH_VERSION, true, 'thrown'],
+    ['ACC-HOST-019', DSH_VERSION, true, 'signal'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'signal'],
+    ['ACC-HOST-019', DSH_VERSION, true, 'timeout'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'timeout'],
+    ['ACC-HOST-025', '0.2.3-alpha.4', true, 'overflow'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'overflow'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'descendant'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'exit'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'installed'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'archive'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'extra'],
+    ['ACC-HOST-019', DSH_VERSION, false, 'normal'],
+    ['ACC-HOST-019', '0.2.3-alpha.4', false, 'normal'],
+    ['ACC-HOST-025', '0.2.3-alpha.4', false, 'normal'],
+    ['ACC-HOST-019', DSH_VERSION, true, 'normal'],
+    ['ACC-HOST-025', '0.2.3-alpha.4', true, 'normal'],
+  ] as const)('keeps %s %s cold checks independent of managed proof (write=%s) [row %#]', async (caseId, version, write, variant) => {
     const { context, artifact, cli } = contextFixture({ caseId, version, overrides: { dshVersion: 'dsh-' + version } })
     context.runtime.versions = { [version]: { cli, version } }
     const profile = join(context.home, 'profiles', 'headless')
@@ -416,51 +449,98 @@ describe('CLI command output evaluator', () => {
     }))
     writeFileSync(join(dir, 'package.json'), files.get('package.json') as Buffer)
     writeFileSync(join(dir, 'lib', 'index.js'), files.get('lib/index.js') as Buffer)
+    if (variant === 'incomplete') mkdirSync(join(context.home, 'cache', 'a/'.repeat(34)), { recursive: true })
+    const emptyConfig = [
+      '# dsh profile root — an empty entry list. The tree is composed as patches:',
+      "# each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any",
+      '# --patch overlays. Edit cordis.patch.yml, not this file.',
+      '[]', '',
+    ].join('\n')
+    const late = join(context.scratchRoot, 'late')
     writeFileSync(cli, `
-      if (process.argv.includes('--dump-config')) console.log(${JSON.stringify(coldDump)})
+      import { writeFileSync } from 'node:fs'
+      import { spawn } from 'node:child_process'
       if (process.argv.includes('--version')) console.log(${JSON.stringify(version)})
-      if (process.argv.at(-1) === '-') {
-        if (${write}) (await import('node:fs')).writeFileSync('marker', 'unexpected')
-        process.stdin.resume()
+      if (process.argv.at(-1) === '-') process.exit(9)
+      if (process.argv.includes('--dump-config')) {
+        const variant = ${JSON.stringify(variant)}
+        if (${write}) writeFileSync(variant === 'incomplete' ? ${JSON.stringify(join(context.home, 'marker'))} : 'marker', 'unexpected')
+        if (variant === 'archive') writeFileSync(${JSON.stringify(artifact.tarball)}, 'mutated')
+        if (variant === 'installed') writeFileSync(${JSON.stringify(join(dir, 'lib', 'index.js'))}, 'mutated')
+        if (variant === 'extra') {
+          const path = ${JSON.stringify(join(profile, 'cordis.yml'))}
+          writeFileSync(path, ${JSON.stringify(emptyConfig)})
+          writeFileSync(path + (process.platform === 'win32' ? '.extra' : ':extra'), 'unexpected')
+        }
+        if (['descendant', 'exit', 'timeout'].includes(variant)) {
+          spawn(process.execPath, ['-e', "setTimeout(()=>require('node:fs').writeFileSync('../late','alive'),900)"],
+            { stdio: 'ignore' }).unref()
+        }
+        if (variant === 'signal' && process.platform !== 'win32') process.kill(process.pid, 'SIGTERM')
+        if (variant === 'timeout') setInterval(() => {}, 1000)
+        if (variant === 'exit') process.exitCode = 7
+        console.log(${JSON.stringify(coldDump)})
       }
     `)
-    const stop = vi.fn().mockRejectedValueOnce(new Error('first stop failed'))
-    if (stopFailure) {
-      if (stopFailure === 'throws') stop.mockRejectedValueOnce(new Error('retry failed'))
-      else stop.mockResolvedValueOnce({ ok: true })
-      vi.spyOn(supervisor, 'startSupervisedProcess').mockReturnValueOnce({
-        stop, exitInfo: () => stopFailure === 'recovered' && stop.mock.calls.length === 2 ? { code: 1 } : undefined,
-      } as unknown as ReturnType<typeof supervisor.startSupervisedProcess>)
-    }
+    const bounded = supervisor.runBounded
+    vi.spyOn(supervisor, 'runBounded').mockImplementation(async (command, args, options) => {
+      if (!args.includes('--dump-config')) return bounded(command, args, options)
+      const dump = await bounded(command, args, {
+        ...options,
+        ...(variant === 'timeout' && { timeoutMs: 750 }),
+        ...(variant === 'overflow' && { maxBytes: 100 }),
+        ...(variant === 'missing-close' && { onSpawn: undefined }),
+      })
+      if (variant === 'thrown') throw new Error('cleanup threw')
+      // Windows process.kill would terminate the target without a signal exit.
+      if (process.platform === 'win32' && variant === 'signal') return { ...dump, code: 1, error: 'Job interrupted by SIGTERM' }
+      return variant === 'cleanup' ? { ...dump, code: 1, error: 'group cleanup failed' } : dump
+    })
     const result = await runCase({
       ...context, managed: { session: 'another-session', installed: true },
       managedSource: { inspectManagedEvidence() { throw new Error('untrusted source') } },
     })
+    const effects = result.checks.find((item: { id: string }) => item.id === 'cli-cold-config-effects')
+    if (['descendant', 'exit', 'timeout'].includes(variant)) {
+      await new Promise(resolve => setTimeout(resolve, 1100))
+      expect(existsSync(late)).toBe(false)
+      expect(result.cleanup).toMatchObject({ ok: true, processStopped: true })
+    }
+    if (['cleanup', 'thrown', 'missing-close', 'signal', 'timeout', 'overflow', 'incomplete'].includes(variant)) {
+      const cleanupFailed = ['cleanup', 'thrown', 'missing-close'].includes(variant)
+      expect(result.status).toBe('fail')
+      expect('infrastructureFailure' in result && !!result.infrastructureFailure).toBe(!write)
+      expect(result.cleanup).toEqual({
+        ok: !cleanupFailed, processStopped: !cleanupFailed,
+        errors: cleanupFailed ? [variant === 'cleanup' ? 'group cleanup failed' : variant === 'thrown' ? 'cleanup threw' : 'process exit unconfirmed'] : [],
+      })
+      expect(effects?.result).toBe(write ? 'fail' : cleanupFailed || variant === 'incomplete' ? 'not-run' : 'pass')
+      expect(result.observation).toContain(({ cleanup: 'group cleanup failed', thrown: 'cleanup threw', 'missing-close': 'process exit unconfirmed',
+        signal: 'interrupted', timeout: 'timeout', overflow: 'output limit exceeded', incomplete: 'incomplete' } as Record<string, string>)[variant])
+      return
+    }
+    if (variant === 'exit' || variant === 'installed' || variant === 'extra' || variant === 'archive') {
+      expect(result.status).toBe('fail')
+      expect(result).not.toHaveProperty('infrastructureFailure')
+      expect(effects?.result).toBe(variant === 'exit' ? 'pass' : 'fail')
+      expect(result.checks.find((item: { id: string }) => item.id === 'dump-config-plugin-rows')?.result).toBe(variant === 'exit' ? 'fail' : 'pass')
+      return
+    }
     for (const id of ['installed-identity', 'dump-config-plugin-rows', 'exact-runtime-version']) {
       expect(result.checks, result.observation).toContainEqual(expect.objectContaining({ id, result: 'pass' }))
     }
-    if (stopFailure) {
-      expect(stop).toHaveBeenCalledTimes(2)
-      expect(stop).toHaveBeenNthCalledWith(2, { retry: true })
-      expect(result.infrastructureFailure).toBe(true)
-      expect(result.status).toBe('fail')
-      expect(result.observation).toContain('first stop failed')
-      expect(result.cleanup).toEqual({
-        ok: false, processStopped: stopFailure === 'recovered',
-        errors: stopFailure === 'recovered' ? ['first stop failed'] : ['first stop failed', stopFailure === 'throws' ? 'retry failed' : 'process exit unconfirmed'],
-      })
-      return
-    }
-    const prefix = caseId === 'ACC-HOST-025' ? 'alpha4-' : ''
     expect(result.checks).toContainEqual(expect.objectContaining({
-      id: prefix + 'cancelled-headless-no-side-effect', result: write ? 'fail' : 'pass', zeroSideEffect: !write,
+      id: 'cli-cold-config-effects', result: write ? 'fail' : 'pass',
     }))
     expect(result.status).toBe(write ? 'fail' : 'blocked')
-    expect(result.observation).toContain(write ? prefix + 'cancelled-headless-no-side-effect' : 'independent managed CLI observations unavailable')
-    expect(result.events.some(item => item.result === 'not-run')).toBe(!write)
-    expect(result.checks.filter(item => item.capabilities && item.result === 'pass')).toEqual([])
-    expect(result.checks.some(item => item.id.startsWith('capability-'))).toBe(false)
-    expect(result.events.some(item => item.kind === 'managed-observation')).toBe(false)
+    expect(result.observation).toContain(write ? 'cli-cold-config-effects'
+      : caseId === 'ACC-HOST-019' ? 'pending plan requires' : 'independently managed CLI')
+    expect(result.checks.some((item: { kind: string; id: string }) => item.kind === 'deny' || item.id.includes('cancel'))).toBe(false)
+    expect(result.events.some((item: { kind: string }) => item.kind === 'cancel')).toBe(false)
+    expect(result.events.some((item: { result: string }) => item.result === 'not-run')).toBe(!write)
+    expect(result.checks.filter((item: { capabilities?: unknown; result: string }) => item.capabilities && item.result === 'pass')).toEqual([])
+    expect(result.checks.some((item: { id: string }) => item.id.startsWith('capability-'))).toBe(false)
+    expect(result.events.some((item: { kind: string }) => item.kind === 'managed-observation')).toBe(false)
   })
 
   it.each([['ACC-HOST-019', '0.2.1-rc.1'], ['ACC-HOST-025', DSH_VERSION]])('blocks %s outside its pins', async (caseId, version) => {
@@ -558,7 +638,7 @@ describe('CLI runCase negative and blocked paths', () => {
     const unsupported = contextFixture({ caseId: 'ACC-HOST-999' })
     const unsupportedResult = await runCase(unsupported.context)
     expect(unsupportedResult.status).toBe('blocked')
-    expect(unsupportedResult.checks.every(item => item.result !== 'pass')).toBe(true)
+    expect(unsupportedResult.checks.every((item: { result: string }) => item.result !== 'pass')).toBe(true)
 
     const wrongBackend = contextFixture({ caseId: 'ACC-HOST-019' })
     wrongBackend.context.backend = 'bwrap'
@@ -600,7 +680,7 @@ describe('CLI runCase negative and blocked paths', () => {
     expect(mismatchResult.checks).toEqual([
       expect.objectContaining({ id: 'artifact-tarball-staging', result: 'fail' }),
     ])
-    expect(mismatchResult.checks.some(item => item.result === 'pass')).toBe(false)
+    expect(mismatchResult.checks.some((item: { result: string }) => item.result === 'pass')).toBe(false)
 
     const failureRoot = scratch()
     const installFailure = contextFixture({ root: failureRoot, caseId: 'ACC-HOST-019' })
@@ -610,7 +690,7 @@ describe('CLI runCase negative and blocked paths', () => {
     expect(failed.checks).toEqual([
       expect.objectContaining({ id: 'install-packed-artifact', kind: 'artifact', result: 'fail' }),
     ])
-    expect(failed.checks.some(item => item.kind === 'allow' && item.result === 'pass')).toBe(false)
+    expect(failed.checks.some((item: { kind: string; result: string }) => item.kind === 'allow' && item.result === 'pass')).toBe(false)
     expect(failed.cleanup.ok).toBe(true)
     expect(failed).not.toHaveProperty('infrastructureFailure')
   })

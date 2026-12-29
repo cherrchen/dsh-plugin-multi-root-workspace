@@ -4,7 +4,7 @@ id: dev-stage-6-testing
 type: development
 status: current
 lang: zh
-date: 2026-12-22
+date: 2026-12-30
 ---
 
 # Stage 6 测试设施
@@ -31,15 +31,7 @@ date: 2026-12-22
 
 ### 运行前核对组合与测试位置
 
-**外部实证清单。** 在已安装依赖的检出中执行 `node scripts/collect-stage6-external.mjs`。该[采集驱动](../../scripts/collect-stage6-external.mjs)只报告环境变量名是否存在，隔离环境后用 Vitest 的 collect 展开 runtime 标题，不运行测试、读取现场描述符或启动后端。`runtime` 按相对文件和完整标题生成 ID，列出前置输入、定位行与观察项。SSH、Broker、Windows OpenSSH、私有 sshd、Helper 安装、切换与 WSL2 分开排期。三项 Debian 终止操作另需获准销毁的独占发行版。准备步骤计入声明数，不证明后续业务已运行。
-
-传入 `--report <单次 Vitest JSON 文件>` 可在原检出中按文件和标题定位该次状态。每次只读一份原件，输出摘要、文件状态 `files`、套件计数 `suiteCounts`、断言计数、逐 ID 状态及未报项。含失败断言的文件必须失败。文件也可能因装载或钩子单独失败，此时保留套件失败和已有断言，未报 ID 仍列入 `missing`。
-
-Vitest 4.1.12 把文件本身和嵌套套件都计入总数。每个文件先计一个根，再按该文件内各断言的 `ancestorTitles` 逐层统计不同的非空路径前缀。同一路径只计一次，跨文件分别统计。报告总数不得低于此下限。空套件、同名套件等可能无法从断言中区分，实际总数可以更高。
-
-命令成功表示清单已生成。非空报告的 `runnerSuccess` 在套件和断言均无失败时才为真，全跳过也可能为真。状态未知、条目重复、计数或成功标记矛盾时停止，保留原件另查。报告、描述符和诊断留在独立受控环境，禁止归档秘密或本机绝对路径。运行[专测](../../tests/collect-stage6-external.test.mjs)用 `node --test tests/collect-stage6-external.test.mjs`。
-
-`product.live` 与 `product.manual` 分别投影下述 T 清单的组合、附证、前提、现场操作与逐断言原件要求。先由独立管理方核实[隔离安装和旧写入方持续排除](../architecture/managed-installation.md)，再由操作员在实际 Host 操作，独立观察人记录输入、结果、退出和恢复。每个必需组合分别按[独立运行证据](../reference/stage-6-engineering-foundation.md#独立运行证据)留存 JSONL、封套和观察摘要，其他组合保留适用性依据。清单不产生登记、认证或签认。
+现场测试排期与单次报告核对见[外部实证清单](./stage-6-external.md)。
 
 先按[逐例选择表](../../scripts/stage6-trace/product.json)和冻结登记核对适用范围。[追踪模块](../../scripts/lib/stage6-trace.mjs)的 `stage6ProductTrace()` 分别返回设计展开、断言、义务、伴随原件要求和 `scope`。独立复核人核对原始前提和七轴选择，以 `JSON.stringify(scope)` 的 UTF-8 字节保存清单，不追加换行，另行保管摘要。执行方用 `assertStage6Scope(scope)` 比对原件。两包分别取证，无直接 CT 的用例保留空目标。检查清单一致性不能代替逐例的真实观察和独立复核。
 
@@ -82,6 +74,12 @@ CLI 与 Web 驱动读取 `dsh --version` 时，只采信正常退出且标准输
 [产品对账](../../scripts/check-stage6-product.mjs)先核对裸包、Registry 兼容行和私有启动器各自的输出文件、入口标记与源模块，防止多个入口名指向同一个有效块。随后分别遍历 Host 静态与动态导入，逐入口核对安装桥接、启动器、安装器、组合根、Owner、Follower、IPC 和 SQLite 的非空输出。模块记录必须与所在块的成员清单相符；两处任一列出测试夹具均阻断。图可达不证明实际调用、旧写入方停用或保护交接。
 
 [CLI 驱动](../../scripts/lib/certification-drivers/cli.mjs)在普通安装后解析 `headless --dump-config` 的 YAML 行，按[冷启动组合](../architecture/local-workspace.md#组件与依赖)核对双原生 Provider、当前制品的行序、裸包锚点与禁用的 Auto Review。历史 Registry、混装或重复行均拒绝。这一步只证明普通安装，不为受管命令、迁移、激活或执行准入提供运行证据。
+
+HOST-019 与 HOST-025 用 `runBounded` 执行有限时长的普通配置读取，按[资源合同](../contracts/engineering-resource-governance.md)回收所属进程树。中断、超时、输出溢出或回收异常后仍比较工作区、隔离 DSH 目录（含安装树）、原包与暂存包。快照按相对路径和文件摘要比对，符号链接只比较链接本身。只允许首次生成精确路径 `profiles/headless/cordis.yml` 且内容符合两版 DSH 的空 `PROFILE_ROOT_CONFIG`。超出遍历或读取预算、读取不完整、回收未确认时均不得声称未变。已观测到的写入和普通配置失败保留，单独的基础设施故障不计产品失败。普通 `runCase` 缺少私有部署交接时返回 blocked，不从参数、环境或封存后的索引推断确认和授权。
+
+HOST-019 在 rc.5 和 alpha.4 各自的专用空 Store、隔离主根与空候选目录运行。受管 POSIX 子进程在 [serveInstalledHost](../../src/production/launcher.ts) 捕获部署方法前绑定[取消探针](../../scripts/lib/certification-drivers/cli-plan.mjs)的 `confirmRoots`，保留部署方的 `lookupApproved`。在 `start` 内用同一会话调用 `run`。探针只发起一次 `/add-dirs`，核对挂起的计划、请求与初始视图，再通过 `planPending` 通知隔离终端发送 Ctrl-C。未到挂起就退出时通知为 false。子进程收到 SIGINT 后用同一命令服务取消原计划。核对确认信号中止、取消应答、原命令错误码、目录戳及其直接条目和前后视图。用独立时限查原请求回执，迟答无效，丢失答复且查不到回执时仍为未知，禁止重交。后读失败须保留已见提交、矛盾应答或目录变更。管理进程确认退役后用 `inspectRetiredCliStore` 只读检查修订、提交、回执、消费、授权与成员。独立复核仍需实际终端中断、退出码和副作用原件。Windows 控制台另验。
+
+`CT-cli-linux-alpha4` 的两个用例各按 scoped 和 alias 分开核验。Enhanced 先检查普通冷安装，再由独立管理方提供双模式批准、期望版本和重启确认。[管理入口](../../scripts/lib/managed-installation.mjs)的 `manageCertifiedProfile` 目前只接受 rc.5，不能据此给 alpha.4 调用 [activateEnhanced](../../packages/distribution/src/internal/supervisor.ts)。运行 `pnpm exec vitest run tests/engineering/certification-cli-cases.spec.ts tests/engineering/certification-cli-plan.spec.ts` 核对路由、错误分类及取消协议。夹具不计入正式认证。
 
 `releases` 在干净的 Linux 检出上用 `build-artifacts.mjs --fresh` 构建一次，封存两个原包、清单、构建输出、`builder.json` 与 metafile。三个 `s66` 作业下载同一尝试的 `s66-candidate`，由 [shared-pair.mjs](../../scripts/ci/shared-pair.mjs) 核对提交、树和包字节后在本机暂存。
 

@@ -74,7 +74,8 @@ describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () =
     const { stableJson, defaultDefinitions, defaultRequirements } =
       await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
     const requirements = defaultRequirements().filter((r: { operation: string }) =>
-      ['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive', 'worktree'].includes(r.operation))
+      ['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive', 'worktree'].includes(r.operation) ||
+      (variant === 'success' && r.operation === 'bash'))
     const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||
       requirements.some((row: { all: string[] }) => row.all.includes(def.id)) ||
       requirements.some((row: { extra: { require: string[] }[] }) => row.extra.some(item => item.require.includes(def.id))))
@@ -154,6 +155,12 @@ describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () =
       expect(await successor.stop()).toBe(true)
       for (const mode of ['native', 'enhanced']) {
         expect(existsSync(join(base, 'started-' + mode))).toBe(true)
+        if (process.platform === 'darwin' && dsh === '0.2.3-alpha.4') {
+          expect(readFileSync(join(base, 'primary', 'bash-' + mode), 'utf8')).toBe(mode)
+          expect(existsSync(join(base, 'denied-' + mode))).toBe(false)
+          expect(existsSync(join(base, 'preserved-' + mode))).toBe(true)
+          expect(existsSync(join(base, 'drained-' + mode))).toBe(true)
+        }
         expect(existsSync(join(base, 'released-' + mode))).toBe(true)
       }
       const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })

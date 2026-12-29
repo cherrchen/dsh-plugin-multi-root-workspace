@@ -4,7 +4,7 @@ id: dev-stage-6-remediation-ci
 type: development
 status: current
 lang: zh
-date: 2026-12-29
+date: 2026-12-30
 ---
 
 # Stage 6-R 临时开发检查
@@ -41,9 +41,9 @@ Windows 九回执旅程用 `DSH_WORKTREE_TRACE=time` 记录分段同步栈采样
 
 Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 
-Linux Authority 逐文件核对下表十五组专项。少于下限、漏跑、跳过或失败均阻断。调用与派发、Host 与调度两组另核对完整套件路径、标题和通过状态，仅覆盖当前安装的精确版本。
+Linux Authority 逐文件检查下表十五组。低于下限、漏跑、跳过或失败均阻断。调用与派发、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
 
-受管装配同时在 Linux、macOS 和 Windows 运行，分别由 `authority`、`native-macos` 和 `authority-windows` 作业核对模式、套件与测试标题组成的完整清单。Native 和 Enhanced 各 42 项，另有真实 DSH guard 的拒绝检查，以及通过临时 SQLite Owner 读取视图但缺少受信票据的拒绝检查。每项须恰好通过一次。清单不依赖执行顺序，首个失败及重试按提交和尝试号分别保留。
+Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-windows` 核对受管装配的模式、套件和标题。Native、Enhanced 各 42 项，另验真实 DSH guard 拒绝及从临时 SQLite Owner 读取视图后缺受信票据的拒绝。每项须恰好通过一次，顺序不限。按提交和尝试号分存首次失败及重试。
 
 私有 SSH 核验使用模拟监督端口。Native 的品牌夹具只验证接口行为。未提供实际后端证明时，Windows 检查应当拒绝。这些结果不能证明 SSH 连接成功或受管部署可用。
 
@@ -54,7 +54,7 @@ Linux Authority 逐文件核对下表十五组专项。少于下限、漏跑、�
 | [分步文件效果](../../tests/contracts/file-effects-stage6.spec.ts) | 4 | 私有临时文件与模拟准入 |
 | [进程准入与复用](../../tests/contracts/process-fence-stage6.spec.ts) | 4 | 模拟准入和进程句柄 |
 | [安装操作要求](../../tests/contracts/managed-operation-needs-stage6.spec.ts) | 60 | 49 条操作、缺少可选项、附加约束、旧表、无效标识、未知项与不可变快照，逐项匹配完整标题 |
-| [调用与派发](../../tests/contracts/managed-dispatch-stage6.spec.ts) | 103 | 原调用、嵌套、参数、信号和操作要求，模拟适配器及 OPS 等待后复核 |
+| [调用与派发](../../tests/contracts/managed-dispatch-stage6.spec.ts) | 118 | 分别核对原 103 项和全部 118 项摘要。原有调用、嵌套、参数、信号、操作要求及 OPS 复核不变。新增前台 Bash 模拟准入各模式 4 项、退役 7 项 |
 | [Host 与调度](../../tests/integration/lifecycle-hosts.integration.spec.ts) | 9 | Host 夹具、实际 DSH 写工具与 guard 接缝、过期投影、能力条件与混合 Provider 拒绝 |
 | [已安装的会话身份](../../tests/contracts/managed-session-ids-stage6.spec.ts) | 36 | 两种模式下的原始标识、连接内映射、提案来源和过期拒绝，使用模拟端口 |
 | [已安装的调用身份](../../tests/contracts/managed-call-ids-stage6.spec.ts) | 69 | 两种模式下的原始标识、重复调用、父子关系、单次消费和失效拒绝，使用模拟端口 |
@@ -71,11 +71,11 @@ Windows 作业逐标题核对[两项 Win64 绑定回归](../../tests/integration
 
 Windows 作业还运行[现有 OPS 兼容测试](../../tests/ops-compat.spec.ts)，单列准备阶段的九项拒绝。每项按完整标题核对且须通过，其他平台的条件跳过另列。
 
-驱动作业先构建本次检出，再运行[工程资源策略回归](../../tests/engineering/engineering-resource-policy.spec.ts)核对制品复用与测试分组。至少 18 项须全部通过，其中测试分组清单须恰好通过一次。
+Linux 驱动作业构建后运行[资源策略回归](../../tests/engineering/engineering-resource-policy.spec.ts)，复核制品复用和测试分组。至少 18 项全过，分组清单恰好通过一次。
 
-同一作业运行[能力输入](../../tests/engineering/capability-inputs.spec.ts)和[认证覆盖](../../tests/engineering/certification-coverage.spec.ts)的全部回归，分别至少 29 项和 17 项。构建键冲突、原始拒绝码、跨能力对照和跨运行配对共七项各须恰好通过一次。开发记录保留逐项结果，正式实证仍按[受管观察核验](../architecture/distribution-managed-observation.md)取得。
+[能力输入](../../tests/engineering/capability-inputs.spec.ts)至少 29 项、[认证覆盖](../../tests/engineering/certification-coverage.spec.ts)至少 17 项，均须全过。构建键冲突、原始拒绝码、跨能力对照和跨运行配对共七项各须恰好通过一次。
 
-这些检查只覆盖各自的交错顺序。受管 Host、平台执行、真实安装和独立信任证明另行取证。
+同一作业按完整标题摘要核对 `certification-cli-cases` 43 项和 `certification-cli-plan` 28 项，各须恰好通过一次。保留逐项结果。rc.5 上的双版本夹具仅验证所测交错，真实安装、受管 Host、平台执行与独立证明另按[受管观察核验](../architecture/distribution-managed-observation.md)取证。
 
 #### 安装与退役
 

@@ -137,6 +137,8 @@ jobs:
             os: ubuntu-latest
             files: >-
               tests/engineering/capability-inputs.spec.ts
+              tests/engineering/certification-cli-cases.spec.ts
+              tests/engineering/certification-cli-plan.spec.ts
               tests/engineering/certification-coverage.spec.ts
               tests/engineering/certification-desktop-tui.spec.ts
               tests/engineering/certification-tui-cases.spec.ts
@@ -188,7 +190,7 @@ jobs:
           fi
           read -r -a files <<< "$FILES"
           if [[ "$LANE" == activation-macos ]]; then
-            activation_dir= activation_id=
+            activation_dir='' activation_id=''
             activation_stamp() {
               local stamp
               stamp=$(LC_ALL=C /usr/bin/stat -f '%d:%i:%.9FB:%u:%p' "$1" 2>/dev/null) || return 1
@@ -500,6 +502,8 @@ jobs:
           const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
+          const cliCases = casePaths('tests/engineering/certification-cli-cases.spec.ts')
+          const cliPlan = casePaths('tests/engineering/certification-cli-plan.spec.ts')
           const hostDispatch = casePaths('tests/integration/lifecycle-hosts.integration.spec.ts')
           const panel = observe('tests/client-panel.spec.tsx', [
             'keeps a new committed receipt when a pre-commit list arrives after reopening',
@@ -542,7 +546,7 @@ jobs:
             authorityProtocol, managedSsh, managedOps, windowsOps, winBindings,
             worktreeSettings, worktreeSwitch, worktreeTrace,
             reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
-            managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, certification: false,
+            managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
             nativeJourneys,
             enhancedJourneys,
             retirementContinuity,
@@ -681,9 +685,23 @@ jobs:
             assert.equal(managedNeeds?.length, 60)
             assert.equal(caseDigest(managedNeeds),
               '57874781bbc85fcb404ecfd1ce1990b6a3169a4e638762c33d5386702fe94be2', 'installed operation requirements changed')
-            assert.equal(managedDispatch?.length, 103)
+            const foreground = new Set([
+              ...['native', 'enhanced'].flatMap(mode =>
+                ['launch', 'lost-service', 'missing-definition', 'changed-after-ops'].map(variant =>
+                  'private ' + mode + ' adapter with simulated evidence orders one foreground Bash admission and rechecks the bound source for ' + variant)),
+              'foreground Bash retirement stops new work before cancellation and waits for DSH result delivery',
+              'foreground Bash retirement joins the original process range even after receiving the cancellation result',
+              ...['wrong-call', 'missing-result', 'lost-delivery', 'unknown-exit', 'failed-termination'].map(fault =>
+                'foreground Bash retirement retains an incomplete retirement when the provider reports ' + fault),
+            ])
+            assert.equal(foreground.size, 15)
+            assert.equal(managedDispatch?.length, 118)
+            const originalDispatch = managedDispatch.filter(test => !foreground.has(test.fullName))
+            assert.equal(originalDispatch.length, 103)
+            assert.equal(caseDigest(originalDispatch),
+              'edec21d69bfe29bab83c41aa599dc15b7f2c903e6821a82a477520b186ab3e00', 'original managed dispatch cases changed')
             assert.equal(caseDigest(managedDispatch),
-              'edec21d69bfe29bab83c41aa599dc15b7f2c903e6821a82a477520b186ab3e00', 'managed dispatch cases changed')
+              '032257e1b8566266fff6aabc0fa683fb9296419a2e3b423ba4d7504c98765542', 'managed dispatch cases changed')
             assert.equal(hostDispatch?.length, 9)
             assert.equal(caseDigest(hostDispatch),
               '15e24f394979bfbf184e6a0d0ef644889f7fa588afc67ec102272518d6219b94', 'host dispatch cases changed')
@@ -696,7 +714,7 @@ jobs:
               ['tests/contracts/managed-ssh-stage6.spec.ts', 121],
               ['tests/contracts/managed-ops-stage6.spec.ts', 176],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
-              ['tests/contracts/managed-dispatch-stage6.spec.ts', 103],
+              ['tests/contracts/managed-dispatch-stage6.spec.ts', 118],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
               ['tests/contracts/files-service-scope-stage6.spec.ts', 10],
@@ -729,6 +747,12 @@ jobs:
             for (const test of cleanup) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'drivers') {
+            assert.equal(cliCases?.length, 43)
+            assert.equal(caseDigest(cliCases),
+              '65f28751d383ca6e95d14e0fb1f0e6e957d6e9e28105bfecdb340853dbc86da8', 'CLI driver cases changed')
+            assert.equal(cliPlan?.length, 28)
+            assert.equal(caseDigest(cliPlan),
+              'c1a9a0e70af24507ce2ac3a8a85c0807df048846dc4f231efb04e404b9c4e65c', 'CLI pending plan cases changed')
             for (const [file, minimum] of [['capability-inputs', 29], ['certification-coverage', 17]]) {
               const suite = rows.find(row => row.file === 'tests/engineering/' + file + '.spec.ts')
               assert.ok(suite && suite.passed === suite.total && suite.passed >= minimum, file)

@@ -81,11 +81,11 @@ function matches(first: Prepared, current: Prepared, preparing: boolean) {
 }
 
 /** The source is selected by the Host adapter, never from the DSH payload.
- *  Only the file adapter is presently wired. PTY input must stay out of the
+ *  Foreground Bash has no retained worker. PTY input must stay out of the
  *  admission path. Persistent runtime.run retains the run_code tool identity. */
 export function toolRequirements(
   requirements: readonly CapabilityNeed[], invocation: Invocation, facts: Facts,
-  source: 'file' | 'ptc-resubmit' | 'pty-input',
+  source: 'file' | 'bash' | 'ptc-resubmit' | 'pty-input',
 ): Result<readonly CapabilityNeed[]> {
   const row = requirements.find(candidate => candidate.operation === invocation.tool)
   if (!row) return fail(missing, 'no installed requirement for this operation')
@@ -100,6 +100,8 @@ export function toolRequirements(
   if (source === 'pty-input' || invocation.tool === 'terminal_send') {
     return fail(missing, 'terminal input requires the live PTY owner and original snapshot, not a new root admission')
   }
+  if (source === 'bash' && invocation.tool === 'bash' && invocation.kind === 'process' &&
+    !invocation.targets.length && facts['run.covered'] === false) return ok([row])
   if (source !== 'file' || invocation.kind !== 'write' || !['write', 'edit', 'apply_patch'].includes(invocation.tool)) {
     return fail(missing, 'no live adapter for this operation')
   }
@@ -113,7 +115,7 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
   // replayable; a later prepare with the same call ID has a new object.
   const seen = new WeakSet<DispatchExecution>()
   const guards = new WeakMap<DispatchExecution, Guarded>()
-  const { preserveRead: read, prepare, around, resolve: readCall } = port
+  const { preserveRead: read, prepare, around, boundBash, resolve: readCall } = port
   const run = installed?.run ?? host.runManaged.bind(host)
   const preserveRead = (exec: DispatchExecution) => installed && !host.enhanced && exec.environment === undefined &&
     ['read', 'read_image', 'list', 'glob', 'grep'].includes(exec.name) && read === port.preserveRead && read?.call(port, exec) === true
@@ -141,17 +143,22 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
       if (invocation.tool !== exec.name || invocation.origin.hostRun !== host.binding.hostRun) {
         return fail('invalid-composition', 'the installed operation does not belong to this dispatch')
       }
-      const selected = toolRequirements(installed.requirements, invocation, facts, 'file')
+      const definition = source.definition as { name?: unknown; execute?: unknown } | undefined
+      const bash = exec.name === 'bash' && installed.release === '0.2.3-alpha.4' &&
+        definition?.name === 'bash' && typeof definition.execute === 'function' &&
+        boundBash === port.boundBash && boundBash?.call(port, exec) === true
+      const selected = toolRequirements(installed.requirements, invocation, facts, bash ? 'bash' : 'file')
       if (!selected.ok) return selected
       requirements = selected.value
       // Both released pipelines provide token and root. The parent is a token
       // on rc.5 and a { token, environment } record on alpha.4.
       if (call.value.need !== undefined || !prepare || !around || invocation.env.kind !== 'local' ||
-        !isDeepStrictEqual(facts, { 'session.workspaceWrite': true, 'dispatch.known': true, 'target.unrestricted': false }) ||
+        !isDeepStrictEqual(facts, { 'session.workspaceWrite': true, 'dispatch.known': true, 'target.unrestricted': false,
+          ...(bash && { 'run.covered': false }) }) ||
         source.sessionId !== invocation.origin.session || source.digest !== invocation.args ||
         source.parent !== undefined || source.parentCallId !== undefined || invocation.parent !== undefined ||
         typeof source.token !== 'symbol' || source.root !== invocation.call || !source.signal || source.signal !== budget.signal) {
-        return fail('invalid-composition', 'the installed file operation is not bound to this live call')
+        return fail('invalid-composition', 'the installed operation is not bound to this live call')
       }
     }
     if (!requirements?.length) return fail(missing, 'no installed requirement for this operation')
@@ -183,7 +190,7 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
         return stale
       }
       seen.add(exec)
-      if (installed && (inFileDispatch() || inOpsProjection())) return stale
+      if (installed && (inFileDispatch() || inOpsProjection() || activeOperationFrame()?.invocation.kind === 'process')) return stale
       if (preserveRead(exec)) {
         guards.set(exec, { source: identify(exec) })
         return
@@ -209,7 +216,7 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
       unwrap(live(exec))
       throw new Error(initial.denied)
     }
-    if (installed && (inFileDispatch() || inOpsProjection())) throw new Error(stale)
+    if (installed && (inFileDispatch() || inOpsProjection() || activeOperationFrame()?.invocation.kind === 'process')) throw new Error(stale)
     if (initial && !initial.call && preserveRead(exec) && sameSource(initial.source, identify(exec))) return await next()
     unwrap(live(exec))
     if (!initial?.call || !sameSource(initial.source, identify(exec))) throw new Error(stale)
@@ -272,9 +279,10 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
           if (consumed) throw Object.assign(new Error(stale), { code: stale })
           consumed = true
           unwrap(current())
+          if (invocation.kind === 'process') return await next()
           return await withFileDispatch(host, invocation, prepared.invocation, prepared.source, budget,
             () => sameSource(initial.source, identify(exec)) && host.opsDispatchGuard() === ops, next)
-        }))
+        }, () => current().ok))
       }
       if (capture?.enabled) {
         return await runManagedOps(capture, accepted, budget, stillActive, enter, check => { handoff = check })

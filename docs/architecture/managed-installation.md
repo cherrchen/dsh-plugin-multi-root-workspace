@@ -4,7 +4,7 @@ id: arch-managed-installation
 type: architecture
 status: current
 lang: zh
-date: 2026-12-29
+date: 2026-12-30
 ---
 
 # 受管安装与冷启动
@@ -96,7 +96,9 @@ date: 2026-12-29
 
 文件变更须从仍有效的父调用取得原执行来源和预算。子调用用独立标识准入，按原目标顺序逐项核对补丁，在锁等待后再次验证父调用。父调用结束后不得沿用异步上下文。参见[双模式调用测试](../../tests/contracts/managed-call-ids-stage6.spec.ts)。
 
-[文件调度](../../src/production/native.ts)接通本地 workspace-write 下普通绝对路径的文本写入。Enhanced 对实际品牌实例适配 DSH 参数，要求同一工具调用、会话、策略、取消信号、一次性目标对象和内容，经受管执行投影进入文件引擎。直调、未接通的方法和进程调用拒绝。真实工具[切换测试](../../tests/support/inherited-enhanced.ts)覆盖授权前拒绝、确认后写入、撤销后拒绝。管理方认证和 Desired 读端仍为夹具，未证明完整部署或进程执行。
+[文件调度](../../src/production/native.ts)接通本地 workspace-write 下普通绝对路径的文本写入。Enhanced 在品牌实例上核对原工具、会话、策略、取消信号、一次性目标和内容，拒绝直调。[切换测试](../../tests/support/inherited-enhanced.ts)覆盖授权前、确认后及撤销后的实际写入结果，管理认证与 Desired 读取仍用夹具。
+
+两模式的[前台 Bash](./execution-adapter.md#受管前台执行)仅接通已验证的部署组合。
 
 在开发版 `0.2.3-alpha.4` 上，字面量编辑还须核验 `edit` 的认证要求、工具上限和最终编辑参数。DSH 提供的版本条件须为只有自有数据字段 `version` 的对象。Native 冻结副本交原生 `editText`，Enhanced 提取同一版本交文件引擎。缺省条件仍用原语义，畸形条件不得降为无条件编辑。测试覆盖重复匹配、全部替换、版本复用及撤权。`0.2.2-rc.5` 没有接通编辑增量。
 

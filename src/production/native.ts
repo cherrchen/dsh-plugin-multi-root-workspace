@@ -14,6 +14,7 @@ import { fail, ok, type Id, type Invocation, type Budget, type OriginRef, type R
 import { mountManagedDispatch, supervisedFiles, supervisedWorktreeDiscovery, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import type { LocalByteContent, LocalListing, LocalSearchResult, LocalStat, LocalTextContent } from '@dsh-plugin-multi-root-workspace/features/files'
 import type { SkillInvocation, SkillsCatalog } from '@dsh-plugin-multi-root-workspace/features/context'
+import { managedBash } from './managed-bash.ts'
 import { MultiRootProviders, isMultiRootProvider } from '../providers.ts'
 import { installedFileSource, readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootOriginOf, takeInstalledOperation, type RootLiveSession } from './root-gate.ts'
 import { activateInstalledAuthority, disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
@@ -175,6 +176,7 @@ function writeDispatch(ctx: Context, release: string) {
   }
   const prepared = new WeakMap<DispatchExecution, Frame>()
   const active = new AsyncLocalStorage<Frame>()
+  const bash = managedBash(ctx, release, hostRequire, installedVersion)
   function check(frame: Frame) {
     const fresh = recheckLiveSession(ctx, frame.live)
     return fresh.ok && sha256Hex(canonicalJson(fresh.value.policy)) === frame.invocation.policy &&
@@ -184,12 +186,34 @@ function writeDispatch(ctx: Context, release: string) {
       !ctx.multiRootScope.toolAccessInvalid && !ctx.multiRootScope.capsTool(frame.invocation.tool)
   }
   function dispatch(host: ManagedHost, current: () => ReturnType<typeof services>) {
+    const foreground = bash.mount(host)
+    // Only the installed management controller can prove the deployment
+    // after startup. Never infer it from an otherwise live Session or tool.
+    let checking = false
+    let observed: (() => boolean) | undefined
+    const verified = () => {
+      const controller = installedAuthority(ctx)?.management
+      if (!controller?.managementCurrent || controller.host !== host || checking ||
+        (observed && observed !== controller.managementCurrent)) return false
+      observed = controller.managementCurrent
+      checking = true
+      try { return controller.managementCurrent() === true }
+      catch { return false }
+      finally { checking = false }
+    }
     return mountManagedDispatch(host, {
-      hostContext: ctx as unknown as DispatchPort, services: current, installation,
+      drainBash: foreground.stop,
+      boundBash: exec => foreground.bound(exec) && verified(),
+      hostContext: ctx as unknown as DispatchPort, installation,
+      services() {
+        if (observed && !verified()) throw new Error('invalid-composition')
+        return current()
+      },
       native: { fs: SandboxedFileSystem, sandbox: LocalSandboxProvider },
       preserveRead: exec => !host.enhanced && exec.environment === undefined && !active.getStore() &&
         ['read', 'read_image', 'list', 'glob', 'grep'].includes(exec.name),
       async prepare(exec) {
+        if (exec.name === 'bash') return foreground.prepare(exec)
         const input = inspect(exec)
         if (!input.ok) throw new Error(input.error.code)
         const { live, path, content, invocation, budget, patches } = input.value
@@ -222,7 +246,8 @@ function writeDispatch(ctx: Context, release: string) {
         prepared.set(exec, { live, invocation, root, parents, path, content, budget, remaining,
           multi, used: false, ended: false })
       },
-      async around(exec, body) {
+      async around(exec, body, currentCall) {
+        if (exec.name === 'bash') return await foreground.around(exec, body, currentCall)
         const frame = prepared.get(exec)
         if (!frame || !check(frame) || frame.used ||
           frame.remaining.some(step => parentProof(frame.root, step.path) !== step.parents)) throw new Error('stale-authorization')
@@ -230,6 +255,11 @@ function writeDispatch(ctx: Context, release: string) {
         finally { frame.ended = true; prepared.delete(exec) }
       },
       resolve(exec) {
+        if (exec.name === 'bash') {
+          const process = foreground.resolve(exec)
+          if (process.ok && !verified()) return unavailable()
+          return process
+        }
         const input = inspect(exec)
         if (!input.ok) return input
         const frame = prepared.get(exec)
@@ -282,7 +312,7 @@ function writeDispatch(ctx: Context, release: string) {
         budget: { signal, deadlineMonoMs: performance.now() + 30_000 } })
     }
   }
-  return { active, check, dispatch }
+  return { active, check, dispatch, sandboxBase: bash.sandboxBase }
 }
 
 export function nativeBinding(ctx: Context, release: string) {
@@ -463,11 +493,10 @@ function assertIdleOverlay(ctx: Context, release: string) {
  * Adapt those very instances to DSH before publishing either service. */
 export function enhancedBinding(ctx: Context, release: string) {
   const { Tools, guard } = assertIdleOverlay(ctx, release)
-  const { active, check, dispatch } = writeDispatch(ctx, release)
+  const { active, check, dispatch, sandboxBase } = writeDispatch(ctx, release)
   const unavailable = () => fail<never>('invalid-composition', 'no admitted Enhanced file call')
   const options: ManagedEnhancedOptions = {
-    // The write-only composition has no verified process launcher.
-    sandboxBase() { throw new Error('capability-condition-unavailable') },
+    sandboxBase,
     resolveInvocation(request) {
       const frame = active.getStore()
       if (!frame?.mutation || !frame.used || !check(frame) || frame.request || request.operation !== (frame.invocation.tool === 'edit' ? 'editText' : 'writeText') ||

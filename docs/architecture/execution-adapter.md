@@ -4,7 +4,7 @@ id: arch-execution-adapter
 type: architecture
 status: current
 lang: zh
-date: 2026-12-19
+date: 2026-12-30
 ---
 
 # 架构：执行适配（S6-3）
@@ -16,8 +16,8 @@ date: 2026-12-19
 边界：
 
 - 本包只消费 Application 的端口与 Domain 的访问判定，不创建第二授权数据源；每次公开调用经 Authority Admission 取得一次冻结 scope。
-- S6-4 已在私有包中通过[组合根](./lifecycle-composition.md)把本包接入受管 Host、真实 Session/Provider、组合健康、能力六关与生命周期；本包自身仍不实现 Authority/SQLite、远端业务、制品或正式认证，根包 `src/` 生产入口尚未替换。
-- 根包 `exports`、`src/` 运行时、兼容范围与默认关闭状态保持不变。测试支撑不是产品证据；`acceptance:evidence` 与 `acceptance:matrix` 保持 `NOT_RUN`、`certification: false`。
+- [组合根](./lifecycle-composition.md)负责 Host 绑定、组合健康和能力检查。文件与进程的实际接线范围见[受管模式切换](./managed-installation.md#受管模式切换)。本包不实现 Authority、SQLite、远端业务或制品认证。
+- 根包公开导出、兼容范围与默认关闭状态保持不变。开发回归不计入正式产品认证。
 - Native Plan A 只支持公开可核实的 workspace-write mutation；rc.5 仅登记 `writeText`，需要分步复核的移动与未证明方法明确拒绝，不用 Session 登记、临时根或模式替换补齐。
 
 ## 组件与依赖
@@ -48,6 +48,16 @@ date: 2026-12-19
 
 **Agent PTY 与 PTC。** `spawnTerminalWithFence` 对无 `DSH_PTY_SESSION_ID` 的用户终端原样直通；带标记的 Agent 终端按 `DSH_SESSION_ID` 解析活 Session 并核对标记，启动时准入并重新生成受限 profile，登记终端 ID、session、启动快照与句柄。句柄的 `done` 成功或失败均按记录身份解除关联。后续 `pty.send` 校验会话归属与存活对象，拒绝跨 Session、失效会话或已退出终端，不自动 kill。PTC 每次 `run` 独立准入；持久运行的 `stateOwner` 在真实 runtime 上绑定一个私有内部 owner 与启动上界（来源、环境、授权版本、策略、工具上限、工作区与根集合），仅在上界不变且无在途/未知状态时复用。要求显式私有 owner 隔离能力和 release 接缝，真实 runtime 的 `stateOwner` 使用私有对象；`release` 拒绝在途释放、调用真实 release 并向原 owner 传达一次 state-lost。
 
+### 受管前台执行
+
+[受管适配器](../../src/production/managed-bash.ts)仅在 macOS、DSH `0.2.3-alpha.4` 和 workspace-write 主工作区启用前台 Bash。部署方须提供原管理控制器的持续核验，并在监督启动后装配同版本的本地 subprocess、shell-env、沙箱 Bash 执行器及关闭后台功能的官方 Bash 工具，另须提供对应能力证明。工具参数仅接受命令与描述。未绑定的定义、服务替换、额外根、工具上限、后台、提权、远程、PowerShell、Agent PTY 和持久 PTC 均不通过此入口。普通终端不变。
+
+[派发](../../packages/distribution/src/internal/managed-dispatch.ts)按原会话、策略、命令和预算取得一次有序准入，并保留 OPS 检查。启动前再次核验原执行对象、服务和冻结范围。Native 核对原生沙箱产出的完整命令行，Enhanced 经同代品牌实例使用本次调用的基础配置。两者只接受同版默认 Seatbelt 完整限制，复用本次准入的同步 spawn 围栏。旧释放只撤销自有包装，不能覆盖替代方法。
+
+[退役](../../packages/distribution/src/bootstrap.ts)先停新。在途 Bash 保留拒绝钩子并请求取消，等到原 DSH 批次按调用顺序交付成功或错误结果、真实子进程报告结算且所管理的进程范围确认退出，再撤销包装。只有工具体返回或主进程退出，均不足以证明排空。结果缺失、归属不符、终止失败、退出不可确认或等待超过前台预算时，清理失败，不出具干净退役证明。
+
+[私有启动回归](../../tests/integration/managed-boot.integration.spec.ts)用隔离的部署和能力夹具验证真实 DSH 工具、允许的写入、越界写入拒绝和替代方法保留。准入次数由[派发专测](../../tests/contracts/managed-dispatch-stage6.spec.ts)的内存 Authority 观察。
+
 ## 失败与安全边界
 
 - **活句柄隔离。** 只有创建操作帧的 Enforcement 实例能用句柄查询该帧。并行操作若生成已在使用的句柄，在执行回调前拒绝，保留原帧。
@@ -61,11 +71,11 @@ date: 2026-12-19
 
 ## 兼容性与限制
 
-- 本阶段的实现位于私有包，已由 S6-4 的 `createManagedHost` 组合根在私有包范围内接线真实 Host 入口、组合健康与生命周期；根包 `src/` 生产入口、正式 `acceptance:evidence`/`acceptance:matrix` 与正式产品认证仍保持未替换/`NOT_RUN`。
+- [进程围栏回归](../../tests/contracts/process-fence-stage6.spec.ts)使用模拟准入。[平台用例](../../tests/integration/execution-platform.integration.spec.ts)可调用真实 DSH PTY 和 PTC。两者均不能证明已安装 Host 能启动受限进程。
 - Native 方案 A 在 DSH `0.2.2-rc.5` 能力表只开放 `writeText`；开发版开放 write/edit/patch/delete；移动和未验证方法返回 `native-contract-unsupported`，不假定上游私有 seam。
 - Enhanced 文件 Provider 自管暂存/发布/移动分步路径；未直接包装 DSH rc.5 私有 `withLocks`，不宣称与上游逐调用锁实现完全等价；Windows DACL/权限传播的完整平台认证与卷/后端矩阵保持 `NOT_RUN`。
 - Linux bwrap 真实执行依赖 Linux 平台提供的 bwrap 与命名空间能力；Windows ACL runner 的真实执行依赖 Windows ACL 上游包与 Windows CI；本地 Darwin 在 Seatbelt 下另验证真实 DSH PTY 与持久 PTC，不以跨平台结果外推。
-- 当前阶段不修改 `src/`、根包 `exports`、`package.json` 发布依赖或 DSH 兼容矩阵；`packages/execution` 的完整正式认证仍为 `NOT_RUN`；Host 装配与生命周期契约见[生命周期与组合架构](./lifecycle-composition.md)。
+- `packages/execution` 正式产品认证仍为 `NOT_RUN`。
 
 ## 代码与验证入口
 

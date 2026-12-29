@@ -1,8 +1,9 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire, registerHooks } from 'node:module'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
+import { symbols } from '@deepseek-ai/cordis'
 import * as host from '@deepseek-ai/dsh-app-boot'
 import settings from '@deepseek-ai/dsh-settings'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -11,7 +12,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools from '@deepseek-ai/dsh-tools'
 import Commands from '@deepseek-ai/dsh-commands'
 import { SessionStore, createTestSession } from './session.ts'
-import { installToolExecutor } from './tool-executor.ts'
+import { executeTool, installToolExecutor } from './tool-executor.ts'
 import { ensureWindowsUserOwner } from './windows.ts'
 import type { ReceiptLookup } from '../../src/production/managed-change.ts'
 import type * as Launcher from '../../src/production/launcher.ts'
@@ -42,6 +43,7 @@ writeFileSync(patchPath, JSON.stringify([{ insert: [
 ] }]))
 writeFileSync(join(dir, 'cordis.yml'), '[]')
 const fromBoot = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-app-boot/package.json'))
+const fromHost = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'))
 const editor = (await import(pathToFileURL(fromBoot.resolve('@deepseek-ai/dsh-config-editor')).href)).default
 const packed = process.argv[4]
 const expected = process.argv[5]
@@ -99,6 +101,100 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
   async start(ctx, binding, managed, originOf) {
     writeFileSync(join(base, 'entered-' + binding.mode), 'yes')
     if (variant === 'start-failure') throw new Error('start failed')
+    const execute = async (name: string, args: unknown) => await executeTool(ctx, {
+      callId: randomUUID(), name, args, agent: { session } as never, signal: AbortSignal.timeout(20_000),
+    }) as { isError?: boolean }
+    if (variant === 'revoked' || variant === 'success') {
+      await ctx.plugin(await import(pathToFileURL(fromHost.resolve('@deepseek-ai/dsh-tool-fs')).href) as never, {
+        write: true, read: false, readImage: false, edit: false, applyPatch: false,
+      } as never)
+      const target = join(dir, 'write-' + binding.mode)
+      const result = await execute('write', { file_path: target, content: binding.mode })
+      if (result.isError || readFileSync(target, 'utf8') !== binding.mode) throw new Error('write control failed')
+      // Real DSH dispatch, fixture tool bodies. A matching name alone must never reach a process.
+      for (const name of ['bash', 'pwsh', 'terminal_open', 'terminal_send']) {
+        let entered = false
+        const unregister = ctx.tools.register({
+          name, description: 'Observe dispatch', parameters: { type: 'object', properties: {} },
+          output: { schema: { type: 'object', properties: {} }, render: () => name },
+          async execute() { entered = true; return {} },
+        } as never)
+        try {
+          const denied = await execute(name, {})
+          if (entered || !denied.isError || !JSON.stringify(denied).includes('native-contract-unsupported')) {
+            throw new Error('unverified process dispatch')
+          }
+        } finally { unregister() }
+      }
+    }
+    if ((variant === 'success' || variant === 'revoked') && process.platform === 'darwin' &&
+      fromHost('@deepseek-ai/dsh/package.json').version === '0.2.3-alpha.4') {
+      await ctx.plugin(fromHost('@deepseek-ai/dsh-subprocess-local').default, {})
+      await ctx.plugin(fromHost('@deepseek-ai/dsh-shell-env'), { dshHome: base })
+      await ctx.plugin(fromHost('@deepseek-ai/dsh-bash-sandbox').default, {})
+      await ctx.plugin(fromHost('@deepseek-ai/dsh-tool-bash'), { enableRunInBackground: false })
+      const command = 'printf ' + binding.mode + ' > bash-' + binding.mode
+      const run = await execute('bash', { command, description: 'Check the workspace' })
+      if (variant === 'revoked') {
+        if (!run.isError || existsSync(join(dir, 'bash-' + binding.mode))) throw new Error('missing process proof')
+      } else {
+        if (run.isError || readFileSync(join(dir, 'bash-' + binding.mode), 'utf8') !== binding.mode) {
+          throw new Error('foreground launch failed')
+        }
+        const outside = await execute('bash', { command: 'printf denied > ../denied-' + binding.mode + ' || printf confined',
+          description: 'Check the sandbox' })
+        if (outside.isError || !JSON.stringify(outside).includes('confined') ||
+          existsSync(join(base, 'denied-' + binding.mode))) throw new Error('sandbox failed')
+        const invalid = 'printf invalid > blocked'
+        const blocked = await execute('bash', { command: invalid, description: 'No background jobs', run_in_background: true })
+        if (!blocked.isError || existsSync(join(dir, 'blocked'))) throw new Error('background launch')
+        // Hold only delivery, after the real foreground effect. The timer
+        // cannot keep the process alive on its own. Teardown must join DSH.
+        const waiting = Promise.withResolvers<void>()
+        let settled = false
+        ctx.on('tools/execute', async (exec, next) => {
+          const result = await next()
+          if (exec.name === 'bash') {
+            waiting.resolve()
+            await new Promise<void>(resolve => {
+              const timer = setInterval(() => {
+                if (managed.currentState().ready) return
+                clearInterval(timer)
+                resolve()
+              }, 25)
+              timer.unref()
+            })
+          }
+          return result
+        }, { global: true })
+        const delivery = execute('bash', {
+          command: 'printf ' + binding.mode + ' > pending-' + binding.mode, description: 'Wait for retirement',
+        }).then(() => { settled = true })
+        await Promise.race([waiting.promise, delivery])
+        if (settled || readFileSync(join(dir, 'pending-' + binding.mode), 'utf8') !== binding.mode) {
+          throw new Error('expected a pending foreground result')
+        }
+        const runtime = ctx.get('subprocess') as object
+        const service = Reflect.get(runtime, symbols.original) ?? runtime
+        let entered = false
+        const replacement = () => { entered = true; throw new Error('foreign spawn') }
+        const previous = service.spawn
+        Object.defineProperty(service, 'spawn', { configurable: true, value: replacement })
+        let refused = false
+        try { previous.call(service, {}) } catch (error) {
+          refused = error instanceof Error && error.message === 'stale-authorization'
+        }
+        if (!refused) throw new Error('detached process wrapper')
+        const replaced = await execute('bash', { command: invalid, description: 'Reject a changed service' })
+        if (entered || !replaced.isError || existsSync(join(dir, 'blocked'))) throw new Error('changed process service')
+        void ctx.effect(function* () {
+          yield () => {
+            if (settled) writeFileSync(join(base, 'drained-' + binding.mode), 'yes', { flag: 'wx' })
+            if (service.spawn === replacement) writeFileSync(join(base, 'preserved-' + binding.mode), 'yes', { flag: 'wx' })
+          }
+        }, 'verify process method ownership after Host cleanup')
+      }
+    }
     if (variant === 'revoked') {
       active = undefined
       return

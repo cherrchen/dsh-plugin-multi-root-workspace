@@ -8,6 +8,7 @@ import {
   mountManagedDispatch, type DispatchBinding, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedOpsGuard,
 } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { activeOperationFrame, createEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { createBashDrain } from '../../src/production/managed-bash.ts'
 import { dispatchHandlers, toolRequirements } from '../../packages/distribution/src/internal/managed-dispatch.ts'
 import { asHash, asId, createTestAuthority, directScope, testInvocation } from '../support/execution-fixtures.ts'
 
@@ -284,6 +285,7 @@ function adapter(mode: 'native' | 'enhanced' = 'native') {
   delete port.context
   const handlers = dispatchHandlers(f.host, port, {
     requirements: f.needs, release: '0.2.3-alpha.4', run: f.host.enforcement.withOperation,
+    checkNeed: need => f.needs.includes(need),
   })
   return {
     ...f, exec, prepare, around, resolve, preserveRead, targets,
@@ -293,6 +295,55 @@ function adapter(mode: 'native' | 'enhanced' = 'native') {
 }
 
 describe.each(['native', 'enhanced'] as const)('private %s adapter with simulated evidence', mode => {
+  it.each(['launch', 'lost-service', 'missing-definition', 'changed-after-ops'])(
+    'orders one foreground Bash admission and rechecks the bound source for %s', async variant => {
+      const f = fixture()
+      f.host.bindDispatch(() => true)
+      if (mode === 'enhanced') Object.assign(f.host, { enhanced: {} })
+      const definition = { name: 'bash', execute: f.body }
+      const args = { command: 'true', description: 'Check launch' }
+      const exec = { ...f.exec, name: 'bash', arguments: args, rootCallId: f.exec.callId, token: Symbol('execution'),
+        ...(variant !== 'missing-definition' && { definition }) }
+      const invocation = { ...f.invocation, tool: 'bash', kind: 'process', targets: [], args: sha256Hex(canonicalJson(args)) }
+      let connected = true
+      const port: DispatchBinding = {
+        ...f.port,
+        prepare: async () => {},
+        boundBash: source => connected && source === exec,
+        resolve: () => ok({ invocation, facts: { ...f.facts, 'run.covered': false }, budget: f.budget }),
+        around: async (_exec, body, current) => {
+          expect(f.calls).toHaveLength(1)
+          expect(current()).toBe(true)
+          const result = await body()
+          expect(current()).toBe(true)
+          return result
+        },
+      }
+      const handlers = dispatchHandlers(f.host, port, {
+        requirements: f.needs, release: '0.2.3-alpha.4', run: f.host.enforcement.withOperation,
+        checkNeed: need => f.needs.includes(need),
+      })
+      if (variant === 'missing-definition') {
+        expect(handlers.guard(exec)).toBe('capability-condition-unavailable')
+        await expect(handlers.execute(exec, f.body)).rejects.toThrow('capability-condition-unavailable')
+        expect(f.calls).toHaveLength(0)
+        return
+      }
+      expect(handlers.guard(exec)).toBeUndefined()
+      if (variant === 'lost-service') connected = false
+      if (variant === 'changed-after-ops') f.after.mockImplementationOnce(async () => { connected = false })
+      if (variant === 'launch') {
+        await expect(handlers.execute(exec, f.body)).resolves.toBe('done')
+        expect(f.body).toHaveBeenCalledOnce()
+      } else {
+        await expect(handlers.execute(exec, f.body)).rejects.toThrow('capability-condition-unavailable')
+        expect(f.body).not.toHaveBeenCalled()
+      }
+      expect(f.calls).toHaveLength(variant === 'lost-service' ? 0 : 1)
+      await expect(handlers.execute(exec, f.body)).rejects.toThrow(stale)
+    },
+  )
+
   it('allows ordered targets and an independent budget to be bound during preparation only', async () => {
     const f = adapter(mode)
     expect(f.guard()).toBeUndefined()
@@ -549,7 +600,7 @@ describe('operation and policy continuity', () => {
   })
 })
 
-// Static consumer policy only. There is no bound process probe in the production adapter.
+// Static consumer policy only. Real Bash dispatch is exercised in managed-boot.
 describe('retained worker and terminal capability policy', () => {
   it('keeps the run_code identity and selects both approved rows on every covered resubmission', () => {
     const f = fixture()
@@ -583,4 +634,69 @@ describe('retained worker and terminal capability policy', () => {
       ok: false, error: { code: 'capability-condition-unavailable' },
     })
   })
+})
+
+describe('foreground Bash retirement', () => {
+  const input = { calls: [{ id: 'call', name: 'bash' }] }
+  const delivered = { results: [{ callId: 'call', result: { isError: false } }] }
+
+  it('stops new work before cancellation and waits for DSH result delivery', async () => {
+    const drain = createBashDrain()
+    const release = Promise.withResolvers<typeof delivered>()
+    const start = vi.fn(() => release.promise)
+    let denied = false
+    drain.signal.addEventListener('abort', () => {
+      try { drain.batch(input, start) } catch { denied = true }
+    })
+    expect(drain.batch(input, start)).toBe(release.promise)
+    const settled = vi.fn()
+    const closed = drain.stop()
+    expect(drain.stop()).toBe(closed)
+    void closed.then(settled)
+    await Promise.resolve()
+    expect(denied).toBe(true)
+    expect(start).toHaveBeenCalledOnce()
+    expect(settled).not.toHaveBeenCalled()
+    release.resolve(delivered)
+    await closed
+    expect(settled).toHaveBeenCalledOnce()
+  })
+
+  it('joins the original process range even after receiving the cancellation result', async () => {
+    const drain = createBashDrain()
+    const exited = Promise.withResolvers<boolean>()
+    const range = { terminate: vi.fn(), done: Promise.resolve(), waitForExit: vi.fn(() => exited.promise) }
+    expect(drain.spawn(() => range)).toBe(range)
+    await drain.batch(input, async () => ({ results: [{ callId: 'call', result: { isError: true } }] }))
+    const settled = vi.fn()
+    const closed = drain.stop().then(settled)
+    await Promise.resolve()
+    expect(range.terminate).toHaveBeenCalledOnce()
+    expect(range.waitForExit).toHaveBeenCalledOnce()
+    expect(settled).not.toHaveBeenCalled()
+    exited.resolve(true)
+    await closed
+    expect(settled).toHaveBeenCalledOnce()
+  })
+
+  it.each(['wrong-call', 'missing-result', 'lost-delivery', 'unknown-exit', 'failed-termination'])(
+    'retains an incomplete retirement when the provider reports %s', async fault => {
+      const drain = createBashDrain()
+      if (fault === 'unknown-exit' || fault === 'failed-termination') {
+        drain.spawn(() => ({
+          done: Promise.resolve(), waitForExit: async () => fault !== 'unknown-exit',
+          terminate() { if (fault === 'failed-termination') throw new Error('unknown') },
+        }))
+      } else {
+        const result = drain.batch(input, async () => {
+          if (fault === 'lost-delivery') throw new Error('unknown')
+          return { results: fault === 'missing-result' ? [] : [{ callId: 'other', result: { isError: false } }] }
+        })
+        await Promise.allSettled([result])
+      }
+      const closed = drain.stop()
+      await expect(closed).rejects.toThrow('retirement-incomplete')
+      expect(drain.stop()).toBe(closed)
+    },
+  )
 })

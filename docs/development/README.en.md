@@ -5,7 +5,7 @@ type: index
 status: current
 lang: en
 date: 2026-12-27
-source_sha256: 5aefbbb967449ce24d7c1d7d2b5aeccc2e09d94402d6386f859d20fb6188e9bb
+source_sha256: 658fd8a519c31ee042d8be9ec9524c9d70ebcf0f01b0892cc4652b2829c8d2d3
 ---
 
 # Development
@@ -21,6 +21,7 @@ This directory holds development, testing, build, and release procedures. It ans
 - [Build, test, and release gates](./build-test-release.md): current commands, build/test order, gate responsibilities, and failure handling.
 - [Verification gates](./verification-gates.md): coverage thresholds, grouped collection and merge, import-graph checks, Agent test output, browser suites, and CI lanes.
 - [Stage 6 test facilities](./stage-6-testing.md): platform safety scaffold, real child-process harness, and same-commit foundation evidence gates.
+- [Stage 6 external evidence inventory](./stage-6-external.md) covers live test planning, manual observations and reconciliation of a single Vitest report.
 - [Stage 6-R development checks](./stage-6-remediation-ci.md) explain how to run and review focused regressions, package checks, engineering gates, and environment inventories.
 - [Engineering resource governance](../reference/engineering-resource-governance.md): the task registry, shared resource policy, process/evidence lifecycle, artifact reuse, and baseline gates.
 - [Resource measurement guide](./resource-measurement.md): task scenarios, resource identity, sampling limits, candidate baselines, and regression gates.

@@ -1579,6 +1579,14 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       cleanup = Promise.resolve().then(async () => {
         const failures: unknown[] = []
         try { capabilityResolver?.invalidate('binding-change') } catch (error) { failures.push(error) }
+        // disposed blocks new admissions synchronously. Keep both the
+        // refusal hooks and process services until DSH has delivered the
+        // outstanding batches and the provider has confirmed range exit.
+        const drain = bashDrains.get(hostObject)
+        if (drain) {
+          bashDrains.delete(hostObject)
+          try { await drain() } catch (error) { failures.push(error) }
+        }
         for (const restore of fenceRestores.splice(0).reverse()) {
           try { restore() } catch (error) { failures.push(error) }
         }
@@ -1811,6 +1819,7 @@ export function requireSupervisedSsh(
   const checked = precheck({ need, correlation: invocation.call })
   return checked.ok ? ok(true) : checked
 }
+const bashDrains = new WeakMap<ManagedHost, () => Promise<void>>()
 const mountedDispatch = new WeakSet<ManagedHost>()
 export type DispatchExecution = Readonly<{ name: string; callId: string; environment?: unknown; agent?: unknown; arguments?: unknown }>
 export type DispatchPort = {
@@ -1826,9 +1835,11 @@ export type DispatchBinding = {
   native: { fs: Function; sandbox: Function }
   catalog?: CapabilityCatalog
   context?: Id
+  drainBash?(): Promise<void>
+  boundBash?(exec: DispatchExecution): boolean
   preserveRead?(exec: DispatchExecution): boolean
   prepare?(exec: DispatchExecution): Promise<void>
-  around?(exec: DispatchExecution, body: () => Promise<unknown>): Promise<unknown>
+  around?(exec: DispatchExecution, body: () => Promise<unknown>, current: () => boolean): Promise<unknown>
   resolve(exec: DispatchExecution): Result<{
     invocation: Invocation
     budget: Budget
@@ -1846,8 +1857,9 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
   }
   // Retain prototype methods and their original receiver. A different adapter
   // cannot take over a mounted Host by replacing callbacks on the same object.
-  const { services, installation, resolve, prepare, around, preserveRead, catalog, context } = port
+  const { services, installation, resolve, prepare, around, boundBash, drainBash, preserveRead, catalog, context } = port
   if (typeof services !== 'function' || typeof installation !== 'function' || typeof resolve !== 'function' ||
+    (!!boundBash !== !!drainBash || (drainBash && typeof drainBash !== 'function')) ||
     (installed && (typeof prepare !== 'function' || typeof around !== 'function'))) {
     return fail('native-contract-unsupported', 'the dispatch adapter is incomplete')
   }
@@ -1860,7 +1872,8 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
   }
   const verify = () => {
     if (port.services !== services || port.installation !== installation || port.hostContext !== ctx ||
-      port.resolve !== resolve || port.prepare !== prepare || port.around !== around || port.preserveRead !== preserveRead ||
+      port.resolve !== resolve || port.prepare !== prepare || port.around !== around || port.boundBash !== boundBash ||
+      port.drainBash !== drainBash || port.preserveRead !== preserveRead ||
       port.native.fs !== fs || port.native.sandbox !== sandbox || port.catalog !== catalog || port.context !== context) return false
     const live = port.services()
     const current = classifyInstallationVersions(port.installation())
@@ -1886,6 +1899,7 @@ export function mountManagedDispatch(host: ManagedHost, port: DispatchBinding): 
   try {
     removers.push(ctx.tools.guard(handlers.guard))
     removers.push(ctx.on('tools/execute', handlers.execute, { global: true }))
+    if (installed && drainBash) bashDrains.set(host, () => drainBash.call(port))
     mountedDispatch.add(host)
     host.ownDispatch(close)
     // Provider scope withdrawal invalidates the run but must not remove the
