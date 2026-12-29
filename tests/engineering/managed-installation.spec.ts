@@ -161,6 +161,27 @@ describe('certified Profile management without independent observations', () => 
     expect(deployment.authorize).not.toHaveBeenCalled()
   })
 
+  it.each(['attach', 'replace', 'detach', 'change reader'])(
+    'rejects a management source change during initial deployment inspection (%s)', async fault => {
+      const { root, pair, check, deployment } = selection()
+      const initial = staleSource()
+      const other = staleSource()
+      const service = { ...deployment, managedSource: fault === 'attach' ? undefined : initial }
+      const approval = deployment.inspect.getMockImplementation()!()
+      deployment.inspect.mockImplementationOnce(() => {
+        if (fault === 'change reader') initial.readManagedEvidence = other.readManagedEvidence
+        else service.managedSource = fault === 'detach' ? undefined : other
+        return approval
+      })
+      await expect(manageCertifiedProfile(root, service, { kind: 'open' }, budget())).rejects.toThrow(denied)
+      expect(other.inspectManagedEvidence).not.toHaveBeenCalled()
+      expect(other.readManagedEvidence).not.toHaveBeenCalled()
+      expect(pair).not.toHaveBeenCalled()
+      expect(check).not.toHaveBeenCalled()
+      expect(service.authorize).not.toHaveBeenCalled()
+    },
+  )
+
   it('does not use an action-supplied source to satisfy the external proof requirement', async () => {
     const { root, check, deployment, manifest } = selection()
     const managedSource = staleSource()

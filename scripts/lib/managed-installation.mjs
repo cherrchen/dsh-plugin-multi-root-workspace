@@ -330,9 +330,11 @@ function bindManagementSource(deployment) {
     if (source === undefined) return undefined
     const { inspectManagedEvidence: inspect, readManagedEvidence: read } = source
     if (typeof inspect !== 'function' || typeof read !== 'function') refuse()
-    const pin = structuredClone(inspect.call(source))
     const attached = () => Object.hasOwn(deployment, 'managedSource') && deployment.managedSource === source &&
       source.inspectManagedEvidence === inspect && source.readManagedEvidence === read
+    if (!attached()) refuse()
+    const pin = structuredClone(inspect.call(source))
+    if (!attached()) refuse()
     function inspectManagedEvidence() {
       if (!attached()) refuse()
       const current = structuredClone(inspect.call(source))
@@ -365,9 +367,19 @@ export async function manageCertifiedProfile(root, deployment, action, budget) {
   const initial = gitIdentity(root)
   if (initial.dirty || !live()) refuse()
   const { inspect, readVerifiedCatalog, authorize, desiredEnhancedVersion } = deployment
-  const approved = structuredClone(inspect.call(deployment))
-  if (!approved?.evidencePin) refuse()
+  // The first deployment inspection must not choose its own evidence source.
+  const attached = () => deployment.inspect === inspect && deployment.readVerifiedCatalog === readVerifiedCatalog &&
+    deployment.authorize === authorize && deployment.desiredEnhancedVersion === desiredEnhancedVersion
   const evidence = bindManagementSource(deployment)
+  const checkSource = () => {
+    if (evidence) evidence.port.inspectManagedEvidence()
+    else if (Object.hasOwn(deployment, 'managedSource') && deployment.managedSource !== undefined) refuse()
+  }
+  if (!attached()) refuse()
+  const approved = structuredClone(inspect.call(deployment))
+  if (!approved?.evidencePin || !attached()) refuse()
+  checkSource()
+  if (!attached()) refuse()
   const file = join(root, CATALOG_FILE)
   const stamp = identity(file, false)
   const bytes = readBounded(file)
@@ -381,15 +393,11 @@ export async function manageCertifiedProfile(root, deployment, action, budget) {
       // Check the pinned method identities before calling through them, then
       // re-read the index first and the deployment approval. Either service
       // can observe revocation during a read, so finish on the original pin.
-      if (deployment.inspect !== inspect || deployment.readVerifiedCatalog !== readVerifiedCatalog ||
-        deployment.authorize !== authorize || deployment.desiredEnhancedVersion !== desiredEnhancedVersion) refuse()
+      if (!attached()) refuse()
       if (certified && sha256(evidence.port.readManagedEvidence()) !== evidence.index) refuse()
       if (readVerifiedCatalog.call(deployment) !== bytes || !isDeepStrictEqual(inspect.call(deployment), approved)) refuse()
-      if (evidence) evidence.port.inspectManagedEvidence()
-      else if (Object.hasOwn(deployment, 'managedSource') && deployment.managedSource !== undefined) refuse()
-      if (!(deployment.inspect === inspect && deployment.readVerifiedCatalog === readVerifiedCatalog &&
-        deployment.authorize === authorize && deployment.desiredEnhancedVersion === desiredEnhancedVersion &&
-        readBounded(file) === bytes && identity(file, false) === stamp)) valid = false
+      checkSource()
+      if (!attached() || readBounded(file) !== bytes || identity(file, false) !== stamp) valid = false
     } catch { valid = false }
     return valid
   }

@@ -584,7 +584,7 @@ jobs:
           }
           if (LANE === 'migration') {
             const row = rows.find(test => test.file === 'tests/engineering/managed-installation.spec.ts')
-            assert.ok(row && row.passed === row.total && row.passed >= 31, 'deployment evidence checks')
+            assert.ok(row && row.passed === row.total && row.passed >= 70, 'deployment evidence checks')
           }
           if (['native-linux', 'activation-macos', 'authority-windows'].includes(LANE)) {
             assert.equal(retirementContinuity?.length, 14)

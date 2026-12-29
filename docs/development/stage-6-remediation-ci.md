@@ -87,7 +87,7 @@ Windows 作业还运行[现有 OPS 兼容测试](../../tests/ops-compat.spec.ts)
 Linux 迁移作业还检查以下两组。
 
 - [迁移](../../tests/integration/migration.spec.ts)至少 53 项，逐项核对九条路径，涵盖取消时丢失排他证明、提交后释放失败、批准或查询时会话重入、查询时失去来源及最终核验时换源、文档变化或租约结束。旧锁、登记服务和 SQLite 均为实物，模拟批准不能证明部署获批或旧写入方永久停写。
-- [安装前证明](../../tests/engineering/managed-installation.spec.ts)至少 31 项，覆盖缺批准、参数注入来源、目录变化、索引失配及安装、恢复、冷交接时失效。真实入口缺证拒绝与模拟批准后失效分别核算。[受管证明](../architecture/managed-installation.md)由独立部署方提供。
+- [安装前证明](../../tests/engineering/managed-installation.spec.ts)至少 70 项，覆盖首次检查换源、缺批准、参数注入来源、目录变化、索引失配及安装、恢复、冷交接时失效。真实入口缺证拒绝与模拟批准后失效分别核算。[受管证明](../architecture/managed-installation.md)由独立部署方提供。
 
 ### 双包检查
 
