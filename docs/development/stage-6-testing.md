@@ -31,6 +31,16 @@ date: 2026-12-22
 
 ### 运行前核对组合与测试位置
 
+**外部实证清单。** 在已安装依赖的检出中执行 `node scripts/collect-stage6-external.mjs`。该[采集驱动](../../scripts/collect-stage6-external.mjs)只报告环境变量名是否存在，隔离环境后用 Vitest 的 collect 展开 runtime 标题，不运行测试、读取现场描述符或启动后端。`runtime` 按相对文件和完整标题生成 ID，列出前置输入、定位行与观察项。SSH、Broker、Windows OpenSSH、私有 sshd、Helper 安装、切换与 WSL2 分开排期。三项 Debian 终止操作另需获准销毁的独占发行版。准备步骤计入声明数，不证明后续业务已运行。
+
+传入 `--report <单次 Vitest JSON 文件>` 可在原检出中按文件和标题定位该次状态。每次只读一份原件，输出摘要、文件状态 `files`、套件计数 `suiteCounts`、断言计数、逐 ID 状态及未报项。含失败断言的文件必须失败。文件也可能因装载或钩子单独失败，此时保留套件失败和已有断言，未报 ID 仍列入 `missing`。
+
+Vitest 4.1.12 把文件本身和嵌套套件都计入总数。每个文件先计一个根，再按该文件内各断言的 `ancestorTitles` 逐层统计不同的非空路径前缀。同一路径只计一次，跨文件分别统计。报告总数不得低于此下限。空套件、同名套件等可能无法从断言中区分，实际总数可以更高。
+
+命令成功表示清单已生成。非空报告的 `runnerSuccess` 在套件和断言均无失败时才为真，全跳过也可能为真。状态未知、条目重复、计数或成功标记矛盾时停止，保留原件另查。报告、描述符和诊断留在独立受控环境，禁止归档秘密或本机绝对路径。运行[专测](../../tests/collect-stage6-external.test.mjs)用 `node --test tests/collect-stage6-external.test.mjs`。
+
+`product.live` 与 `product.manual` 分别投影下述 T 清单的组合、附证、前提、现场操作与逐断言原件要求。先由独立管理方核实[隔离安装和旧写入方持续排除](../architecture/managed-installation.md)，再由操作员在实际 Host 操作，独立观察人记录输入、结果、退出和恢复。每个必需组合分别按[独立运行证据](../reference/stage-6-engineering-foundation.md#独立运行证据)留存 JSONL、封套和观察摘要，其他组合保留适用性依据。清单不产生登记、认证或签认。
+
 先按[逐例选择表](../../scripts/stage6-trace/product.json)和冻结登记核对适用范围。[追踪模块](../../scripts/lib/stage6-trace.mjs)的 `stage6ProductTrace()` 分别返回设计展开、断言、义务、伴随原件要求和 `scope`。独立复核人核对原始前提和七轴选择，以 `JSON.stringify(scope)` 的 UTF-8 字节保存清单，不追加换行，另行保管摘要。执行方用 `assertStage6Scope(scope)` 比对原件。两包分别取证，无直接 CT 的用例保留空目标。检查清单一致性不能代替逐例的真实观察和独立复核。
 
 `stage6ReferenceTrace()` 按[观察索引](../../scripts/stage6-trace/observations.json)定位新增入口、共享断言、运行义务、原生观察与已定位的历史测试。`assertStage6Declaration(observation)` 可重验声明、条件和选定的断言。检查源代码的结果只用于定位，`partial` 仍需补齐观察，`context-only` 仅提供相邻行为的线索。修改相关测试后运行 `pnpm acceptance:test`。若定位失效，须复查实际行为及平台条件，保留原关联和差异依据。
