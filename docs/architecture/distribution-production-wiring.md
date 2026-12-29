@@ -4,14 +4,14 @@ id: arch-distribution-production-wiring
 type: architecture
 status: current
 lang: zh
-date: 2026-12-27
+date: 2026-12-29
 ---
 
 # 架构：根包生产入口与发行组合根接线（S6-6A）
 
 ## 职责与边界
 
-本页记录根包 `src/` 生产入口在 S6-6A 中的实际装配、委托与兼容适配器，不替代冻结的[发行目标](../target/architecture/distribution-v1.md)、[集成目标](../target/architecture/integration-v1.md)与[生命周期目标](../target/architecture/lifecycle-v1.md)。当前状态是**部分接入，整体阻塞**：公共入口保持原有名称、类型和默认关闭语义；此前的 command、skills、workspace-files/files-search、客户端 Files 装配、LSP、Registry 校验与 OPS protection 残留项已接入 package 生产 seam；41 条 S6-6 到期迁移均保留真实生产 seam 与专项断言。S6-6 仍为 BLOCKED，正式认证与真实 Host/平台证据未完成。
+根包接线现状不替代冻结的[发行目标](../target/architecture/distribution-v1.md)、[集成目标](../target/architecture/integration-v1.md)与[生命周期目标](../target/architecture/lifecycle-v1.md)。公共入口名称、类型和默认关闭语义不变。command、skills、workspace-files/files-search、客户端 Files 装配、LSP、Registry 校验与 OPS protection 已接入生产路径，41 条到期迁移均有专项断言。S6-6 仍为 BLOCKED，正式认证与真实 Host/平台证据未完成。
 
 边界：
 
@@ -28,9 +28,9 @@ date: 2026-12-27
 
 受控 Registry 附着成功且双 Provider 存在后，在初始化内取得唯一运行时。运行时枚举存量会话，并监听 `session/created`。[注册器](../../src/production/registration.ts)重查 Host 会话和原始主根，按 HostRun 串行扩充有序准入域。注册版本由 Owner 返回，不随单次会话离开而缩小。登记只建立风险域，不授予根权限。运行时仍须通过生命周期预检，并在领取时核对组合、能力摘要和代次。缺少生命周期检查、登记版本不符或缺少证书时保留拒绝。卸载时先停入口、清理组合、排空登记队列。Cordis 并发释放时共享退役结果，期间拒绝重入。监听器、端点、通道或数据库清理失败仍排空通道、释放租约并报告失败。仅原连接仍在且风险域全部为有序路由时，按原绑定和版本请求退役。受管子进程须核对登记及退役回执的下一版本。登记结果未知、断连、清理失败或未收到退役确认时，监督器将退出记为 uncertain，不出具卸载回执。
 
-[受管安装与冷启动](managed-installation.md)说明两个包的私有入口、迁移确认、继承通道与程序核验。
+[受管安装](managed-installation.md)的私有 `serveInstalledHost` 经 `serveInheritedHost` [装配 DSH](../../src/production/managed-boot.ts)。部署方独立批准隔离 Profile 与专属补丁（ConfigEditor、Settings、当次 Worktree 行），提供空闲服务。入口固定来源、模式与本次身份，启动前后均复核。双包检查要求实现非空、无继承通道拒绝，失败或停止释放根 Fiber。见[双模式实验](../../tests/integration/managed-boot.integration.spec.ts)。
 
-[受管 Native 入口](../../src/production/native.ts)遵循[本地授权合同](../contracts/local-authorization.md)中 INV-LOCAL-007 的有限例外。受管子进程经[私有启动模块](../../src/production/launcher.ts)的 `serveInheritedNative` 载入尚未接收请求的原生服务，沿用安装介质检查、运行时、会话登记和 Owner/Follower。保留 Provider 实例与原型，先安装真实工具守卫和已核验的实例方法委派，父进程复核安装与目录后才允许登记。装配完成后再次确认同一安装及激活意图，父进程完成[最终审批](managed-installation.md#受管模式切换)后，子进程才调用服务启动回调。任一确认超时、断连或失配均终止启动。私有启动回调仅按该 Host 的活会话 ID 获取来源引用，不能传入主根或 epoch。当前文件效果和能力边界见[受管文件调度](managed-installation.md#受管模式切换)。拒绝未绑定的嵌套请求、未知方法与无关额外写根。管理视图只用于定位成员，实际权限仍来自 Owner。匹配的单次写入重新准入并使用私有策略副本，离开调度后旧引用不能获得增量。未证明复合补丁、进程或远程增量。
+[受管 Native 入口](../../src/production/native.ts)遵循[本地授权合同](../contracts/local-authorization.md)中 INV-LOCAL-007 的有限例外。[私有启动器](../../src/production/launcher.ts)的 `serveInheritedNative` 载入空闲原生服务，复用介质检查、运行时、登记及 Owner/Follower。保留 Provider 实例与原型，先安装真实工具守卫和已核验的实例方法委派，父进程复核安装与目录后才允许登记。装配后复核安装及激活意图，父进程[最终审批](managed-installation.md#受管模式切换)后才启动。超时、断连或失配即终止。私有启动回调仅按该 Host 的活会话 ID 获取来源引用，不能传入主根或 epoch。文件效果与能力见上述审批章节。拒绝未绑定的嵌套请求、未知方法与无关额外写根。管理视图只用于定位成员，实际权限仍来自 Owner。匹配的单次写入重新准入并使用私有策略副本，离开调度后旧引用不能获得增量。未证明复合补丁、进程或远程增量。
 
 [受控启动交接](../../src/production/installed-authority.ts)只在同一应用根内传递。Registry 在旧租约竞争和持锁重试前选择受控分支，核验 Host 解析出的目录和安装绑定，成功后使用真实 Owner 或 Follower 的门面。旧接口不接收缺少会话身份的写入。失败、退役和重复装配均禁止回退 JSON。旧兼容投影的 Profile 地址在目录已知时不含启动 cwd、名称或安装路径。该投影不用于认领 Store。
 

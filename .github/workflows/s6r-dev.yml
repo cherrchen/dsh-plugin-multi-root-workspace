@@ -67,6 +67,7 @@ jobs:
             os: ubuntu-latest
             files: >-
               tests/integration/lifecycle-activation.integration.spec.ts
+              tests/integration/managed-boot.integration.spec.ts
               tests/integration/lifecycle-composition.integration.spec.ts
           - lane: native-macos
             os: macos-latest
@@ -94,6 +95,7 @@ jobs:
             os: macos-latest
             files: >-
               tests/integration/lifecycle-activation.integration.spec.ts
+              tests/integration/managed-boot.integration.spec.ts
           - lane: authority-windows
             os: windows-2025
             files: >-
@@ -112,6 +114,7 @@ jobs:
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/authority-workspace.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
+              tests/integration/managed-boot.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/managed-worktree-settings.spec.ts
@@ -163,7 +166,7 @@ jobs:
           cache: pnpm
       - run: node scripts/ci/install-runtime.mjs
       - name: Build the current checkout before verifying artifact reuse
-        if: matrix.lane == 'drivers'
+        if: contains(fromJSON('["drivers","native-linux","activation-macos","authority-windows"]'), matrix.lane)
         run: pnpm build
       - name: Run selected tests on an isolated runner
         shell: bash
@@ -587,6 +590,10 @@ jobs:
             assert.ok(row && row.passed === row.total && row.passed >= 70, 'deployment evidence checks')
           }
           if (['native-linux', 'activation-macos', 'authority-windows'].includes(LANE)) {
+            const boot = observe('tests/integration/managed-boot.integration.spec.ts',
+              ['missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success'].map(name => 'supervises ' + name))
+            assert.equal(boot?.length, 6)
+            for (const test of boot) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(retirementContinuity?.length, 14)
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')

@@ -2315,7 +2315,7 @@ try {
   if (config.inspectLauncher) {
     const api = await import(pathToFileURL(privateEntry).href)
     for (const name of ['inspectHostProgram', 'verifyInstalledModes', 'installProfile',
-      'openInstalledSupervisor', 'serveInheritedHost', 'confirmInstalledMigration']) {
+      'openInstalledSupervisor', 'serveInheritedHost', 'serveInstalledHost', 'confirmInstalledMigration']) {
       if (typeof api[name] !== 'function') throw new Error('private launcher lacks ' + name)
     }
     let loaded = false
@@ -2326,6 +2326,16 @@ try {
       refused = error instanceof Error && error.message === 'private-launch-required'
     }
     if (!refused || loaded) throw new Error('private launcher admitted a consumer without supervised IPC')
+    refused = false
+    try {
+      const unexpected = () => { loaded = true }
+      await api.serveInstalledHost({
+        host: {}, settings: {}, editor: {}, approve: unexpected, current: unexpected, prepare: unexpected, start: unexpected,
+      })
+    } catch (error) {
+      refused = error instanceof Error && error.message === 'private-launch-required'
+    }
+    if (!refused || loaded) throw new Error('installed launcher consulted a deployment without supervised IPC')
     result.privateLauncherRejected = true
   }
   for (const check of config.exportChecks || []) {

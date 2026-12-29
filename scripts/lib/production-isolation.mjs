@@ -727,10 +727,11 @@ function addManagedEntry({ host, pkg, graph, source, runtimeEntries, pushFailure
   if (sf.parseDiagnostics.length || [...exports.values()].includes(undefined) ||
     ![entry, facade].every(row => matches(row.exports, names)) ||
     !['inspectHostProgram', 'verifyInstalledModes', 'installProfile', 'openInstalledSupervisor',
-      'serveInheritedHost', 'confirmInstalledMigration', 'runInstallationConsole'].every(name => names.has(name))) {
+      'serveInheritedHost', 'serveInstalledHost', 'confirmInstalledMigration', 'runInstallationConsole'].every(name => names.has(name))) {
     return pushFailure(`${prefix} does not expose the private management API declared by the Host build`)
   }
   for (const [id, method] of [[origin, 'serveInheritedHost'], ['src/production/installer.ts', 'installProfile'],
+    ['src/production/managed-boot.ts', 'serveInstalledHost'],
     ['src/production/installation-console.ts', 'runInstallationConsole']]) {
     if (!Array.isArray(host.modules) || !host.modules.some(row => row?.id === id && row.chunk === exports.get(method) &&
       Number.isSafeInteger(row.renderedLength) && row.renderedLength > 0 &&

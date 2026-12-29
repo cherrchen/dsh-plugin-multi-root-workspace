@@ -453,9 +453,10 @@ function writeMetaFixture(
 
 describe('private managed entry', () => {
   const implementation = 'lib/launcher-body.js'
-  const modules = ['src/production/launcher.ts', 'src/production/installer.ts', 'src/production/installation-console.ts']
+  const modules = ['src/production/launcher.ts', 'src/production/installer.ts', 'src/production/installation-console.ts',
+    'src/production/managed-boot.ts']
   const names = ['inspectHostProgram', 'verifyInstalledModes', 'installProfile', 'openInstalledSupervisor',
-    'serveInheritedHost', 'confirmInstalledMigration', 'runInstallationConsole']
+    'serveInheritedHost', 'serveInstalledHost', 'confirmInstalledMigration', 'runInstallationConsole']
   const named = names.join(', ')
   function media() {
     const files = fixtureFiles({
@@ -501,7 +502,7 @@ describe('private managed entry', () => {
   })
 
   it.each(['missing', 'tampered', 'renamed', 'wrong-source', 'empty-body', 'empty-console', 'disconnected', 'unbound', 'api-drift', 'public',
-    'runtime-import', 'hidden-hook'] as const)('rejects %s launcher evidence', async fault => {
+    'empty-boot', 'runtime-import', 'hidden-hook'] as const)('rejects %s launcher evidence', async fault => {
     const root = scratchRoot('iso-managed-fault')
     const files = media()
     const metafileRoot = writeMetaFixture(root, {
@@ -511,6 +512,7 @@ describe('private managed entry', () => {
         if (fault === 'wrong-source') payload.chunks[launcher]!.facadeModuleId = 'src/other.ts'
         if (fault === 'empty-body') payload.modules.find(row => row.id === 'src/production/installer.ts')!.renderedLength = 0
         if (fault === 'empty-console') payload.modules.find(row => row.id === 'src/production/installation-console.ts')!.renderedLength = 0
+        if (fault === 'empty-boot') payload.modules.find(row => row.id === 'src/production/managed-boot.ts')!.renderedLength = 0
         return payload
       },
     })

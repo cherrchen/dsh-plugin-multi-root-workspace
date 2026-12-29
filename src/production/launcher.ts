@@ -7,6 +7,7 @@ import { serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution
 export { inspectHostProgram, verifyInstalledModes, verifyLaunchEvidence, openLaunchSupervisor, serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 export { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { managedBoot } from './managed-boot.ts'
 import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { bindManagedReminders, takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -147,3 +148,8 @@ export async function serveInheritedHost(load: LoadWorld) {
 
 export { installProfile, openInstalledSupervisor } from './installer.ts'
 export { runInstallationConsole } from './installation-console.ts'
+
+/** Private child entry for an independently approved DSH deployment. */
+export async function serveInstalledHost(source: Parameters<typeof managedBoot>[0]) {
+  return serveInheritedHost(managedBoot(source))
+}
