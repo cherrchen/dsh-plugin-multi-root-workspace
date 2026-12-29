@@ -6,6 +6,8 @@ on:
       - .github/workflows/s6r-media.yml
       - scripts/check-stage6-product.mjs
       - src/production/managed-boot.ts
+      - packages/adapters/src/platform/windows.ts
+      - packages/adapters/src/sqlite/identity.ts
       - tests/integration/managed-boot.integration.spec.ts
       - tests/support/managed-boot-*.ts
       - scripts/lib/artifact-parity.mjs

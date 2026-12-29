@@ -238,6 +238,34 @@ export function verifyWindowsObject(path: string, directory: boolean): Result<tr
   })
 }
 
+/** One synchronous SQLite group inspection. No handle, token snapshot or
+ * file verdict survives the call. Recheck the pinned chain for each sibling. */
+export function verifyWindowsDatabaseFiles(database: string): Result<{ main: boolean; sidecar: boolean }> {
+  const checked = scoped((win, handles) => {
+    const parent = dirname(database)
+    let main = false
+    let sidecar = false
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      const path = database + suffix
+      try {
+        lstatSync(path)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') continue
+        return fail<never>('store-file-unsafe', 'cannot inspect the SQLite file')
+      }
+      if (handles.length === 0) win.pin(parent, handles, parent)
+      else {
+        for (const handle of handles) win.inspect(handle, true, handle === handles.at(-1))
+      }
+      verifyFile(win, path)
+      if (suffix === '') main = true
+      else sidecar = true
+    }
+    return ok({ main, sidecar })
+  })
+  return checked.ok ? checked.value : checked
+}
+
 function exists(path: string): boolean {
   return lstatSync(path, { throwIfNoEntry: false }) !== undefined
 }

@@ -9,7 +9,7 @@
 
 import { preparePrivateEntry } from '../platform/protected-store.ts'
 import { randomUUID } from 'node:crypto'
-import { createWindowsPrivateFile, verifyWindowsObject } from '../platform/windows.ts'
+import { createWindowsPrivateFile, verifyWindowsDatabaseFiles, verifyWindowsObject } from '../platform/windows.ts'
 import {
   closeSync,
   constants,
@@ -288,6 +288,19 @@ export function verifyPrivateFile(path: string, allowMissing: boolean): Result<'
  * @returns `missing` or `present` for the main database file.
  */
 export function verifyDatabaseGroup(databasePath: string, allowMissingDatabase: boolean): Result<'missing' | 'present'> {
+  const files = process.platform === 'win32' ? verifyWindowsDatabaseFiles(databasePath) : verifyPosixDatabaseFiles(databasePath)
+  if (!files.ok) return files
+  if (!files.value.main) {
+    if (files.value.sidecar) {
+      return fail('store-file-unsafe', `sidecar files exist without the database: ${databasePath}`)
+    }
+    if (!allowMissingDatabase) return fail('store-missing', `database file is missing: ${databasePath}`)
+    return ok('missing')
+  }
+  return ok('present')
+}
+
+function verifyPosixDatabaseFiles(databasePath: string): Result<{ main: boolean; sidecar: boolean }> {
   const main = verifyPrivateFile(databasePath, true)
   if (!main.ok) return main
   let sidecarPresent = false
@@ -296,14 +309,7 @@ export function verifyDatabaseGroup(databasePath: string, allowMissingDatabase: 
     if (!sidecar.ok) return sidecar
     if (sidecar.value === 'present') sidecarPresent = true
   }
-  if (main.value === 'missing') {
-    if (sidecarPresent) {
-      return fail('store-file-unsafe', `sidecar files exist without the database: ${databasePath}`)
-    }
-    if (!allowMissingDatabase) return fail('store-missing', `database file is missing: ${databasePath}`)
-    return ok('missing')
-  }
-  return ok('present')
+  return ok({ main: main.value === 'present', sidecar: sidecarPresent })
 }
 
 /**

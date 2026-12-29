@@ -11,6 +11,11 @@ it('requests traverse on movable directory pins without listing, writing or shar
   let denyLeaf = false
   let busy = false
   let leaseFile = false
+  let group = false
+  let invalid = -1
+  let inaccessible = false
+  const files = new Set<string>()
+  const inspections: number[] = []
   let failed = -1
   let thrown = -1
   const func = (prototype: string): KoffiFunction => (...args) => {
@@ -32,7 +37,9 @@ it('requests traverse on movable directory pins without listing, writing or shar
     if (prototype.includes('GetFileInformationByHandleEx')) {
       const out = args[2] as Buffer
       if (args[1] === 1) {
-        if (leaseFile && args[0] === 4) out.writeUInt32LE(1, 16)
+        if (group) inspections.push(Number(args[0]))
+        if (group && opens[Number(args[0]) - 1]?.[4] === 0x200000) out.writeUInt32LE(args[0] === invalid ? 2 : 1, 16)
+        else if (leaseFile && args[0] === 4) out.writeUInt32LE(1, 16)
         else out[21] = 1
       }
       if (args[1] === 18) out[8] = 1
@@ -46,6 +53,11 @@ it('requests traverse on movable directory pins without listing, writing or shar
   vi.doMock('../../packages/adapters/src/platform/koffi.ts', () => ({ loadHostKoffiSync: () => host }))
   vi.doMock('node:fs', async () => ({
     ...await vi.importActual<typeof import('node:fs')>('node:fs'),
+    lstatSync: (path: string) => {
+      if (inaccessible) throw Object.assign(new Error('inaccessible'), { code: 'EACCES' })
+      if (files.has(path)) return {}
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+    },
     readdirSync: () => ['store-' + 'a'.repeat(64)],
   }))
   vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' }, arch: { value: 'x64' } }))
@@ -105,6 +117,35 @@ it('requests traverse on movable directory pins without listing, writing or shar
       opens.length = closed.length = 0
     }
     busy = false
+    group = true
+    const { verifyDatabaseGroup } = await import('../../packages/adapters/src/sqlite/identity.ts')
+    const database = root + '\\identity.sqlite'
+    for (const suffix of ['', '-wal', '-shm', '-journal']) files.add(database + suffix)
+    expect(verifyDatabaseGroup(database, false)).toEqual({ ok: true, value: 'present' })
+    // Keep the same ancestors pinned, re-inspect them for each file.
+    expect(opens).toHaveLength(7)
+    expect(inspections).toEqual([1, 2, 3, 4, 1, 2, 3, 5, 1, 2, 3, 6, 1, 2, 3, 7])
+    expect(closed).toEqual([0, 4, 5, 6, 7, 3, 2, 1])
+    opens.length = closed.length = 0
+    invalid = 6
+    expect(verifyDatabaseGroup(database, false).ok).toBe(false)
+    expect(closed).toEqual([0, 4, 5, 6, 3, 2, 1])
+    opens.length = closed.length = 0
+    invalid = -1
+    failed = 2
+    expect(verifyDatabaseGroup(database, false).ok).toBe(false)
+    expect(closed).toEqual([0, 4, 5, 6, 7, 3, 2, 1])
+    failed = -1
+    files.delete(database)
+    opens.length = closed.length = 0
+    expect(verifyDatabaseGroup(database, true)).toMatchObject({ ok: false, error: { code: 'store-file-unsafe' } })
+    files.clear()
+    expect(verifyDatabaseGroup(database, true)).toEqual({ ok: true, value: 'missing' })
+    expect(verifyDatabaseGroup(database, false)).toMatchObject({ ok: false, error: { code: 'store-missing' } })
+    inaccessible = true
+    expect(verifyDatabaseGroup(database, true)).toMatchObject({ ok: false, error: { code: 'store-file-unsafe' } })
+    inaccessible = group = false
+    opens.length = closed.length = 0
     denyLeaf = true
     expect(platform.verifyWindowsObject('C:\\parent\\Profile', true).ok).toBe(false)
     expect(opens).toHaveLength(3)
