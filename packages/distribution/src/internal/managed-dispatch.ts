@@ -18,6 +18,7 @@ export type InstalledDispatch = Readonly<{
   requirements: readonly CapabilityNeed[]
   release: string
   run: ManagedHost['runManaged']
+  checkNeed: (need: CapabilityNeed) => boolean
   ops?: () => ManagedOpsSource | undefined
 }>
 

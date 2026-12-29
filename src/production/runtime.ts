@@ -16,7 +16,7 @@ import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/do
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { attachSupervisedOps, authorizeEnhancedDispatch, authorizeNativeDispatch, createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { captureLiveAuthority, attachSupervisedOps, authorizeEnhancedDispatch, authorizeNativeDispatch, createManagedHost, createFeatureComposition, type FeatureComposition, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { PROVIDER_BRAND, PROVIDER_META } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import type { ReviewForkGatePort, ReviewLoaderPort } from '@dsh-plugin-multi-root-workspace/features/review'
 import type { OpsFeature } from '@dsh-plugin-multi-root-workspace/features/ops'
@@ -152,10 +152,18 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const installed = installedAuthority(root)
   const attached = installed?.host
   const transport = attached?.facade
-  const connectedAtStartup = attached?.captureConnection()
+  const connectedAtStartup = attached && captureLiveAuthority(attached, true)
   let registration: ReturnType<typeof createSessionRegistration> | undefined
   const authority: RootAuthorityFacade = createRootAuthorityFacade(root, installed ? {
     hold: async (origin, input) => registration ? registration.register(origin, input) : fail('registration-required', 'Host not assembled'),
+    checkRegistered(owner, original, projection, stamp) {
+      if (!registration || registration.current !== original ||
+        !registration.matchesExecution(owner, projection.origin.key, stamp, projection.capabilities)) {
+        return fail('stale-authorization', 'the execution registration changed')
+      }
+      // The live precheck includes the original channel and business readiness.
+      return this.check(projection)
+    },
     check(projection) {
       if (!registration || !active()) return fail('authority-unavailable', 'Host is inactive')
       const checked = managedHost.precheck()
@@ -178,8 +186,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
     const host = installed.host
     return !installed.retired && installed.identity === identity && host !== undefined && host === attached &&
-      // Both Owner and Follower check connected inside businessReady.
-      host.businessReady && connectedAtStartup?.() === true && host.facade === transport &&
+      connectedAtStartup?.() === true && host.facade === transport &&
       isDeepStrictEqual(host.profile, identity.profile) && host.generation === identity.generation && installed.policyCurrent?.() === true
   }
   const overlay = installed?.launch.enhanced

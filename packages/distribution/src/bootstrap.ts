@@ -200,6 +200,24 @@ export type AuthorityHostOptions = {
 
 const reminderPeers = new WeakMap<AuthorityHost, OwnerInstance | FollowerInstance>()
 
+/** Pair the original channel with one live Host observation. The supervised
+ * Host has a fixed peer until disposal. Its getters already check generation
+ * and protected paths. Never retain their result between calls. */
+export function observeAuthorityChannel(host: AuthorityHost) {
+  const peer = reminderPeers.get(host)
+  const same = (peer ?? host).captureConnection()
+  return (business = false) => {
+    const live = business ? host.businessReady && (!!peer || host.connected) : host.connected
+    if (!live) return 'unavailable'
+    return same() ? 'current' : 'replaced'
+  }
+}
+
+export function captureLiveAuthority(host: AuthorityHost, business = false): () => boolean {
+  const observe = observeAuthorityChannel(host)
+  return () => observe(business) === 'current'
+}
+
 /** One running Authority host and its unified business entry. */
 export type AuthorityHost = {
   readonly role: 'owner' | 'follower'
@@ -1588,8 +1606,20 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     } })
   }
   if (attested && ticket) {
+    const resolver = capabilityResolver
+    const requireNeed = resolver?.require
+    // This private check consumes only the verdict. The installed row is
+    // frozen and the resolver operates on cloned data without outside probes.
+    // Do not build a second display state or retain a verdict for another turn.
+    const checkNeed = (need: CapabilityNeed) => {
+      if (disposed || !resolver || resolver !== capabilityResolver || resolver.require !== requireNeed ||
+        hostObject.precheck !== precheck || !attested.requirements.includes(need)) return false
+      const result = gateManagedCall(callInput({ need }))
+      return !result.ok && result.error.code === 'admission-required' &&
+        !disposed && resolver === capabilityResolver && resolver.require === requireNeed
+    }
     certifiedDispatch.set(hostObject, Object.freeze({
-      requirements: attested.requirements, release: attested.release, run: runManaged,
+      requirements: attested.requirements, release: attested.release, run: runManaged, checkNeed,
       ops: () => supervisedOps.get(hostObject),
     }))
     requireFeatureAdmission(hostObject)

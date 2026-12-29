@@ -4,7 +4,7 @@ id: arch-lifecycle-composition
 type: architecture
 status: current
 lang: zh
-date: 2026-12-19
+date: 2026-12-29
 ---
 
 # 架构：生命周期、组合健康与 Host 装配（S6-4）
@@ -35,6 +35,10 @@ date: 2026-12-19
 | Provider 品牌元数据 | [`packages/execution/src/internal/brand.ts`](../../packages/execution/src/internal/brand.ts) | Enhanced Provider 同代品牌及私有元数据；供 `adapters/dsh` 核验 boot/activation/generation/artifact，不授权或调用 Provider |
 
 ## 数据流与生命周期
+
+**受管连接与业务就绪。** 受控运行时每次读取生命周期都核对当前 HostRun 和任期。Owner 检查活动绑定及租约，Follower 检查已认证通道与断连状态。传输连接可用只保证可尝试查询原请求回执。Owner 的高水位未能落盘时立即撤下业务 Ready，Follower 在收到同一通道经验证的未知结果后停止报告该任期业务就绪。未收到该结果的其他 Follower 仍须取得 Owner 实时准入。该 Owner 拒绝新登记和登记更新，仍允许退役。查询回执不恢复就绪，接管后重新核验绑定和高水位。旧 Registry 停写不决定这条连接的健康。连接存活后仍按[强制能力](../target/architecture/capabilities-v1.md)检查上下文、能力 epoch 和逐项启用状态。缺证时报告 capability-missing，不能发布 Ready。
+
+受管会话在每次观察时分别判定原通道是否仍在、是否可查询回执及业务是否就绪。断连期间不分配新会话映射。受管文件交付逐次检查固定的能力要求，登记摘要与当前执行投影共用同一次实时预检。检查结果不跨请求或异步边界复用，也不替代 Owner 准入。
 
 **组合健康。** `deriveCompositionState` 每次从真实 Provider 引用、运行实例、binding epoch、Authority 连接与已验证能力推导 `desired`、`effective`、`activation`、`health`、`pendingRestart`、`providers`、`protection`、`verified` 与 `authority`。SG-03 的 `brandedFs=true`、`brandedSandbox=false` 组合被 `validateProviderPair` 判为 `provider-brand-mismatch`，进入 `invalid-composition`，清空 `effective` 并保留诊断；即使处于 pending restart 也不能报告 Ready。干净 Native 组合保持 `starting` 与原生行为，不虚报保护；可选能力缺失只影响对应能力，缺少强制能力为 `unavailable`。
 

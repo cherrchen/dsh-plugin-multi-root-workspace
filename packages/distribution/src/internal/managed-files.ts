@@ -313,7 +313,7 @@ export function managedFiles(
       host.binding === binding && host.capabilityResolver === resolver &&
       parent.signal === parentSignal && parent.deadlineMonoMs === parentDeadline &&
       !parentSignal.aborted && performance.now() < parentDeadline &&
-      host.precheck({ need }).ok
+      dispatch.checkNeed(need)
 
     const run: FeatureGate['run'] = async <U>(
       request: FeatureAdmissionRequest,

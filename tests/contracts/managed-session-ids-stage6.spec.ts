@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { fail, ok, type Change, type Invocation, type Origin, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { isValidUuid } from '@dsh-plugin-multi-root-workspace/domain'
 import * as installed from '../../src/production/installed-authority.ts'
-import { installSessionProposals } from '../../src/production/managed-session-ids.ts'
+import { installSessionProposals, sessionProposalRef } from '../../src/production/managed-session-ids.ts'
 import { productionIdentity } from '../../src/production/identity.ts'
 import {
   createRootAuthorityFacade, managedSessionOrigin, readInstalledRoots, resolveRootLiveSession, rootOriginOf,
@@ -105,6 +105,15 @@ describe.each(['native', 'enhanced'] as const)('installed %s session identifiers
     live = false
     expect(resolveRootLiveSession(f.ctx, ref)).toMatchObject({ ok: false, error: { code: 'authority-changed' } })
     expect(observations).toBe(2)
+    live = true
+    let ready = false
+    Object.defineProperty(f.host, 'businessReady', { get: () => ready })
+    expect(sessionProposalRef(f.host as never, ref, true)).toMatchObject(stale)
+    expect(sessionProposalRef(f.host as never, ref).ok).toBe(true)
+    ready = true
+    expect(sessionProposalRef(f.host as never, ref, true).ok).toBe(true)
+    live = false
+    expect(sessionProposalRef(f.host as never, ref, true)).toMatchObject(stale)
     live = true
     must(await f.read(ref))
     expect(f.bound()).toEqual(first)

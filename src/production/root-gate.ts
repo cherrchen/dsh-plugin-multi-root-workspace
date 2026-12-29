@@ -19,7 +19,7 @@ import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { performance } from 'node:perf_hooks'
 import { symbols, type Context } from '@deepseek-ai/cordis'
-import { requireSupervisedSsh, reserveSupervisedSshCall, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { captureLiveAuthority, requireSupervisedSsh, reserveSupervisedSshCall, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { isMultiRootProvider } from '../providers.ts'
 import { sshDispatcher, type SshAdapter, type SshOrder } from './managed-ssh.ts'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
@@ -400,7 +400,7 @@ function installedChannel(
 ) {
   const { facade } = host
   const capture = (budget: Budget) => {
-    const connected = host.captureConnection()
+    const connected = captureLiveAuthority(host)
     return (): Result<true> => {
       const within = checkBudget(budget)
       if (!within.ok) return within
@@ -408,7 +408,7 @@ function installedChannel(
       if (!startup.policyCurrent?.()) return fail('authority-unavailable', 'the installed protection policy changed')
       if (installedAuthority(root) !== startup || startup.retired || startup.host !== host || startup.identity !== identity ||
         productionIdentity(root) !== identity || !isDeepStrictEqual(host.profile, identity.profile) ||
-        host.profile.run !== identity.hostRun || host.profile.store !== identity.store || !host.connected || !connected() ||
+        host.profile.run !== identity.hostRun || host.profile.store !== identity.store || !connected() ||
         host.generation !== identity.generation || host.facade !== facade || facade.generation !== identity.generation) {
         return fail('authority-changed', 'the managed HostRun is no longer connected to the original Authority')
       }
@@ -1050,6 +1050,8 @@ function authorityRegistry(ctx: Context): MultiRootRegistry | undefined {
 type AuthorityGuard = {
   hold(origin: OriginRef, budget: Budget): Promise<Result<U64>>
   check(projection?: SshAdmission): Result<true>
+  checkRegistered?(owner: ManagedHost, registration: NonNullable<Installed['currentRegistration']>,
+    projection: ExecutionProjection, stamp: Stamp): Result<true>
 }
 const sshUnavailable = () => fail<never>('authority-unavailable', 'the supervised SSH entry is unavailable')
 const sshChanged = () => fail<never>('authority-changed', 'the SSH dispatch no longer matches its Host')
@@ -1217,8 +1219,8 @@ export function installedFileSource(ctx: Context, ref: OriginRef) {
   const current = () => {
     const fresh = recheckLiveSession(root, live.value)
     return fresh.ok && installedAuthority(root) === startup && startup.host === peer &&
-      !startup.retired && peer.businessReady && startup.policyCurrent?.() === true &&
-      sessionProposalRef(peer, ref).ok && raw(scopeServiceOf(root)) === service && !service.toolAccessInvalid &&
+      !startup.retired && startup.policyCurrent?.() === true &&
+      sessionProposalRef(peer, ref, true).ok && raw(scopeServiceOf(root)) === service && !service.toolAccessInvalid &&
       sha256Hex(canonicalJson(fresh.value.policy)) === policy &&
       sha256Hex(canonicalJson(['files', fresh.value.effectiveCwd, service.dshHomeConfig])) === limits
   }
@@ -1354,11 +1356,13 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
             if (!present.ok) return present
             const fresh = recheckLiveSession(root, captured.live)
             if (!fresh.ok) return fresh
-            if (managed.currentRegistration !== registration || owner.authority !== control || !host.businessReady ||
-              !managed.launch.supervisedEntry || facade.management !== read || !registration(owner, origin.key, stamp) ||
+            if (managed.currentRegistration !== registration || owner.authority !== control ||
+              !managed.launch.supervisedEntry || facade.management !== read ||
               !isDeepStrictEqual(invocation, captured.invocation) || !isDeepStrictEqual(projection.admission, admission) ||
               !isDeepStrictEqual(managedSessionOrigin(root, fresh.value), origin)) return changedOps()
-            const verified = guard.check(projection)
+            const verified = guard.checkRegistered
+              ? guard.checkRegistered(owner, registration, projection, stamp)
+              : host.businessReady && registration(owner, origin.key, stamp) ? guard.check(projection) : changedOps()
             if (!verified.ok) return verified
             const freshScope = installedExecutionScope(root, fresh.value, projection)
             return freshScope.ok && isDeepStrictEqual(freshScope.value, frame.scope) ? ok(true) : changedOps()

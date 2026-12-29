@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { AdmissionDomain, Budget, Id, OriginRef, Result, Stamp, U64, WorkspaceKey } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { supervisedFollowerExit, type AuthorityHost, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { captureLiveAuthority, supervisedFollowerExit, type AuthorityHost, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority } from './installed-authority.ts'
 import { resolveRootLiveSession } from './root-gate.ts'
 
@@ -20,7 +20,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
   const capabilities = () => sha256Hex(canonicalJson(managed.currentState().verified))
   const initial = capabilities()
   let version = '0' as U64
-  const connected = host.captureConnection()
+  const connected = captureLiveAuthority(host)
   let closed = false
   let drained: AbortSignal | undefined
   let unresolved = false
@@ -28,9 +28,9 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
   let queue = Promise.resolve()
   function currentBinding(): Result<true> {
     const startup = installedAuthority(ctx)
-    if (closed || !startup || startup.retired || startup.host !== host || !connected() || !host.connected ||
+    if (closed || !startup || startup.retired || startup.host !== host || !connected() ||
       binding.hostRun !== host.profile.run || binding.authorityGeneration !== host.generation ||
-      binding !== managed.binding || sha256Hex(canonicalJson(binding)) !== digest || capabilities() !== initial) {
+      binding !== managed.binding || sha256Hex(canonicalJson(binding)) !== digest) {
       return fail('authority-changed', 'the registered Host binding changed')
     }
     if (!startup.policyCurrent?.()) return fail('authority-unavailable', 'the local protection policy changed')
@@ -39,13 +39,23 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
 
   // A management stamp without a matching domain can carry the run-wide
   // version. Inspect only this Key's acknowledged registration, never enqueue one.
-  function current(expected: ManagedHost, key: WorkspaceKey, stamp: Stamp): boolean {
+  function registered(expected: ManagedHost, key: WorkspaceKey, stamp: Stamp): boolean {
     const domain = domains.get(key.primarySpelling)
     return expected === managed && !unresolved && !!domain && domain.key.store === key.store &&
       domain.version === stamp.registration && stamp.hostRun === binding.hostRun &&
       stamp.gen === binding.authorityGeneration && stamp.composition === binding.compositionHash &&
       stamp.compositionEpoch === binding.compositionEpoch && stamp.capabilityEpoch === binding.capabilityEpoch &&
-      currentBinding().ok && host.businessReady
+      currentBinding().ok
+  }
+
+  function current(expected: ManagedHost, key: WorkspaceKey, stamp: Stamp): boolean {
+    return registered(expected, key, stamp) && capabilities() === initial && host.businessReady
+  }
+
+  // Only the runtime's execution guard uses this predicate. It must still
+  // match this digest against its live precheck in the same synchronous call.
+  function matchesExecution(expected: ManagedHost, key: WorkspaceKey, stamp: Stamp, digest: string): boolean {
+    return digest === initial && registered(expected, key, stamp)
   }
 
   async function hold(ref: OriginRef, budget: Budget): Promise<Result<U64>> {
@@ -54,7 +64,9 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
         return fail<never>('authority-unavailable', 'session registration cancelled')
       }
       const ready = currentBinding()
-      return ready.ok ? resolveRootLiveSession(ctx, ref) : ready
+      if (!ready.ok) return ready
+      if (capabilities() !== initial) return fail<never>('authority-changed', 'the registered Host capabilities changed')
+      return resolveRootLiveSession(ctx, ref)
     }
     const live = validate()
     if (!live.ok) return live
@@ -78,7 +90,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       binding: digest, version, domains: [...domains.values(), domain],
     }, budget)
     if (!result.ok) return result
-    if (!connected() || !host.connected) return fail('authority-changed', 'registration response lost its connection')
+    if (!connected()) return fail('authority-changed', 'registration response lost its connection')
     if (result.value !== next(version)) return fail('stale-registration', 'unexpected registration version')
     unresolved = false
     version = result.value
@@ -106,7 +118,7 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
     const state = managed.currentState()
     if (unresolved) throw new Error('registration-unconfirmed')
     if (!stopped.aborted || state.running !== null || state.ready ||
-      binding !== managed.binding || !connected() || !host.connected ||
+      binding !== managed.binding || !connected() ||
       [...domains.values()].some(domain => domain.routes.some(route => route.class !== 'ordered'))) {
       throw new Error('retirement-incomplete')
     }
@@ -136,8 +148,8 @@ export function createSessionRegistration(ctx: Context, host: AuthorityHost, man
       throw new Error('retirement-unconfirmed')
     }
   }
-  return { register, current, retire, snapshot(signal: AbortSignal) {
-    if (drained !== signal || !closed || !signal.aborted || unresolved || !connected() || !host.connected) return
+  return { register, current, matchesExecution, retire, snapshot(signal: AbortSignal) {
+    if (drained !== signal || !closed || !signal.aborted || unresolved || !connected()) return
     return { version, processInstance, domains: structuredClone([...domains.values()]) }
   } }
 }

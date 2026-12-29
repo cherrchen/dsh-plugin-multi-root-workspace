@@ -3,12 +3,12 @@
 import { randomUUID } from 'node:crypto'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { fail, ok, type Id, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import type { AuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import { observeAuthorityChannel, type AuthorityHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { isLosslessText, isValidUuid } from '@dsh-plugin-multi-root-workspace/domain'
 
 type Binding = { raw: OriginRef; wire: OriginRef; live: () => boolean }
 type Connection = {
-  sameChannel: () => boolean
+  observe: ReturnType<typeof observeAuthorityChannel>
   current: () => boolean
   sessions: WeakMap<Session, Binding>
   originals: Map<Id, Binding>
@@ -21,11 +21,15 @@ const stale = () => fail<never>('session-stale', 'the original Session identity 
 function start(host: AuthorityHost): Connection {
   const facade = host.facade
   const generation = host.generation
-  const connected = host.captureConnection()
+  const probe = observeAuthorityChannel(host)
   const connection: Connection = {
-    sameChannel: () => connections.get(host) === connection && connected() &&
-      host.facade === facade && host.generation === generation,
-    current: () => connection.sameChannel() && host.connected,
+    observe(business) {
+      const state = probe(business)
+      if (state !== 'current') return state
+      return connections.get(host) === connection && host.facade === facade &&
+        host.generation === generation ? 'current' : 'replaced'
+    },
+    current: () => connection.observe() === 'current',
     sessions: new WeakMap(), originals: new Map(), reserved: new Map(),
   }
   connections.set(host, connection)
@@ -37,13 +41,14 @@ function start(host: AuthorityHost): Connection {
 export function installedSessionRef(host: AuthorityHost, session: Session, raw: OriginRef,
   live: () => boolean): Result<OriginRef> {
   if (!raw.session || !isLosslessText(raw.session) || !live()) return stale()
-  if (!host.connected || host.profile.run !== raw.hostRun) {
+  let table = connections.get(host)
+  const state = table ? table.observe() : host.connected ? 'replaced' : 'unavailable'
+  if (state === 'unavailable' || host.profile.run !== raw.hostRun) {
     return fail('authority-changed', 'the original HostRun is unavailable')
   }
   // The live lease was just checked. Recheck it after opening a new table,
   // never reuse that check across lookups or a channel change.
-  let table = connections.get(host)
-  if (!table?.sameChannel()) {
+  if (!table || state !== 'current') {
     table = start(host)
     if (!table.current()) return fail('authority-changed', 'the installed connection changed')
   }
@@ -104,11 +109,11 @@ export function isSessionSource(host: AuthorityHost, ref: OriginRef): boolean {
   return source !== undefined && source.host === host && source.connected()
 }
 
-export function sessionProposalRef(host: AuthorityHost, original: OriginRef): Result<OriginRef> {
+export function sessionProposalRef(host: AuthorityHost, original: OriginRef, business = false): Result<OriginRef> {
   const table = connections.get(host)
   const bound = table?.originals.get(original?.session)
   if (!table || !bound || bound.raw.epoch !== original.epoch || bound.raw.hostRun !== original.hostRun ||
-    !sources.get(original)?.matches(bound) || !bound.live() || !table.current()) return stale()
+    !sources.get(original)?.matches(bound) || !bound.live() || table.observe(business) !== 'current') return stale()
   return ok(bound.wire)
 }
 
