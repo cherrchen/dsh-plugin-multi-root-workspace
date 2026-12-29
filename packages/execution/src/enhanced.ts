@@ -5,7 +5,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { resolve as resolvePath } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { isProxy } from 'node:util/types'
 import type {
   Admission,
   Budget,
@@ -49,9 +51,13 @@ import {
   assertTrustedParentChain,
   canonicalPath,
   freshTargetPath,
+  lstatOrNull,
 } from './internal/path.ts'
 import {
+  checkFileDeadline,
   createFileEffectEngine,
+  fileBudget,
+  validateIntent,
   type ApplyHunks,
   type FileEffectEngine,
   type DeleteOutcome,
@@ -307,20 +313,8 @@ export interface EnhancedFileSystem {
   observeVersion(displayPath: string): Promise<ObservedVersion | null>
 }
 
-function nowOf(options: { nowMonoMs?: () => number }): () => number {
-  return options.nowMonoMs ?? (() => Date.now())
-}
-
-function budgetFor(
-  options: { nowMonoMs?: () => number },
-  control: FileMutationControl | undefined,
-): Budget {
-  if (control?.budget !== undefined) return control.budget
-  const now = nowOf(options)
-  const controller = new AbortController()
-  if (control?.signal?.aborted === true) controller.abort(control.signal.reason)
-  else if (control?.signal !== undefined) control.signal.addEventListener('abort', () => controller.abort(control.signal?.reason), { once: true })
-  return { signal: controller.signal, deadlineMonoMs: now() + (control?.timeoutMs ?? 300_000) }
+function budgetFor(options: EnhancedFileSystemOptions, control?: FileMutationControl): Budget {
+  return fileBudget(options.nowMonoMs, control?.budget, control?.signal, control?.timeoutMs)
 }
 
 function platformOf(options: { platform?: Platform }): Platform {
@@ -367,57 +361,140 @@ function verifyRoots(scope: ExecutionScope, platform: Platform): void {
   for (const root of scope.roots) assertStableRoot(root.path, platform)
 }
 
-function baseWriteIntentOf(intent: FileIntent | undefined): FileBaseWriteIntent | undefined {
+function baseWriteIntentOf(intent: FileIntent | undefined, display: string): FileBaseWriteIntent | undefined {
+  validateIntent(intent, display)
   const guard = intent?.guard
   if (guard === undefined || guard.kind === 'unconditional') return undefined
   if (guard.kind === 'createIfAbsent') return { kind: 'createIfAbsent' }
   return { kind: 'replaceIfVersion', version: guard.versionDigest }
 }
 
-type MutationLocks = {
-  run<T>(keys: readonly string[], body: () => Promise<Result<T>>): Promise<Result<T>>
-}
-
-function createMutationLocks(): MutationLocks {
-  const tails = new Map<string, Promise<void>>()
-  return {
-    async run<T>(keys: readonly string[], body: () => Promise<Result<T>>): Promise<Result<T>> {
-      const order = [...new Set(keys.filter(key => key.length > 0))].sort()
-      const held: { key: string; release: () => void; tail: Promise<void> }[] = []
-      const releaseHeld = (): void => {
-        for (const item of held.reverse()) {
-          item.release()
-          if (tails.get(item.key) === item.tail) tails.delete(item.key)
-        }
-      }
-      for (const key of order) {
-        const previous = tails.get(key) ?? Promise.resolve()
-        let resolveCurrent!: () => void
-        const current = new Promise<void>(resolve => { resolveCurrent = resolve })
-        const tail = previous.then(() => current)
-        tails.set(key, tail)
-        await previous
-        held.push({ key, release: resolveCurrent, tail })
-      }
-      try {
-        return await body()
-      } finally {
-        releaseHeld()
-      }
-    },
+// structuredClone and object spread omit non-enumerable guards. Copy the
+// request's data properties, including nested move conditions and patch rows,
+// before queuing. Do not evaluate accessors or flatten inherited conditions.
+function snapshotMutation<T>(request: T): Result<T> {
+  function copy(value: unknown): unknown {
+    if (value === null || typeof value !== 'object') {
+      if (typeof value === 'function') throw new TypeError()
+      return value
+    }
+    if (isProxy(value)) throw new TypeError()
+    const array = Array.isArray(value)
+    const prototype = Object.getPrototypeOf(value)
+    if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) throw new TypeError()
+    const result = array ? [] : {}
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (array && key === 'length') continue
+      const descriptor = Object.getOwnPropertyDescriptor(value, key)
+      if (!descriptor || !('value' in descriptor)) throw new TypeError()
+      const field = descriptor.value
+      const captured = key === 'data' && field instanceof Uint8Array ? Uint8Array.from(field) : copy(field)
+      Object.defineProperty(result, key, { value: captured, enumerable: true })
+    }
+    if (array && (!Array.isArray(result) || result.length !== value.length)) throw new TypeError()
+    return result
+  }
+  try {
+    return ok(copy(request) as T)
+  } catch {
+    return fail('native-contract-unsupported', 'the file mutation arguments could not be captured')
   }
 }
 
-function lockKeyOf(displayPath: string, targetKey: string | undefined, platform: Platform): string {
-  const normalized = resolvePath(targetKey ?? displayPath)
-  return platform === 'win32' ? normalized.toLowerCase() : normalized
+// A missing leaf has no stored spelling yet. On macOS a case variant of
+// the nearest existing directory can establish volume folding without a
+// write. A different directory, symlink or mount is never evidence. This
+// additional queue key is not used for path authorization.
+async function aliasKey(path: string): Promise<string | undefined> {
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return undefined
+  // Uppercasing after decomposition and lowercasing joins both contextual
+  // forms of sigma and other case variants. This is only a scheduling key.
+  const folded = '\0alias:' + path.normalize('NFD').toLowerCase().toUpperCase().normalize('NFD')
+  const swapCase = (c: string) => c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()
+  if (process.platform === 'win32') {
+    // Windows may select sensitivity per directory. Preserve the conservative
+    // missing-name key and use the actual stored spelling for existing names.
+    if (!await lstatOrNull(path)) return folded
+    const other = join(dirname(path), basename(path).replace(/[\p{Lu}\p{Ll}]/u, swapCase))
+    return other !== path && canonicalPath(other) === path ? folded : undefined
+  }
+  // Keep the same additional key across a missing -> present transition,
+  // including waiters that resolved a different spelling before publication.
+  for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+    const entry = await lstatOrNull(parent)
+    if (!entry) continue
+    if (!entry.isDirectory()) return undefined
+    if ((await lstatOrNull(dirname(parent)))?.dev !== entry.dev) return folded
+    const name = basename(parent)
+    // A Unicode case mapping need not be a filesystem alias. Only probe a
+    // simple ASCII pair, walking up on this device if the name has none.
+    const alternate = name.replace(/[A-Za-z]/u, swapCase)
+    if (alternate === name) continue
+    const other = await lstatOrNull(join(dirname(parent), alternate)).catch(() => undefined)
+    // If the lookup is inconclusive, keep the conservative scheduling key.
+    if (other === undefined) return folded
+    return other?.isDirectory() && other.dev === entry.dev && other.ino === entry.ino ? folded : undefined
+  }
+  return folded
+}
+
+// Reserve every key synchronously, but chain it only to its own predecessor.
+// An abandoned move then releases the free endpoint immediately while the
+// busy endpoint stays queued behind the earlier operation.
+function createMutationLocks() {
+  const tails = new Map<string, Promise<void>>()
+  return async function run<T>(
+    keys: readonly string[],
+    budget: Budget,
+    now: () => number,
+    body: () => Promise<Result<T>>,
+  ): Promise<Result<T>> {
+    const order = [...new Set(keys)].sort()
+    const pending: Promise<void>[] = []
+    const held = Promise.withResolvers<void>()
+    for (const key of order) {
+      const previous = tails.get(key)
+      if (previous) pending.push(previous)
+      const tail = previous ? previous.then(() => held.promise) : held.promise
+      tails.set(key, tail)
+      void tail.then(() => {
+        if (tails.get(key) === tail) tails.delete(key)
+      })
+    }
+    try {
+      if (pending.length > 0) await waitForLocks(Promise.all(pending), budget, now)
+      return await body()
+    } finally {
+      held.resolve()
+    }
+  }
+}
+
+async function waitForLocks(previous: Promise<unknown>, budget: Budget, now: () => number): Promise<void> {
+  const waiting = Promise.withResolvers<void>()
+  const cancel = () => waiting.reject(new FsExecutionError('cancelled', 'file mutation cancelled while queued'))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const check = () => {
+    const left = budget.deadlineMonoMs - now()
+    if (!(left > 0)) waiting.reject(new FsExecutionError('timeout', 'file mutation expired while queued'))
+    else if (Number.isFinite(left)) timer = setTimeout(check, Math.min(Math.ceil(left), 2_147_483_647))
+  }
+  budget.signal.addEventListener('abort', cancel, { once: true })
+  try {
+    if (budget.signal.aborted) cancel()
+    else check()
+    await Promise.race([previous, waiting.promise])
+  } finally {
+    clearTimeout(timer)
+    budget.signal.removeEventListener('abort', cancel)
+  }
 }
 
 async function runMutation<T>(
   options: EnhancedFileSystemOptions,
   request: FileMutationRequest,
   control: FileMutationControl | undefined,
-  locks: MutationLocks,
+  locks: ReturnType<typeof createMutationLocks>,
   body: (input: {
     scope: ExecutionScope
     admission: Admission
@@ -429,27 +506,56 @@ async function runMutation<T>(
     platform: Platform
   }) => Promise<T>,
 ): Promise<Result<T>> {
+  const budget = budgetFor(options, control)
+  if (budget.signal.aborted) return fail('cancelled', 'the file mutation was cancelled')
   const prepared = options.resolveInvocation(request)
   if (!prepared.ok) return prepared
   const invocation = prepared.value
-  const budget = budgetFor(options, control)
   const platform = platformOf(options)
   const resolveCanonical = options.resolveCanonical ?? freshTargetPath
-  const lockKeys = request.paths.map(path => lockKeyOf(path.displayPath, path.targetKey, platform))
-  const perform = async () => await options.enforcement.withOperation(invocation, budget, async handle => {
+  // Resolution here only identifies the queue. Authorize again inside the
+  // operation, including both endpoints after waiting for an earlier writer.
+  const locked = new Map<string, { canonical: string; alias: string | undefined }>()
+  const perform = async () => {
+    if (budget.signal.aborted) return fail<T>('cancelled', 'the file mutation was cancelled')
+    checkFileDeadline(options.nowMonoMs, budget)
+    return await execute()
+  }
+  const execute = async () => await options.enforcement.withOperation(invocation, budget, async handle => {
     const view = options.enforcement.assertActive(handle)
     verifyRoots(view.scope, platform)
-    const guard = targetGuard(view.scope, view.admission, platform, resolveCanonical)
+    const authorize = targetGuard(view.scope, view.admission, platform, resolveCanonical)
+    const guard: typeof authorize = async (displayPath, action) => {
+      const result = await authorize(displayPath, action)
+      const key = locked.get(displayPath)
+      if (key && key.canonical !== result.canonical) {
+        // A missing name may now have a stored spelling. Require the backend
+        // to confirm that spelling independently of the queue's case folding.
+        if (!key.alias || await aliasKey(result.canonical) !== key.alias ||
+          !(await lstatOrNull(key.canonical))?.isFile() ||
+          await freshTargetPath(key.canonical) !== result.canonical) {
+          throw new FsExecutionError('FS_STALE_VERSION', 'the queued file target changed')
+        }
+      }
+      return result
+    }
     const engine = createFileEffectEngine({
       guard,
       signal: budget.signal,
+      checkDeadline: () => checkFileDeadline(options.nowMonoMs, budget),
       ...(options.applyHunks === undefined ? {} : { applyHunks: options.applyHunks }),
       ...(options.hooks === undefined ? {} : { hooks: options.hooks }),
       platform,
       ...(options.maxBasisBytes === undefined ? {} : { maxBasisBytes: options.maxBasisBytes }),
     })
+    const baseGuard: typeof guard = async (path, action) => {
+      const target = await guard(path, action)
+      if (budget.signal.aborted) throw new FsExecutionError('FS_ABORTED', 'file mutation aborted')
+      checkFileDeadline(options.nowMonoMs, budget)
+      return target
+    }
     try {
-      const value = await body({ scope: view.scope, admission: view.admission, invocation, engine, guard, signal: budget.signal, handle, platform })
+      const value = await body({ scope: view.scope, admission: view.admission, invocation, engine, guard: baseGuard, signal: budget.signal, handle, platform })
       return ok(value)
     } catch (error) {
       if (error instanceof ExecutionError) return fail(error.code, error.message)
@@ -463,7 +569,20 @@ async function runMutation<T>(
       return fail('FS_IO_ERROR', errorMessage(error))
     }
   })
-  return options.lockMutations === false ? await perform() : await locks.run(lockKeys, perform)
+  try {
+    checkFileDeadline(options.nowMonoMs, budget)
+    if (options.lockMutations === false) return await perform()
+    const keys = await Promise.all(request.paths.map(async ({ displayPath }) => {
+      const canonical = await resolveCanonical(displayPath)
+      const alias = options.resolveCanonical ? undefined : await aliasKey(canonical)
+      locked.set(displayPath, { canonical, alias })
+      return alias === undefined ? [canonical] : [canonical, alias]
+    }))
+    return await locks(keys.flat(), budget, options.nowMonoMs ?? (() => performance.now()), perform)
+  } catch (error) {
+    if (error instanceof ExecutionError) return fail(error.code, error.message)
+    return fail('FS_IO_ERROR', errorMessage(error))
+  }
 }
 
 /** Create the Enhanced filesystem provider. */
@@ -471,9 +590,14 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
   const platform = platformOf(options)
   const boot = options.boot ?? {}
   const locks = createMutationLocks()
+  // Take the mutation arguments before resolving the invocation or waiting on
+  // either target key. The caller may retain the original object while queued.
   const fs: EnhancedFileSystem = {
     platform,
-    async writeText(input, control) {
+    async writeText(request, control) {
+      const captured = snapshotMutation(request)
+      if (!captured.ok) return captured
+      const input = captured.value
       return await runMutation(options, {
         operation: 'writeText',
         tool: input.tool ?? 'write',
@@ -481,7 +605,7 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
       }, control, locks, async ({ engine, guard, signal }) => {
         if (options.base?.writeText !== undefined) {
           const checked = await guard(input.displayPath, 'write')
-          const expected = baseWriteIntentOf(input.intent)
+          const expected = baseWriteIntentOf(input.intent, input.displayPath)
           const outcome = await options.base.writeText({
             target: { displayPath: input.displayPath, canonical: checked.canonical },
             content: input.content,
@@ -500,7 +624,10 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
         return await engine.writeText(input.displayPath, input.content, input.intent)
       })
     },
-    async writeBytes(input, control) {
+    async writeBytes(request, control) {
+      const captured = snapshotMutation(request)
+      if (!captured.ok) return captured
+      const input = captured.value
       return await runMutation(options, {
         operation: 'writeBytes',
         tool: input.tool ?? 'write',
@@ -508,7 +635,7 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
       }, control, locks, async ({ engine, guard, signal }) => {
         if (options.base?.writeBytes !== undefined) {
           const checked = await guard(input.displayPath, 'write')
-          const expected = baseWriteIntentOf(input.intent)
+          const expected = baseWriteIntentOf(input.intent, input.displayPath)
           const outcome = await options.base.writeBytes({
             target: { displayPath: input.displayPath, canonical: checked.canonical },
             data: input.data,
@@ -520,7 +647,10 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
         return await engine.writeBytes(input.displayPath, input.data, input.intent)
       })
     },
-    async editText(input, control) {
+    async editText(request, control) {
+      const captured = snapshotMutation(request)
+      if (!captured.ok) return captured
+      const input = captured.value
       return await runMutation(options, {
         operation: 'editText',
         tool: input.tool ?? 'edit',
@@ -539,7 +669,10 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
         return await engine.editText(input.displayPath, input.edit, input.expectedVersion)
       })
     },
-    async patchText(input, control) {
+    async patchText(request, control) {
+      const captured = snapshotMutation(request)
+      if (!captured.ok) return captured
+      const input = captured.value
       return await runMutation(options, {
         operation: 'patchText',
         tool: input.tool ?? 'edit',
@@ -558,7 +691,10 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
         return await engine.patchText(input.displayPath, input.hunks, input.expectedVersion)
       })
     },
-    async deleteFile(input, control) {
+    async deleteFile(request, control) {
+      const captured = snapshotMutation(request)
+      if (!captured.ok) return captured
+      const input = captured.value
       return await runMutation(options, {
         operation: 'deleteFile',
         tool: input.tool ?? 'delete',
@@ -576,7 +712,10 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
         return await engine.deleteFile(input.displayPath, input.expectedVersion)
       })
     },
-    async moveFile(input, control) {
+    async moveFile(request, control) {
+      const captured = snapshotMutation(request)
+      if (!captured.ok) return captured
+      const input = captured.value
       return await runMutation(options, {
         operation: 'moveFile',
         tool: input.tool ?? 'move',
@@ -589,7 +728,7 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
           const source = await guard(input.source, 'source')
           const destination = await guard(input.destination, 'destination')
           const moveOptions = input.options
-          const expectedDestination = baseWriteIntentOf(moveOptions?.expectedDestination)
+          const expectedDestination = baseWriteIntentOf(moveOptions?.expectedDestination, input.destination)
           const optionsOut = moveOptions === undefined ? undefined : {
             ...(moveOptions.hunks === undefined ? {} : { hunks: moveOptions.hunks }),
             ...(moveOptions.expectedSourceVersion === undefined ? {} : { expectedSourceVersion: moveOptions.expectedSourceVersion }),
@@ -609,7 +748,8 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
             before: outcome.destination.before,
             ...(outcome.destination.after === undefined ? {} : { after: outcome.destination.after }),
             sourceDeleted: outcome.sourceDeleted,
-            status: outcome.sourceDeleted ? 'complete' : 'source-kept',
+            status: outcome.sourceDeleted ? 'complete'
+              : !outcome.sourceFailure || ['outcome-unknown', 'FS_NOT_FOUND'].includes(outcome.sourceFailure.code) ? 'unknown' : 'source-kept',
             ...(outcome.sourceFailure === undefined
               ? {}
               : { sourceFailure: { code: outcome.sourceFailure.code, message: outcome.sourceFailure.message } }),
@@ -620,16 +760,19 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
       })
     },
     async applyPatch(actions, control) {
+      const batch = { budget: budgetFor(options, control) }
       const results: PatchActionOutcome[] = []
       let failed = false
-      for (const action of actions) {
+      const captured = snapshotMutation(actions)
+      if (!captured.ok) return captured
+      for (const action of captured.value) {
         if (failed) {
           results.push({ action, status: 'skipped', code: 'not-attempted', message: 'earlier patch action did not complete' })
           continue
         }
         let result: Result<unknown>
         if (action.kind === 'add') {
-          result = await this.writeText({ displayPath: action.path, content: action.content, tool: 'apply_patch' }, control)
+          result = await this.writeText({ displayPath: action.path, content: action.content, tool: 'apply_patch' }, batch)
         } else if (action.kind === 'update') {
           if (action.moveTo !== undefined) {
             result = await this.moveFile({
@@ -640,26 +783,29 @@ export function createEnhancedFileSystem(options: EnhancedFileSystemOptions): En
                 ...(action.expectedVersion === undefined ? {} : { expectedSourceVersion: action.expectedVersion }),
               },
               tool: 'apply_patch',
-            }, control)
+            }, batch)
           } else {
             result = await this.patchText({
               displayPath: action.path,
               tool: 'apply_patch',
               ...(action.hunks === undefined ? {} : { hunks: action.hunks }),
               ...(action.expectedVersion === undefined ? {} : { expectedVersion: action.expectedVersion }),
-            }, control)
+            }, batch)
           }
         } else {
           result = await this.deleteFile({
             displayPath: action.path,
             tool: 'apply_patch',
             ...(action.expectedVersion === undefined ? {} : { expectedVersion: action.expectedVersion }),
-          }, control)
+          }, batch)
         }
         if (result.ok) {
-          const outcome = result.value as { status?: unknown } | null | undefined
-          if (outcome !== null && typeof outcome === 'object' && outcome.status === 'unknown') {
-            results.push({ action, status: 'unknown', outcome: result.value })
+          const outcome = result.value as Partial<MoveOutcome> | undefined
+          if (outcome?.status === 'unknown' || outcome?.status === 'source-kept') {
+            // Count the published destination. The nested outcome and error
+            // distinguish a retained source from a fully completed move.
+            results.push({ action, status: outcome.status === 'unknown' ? 'unknown' : 'completed',
+              ...outcome.sourceFailure, outcome })
             failed = true
           } else {
             results.push({ action, status: 'completed', outcome: result.value })

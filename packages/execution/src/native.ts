@@ -9,7 +9,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { performance } from 'node:perf_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { statSync } from 'node:fs'
 import type {
@@ -20,6 +19,7 @@ import type {
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Id, Mode, Platform, SessionMode } from '@dsh-plugin-multi-root-workspace/domain'
+import { checkFileDeadline, fileBudget } from './internal/file-effects.ts'
 import { canonicalPath, freshTargetPath, lstatOrNull } from './internal/path.ts'
 import { authorizeWritePath, type ExecutionScope } from './internal/scope.ts'
 import { isEnhancedProvider } from './internal/brand.ts'
@@ -249,20 +249,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-function argsFor(request: NativeMutationRequest, policyCopy: SandboxPolicy): unknown[] {
+function mutationArgs(request: NativeMutationRequest): unknown[] {
   switch (request.method) {
     case 'writeText':
-      return [request.target, request.content, request.expected, request.signal, policyCopy]
+      return [request.target, request.content, request.expected]
     case 'writeBytes':
-      return [request.target, request.data, request.expected, request.signal, policyCopy]
+      return [request.target, request.data, request.expected]
     case 'editText':
-      return [request.target, request.edit, request.expected, request.signal, policyCopy]
+      return [request.target, request.edit, request.expected]
     case 'patchText':
-      return [request.target, request.hunks, request.expected, request.signal, policyCopy]
+      return [request.target, request.hunks, request.expected]
     case 'deleteFile':
-      return [request.target, request.expected, request.signal, policyCopy]
+      return [request.target, request.expected]
     case 'moveFile':
-      return [request.source, request.destination, request.options, request.signal, policyCopy]
+      return [request.source, request.destination, request.options]
   }
 }
 
@@ -284,16 +284,22 @@ function toolOf(request: NativeMutationRequest): string {
   }
 }
 
-function budgetOf(
-  options: NativePlanAOptions,
-  request: NativeMutationRequest,
-): Budget {
-  if (request.budget !== undefined) return request.budget
-  const now = options.nowMonoMs ?? (() => performance.now())
-  const controller = new AbortController()
-  if (request.signal?.aborted === true) controller.abort(request.signal.reason)
-  else if (request.signal !== undefined) request.signal.addEventListener('abort', () => controller.abort(request.signal?.reason), { once: true })
-  return { signal: controller.signal, deadlineMonoMs: now() + (options.operationTimeoutMs ?? 300_000) }
+// The target identity is part of the host dispatch. Keep it for delegation,
+// but snapshot its value and make private copies of payloads and guards.
+function snapshotArgs(args: unknown[]): unknown[] {
+  // structuredClone silently drops inherited and non-enumerable properties.
+  // Never let a missing kind/version turn a conditional write into a plain one.
+  const guard = args.at(-1)
+  if (isRecord(guard) && (Object.getPrototypeOf(guard) !== Object.prototype ||
+    Reflect.ownKeys(guard).some(key => {
+      const descriptor = Object.getOwnPropertyDescriptor(guard, key)
+      return typeof key !== 'string' || !descriptor?.enumerable || !('value' in descriptor)
+    }))) {
+    throw new ExecutionError('native-contract-unsupported', 'unsupported native condition')
+  }
+  const copy = structuredClone(args)
+  if (args[1] instanceof Uint8Array && args[1].buffer instanceof SharedArrayBuffer) copy[1] = Uint8Array.from(args[1])
+  return copy
 }
 
 function denialToError(denial: { code: string; message: string }): ExecutionError {
@@ -396,10 +402,20 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
     if (request.method === 'moveFile' && !options.capability.supportsSingleCallMove) {
       return fail('native-contract-unsupported', 'rc.5 Native moves only wrap the outer moveFile and cannot revalidate before deletion')
     }
+    const method = request.method
     const callId = request.callId ?? options.newCallId?.() ?? randomUUID()
     const tool = toolOf(request)
-    const targetPaths = targetPathsOf(request)
-    const live = options.resolveLive({ callId, tool, method: request.method, targetPaths })
+    const targetPaths = Object.freeze(targetPathsOf(request))
+    const budget = fileBudget(options.nowMonoMs, request.budget, request.signal, options.operationTimeoutMs)
+    const initial = mutationArgs(request)
+    const { approval, parentCallId, callId: requestedCall } = request
+    let saved: unknown[]
+    try {
+      saved = snapshotArgs(initial)
+    } catch {
+      return fail('native-contract-unsupported', 'the native arguments could not be captured')
+    }
+    const live = options.resolveLive({ callId, tool, method, targetPaths })
     if (!live.ok) return live
     const { session, policy } = live.value
     const liveBinding = {
@@ -422,21 +438,20 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
       return fail('native-contract-unsupported', 'Native Plan A requires a verified dispatch')
     }
     const verify = () => options.verifyDispatch({
-      request, callId, method: request.method, tool, targetPaths, policy: liveBinding.policy,
+      request, callId, method, tool, targetPaths, policy: liveBinding.policy,
     })
     const dispatch = verify()
     if (!dispatch.ok) return dispatch
     const invocation = options.resolveInvocation({
-      method: request.method,
+      method,
       callId,
       tool,
       targets: targetPaths,
       policy: liveBinding.policy,
-      ...(request.approval === undefined ? {} : { approval: request.approval }),
-      ...(request.parentCallId === undefined ? {} : { parentCallId: request.parentCallId }),
+      ...(approval === undefined ? {} : { approval }),
+      ...(parentCallId === undefined ? {} : { parentCallId }),
     })
     if (!invocation.ok) return invocation
-    const budget = budgetOf(options, request)
     return await options.enforcement.withOperation(invocation.value, budget, async context => {
       const view = options.enforcement.assertActive(context)
       if (view.scope.sessionMode !== 'workspace-write') {
@@ -457,7 +472,7 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
         const canonicalTargets: string[] = []
         for (const path of targetPaths) canonicalTargets.push(await freshTargetPath(path))
         const planned = planRoots(view.scope, view.admission, canonicalTargets, liveBinding.policy, platform)
-        if (request.method === 'moveFile') {
+        if (method === 'moveFile') {
           // Both endpoints share one snapshot and admission; no outer wrapper.
           if (planned.checked.length !== 2) return fail('native-contract-unsupported', 'moveFile must verify both endpoints')
         }
@@ -472,7 +487,7 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
           }
         }
         assertProviderIdentity()
-        const rechecked = options.resolveLive({ callId, tool, method: request.method, targetPaths })
+        const rechecked = options.resolveLive({ callId, tool, method, targetPaths })
         if (!rechecked.ok) return rechecked
         if (rechecked.value.session !== liveBinding.session) {
           return fail('stale-authorization', 'the live Session changed before the native delegation')
@@ -489,8 +504,18 @@ export function createNativePlanA(options: NativePlanAOptions): NativePlanA {
           ...liveBinding.policy,
           additionalWritableRoots,
         })
-        const args = argsFor(request, policyCopy)
-        const value = await invokeOriginal(request.method, args)
+        const current = mutationArgs(request)
+        if (method !== request.method || tool !== toolOf(request) || requestedCall !== request.callId ||
+          approval !== request.approval || parentCallId !== request.parentCallId ||
+          !isDeepStrictEqual(targetPaths, targetPathsOf(request)) ||
+          targetPaths.some((_, index) => initial[index] !== current[index]) ||
+          !isDeepStrictEqual(saved, snapshotArgs(current))) {
+          return fail('stale-authorization', 'the native mutation changed during admission')
+        }
+        if (budget.signal.aborted) return fail('cancelled', 'the native mutation was cancelled before delegation')
+        checkFileDeadline(options.nowMonoMs, budget)
+        const args = [...initial.slice(0, targetPaths.length), ...saved.slice(targetPaths.length), budget.signal, policyCopy]
+        const value = await invokeOriginal(method, args)
         return ok(value as T)
       } catch (error) {
         if (error instanceof ExecutionError) return fail(error.code, error.message)

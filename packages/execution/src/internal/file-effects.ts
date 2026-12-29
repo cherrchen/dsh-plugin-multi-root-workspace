@@ -10,13 +10,16 @@
 
 import {
   closeSync,
+  constants,
   fsyncSync,
   openSync,
   readFileSync,
   type BigIntStats,
 } from 'node:fs'
-import { chmod, link, mkdir, open, readdir, readFile, rename, rmdir, unlink, type FileHandle } from 'node:fs/promises'
+import { chmod, link, mkdir, open, readdir, readFile, realpath, rename, rmdir, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import type { Budget } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { Hash, Platform } from '@dsh-plugin-multi-root-workspace/domain'
 import { classifyFsError, errorMessage, ExecutionError, FsExecutionError } from './errors.ts'
 import { assertTrustedParentChain, describeLstat, freshTargetPath, lstatOrNull, statOrNull, stagingName, tempFileName, versionOf } from './path.ts'
@@ -74,6 +77,7 @@ export type ApplyHunks = (content: string, hunks: readonly PatchHunkLike[]) =>
 export type FileEffectContext = Readonly<{
   readonly applyHunks?: ApplyHunks
   readonly signal?: AbortSignal
+  readonly checkDeadline?: () => void
   readonly guard: TargetGuard
   readonly hooks?: FileEffectHooks
   readonly platform?: Platform
@@ -129,16 +133,32 @@ export type MoveOptions = Readonly<{
   hunks?: readonly PatchHunkLike[]
 }>
 
-type CreatedRecord = {
-  readonly path: string
-  readonly dev: bigint
-  readonly ino: bigint
-  readonly directory: boolean
+type Staging = {
+  readonly parent: BigIntStats
+  created?: boolean
+  directory?: BigIntStats
+  file?: BigIntStats
 }
 
-type OperationLedger = {
-  readonly created: CreatedRecord[]
-  readonly residues: string[]
+// Both providers and every action in a patch share the runtime's monotonic
+// time base. Preserve the installed signal identity when there is only one.
+export function fileBudget(
+  nowMonoMs: (() => number) | undefined,
+  budget: Budget | undefined,
+  caller: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): Budget {
+  const signal = caller && budget && caller !== budget.signal
+    ? AbortSignal.any([caller, budget.signal]) : caller ?? budget?.signal ?? new AbortController().signal
+  const deadline = budget?.deadlineMonoMs ?? Infinity
+  const local = timeoutMs === undefined && budget ? Infinity : (nowMonoMs?.() ?? performance.now()) + (timeoutMs ?? 300_000)
+  return Object.freeze({ signal, deadlineMonoMs: Math.min(deadline, local) })
+}
+
+export function checkFileDeadline(nowMonoMs: (() => number) | undefined, budget: Budget): void {
+  if (!((nowMonoMs?.() ?? performance.now()) < budget.deadlineMonoMs)) {
+    throw new FsExecutionError('timeout', 'file operation deadline elapsed')
+  }
 }
 
 function abortIfNeeded(signal: AbortSignal | undefined, verb: string): void {
@@ -150,7 +170,7 @@ function platformOf(hooks: FileEffectHooks | undefined): Platform {
   return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
 }
 
-function validateIntent(intent: FileIntent | undefined, displayPath: string): void {
+export function validateIntent(intent: FileIntent | undefined, displayPath: string): void {
   if (intent === undefined) return
   if (intent.unit !== 'absent' && intent.unit !== 'path' && intent.unit !== 'object') {
     throw new FsExecutionError('FS_IO_ERROR', `cannot write "${displayPath}": invalid file binding unit`)
@@ -159,8 +179,12 @@ function validateIntent(intent: FileIntent | undefined, displayPath: string): vo
     throw new FsExecutionError('FS_IO_ERROR', `cannot write "${displayPath}": file binding requires an anchor`)
   }
   const guard = intent.guard
-  if (guard.kind === 'createIfAbsent' && intent.unit !== 'absent') {
-    throw new FsExecutionError('FS_IO_ERROR', `cannot write "${displayPath}": createIfAbsent requires an absent binding`)
+  if (intent.unit === 'object') {
+    throw new FsExecutionError('native-contract-unsupported', 'object-bound writes require a verified object condition')
+  }
+  if (!guard || !['createIfAbsent', 'replaceIfVersion', 'expectedVersion', 'unconditional'].includes(guard.kind)
+    || (guard.kind === 'createIfAbsent') !== (intent.unit === 'absent')) {
+    throw new FsExecutionError('FS_IO_ERROR', `cannot write "${displayPath}": invalid file intent`)
   }
   if ((guard.kind === 'replaceIfVersion' || guard.kind === 'expectedVersion')
     && (typeof guard.versionDigest !== 'string' || guard.versionDigest.length === 0)) {
@@ -180,7 +204,7 @@ function normalizeText(text: string): string {
 function detectCrlf(text: string): boolean {
   let crlf = 0
   let lf = 0
-  for (let index = 0; index < text.length; index += 1) {
+  for (let index = 0; index < Math.min(text.length, 4096); index += 1) {
     if (text[index] !== '\n') continue
     if (index > 0 && text[index - 1] === '\r') crlf += 1
     else lf += 1
@@ -200,7 +224,7 @@ function decodeText(bytes: Buffer, verb: string, path: string): string {
 }
 
 function restoreCrlf(text: string, crlf: boolean): string {
-  return crlf ? text.replaceAll('\n', '\r\n') : text
+  return crlf ? normalizeText(text).replaceAll('\n', '\r\n') : text
 }
 
 function literalEdit(content: string, edit: FsEditRequest, displayPath: string): string {
@@ -236,86 +260,127 @@ async function syncDirectory(path: string): Promise<void> {
   }
 }
 
+function sameEntry(record: BigIntStats | undefined, entry: BigIntStats | null): entry is BigIntStats {
+  return !!record && !!entry && record.dev === entry.dev && record.ino === entry.ino
+}
+
+async function ownsDirectory(stagingDir: string, stage: Staging): Promise<boolean> {
+  const parent = dirname(stagingDir)
+  if (await realpath(parent) !== parent || !sameEntry(stage.parent, await lstatOrNull(parent))) return false
+  const entry = await lstatOrNull(stagingDir)
+  return sameEntry(stage.directory, entry) && entry.isDirectory() && entry.mode === stage.directory?.mode
+}
+
+// A restrictive umask can remove even owner search/write permission. Only a
+// successful mkdir may enter this path. Never chmod a pre-existing directory.
+async function createPrivateDirectory(path: string, stage: Staging): Promise<void> {
+  await mkdir(path, { mode: 0o700 })
+  stage.created = true
+  const info = await lstatOrNull(path)
+  if (!info?.isDirectory() || info.dev !== stage.parent.dev) {
+    throw new FsExecutionError('FS_STALE_VERSION', 'private directory changed')
+  }
+  stage.directory = info
+  if (process.platform === 'win32' || (info.mode & 0o777n) === 0o700n) return
+  const uid = process.geteuid?.()
+  if (uid === undefined || info.uid !== BigInt(uid) || !await ownsDirectory(path, stage)) {
+    throw new FsExecutionError('FS_STALE_VERSION', 'private directory changed before chmod')
+  }
+  if (info.mode & 0o400n) {
+    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY)
+    try {
+      if (!sameEntry(info, await handle.stat({ bigint: true }))) {
+        throw new FsExecutionError('FS_STALE_VERSION', 'private directory changed while opening')
+      }
+      await handle.chmod(0o700)
+    } finally {
+      await handle.close()
+    }
+  } else {
+    // No readable handle is available when the mask also removed owner read.
+    await chmod(path, 0o700)
+  }
+  const restored = await lstatOrNull(path)
+  if (!sameEntry(info, restored) || (restored.mode & 0o777n) !== 0o700n) {
+    throw new FsExecutionError('FS_STALE_VERSION', 'private directory mode could not be restored')
+  }
+  stage.directory = restored
+  if (!await ownsDirectory(path, stage)) {
+    throw new FsExecutionError('FS_STALE_VERSION', 'private directory could not be verified')
+  }
+}
+
 async function writeStagedFile(
   stagingDir: string,
   tempPath: string,
   content: string | Uint8Array,
   mode: number,
-  ledger: OperationLedger,
+  stage: Staging,
+  beforePublish: (handle: FileHandle) => Promise<void>,
 ): Promise<void> {
-  let handle: FileHandle | undefined
+  await createPrivateDirectory(stagingDir, stage)
+  const handle = await open(tempPath, 'wx+', 0o600)
   try {
-    await mkdir(stagingDir, { mode: 0o700 })
-    await chmod(stagingDir, 0o700)
-    const dirInfo = await lstatOrNull(stagingDir)
-    if (dirInfo !== null) ledger.created.push({ path: stagingDir, dev: dirInfo.dev, ino: dirInfo.ino, directory: true })
-    handle = await open(tempPath, 'wx', 0o600)
-    const tempInfo = await handle.stat({ bigint: true })
-    ledger.created.push({ path: tempPath, dev: tempInfo.dev, ino: tempInfo.ino, directory: false })
+    stage.file = await handle.stat({ bigint: true })
     await handle.chmod(0o600)
-    await handle.writeFile(content, typeof content === 'string' ? { encoding: 'utf8' } : {})
-    await handle.sync()
+    await handle.writeFile(content)
     await handle.chmod(mode)
+    await handle.sync()
+    stage.file = await handle.stat({ bigint: true })
+    await beforePublish(handle)
+  } finally {
     await handle.close()
-    handle = undefined
-  } catch (error) {
-    await handle?.close().catch(() => undefined)
-    throw error
   }
+}
+
+// A name can still refer to the same inode after an in-place write. Compare
+// the staged bytes against this call's payload, independently of timestamps.
+async function verifyStaging(handle: FileHandle, stage: Staging, content: string | Uint8Array): Promise<void> {
+  const changed = () => new FsExecutionError('FS_STALE_VERSION', 'staging source changed before publication')
+  const expected = typeof content === 'string' ? Buffer.from(content) : content
+  const chunk = Buffer.alloc(Math.min(65536, expected.length))
+  for (let offset = 0; offset < expected.length;) {
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset)
+    if (!bytesRead || !chunk.subarray(0, bytesRead).equals(expected.subarray(offset, offset + bytesRead))) throw changed()
+    offset += bytesRead
+  }
+  const file = await handle.stat({ bigint: true })
+  if (file.size !== BigInt(expected.length) || file.mode !== stage.file?.mode || file.nlink !== 1n) throw changed()
 }
 
 async function removeOwnedStagingDir(
   stagingDir: string,
   tempPath: string,
-  ledger: OperationLedger,
+  stage: Staging,
   hooks: FileEffectHooks | undefined,
-): Promise<void> {
+): Promise<boolean> {
   try {
-    const dirInfo = await lstatOrNull(stagingDir)
-    if (dirInfo === null) return
-    if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) {
-      ledger.residues.push(stagingDir)
-      return
-    }
-    const ownedDir = ledger.created.find(record => record.path === stagingDir && record.directory)
-    if (ownedDir === undefined || ownedDir.dev !== dirInfo.dev || ownedDir.ino !== dirInfo.ino) {
-      ledger.residues.push(stagingDir)
-      return
-    }
+    if (!await ownsDirectory(stagingDir, stage)) return false
     const names = await readdir(stagingDir)
-    const allowed = new Set([basename(tempPath)])
-    if (names.some(name => !allowed.has(name))) {
-      ledger.residues.push(stagingDir)
-      return
-    }
+    if (names.some(name => name !== basename(tempPath))) return false
     const tempInfo = await lstatOrNull(tempPath)
-    if (tempInfo !== null) {
-      const ownedTemp = ledger.created.find(record => record.path === tempPath && !record.directory)
-      if (ownedTemp === undefined || ownedTemp.dev !== tempInfo.dev || ownedTemp.ino !== tempInfo.ino) {
-        ledger.residues.push(stagingDir)
-        return
-      }
-    }
+    if (tempInfo !== null && (!sameEntry(stage.file, tempInfo) || !tempInfo.isFile())) return false
     if (hooks?.removeStagingDir !== undefined) await hooks.removeStagingDir(stagingDir)
     else {
       if (tempInfo !== null) await unlink(tempPath)
       await rmdir(stagingDir)
     }
+    return true
   } catch {
-    ledger.residues.push(stagingDir)
+    return false
   }
 }
 
 export class FileEffectEngine {
   private readonly context: FileEffectContext
-  private readonly ledger: OperationLedger = { created: [], residues: [] }
+  private readonly residues: string[] = []
 
   constructor(context: FileEffectContext) {
     this.context = context
   }
 
   get residue(): readonly string[] {
-    return [...this.ledger.residues]
+    return [...this.residues]
   }
 
   private hooks(): FileEffectHooks | undefined {
@@ -325,11 +390,13 @@ export class FileEffectEngine {
   private abort(verb: string): void {
     abortIfNeeded(this.context.signal, verb)
     abortIfNeeded(this.hooks()?.signal, verb)
+    this.context.checkDeadline?.()
   }
 
   private async ensureParents(targetPath: string): Promise<void> {
     const platform = this.context.platform ?? platformOf(this.hooks())
     const root = await this.context.guard(targetPath, 'write')
+    if (root.canonical !== targetPath) throw new FsExecutionError('FS_STALE_VERSION', 'target changed before parent creation')
     assertTrustedParentChain(root.root ?? dirname(targetPath), root.canonical, platform)
     const missing: string[] = []
     let cursor = dirname(root.canonical)
@@ -348,11 +415,12 @@ export class FileEffectEngine {
     }
     for (const directory of missing) {
       const checked = await this.context.guard(directory, 'parent')
+      if (checked.canonical !== directory) throw new FsExecutionError('FS_STALE_VERSION', 'parent changed before creation')
+      const parent = await lstatOrNull(dirname(directory))
+      if (!parent?.isDirectory()) throw new FsExecutionError('FS_STALE_VERSION', 'parent changed before creation')
       this.abort('write')
       try {
-        await mkdir(checked.canonical, { mode: 0o700 })
-        const info = await lstatOrNull(checked.canonical)
-        if (info !== null) this.ledger.created.push({ path: checked.canonical, dev: info.dev, ino: info.ino, directory: true })
+        await createPrivateDirectory(directory, { parent })
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw writeFailure(targetPath, error)
         const info = await lstatOrNull(checked.canonical)
@@ -368,7 +436,7 @@ export class FileEffectEngine {
     displayPath: string,
     content: string | Uint8Array,
     mode: number | undefined,
-    options: { createIfAbsent?: boolean; existingDestination?: boolean; kind?: 'write' | 'move' } = {},
+    options: { createIfAbsent?: boolean; kind?: 'write' | 'move' } = {},
   ): Promise<void> {
     const check = (): void => this.abort(options.kind ?? 'write')
     check()
@@ -378,24 +446,31 @@ export class FileEffectEngine {
     const directory = dirname(canonical)
     const stagingDir = join(directory, stagingName(basename(canonical)))
     const tempPath = join(stagingDir, tempFileName(basename(canonical)))
-    let published = false
+    const parent = await lstatOrNull(directory)
+    if (canonical !== path || !parent?.isDirectory()) throw new FsExecutionError('FS_STALE_VERSION', 'target changed before staging')
+    const stage: Staging = { parent }
+    let unverified = false
+    check()
     try {
-      await writeStagedFile(stagingDir, tempPath, content, mode ?? 0o644, this.ledger)
-      await this.hooks()?.inspectTemp?.({ stagingDir, tempPath })
-      check()
-      await this.hooks()?.beforePublish?.(canonical, options.kind ?? 'write')
-      const finalTarget = await this.context.guard(displayPath, 'write')
-      if (finalTarget.canonical !== canonical || canonical !== path) {
-        throw new FsExecutionError('FS_STALE_VERSION', 'publication target changed during staging')
-      }
-      for (const entry of [stagingDir, tempPath]) {
-        const owned = this.ledger.created.find(record => record.path === entry)
-        const info = await lstatOrNull(entry)
-        if (!owned || !info || owned.dev !== info.dev || owned.ino !== info.ino
-          || (owned.directory ? !info.isDirectory() : !info.isFile())) {
-          throw new FsExecutionError('FS_STALE_VERSION', 'staging identity changed before publication')
+      await writeStagedFile(stagingDir, tempPath, content, mode ?? 0o600, stage, async handle => {
+        await this.hooks()?.inspectTemp?.({ stagingDir, tempPath })
+        check()
+        await this.hooks()?.beforePublish?.(canonical, options.kind ?? 'write')
+        check()
+        const finalTarget = await this.context.guard(displayPath, 'write')
+        if (finalTarget.canonical !== canonical) {
+          throw new FsExecutionError('FS_STALE_VERSION', 'publication target changed during staging')
         }
-      }
+        unverified = true
+        await verifyStaging(handle, stage, content)
+        if (!await ownsDirectory(stagingDir, stage)) throw new FsExecutionError('FS_STALE_VERSION', 'staging parent changed')
+        const file = await lstatOrNull(tempPath)
+        if (!sameEntry(stage.file, file) || !file.isFile() || file.nlink !== 1n ||
+          file.size !== stage.file?.size || file.mode !== stage.file.mode || file.mtimeNs !== stage.file.mtimeNs) {
+          throw new FsExecutionError('FS_STALE_VERSION', 'staging file changed before publication')
+        }
+        unverified = false
+      })
       // Last cancellable checkpoint before publication.
       check()
       if (options.createIfAbsent === true) {
@@ -403,12 +478,18 @@ export class FileEffectEngine {
           const linkImpl = this.hooks()?.linkFile ?? link
           await linkImpl(tempPath, canonical)
         } catch (error) {
-          const existing = await (this.hooks()?.inspectPublicationTarget ?? (async (path: string) => (await lstatOrNull(path)) ?? undefined))(canonical)
-          if (existing !== undefined) {
+          const code = (error as NodeJS.ErrnoException | null)?.code
+          const inspect = this.hooks()?.inspectPublicationTarget ?? lstatOrNull
+          const existing = await inspect(canonical).catch(() => undefined)
+          if (sameEntry(stage.file, existing ?? null) || code === 'EIO' ||
+            code === 'EUNKNOWN' || code === 'UNKNOWN' || code === 'outcome-unknown') {
+            throw new FsExecutionError('outcome-unknown', 'exclusive publication could not be confirmed', { cause: error })
+          }
+          if (existing) {
             if (!existing.isFile()) throw new FsExecutionError('FS_NOT_REGULAR_FILE', `cannot write "${displayPath}": not a regular file`, { cause: error })
             throw new FsExecutionError('FS_NOT_OBSERVED', `cannot overwrite existing "${displayPath}" without reading it first`, { cause: error })
           }
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          if (code === 'EEXIST') {
             throw new FsExecutionError('FS_NOT_OBSERVED', `cannot overwrite existing "${displayPath}" without reading it first`, { cause: error })
           }
           throw writeFailure(displayPath, error)
@@ -416,48 +497,53 @@ export class FileEffectEngine {
       } else {
         await rename(tempPath, canonical)
       }
-      published = true
       await syncDirectory(directory)
     } catch (error) {
-      if (!published) {
-        await removeOwnedStagingDir(stagingDir, tempPath, this.ledger, this.hooks())
-        throw writeFailure(displayPath, error)
+      const failure = writeFailure(displayPath, error)
+      if (!stage.created) throw failure
+      if (unverified || !await removeOwnedStagingDir(stagingDir, tempPath, stage, this.hooks())) {
+        this.residues.push(stagingDir)
+        throw new FsExecutionError(failure instanceof ExecutionError ? failure.code : 'FS_IO_ERROR',
+          `${errorMessage(failure)} (staging residue: ${basename(stagingDir)})`)
       }
-      // Publication succeeded; staging cleanup failure leaves residue without
-      // turning the committed publication into a failure.
-      await removeOwnedStagingDir(stagingDir, tempPath, this.ledger, this.hooks())
-      return
+      throw failure
     }
-    await removeOwnedStagingDir(stagingDir, tempPath, this.ledger, this.hooks())
+    if (!await removeOwnedStagingDir(stagingDir, tempPath, stage, this.hooks())) this.residues.push(stagingDir)
   }
 
   private async observedFile(displayPath: string, verb: string): Promise<{ path: string; info: BigIntStats }> {
     const checked = await this.context.guard(displayPath, 'write')
-    const info = await statOrNull(checked.canonical)
+    const info = await lstatOrNull(checked.canonical)
     if (info === null) throw new FsExecutionError('FS_STALE_VERSION', `cannot ${verb} "${displayPath}": file changed since it was read`)
     if (!info.isFile()) throw new FsExecutionError('FS_NOT_REGULAR_FILE', `cannot ${verb} "${displayPath}": not a regular file`)
     return { path: checked.canonical, info }
   }
 
-  private checkExpectedVersion(
-    info: BigIntStats,
-    intent: FileIntent | undefined,
-    displayPath: string,
-    verb: string,
-    absentAllowed: boolean,
-  ): void {
-    validateIntent(intent, displayPath)
-    const guard = intent?.guard
-    if (guard === undefined || guard.kind === 'unconditional') return
-    if (guard.kind === 'createIfAbsent') {
-      if (absentAllowed) {
-        throw new FsExecutionError('FS_NOT_OBSERVED', `cannot write "${displayPath}": target already exists`, { reason: 'exists' })
-      }
-      return
+  // Native patch and move have separate load and store steps. Match the
+  // loaded version at store entry, not again at the final rename.
+  private async checkLoadedFile(display: string, path: string, loaded: BigIntStats, verb: 'patch' | 'move'): Promise<void> {
+    const checked = await this.context.guard(display, verb === 'move' ? 'source' : 'write')
+    const current = checked.canonical === path ? await lstatOrNull(path) : null
+    if (!current?.isFile() || versionOf(current) !== versionOf(loaded)) {
+      throw new FsExecutionError('FS_STALE_VERSION', `cannot ${verb} "${display}": file changed since it was read`)
     }
-    if (versionOf(info) !== guard.versionDigest) {
-      throw new FsExecutionError('FS_STALE_VERSION', `cannot ${verb} "${displayPath}": file changed since it was read`)
+  }
+
+  private async writeTarget(path: string, display: string, expected: FileIntent | undefined, verb: 'write' | 'move'): Promise<BigIntStats | null> {
+    validateIntent(expected, display)
+    const existing = await lstatOrNull(path)
+    if (existing !== null && !existing.isFile()) {
+      throw new FsExecutionError('FS_NOT_REGULAR_FILE', `cannot ${verb} "${display}": not a regular file`)
     }
+    const guard = expected?.guard
+    if (guard?.kind === 'createIfAbsent' && existing !== null) {
+      throw new FsExecutionError('FS_NOT_OBSERVED', `cannot write "${display}": target already exists`, { reason: 'exists' })
+    }
+    if ((guard?.kind === 'replaceIfVersion' || guard?.kind === 'expectedVersion') &&
+      (existing === null || versionOf(existing) !== guard.versionDigest)) {
+      throw new FsExecutionError('FS_STALE_VERSION', `cannot ${verb} "${display}": file changed since it was read`)
+    }
+    return existing
   }
 
   // Diff presentation is optional. Bound the read on the opened file, even
@@ -524,23 +610,12 @@ export class FileEffectEngine {
     validateIntent(expected, displayPath)
     this.abort('write')
     const checked = await this.context.guard(displayPath, 'write')
-    const existing = await statOrNull(checked.canonical)
-    if (existing !== null && !existing.isFile()) {
-      throw new FsExecutionError('FS_NOT_REGULAR_FILE', `cannot write "${displayPath}": not a regular file`)
-    }
-    if (existing === null) {
-      if (expected?.guard.kind === 'replaceIfVersion' || expected?.guard.kind === 'expectedVersion') {
-        throw new FsExecutionError('FS_STALE_VERSION', `cannot write "${displayPath}": file changed since it was read`)
-      }
-    } else {
-      this.checkExpectedVersion(existing, expected, displayPath, 'write', true)
-    }
+    const existing = await this.writeTarget(checked.canonical, displayPath, expected, 'write')
     const before = existing !== null && typeof content === 'string' && Buffer.byteLength(content, 'utf8') < (this.context.maxBasisBytes ?? 10 * 1024 * 1024)
       ? await this.diffBasis(checked.canonical)
       : null
     await this.publish(checked.canonical, displayPath, content, existing === null ? undefined : Number(existing.mode & 0o777n), {
       createIfAbsent: expected?.guard.kind === 'createIfAbsent',
-      existingDestination: existing !== null,
     })
     const after = await lstatOrNull(checked.canonical)
     if (after === null) throw new FsExecutionError('FS_IO_ERROR', `cannot write "${displayPath}": published file disappeared`)
@@ -576,11 +651,29 @@ export class FileEffectEngine {
     }
     const { content, crlf } = await this.readForEdit(path, displayPath, 'patch')
     const after = hunks === undefined ? content : patchedText(this.context.applyHunks, content, hunks, displayPath)
+    await this.checkLoadedFile(displayPath, path, info, 'patch')
     const stored = restoreCrlf(after, crlf)
     await this.publish(path, displayPath, stored, Number(info.mode & 0o777n))
     const written = await lstatOrNull(path)
     if (written === null) throw new FsExecutionError('FS_IO_ERROR', `cannot patch "${displayPath}": published file disappeared`)
     return { version: versionOf(written), before: content, after, path, residue: this.residue }
+  }
+
+  private async removeSource(path: string, display: string, observed: BigIntStats): Promise<void> {
+    const remove = this.hooks()?.removeFile ?? unlink
+    try {
+      await remove(path)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      const remaining = await lstatOrNull(path).catch(() => null)
+      if (code === 'UNKNOWN' || code === 'EUNKNOWN' || remaining === null || versionOf(remaining) !== versionOf(observed)) {
+        throw new FsExecutionError('outcome-unknown', 'source deletion could not be confirmed')
+      }
+      throw classifyFsError('delete', display, error)
+    }
+    const remaining = await lstatOrNull(path).catch(() => undefined)
+    if (remaining !== null) throw new FsExecutionError('outcome-unknown', 'source deletion could not be confirmed')
+    await syncDirectory(dirname(path))
   }
 
   async deleteFile(displayPath: string, expectedVersion?: string): Promise<DeleteOutcome> {
@@ -596,13 +689,8 @@ export class FileEffectEngine {
     if (checked.canonical !== path) {
       throw new FsExecutionError('FS_STALE_VERSION', `cannot delete "${displayPath}": source path changed before deletion`)
     }
-    const remove = this.hooks()?.removeFile ?? unlink
-    try {
-      await remove(path)
-    } catch (error) {
-      throw classifyFsError('delete', displayPath, error)
-    }
-    await syncDirectory(dirname(path))
+    this.abort('delete')
+    await this.removeSource(path, displayPath, info)
     return { before, path, residue: this.residue }
   }
 
@@ -617,27 +705,22 @@ export class FileEffectEngine {
     if (sourceChecked.canonical === destChecked.canonical) {
       throw new FsExecutionError('FS_SAME_TARGET', `cannot move "${sourceDisplay}" to itself`)
     }
-    const sourceInfo = await statOrNull(sourceChecked.canonical)
+    const sourceInfo = await lstatOrNull(sourceChecked.canonical)
     if (sourceInfo === null) throw new FsExecutionError('FS_STALE_VERSION', `cannot move "${sourceDisplay}": source disappeared`)
     if (!sourceInfo.isFile()) throw new FsExecutionError('FS_NOT_REGULAR_FILE', `cannot move "${sourceDisplay}": not a regular file`)
     if (options.expectedSourceVersion !== undefined && versionOf(sourceInfo) !== options.expectedSourceVersion) {
       throw new FsExecutionError('FS_STALE_VERSION', `cannot move "${sourceDisplay}": source changed since it was read`)
     }
-    validateIntent(options.expectedDestination, destinationDisplay)
-    const destInfo = await statOrNull(destChecked.canonical)
-    if (destInfo !== null && !destInfo.isFile()) {
-      throw new FsExecutionError('FS_NOT_REGULAR_FILE', `cannot move "${destinationDisplay}": not a regular file`)
-    }
-    if (destInfo === null) {
-      if (options.expectedDestination?.guard.kind === 'replaceIfVersion' || options.expectedDestination?.guard.kind === 'expectedVersion') {
-        throw new FsExecutionError('FS_STALE_VERSION', `cannot move "${destinationDisplay}": destination changed since it was read`)
-      }
-    } else {
-      this.checkExpectedVersion(destInfo, options.expectedDestination, destinationDisplay, 'move', true)
-    }
+    await this.writeTarget(destChecked.canonical, destinationDisplay, options.expectedDestination, 'move')
     const loaded = await this.readForEdit(sourceChecked.canonical, sourceDisplay, 'move')
     const sourceBefore = Buffer.byteLength(loaded.content, 'utf8') < (this.context.maxBasisBytes ?? 10 * 1024 * 1024) ? loaded.content : null
     const patched = options.hunks === undefined ? loaded.content : patchedText(this.context.applyHunks, loaded.content, options.hunks, sourceDisplay)
+    await this.checkLoadedFile(sourceDisplay, sourceChecked.canonical, sourceInfo, 'move')
+    const destination = await this.context.guard(destinationDisplay, 'destination')
+    if (destination.canonical !== destChecked.canonical) {
+      throw new FsExecutionError('FS_STALE_VERSION', 'move destination changed after load')
+    }
+    const destInfo = await this.writeTarget(destination.canonical, destinationDisplay, options.expectedDestination, 'move')
     const stored = restoreCrlf(patched, loaded.crlf)
     const before = destInfo !== null && Buffer.byteLength(stored, 'utf8') < (this.context.maxBasisBytes ?? 10 * 1024 * 1024)
       ? await this.diffBasis(destChecked.canonical)
@@ -647,121 +730,44 @@ export class FileEffectEngine {
     // Publication owns the last cancellation check. Finish source handling once published.
     await this.publish(destChecked.canonical, destinationDisplay, stored, Number(sourceInfo.mode & 0o777n), {
       createIfAbsent: options.expectedDestination?.guard.kind === 'createIfAbsent',
-      existingDestination: destInfo !== null,
       kind: 'move',
     })
-    const published = await lstatOrNull(destChecked.canonical)
-    if (published === null) {
-      return {
-        sourceBefore,
-        operation: destInfo === null ? 'create' : 'update',
-        version: '',
-        before,
-        path: destChecked.canonical,
-        sourceDeleted: false,
-        status: 'unknown',
-        sourceFailure: { code: 'FS_IO_ERROR', message: `cannot move "${destinationDisplay}": destination disappeared after publication` },
-        residue: this.residue,
-      }
+    const published = await lstatOrNull(destChecked.canonical).catch(() => null)
+    const result = {
+      sourceBefore, before, after: patched, path: destChecked.canonical,
+      operation: destInfo === null ? 'create' as const : 'update' as const,
+      version: published?.isFile() ? versionOf(published) : '',
+      residue: this.residue,
     }
-    // Re-verify the source at the actual delete seam before removing it.
-    let rechecked: string
+    if (!published?.isFile()) {
+      return { ...result, sourceDeleted: false, status: 'unknown',
+        sourceFailure: { code: 'FS_IO_ERROR', message: 'destination unavailable after publication' } }
+    }
+    // After publication, any remaining failure is a partial or unknown move.
+    // Check the original source in the same frame immediately before unlink.
+    let checkedSource = false
     try {
-      rechecked = (await this.context.guard(sourceDisplay, 'source')).canonical
-      const current = await statOrNull(rechecked)
-      if (current === null || current.dev !== sourceInfo.dev || current.ino !== sourceInfo.ino || versionOf(current) !== versionOf(sourceInfo)) {
-        return {
-          sourceBefore,
-          operation: destInfo === null ? 'create' : 'update',
-          version: versionOf(published),
-          before,
-          path: destChecked.canonical,
-          sourceDeleted: false,
-          status: 'source-kept',
-          sourceFailure: { code: 'FS_STALE_VERSION', message: `cannot delete source "${sourceDisplay}": source changed before deletion` },
-          residue: this.residue,
-        }
+      const rechecked = await this.context.guard(sourceDisplay, 'source')
+      if (rechecked.canonical !== sourceChecked.canonical) {
+        throw new FsExecutionError('outcome-unknown', 'source path changed after destination publication')
       }
+      const current = await lstatOrNull(rechecked.canonical).catch(() => undefined)
+      if (current === undefined) throw new FsExecutionError('outcome-unknown', 'source could not be inspected before deletion')
+      if (current === null) {
+        return { ...result, sourceDeleted: false, status: 'unknown',
+          sourceFailure: { code: 'FS_NOT_FOUND', message: 'source was already absent before deletion' } }
+      }
+      checkedSource = true
+      if (!current.isFile() || versionOf(current) !== versionOf(sourceInfo)) {
+        throw new FsExecutionError('FS_STALE_VERSION', `cannot delete source "${sourceDisplay}": source changed before deletion`)
+      }
+      await this.removeSource(rechecked.canonical, sourceDisplay, current)
+      return { ...result, sourceDeleted: true, status: 'complete' }
     } catch (error) {
-      return {
-        sourceBefore,
-        operation: destInfo === null ? 'create' : 'update',
-        version: versionOf(published),
-        before,
-        path: destChecked.canonical,
-        sourceDeleted: false,
-        status: 'source-kept',
-        sourceFailure: { code: error instanceof ExecutionError ? error.code : 'FS_IO_ERROR', message: errorMessage(error) },
-        residue: this.residue,
-      }
-    }
-    if (rechecked !== sourceChecked.canonical) {
-      return {
-        sourceBefore,
-        operation: destInfo === null ? 'create' : 'update',
-        version: versionOf(published),
-        before,
-        path: destChecked.canonical,
-        sourceDeleted: false,
-        status: 'source-kept',
-        sourceFailure: { code: 'FS_STALE_VERSION', message: `cannot delete source "${sourceDisplay}": source path changed before deletion` },
-        residue: this.residue,
-      }
-    }
-    const remove = this.hooks()?.removeFile ?? unlink
-    try {
-      await remove(rechecked)
-      const stillThere = await lstatOrNull(rechecked)
-      if (stillThere !== null) {
-        return {
-          sourceBefore,
-          operation: destInfo === null ? 'create' : 'update',
-          version: versionOf(published),
-          before,
-          path: destChecked.canonical,
-          sourceDeleted: false,
-          status: 'unknown',
-          sourceFailure: { code: 'FS_IO_ERROR', message: `cannot delete source "${sourceDisplay}": deletion result could not be observed` },
-          residue: this.residue,
-        }
-      }
-      await syncDirectory(dirname(rechecked))
-      return {
-        sourceBefore,
-        operation: destInfo === null ? 'create' : 'update',
-        version: versionOf(published),
-        before,
-        path: destChecked.canonical,
-        sourceDeleted: true,
-        status: 'complete',
-        residue: this.residue,
-      }
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'UNKNOWN' || code === 'EUNKNOWN' || error instanceof ExecutionError && error.code === 'outcome-unknown') {
-        return {
-          sourceBefore,
-          operation: destInfo === null ? 'create' : 'update',
-          version: versionOf(published),
-          before,
-          path: destChecked.canonical,
-          sourceDeleted: false,
-          status: 'unknown',
-          ...(error instanceof ExecutionError ? { sourceFailure: { code: error.code, message: error.message } } : {}),
-          residue: this.residue,
-        }
-      }
-      return {
-        sourceBefore,
-        operation: destInfo === null ? 'create' : 'update',
-        version: versionOf(published),
-        before,
-        path: destChecked.canonical,
-        sourceDeleted: false,
-        status: 'source-kept',
-        sourceFailure: { code: code === 'EACCES' || code === 'EPERM' ? 'FS_PERMISSION_DENIED' : 'FS_IO_ERROR', message: `cannot delete source "${sourceDisplay}": ${errorMessage(error)}` },
-        residue: this.residue,
-      }
+      const code = error instanceof ExecutionError ? error.code : 'FS_IO_ERROR'
+      const unknown = code === 'outcome-unknown' || (!checkedSource && error instanceof ExecutionError)
+      return { ...result, sourceDeleted: false, status: unknown ? 'unknown' : 'source-kept',
+        sourceFailure: { code, message: errorMessage(error) } }
     }
   }
 }

@@ -40,9 +40,19 @@ date: 2026-12-30
 
 **操作准入。** `createEnforcement.withOperation(invocation,budget,body)` 先检查取消与截止时间，再向 Authority 调用一次 `admit`；收到结果后核对 invocation call 身份与预算，解析并冻结 ExecutionScope，随后建立操作帧运行 body，finally 移除帧。`operation(handle)` 仅在 body 同步/异步上下文存续期间返回视图；脱离回调、迟到任务、并行/嵌套调用不能复用旧帧，嵌套或后续调用重新进入准入。
 
-**Native 方案 A。** `createNativePlanA` 在调用前读取活 Session 与当前基础策略，要求 workspace-write、Authority 可用；要求可信的 `verifyProvider` 和 `verifyDispatch`。准入前与委派前均向 dispatch 校验器传入本次 mutation 实参，在操作帧内再次核对基础策略、Session 身份、Provider 原型与方法引用、拒绝 Enhanced branded provider、重新解析目标并按 admission/scope 授权；将本次所需附加根并入冻结的 policy 副本并只调用已保存的原生方法引用。后续调用、并行调用和嵌套调用重新准入，策略副本和额外根不缓存、不注册到 Session；原生错误码原样保留。
+**Native 方案 A。** `createNativePlanA` 在调用前读取活 Session 与当前基础策略，要求 workspace-write、Authority 可用；要求可信的 `verifyProvider` 和 `verifyDispatch`。准入前与委派前均向 dispatch 校验器传入本次 mutation 实参，在操作帧内再次核对基础策略、Session 身份、Provider 原型与方法引用、拒绝 Enhanced branded provider、重新解析目标并按 admission/scope 授权；排队前保留目标身份并复制实参，委派前再次核验调用、方法、目标、载荷及版本意图。原生方法收到原目标以及本次保存的私有载荷和条件。将本次所需附加根并入冻结的 policy 副本并只调用已保存的原生方法引用。后续调用、并行调用和嵌套调用重新准入，策略副本和额外根不缓存、不注册到 Session；原生错误码原样保留。
 
-**Enhanced 文件效果。** 公开 mutation 先取得实例级目标键锁（源与目的排序去重，持锁至结果确定），再进入一次 `withOperation`；`applyPatch` 对每个底层动作独立走公开 mutation 与独立准入。帧内每个实际动作从 displayPath 重新解析 fresh 目标，核验可信父链、稳定根、deny/protectedHome、写集合和 admission 目标（建父目录允许由同一 admission 的已准入后代覆盖）。补丁和带编辑的移动由装配端注入公开的 `@deepseek-ai/dsh-fs-patch` 的 `applyHunks`，缺失时拒绝该变体。移动按基准大小上限保留 `sourceBefore`。差异基准从已打开的文件限量读取，过大、二进制或不可解码的旧内容返回 null，不据此拒绝移动或覆盖。写入使用私有暂存目录排他打开、同步，按名发布前复核目标、暂存身份与调用信号；`createIfAbsent` 用排他链接保留已有目标，冲突返回 `FS_NOT_OBSERVED`；版本/编辑/补丁不符返回 `FS_STALE_VERSION` 或原生匹配错误且不重试。移动在同一操作内先发布目的，再在删源接缝重验源路径/设备/inode/版本；源冲突保留并返回 `sourceDeleted=false` 与 `sourceFailure`，删除结果不可观察时报告 `status: unknown`，不重放或回滚。清理只删除本次创建的暂存记录，发现额外条目或归属不符时保留并列入 `residue`。
+**Enhanced 文件效果。** 内核在排队前保存请求和整批动作的自有数据属性，包含不可枚举的版本条件、端点、嵌套意图与载荷。访问器、代理或自定义原型无法可靠复制时，在准入前返回 `native-contract-unsupported`。
+
+默认按后端规范路径取得实例级锁，源与目的排序去重，持锁至结果确定。macOS 使用父目录名中 ASCII 字母的大小写变体核对目录身份。没有合适字母时继续上查同设备祖先，避免根据任意 Unicode 字母的转换结果判定卷的大小写行为。核实别名后，按 Unicode 分解和大小写折叠补充排队键，涵盖缺失到发布期间的等价拼写。已识别的大小写敏感目录保留独立键，判定不明时保守排队。Windows 对缺失名及已核实的别名保留折叠键。折叠键只用于排队。取得锁后再进入一次 `withOperation` 并复核授权。若目标拼写已变化，需由后端确认原路径实际解析到该文件。宿主自行串行时沿用宿主锁。
+
+`applyPatch` 对每个底层动作独立走公开 mutation 与独立准入。帧内每个实际动作从 displayPath 重新解析 fresh 目标，核验可信父链、稳定根、deny/protectedHome、写集合和 admission 目标（建父目录允许由同一 admission 的已准入后代覆盖）。补丁和带编辑的移动由装配端注入公开的 `@deepseek-ai/dsh-fs-patch` 的 `applyHunks`，缺失时拒绝该变体。补丁计算后，在原生写回步骤核对加载版本。移动在同一步骤还复核原目的意图，不刷新期望值。通过该检查后允许同路径普通换叶。
+
+Native 和 Enhanced 文件调用同时服从调用方与预算的取消信号，使用单调时钟取显式超时和预算中更早的截止时间。批内各项共用原截止时间。每个键分别等待自己的前序操作。双键等待取消或超时时，空闲端立即放行，忙端仍按原顺序排队。移动目的发布后仍完成删源复核和清理。
+
+移动按基准大小上限保留 `sourceBefore`。差异基准从已打开的文件限量读取，过大、二进制或不可解码的旧内容返回 null，不据此拒绝移动或覆盖。在 POSIX 上，只对本次创建并核实的私有目录恢复 `0700`。暂存文件排他打开，普通新建保持 `0600`，覆盖沿用旧文件权限，移动沿用源文件权限，写完后同步。按名发布前用原句柄分块核对载荷，并复核目标、原父、暂存目录、文件身份、链接数、属性和取消信号。`createIfAbsent` 用排他链接保留已有目标，独立抢占返回 `FS_NOT_OBSERVED`。排他发布回执丢失且不能确认结果时报告 `outcome-unknown`。版本/编辑/补丁不符返回 `FS_STALE_VERSION` 或原生匹配错误且不重试。
+
+移动在同一操作内先发布目的，再在删源接缝重验源路径/设备/inode/版本；源冲突保留并返回 `sourceDeleted=false` 与 `sourceFailure`，删前已缺源时报告 `unknown` 和 `FS_NOT_FOUND`，无法确认删除结果时报告 `unknown`，不重放或回滚。`applyPatch` 把已发布目的且保留源的效果计入 `completed`，同行保留删源错误码、消息和 `outcome.status=source-kept`。消费端须据此展示部分失败和目的变更，不能仅凭分组判定移动成功。结果不明单列 `unknown`。两者均停止后续准入，余项标记为 `not-attempted`。清理仅处理本次创建的暂存文件和空目录。发现额外条目或归属不符时保留残留，发布成功在 `residue` 返回，失败则保留错误码并在消息中提示暂存名。
 
 **方言与进程围栏。** Enhanced sandbox Provider 在原 Host `base` 之上按当前帧 scope 的同一 `writableRoots`、`deniedRoots` 与 `protectedHome` 改写真名（Seatbelt/bwrap/Landlock/Windows），原方言无法识别或无法减法时返回 `SandboxUnavailable`/`sandbox-unavailable`，不静默放宽。`wrapShell`/`wrapPtcRuntime` 在真实异步入口前走 `withOperation`，同步 confine/spawn 在有效帧内核对本次 profile；Full 分支也进入 fence 并调用受限/收窄前缀。`wrapSubprocess` 与 `installProcessFence` 包装公开入口并可逆恢复。
 
@@ -72,6 +82,7 @@ date: 2026-12-30
 ## 兼容性与限制
 
 - [进程围栏回归](../../tests/contracts/process-fence-stage6.spec.ts)使用模拟准入。[平台用例](../../tests/integration/execution-platform.integration.spec.ts)可调用真实 DSH PTY 和 PTC。两者均不能证明已安装 Host 能启动受限进程。
+- `createManagedHost` 的受管文件入口另受[安装和委派条件](./managed-installation.md)限制。内核方法的存在不能证明生产入口已接通。
 - Native 方案 A 在 DSH `0.2.2-rc.5` 能力表只开放 `writeText`；开发版开放 write/edit/patch/delete；移动和未验证方法返回 `native-contract-unsupported`，不假定上游私有 seam。
 - Enhanced 文件 Provider 自管暂存/发布/移动分步路径；未直接包装 DSH rc.5 私有 `withLocks`，不宣称与上游逐调用锁实现完全等价；Windows DACL/权限传播的完整平台认证与卷/后端矩阵保持 `NOT_RUN`。
 - Linux bwrap 真实执行依赖 Linux 平台提供的 bwrap 与命名空间能力；Windows ACL runner 的真实执行依赖 Windows ACL 上游包与 Windows CI；本地 Darwin 在 Seatbelt 下另验证真实 DSH PTY 与持久 PTC，不以跨平台结果外推。
@@ -81,7 +92,7 @@ date: 2026-12-30
 
 - Native Plan A：[`packages/execution/src/native.ts`](../../packages/execution/src/native.ts)，合同测试 [`tests/contracts/execution-native.spec.ts`](../../tests/contracts/execution-native.spec.ts)，真实文件委派 [`tests/integration/execution-native.integration.spec.ts`](../../tests/integration/execution-native.integration.spec.ts)。
 - Enhanced 双 Provider 与方言：[`packages/execution/src/enhanced.ts`](../../packages/execution/src/enhanced.ts)、[`internal/dialects.ts`](../../packages/execution/src/internal/dialects.ts)、[`internal/windows-profile.ts`](../../packages/execution/src/internal/windows-profile.ts)，合同测试 [`tests/contracts/execution-enhanced.spec.ts`](../../tests/contracts/execution-enhanced.spec.ts)。
-- 文件效果：真实效果与并发/恢复路径 [`tests/integration/execution-fs.integration.spec.ts`](../../tests/integration/execution-fs.integration.spec.ts)。
+- 文件效果见[真实效果与并发恢复](../../tests/integration/execution-fs.integration.spec.ts)、[跨发布与撤权](../../tests/contracts/file-effects-stage6.spec.ts)和[原生委派、补丁写回、分步移动与暂存归属](../../tests/integration/file-effects-stage6.integration.spec.ts)。后两项使用模拟准入。
 - 操作帧与进程/PTY/PTC：[`tests/contracts/execution-runtime.spec.ts`](../../tests/contracts/execution-runtime.spec.ts)、[`tests/integration/execution-runtime.integration.spec.ts`](../../tests/integration/execution-runtime.integration.spec.ts)、[`tests/integration/execution-authority.integration.spec.ts`](../../tests/integration/execution-authority.integration.spec.ts)。
 - 平台原生边界：[`tests/integration/execution-platform.integration.spec.ts`](../../tests/integration/execution-platform.integration.spec.ts)；平台条件用例按实际运行平台执行。
 - S6-3 已关闭，证据与限制见[关闭报告](../reports/2026-12-19-stage-6-execution-adapter-closure.md)。日常回归使用 `pnpm acceptance:migration`，macOS CI 另执行运行义务。
