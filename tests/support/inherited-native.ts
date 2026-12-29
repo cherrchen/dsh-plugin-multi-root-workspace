@@ -32,7 +32,7 @@ import { executeTool, installToolExecutor } from './tool-executor.ts'
 
 export async function inheritedNativeFixture(base: string, descriptor?: Descriptor) {
   const mode = process.env.DSH_WORKTREE_TRACE
-  const trace = process.argv[5] === 'native-worktree' && (mode === 'time' || mode === 'counts')
+  const trace = process.argv[5] === 'native-worktree' && (mode === 'time' || mode === 'counts' || mode === 'sites')
     ? await import('./native-worktree-trace.ts').then(m => m.startWorktreeTrace(mode)).catch(() => undefined)
     : undefined
   // The supervisor inherits stderr. Emit each checkpoint before the next await,

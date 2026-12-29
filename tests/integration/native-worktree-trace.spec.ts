@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { expect, it } from 'vitest'
-import { bucket, countCalls, coverageOptions, summarize } from '../support/native-worktree-trace.ts'
+import { bucket, countCalls, coverageOptions, hotSites, summarize } from '../support/native-worktree-trace.ts'
+
+it('reports only fixed site labels and source positions for nested timing samples', () => {
+  const nodes = ['file:///private/packages/authority/src/owner.ts', 'node:fs', 'secret'].map((url, i) => ({
+    id: i + 1, children: i < 2 ? [i + 2] : [],
+    callFrame: { functionName: 'private', scriptId: '1', lineNumber: i, columnNumber: 0, url },
+  }))
+  expect(hotSites({ nodes, startTime: 0, endTime: 10, samples: [1, 2, 3], timeDeltas: [2, 3, 5] }))
+    .toEqual({ authority1: 2, 'authority1/fs2': 8 })
+})
 
 it('attributes each sample to its closest known caller without exposing paths', () => {
   expect(bucket('file:///private/fixture/packages/adapters/src/platform/ntfs.ts', 'sample')).toBe('ntfs')

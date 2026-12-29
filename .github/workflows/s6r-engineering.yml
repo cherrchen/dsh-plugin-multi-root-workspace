@@ -13,6 +13,12 @@ on:
       - tests/wsl-preflight.test.mjs
       - tests/integration/ipc-peer-auth.spec.ts
       - tests/support/ipc-peer-child.ts
+      - tests/support/native-worktree-trace.ts
+      - tests/support/inherited-native.ts
+      - packages/adapters/src/**
+      - packages/authority/src/**
+      - packages/distribution/src/**
+      - src/production/**
       - package.json
 
 permissions:
@@ -26,6 +32,35 @@ env:
   DSH_PACKAGE_MANAGER_CONCURRENCY: '1'
 
 jobs:
+  windows-timing:
+    if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-timing]')
+    name: S6-R engineering / Windows lifecycle timing
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+      - run: node scripts/ci/install-runtime.mjs
+      - name: Exercise the three Windows lifecycle cases under their original limits
+        shell: bash
+        env:
+          DSH_NATIVE_AUTHORITY: '1'
+          DSH_TEST_MAX_WORKERS: '1'
+          DSH_WORKTREE_TRACE: sites
+        run: |
+          set -euo pipefail
+          DSH_AUTHORITY_FIXTURE_ROOT=$(node -p "require('node:os').homedir()")
+          export DSH_AUTHORITY_FIXTURE_ROOT
+          pnpm exec vitest run tests/integration/lifecycle-activation.integration.spec.ts -t '\((native-worktree|native-skills|skills-mode)\)$' --reporter=verbose
+
   baseline:
     name: S6-R engineering / development pin
     if: github.ref == 'refs/heads/develop' && contains(github.event.head_commit.message, '[s6r-baseline]')

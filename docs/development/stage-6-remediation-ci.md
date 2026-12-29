@@ -17,9 +17,9 @@ date: 2026-12-29
 
 ### 专项回归
 
-Stage 6-R 迭代可用[临时开发工作流](../../.github/workflows/s6r-dev.yml)。在 develop 推送的最后一条提交消息中写入 `[s6r-test]`，或在 Actions 已列出该工作流时选 develop 手动触发。八个独立作业并行验证 Authority、迁移、Linux 与 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。为避免整组超时，macOS 受管启动单独使用一台运行器。两台 macOS 运行器都启用原生校验。核对时只汇总同一提交、同一次运行与尝试的八份摘要。管理作业要求两个面板套件中的四个迟到回执场景和一个仅移除 SSH 登记的场景各通过一次。Linux 的独立 ext4 卷、macOS 和 `windows-2025` 均运行 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)，核对同代幸存域与接管后的重新登记。该项跳过、重复或未通过均阻断作业。
+在 develop 末次提交写入 `[s6r-test]`，或在 Actions 选 develop 手动触发已列出的[临时开发工作流](../../.github/workflows/s6r-dev.yml)。八个并行作业覆盖 Authority、迁移、Linux 和 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。macOS 启动独占运行器，两台 macOS 均启用原生校验。只汇总同一提交、运行和尝试的八份摘要。两个面板套件的四项迟到回执及一项仅移除 SSH 登记须各通过一次。Linux 独立 ext4 卷、macOS 和 `windows-2025` 的 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)核对同代幸存域及接管后的重新登记，跳过、重复或未通过均阻断作业。
 
-三端的[原生激活夹具](../../tests/support/inherited-native.ts)对每次独立面板请求使用 20 秒信号。一次修改只创建一个外部请求信号，提交受这个信号约束，面板刷新也沿用它。原请求的回执查证保留独立的 3 秒预算。整例时限仍为 60 秒。核对 `native-fixture` 时，查看日志中以 `native-refresh` 开头的记录。记录只含阶段、固定结果、耗时和检查标志。刷新失败须实际注入一次，回执须与唯一提交关联。随后读回应为只读，写入须被拒绝，文件内容保持原样。取消或超时不能代替上述结果。缺少记录时，不能用整例耗时推断失败原因。
+三端[原生激活夹具](../../tests/support/inherited-native.ts)的每次独立面板修改共用一个 20 秒信号完成提交和刷新，回执查证另限 3 秒，整例限 60 秒。`native-fixture` 的 `native-refresh` 记录仅含阶段、固定结果、耗时和检查标志。须注入一次刷新失败，回执关联唯一提交，读回只读状态，拒写且文件不变。取消或超时不能代替验证，缺记录时不能按总耗时推断原因。
 
 三个系统的 Authority 作业逐项核对[Owner 清理](../../tests/integration/owner-cleanup.spec.ts)的十一项和[装配清理](../../tests/integration/authority-host-cleanup.spec.ts)的十七项。Linux 与 macOS 核对[租约竞争](../../tests/integration/platform-lease-contention.spec.ts)四项。Windows 另核对[异常脱敏](../../tests/integration/windows-redaction.spec.ts)三项、[目录固定](../../tests/integration/windows-directory-pin.spec.ts)两项与[释放失败](../../tests/integration/ntfs-release.spec.ts)一项。macOS 的 `native-macos` 作业核对[实时 ACL 观察](../../tests/integration/darwin-acl.spec.ts)四项，须在 arm64 上执行。每项须恰好通过一次，各文件须全部通过。详情见作业回执的 `platformChecks`。模拟回执和平台实测分别记录。
 
@@ -33,9 +33,11 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 Linux 的 Authority 作业逐项核对 [107 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)和 [30 项协议测试](../../tests/contracts/authority-protocol.spec.ts)的完整标题和通过状态。其中 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。私有 SSH 核验还检查原通道回执、登记、会话和应答复算，以及请求中途失效的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
 
-Linux、macOS 和 Windows 的受管装配作业还核对[开关来源](../../tests/managed-worktree-settings.spec.ts)、[受管加载](../../tests/integration/managed-worktree-settings.integration.spec.ts)和[诊断计数](../../tests/integration/native-worktree-trace.spec.ts)，各至少 19、15、5 项。清单中的每项须恰好通过一次，三个文件均须全部通过。受管加载包含 14 个 Native 场景和一个 Enhanced 继任场景。部署夹具使用临时 Profile，外部安装方仍须独立提供实际装配记录。
+Linux、macOS 和 Windows 的受管装配作业还核对[开关来源](../../tests/managed-worktree-settings.spec.ts)、[受管加载](../../tests/integration/managed-worktree-settings.integration.spec.ts)和[诊断计数](../../tests/integration/native-worktree-trace.spec.ts)，各至少 19、15、6 项。清单中的每项须恰好通过一次，三个文件均须全部通过。受管加载包含 14 个 Native 场景和一个 Enhanced 继任场景。部署夹具使用临时 Profile，外部安装方仍须独立提供实际装配记录。
 
-Windows 作业为原九回执旅程设置 `DSH_WORKTREE_TRACE=time`，记录各段同步调用栈的分类采样时间。日志只保留分类和计数，不输出路径或原始帧。采样不改变 60 秒时限，也不证明异步等待的成因。
+Windows 九回执旅程用 `DSH_WORKTREE_TRACE=time` 记录分段同步栈采样分类与计数，不含路径或原始帧。仍限 60 秒，采样不能证明异步等待的成因。
+
+`[s6r-timing]` 在 Windows 串行诊断 `native-worktree`、`native-skills` 和 `skills-mode`。九回执旅程用 `DSH_WORKTREE_TRACE=sites` 输出各段前二十项的固定分类、行号和微秒数。原时限不变，八作业仍须独立运行。
 
 Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 

@@ -47,6 +47,48 @@ export function countCalls(scripts: Profiler.ScriptCoverage[]) {
 
 type Mark = { step: string; us: number }
 
+// Map samples to a fixed source label and a numeric source position. Never
+// forward a profiler URL, function name or argument to the CI log.
+const sources = [
+  ...targets.map(([suffix, label]) => [suffix, label]),
+  ['/platform/protected-store.ts', 'protection'], ['/platform/feature-fs.ts', 'fsAdapter'],
+  ['/platform/lease.ts', 'lease'], ['/sqlite/codec.ts', 'codec'],
+  ['/sqlite/identity.ts', 'identity'], ['/distribution/src/bootstrap.ts', 'bootstrap'],
+  ['/internal/profile-authority.ts', 'profile'], ['/internal/feature-gate.ts', 'gate'],
+  ['/internal/managed-worktrees.ts', 'worktrees'], ['/production/root-gate.ts', 'origin'],
+  ['/production/native.ts', 'native'], ['/production/installed-authority.ts', 'installed'],
+  ['/application/src/use-cases.ts', 'application'], ['/domain/src/index.ts', 'domain'],
+  ['/tests/support/inherited-native.ts', 'fixture'],
+]
+const operations = new Map([
+  ['node:fs', 'fs'], ['node:internal/fs/promises', 'fsAsync'], ['node:path', 'path'],
+  ['node:internal/child_process', 'child'], ['node:child_process', 'spawn'],
+  ['node:internal/crypto/hash', 'hash'], ['node:internal/modules/cjs/loader', 'loader'],
+])
+
+export function hotSites(profile: Profiler.Profile) {
+  const labels = new Map<number, string>()
+  const totals = new Map<string, number>()
+  for (const { id, callFrame, children } of profile.nodes) {
+    const { url, lineNumber, functionName } = callFrame
+    const source = sources.find(([suffix]) => url.endsWith(suffix))?.[1]
+    const operation = operations.get(url)
+    const line = Number.isSafeInteger(lineNumber) && lineNumber >= 0 ? lineNumber + 1 : 0
+    let label = labels.get(id) ?? 'other'
+    if (source) label = source + line
+    else if (operation) label = label.split('/')[0] + '/' + operation + line
+    else if (functionName === '(idle)') label = 'idle'
+    else if (functionName === '(garbage collector)') label = 'gc'
+    labels.set(id, label)
+    for (const child of children ?? []) labels.set(child, label)
+  }
+  for (const [i, id] of (profile.samples ?? []).entries()) {
+    const label = labels.get(id) ?? 'other'
+    totals.set(label, (totals.get(label) ?? 0) + (profile.timeDeltas?.[i] ?? 0))
+  }
+  return Object.fromEntries([...totals].sort((a, b) => b[1] - a[1]).slice(0, 20))
+}
+
 // Each delta is charged once to the nearest known synchronous frame.
 // Idle and unclassified samples stay visible. No inference across await.
 export function summarize(profile: Profiler.Profile, marks: Mark[]) {
@@ -102,6 +144,17 @@ export function startWorktreeTrace(mode: string) {
           session.post('Profiler.takePreciseCoverage', (error, data) => {
             if (!error) emit({ step: previous.step, calls: countCalls(data.result) })
           })
+        }
+        if (mode === 'sites') {
+          if (previous) session.post('Profiler.stop', (error, data) => {
+            try {
+              if (!error) emit({ step: previous.step, hotUs: hotSites(data.profile) })
+            } finally {
+              if (step === 'released') close()
+              else session.post('Profiler.start')
+            }
+          })
+          return
         }
         if (step !== 'released') return
         if (counts) {

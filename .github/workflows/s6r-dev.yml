@@ -476,6 +476,7 @@ jobs:
             'serves the same persisted lifecycle in a managed Enhanced successor',
           ])
           const worktreeTrace = observe('tests/integration/native-worktree-trace.spec.ts', [
+            'reports only fixed site labels and source positions for nested timing samples',
             'attributes each sample to its closest known caller without exposing paths',
             'counts function entries only and discards arbitrary names and URLs',
             'conserves sample deltas across checkpoints and nested physical calls',
@@ -561,7 +562,7 @@ jobs:
             for (const [file, cases, minimum] of [
               ['tests/managed-worktree-settings.spec.ts', worktreeSettings, 19],
               ['tests/integration/managed-worktree-settings.integration.spec.ts', worktreeSwitch, 15],
-              ['tests/integration/native-worktree-trace.spec.ts', worktreeTrace, 5],
+              ['tests/integration/native-worktree-trace.spec.ts', worktreeTrace, 6],
             ]) {
               assert.equal(cases?.length, minimum, file)
               for (const test of cases) assert.deepEqual(test.statuses, ['passed'], test.title)
