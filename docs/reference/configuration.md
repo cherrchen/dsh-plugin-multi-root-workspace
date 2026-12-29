@@ -100,6 +100,8 @@ DSH 预检和 Settings 重组可复制行。受管开关按顺序核对合并后
 
 构建运行时前，[受管开关](../../src/production/managed-worktree-settings.ts)隔离普通来源。通过最终核验后，只读取本次模块原始 Fiber 的配置，并在激活和每次读取时复核原补丁、根 include、原 Settings 和 ConfigEditor 中的唯一行。缺行、服务更换、来源冲突或撤下使本代关闭，通知在途发现失效；不回退到旧 Settings 来源。释放 Host 时先撤销受管读取，保留其他安装方的绑定。
 
+核对受信插入段后，[兼容层](../../src/compat/worktree-settings.ts)还要排除根文件中的同名或同标识行。支持位置查询的 Loader 使用原条目的 `getLocation()`。缺少位置接口的 Cordis Include 1.1 从活动树保留的文件快照检查根行和嵌套组。缺少快照或位置接口不完整时保持关闭。
+
 profile patch 覆盖某行的 `config` 会整体替换该对象，不是逐键深合并。自定义 Registry 行必须同时重述 `sharedStorageRoot` 与 `leasePath`；自定义 remote-tools 行若需保持关闭，必须重述 `enabled`。
 
 ### 持久化管理面（非 Loader 键）

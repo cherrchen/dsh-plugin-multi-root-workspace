@@ -33,7 +33,7 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 Linux 的 Authority 作业逐项核对 [107 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)和 [30 项协议测试](../../tests/contracts/authority-protocol.spec.ts)的完整标题和通过状态。其中 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。私有 SSH 核验还检查原通道回执、登记、会话和应答复算，以及请求中途失效的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
 
-Linux、macOS 和 Windows 的受管装配作业还核对[开关来源](../../tests/managed-worktree-settings.spec.ts)、[受管加载](../../tests/integration/managed-worktree-settings.integration.spec.ts)和[诊断计数](../../tests/integration/native-worktree-trace.spec.ts)，各至少 18、15、5 项。清单中的每项须恰好通过一次，三个文件均须全部通过。受管加载包含 14 个 Native 场景和一个 Enhanced 继任场景。部署夹具使用临时 Profile，外部安装方仍须独立提供实际装配记录。
+Linux、macOS 和 Windows 的受管装配作业还核对[开关来源](../../tests/managed-worktree-settings.spec.ts)、[受管加载](../../tests/integration/managed-worktree-settings.integration.spec.ts)和[诊断计数](../../tests/integration/native-worktree-trace.spec.ts)，各至少 19、15、5 项。清单中的每项须恰好通过一次，三个文件均须全部通过。受管加载包含 14 个 Native 场景和一个 Enhanced 继任场景。部署夹具使用临时 Profile，外部安装方仍须独立提供实际装配记录。
 
 Windows 作业为原九回执旅程设置 `DSH_WORKTREE_TRACE=time`，记录各段同步调用栈的分类采样时间。日志只保留分类和计数，不输出路径或原始帧。采样不改变 60 秒时限，也不证明异步等待的成因。
 
@@ -61,7 +61,7 @@ Linux 的 Authority 作业还逐文件检查十五组专项，每个文件均须
 | [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 86 | 两模式投影、登记域、连接和执行核对，以及两项缺证拒绝 |
 | [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |
 | [业务读取范围](../../tests/contracts/files-service-scope-stage6.spec.ts) | 10 | 模拟文件读取、监听、指令、LSP 和 Skills 的准入、取消与交付 |
-| [受管 Skills Provider](../../tests/managed-skills-provider.spec.ts) | 58 | 两种启动模式下的模型调用、面板、批量交出和撤回，使用受管端口替身 |
+| [受管 Skills Provider](../../tests/managed-skills-provider.spec.ts) | 60 | 两种启动模式下的环境隔离、模型调用、面板、批量交出和撤回，使用受管端口替身 |
 | [Skills 批次](../../tests/contracts/managed-skills-batch-stage6.spec.ts) | 12 | 逐文件预算、原始回执、交出前复核和交出后的审计异常 |
 | [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |
 

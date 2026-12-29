@@ -266,6 +266,20 @@ describe.each(['native', 'enhanced'])('managed Skills on DSH (%s launch fixture)
     expect(JSON.stringify(await stack.preStep(agent, [user('/right:review')]))).toContain('right BODY')
   })
 
+  it('keeps environment lookups separate from local managed discovery', async () => {
+    const options = { scope: agent, environment: 'other', cwd: rows[0]!.rootPath }
+    const external = await stack.ctx.skills.snapshot(options)
+    expect(external.skills.some(row => row.provider === SKILLS_PROVIDER)).toBe(false)
+    expect(port.listCatalog).not.toHaveBeenCalled()
+    const local = await stack.ctx.skills.snapshot({ scope: agent })
+    expect(local.skills.filter(row => row.provider === SKILLS_PROVIDER)).toHaveLength(2)
+    // Older registries cache by cwd and scope alone. A warm local result
+    // must still be filtered when an environment selector is supplied.
+    const warm = await stack.ctx.skills.snapshot({ ...options, cwd: undefined })
+    expect(warm.skills.some(row => row.provider === SKILLS_PROVIDER)).toBe(false)
+    expect(port.listCatalog).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects a lookalike Agent and an unbound batch consumer', async () => {
     const copy = Object.create(agent)
     expect((await stack.ctx.skills.snapshot({ scope: copy })).skills).toEqual([])

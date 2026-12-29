@@ -13,6 +13,33 @@ export const WORKTREE_SETTINGS_ID = 'multi-root-worktrees'
 /** The bundle key the modern plugin-detail card is registered under. */
 export const WORKTREE_BUNDLE_KEY = '@dsh-electron/dsh-plugin-multi-root-workspace'
 
+/** Additional exclusion check after the caller has pinned the approved insert and live entry. */
+export function excludesWorktreeFileSource(entry: object, tree: object, row: { id: string; name: string }): boolean {
+  if ('getLocation' in entry || 'getLocation' in tree) {
+    return 'getLocation' in entry && typeof entry.getLocation === 'function' &&
+      'getLocation' in tree && typeof tree.getLocation === 'function' && entry.getLocation() === undefined
+  }
+  // Cordis Include 1.1 keeps the parsed file separately from its patched tree.
+  // Never substitute the merged rows or a second read of a potentially changed file.
+  if (!('cache' in tree)) return false
+  const { cache } = tree
+  if (!cache || typeof cache !== 'object' || !('content' in cache) || typeof cache.content !== 'string' ||
+    !('data' in cache) || !Array.isArray(cache.data)) return false
+  const pending: unknown[] = [...cache.data]
+  const seen = new Set<object>()
+  while (pending.length) {
+    const item = pending.pop()
+    if (!item || typeof item !== 'object' || seen.has(item) || !('id' in item) || !('name' in item) ||
+      item.id === row.id || item.name === row.name) return false
+    seen.add(item)
+    if ('group' in item && item.group) {
+      if (!('config' in item) || !Array.isArray(item.config)) return false
+      for (const child of item.config) pending.push(child)
+    }
+  }
+  return true
+}
+
 interface Settings {
   installSection?: (owner: Context, ns: string, schema: unknown, value: { enabled: boolean }, hooks: {
     setSource(source: () => { enabled?: unknown }): void; onChange(): void; validate(value: { enabled?: unknown }): void

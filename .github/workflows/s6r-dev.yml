@@ -438,6 +438,7 @@ jobs:
           const authorityProtocol = casePaths('tests/contracts/authority-protocol.spec.ts')
           const reminderPanel = casePaths('tests/managed-worktree-reminders.spec.ts')
           const worktreeSettings = observe('tests/managed-worktree-settings.spec.ts', [
+            'requires source evidence from the active loader before excluding file rows',
             'releases the world on prepare failure through serveInheritedHost',
             'releases the world on prepare failure through serveInheritedNative',
             'rolls back the first listener when the second subscription fails',
@@ -558,7 +559,7 @@ jobs:
           ].join('\n'))
           if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
             for (const [file, cases, minimum] of [
-              ['tests/managed-worktree-settings.spec.ts', worktreeSettings, 18],
+              ['tests/managed-worktree-settings.spec.ts', worktreeSettings, 19],
               ['tests/integration/managed-worktree-settings.integration.spec.ts', worktreeSwitch, 15],
               ['tests/integration/native-worktree-trace.spec.ts', worktreeTrace, 5],
             ]) {
@@ -689,7 +690,7 @@ jobs:
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
               ['tests/contracts/files-service-scope-stage6.spec.ts', 10],
-              ['tests/managed-skills-provider.spec.ts', 58],
+              ['tests/managed-skills-provider.spec.ts', 60],
               ['tests/contracts/managed-skills-batch-stage6.spec.ts', 12],
               ['tests/contracts/local-features-stage6.spec.ts', 5],
             ]

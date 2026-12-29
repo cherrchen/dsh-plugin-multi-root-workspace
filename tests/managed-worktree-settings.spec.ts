@@ -14,6 +14,7 @@ import { SessionStore as Sessions } from './support/session.ts'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import { MultiRootSandboxProvider } from '../src/sandbox.ts'
 import {
+  excludesWorktreeFileSource,
   installWorktreeSettings,
   productionWorktreeSettings,
   worktreeSettingsInstalled,
@@ -198,6 +199,19 @@ describe('managed worktree settings row', () => {
 })
 
 describe('trusted Worktree boot', () => {
+  it('requires source evidence from the active loader before excluding file rows', () => {
+    const row = ManagedWorktreeSettings.createManagedWorktreeLoad().descriptor.row
+    const legacy = (data: unknown[]) => ({ cache: { content: JSON.stringify(data), data } })
+    const location = { getLocation: () => undefined }
+    expect(excludesWorktreeFileSource({}, {}, row)).toBe(false)
+    expect(excludesWorktreeFileSource({}, legacy([]), row)).toBe(true)
+    expect(excludesWorktreeFileSource({}, legacy([{ ...row, name: 'other' }]), row)).toBe(false)
+    expect(excludesWorktreeFileSource({}, legacy([{ id: 'group', name: 'group', group: true, config: [{ ...row, id: 'other' }] }]), row)).toBe(false)
+    expect(excludesWorktreeFileSource({}, { ...legacy([]), ...location }, row)).toBe(false)
+    expect(excludesWorktreeFileSource({ getLocation: () => ({ line: 1 }) }, location, row)).toBe(false)
+    expect(excludesWorktreeFileSource(location, location, row)).toBe(true)
+  })
+
   it.each(['other-first', 'preceding', 'mismatch', 'wrong-anchor', 'ordinary'] as const)(
     'checks the approved layer before flattening (%s)', async variant => {
       const fixture = createFixtureWorkspace('worktree-boot')

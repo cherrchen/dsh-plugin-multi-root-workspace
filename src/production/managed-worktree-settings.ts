@@ -7,6 +7,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { volatileField } from '../compat/skills.ts'
 import {
+  excludesWorktreeFileSource,
   reserveManagedWorktreeSettings,
   WORKTREE_SETTINGS_ID,
 } from '../compat/worktree-settings.ts'
@@ -35,7 +36,7 @@ function identity(value: object) {
 }
 
 type Row = { id: string; name: string }
-type Entry = { options: Row; fiber?: Context['fiber']; parent: { tree: unknown }; getLocation(): unknown }
+type Entry = { options: Row; fiber?: Context['fiber']; parent: { tree: unknown } }
 type Include = {
   options: Row & { config: { path: string; patches: { id?: string; insert?: Row[] }[] } }
   subtree: { root: { data: Row[] }; store: Record<string, Entry> }
@@ -132,7 +133,7 @@ export function createManagedWorktreeLoad() {
       const sources = merged.filter(matches)
       const source = sources[0]
       return root === ctx && !!live && identity(live) === identity(loader) &&
-        live.resolve('include') === include && include.options.name === 'cordis:include' &&
+        Object.is(live.resolve('include'), include) && include.options.name === 'cordis:include' &&
         include.subtree === tree && config.path === path && profile.dir === dir && profile.installAnchor === anchor &&
         !!activeProfile && identity(activeProfile) === identity(profile) &&
         treeStart >= 0 && mergedStart >= 0 && intact(merged) &&
@@ -143,7 +144,7 @@ export function createManagedWorktreeLoad() {
         tree.root.data.filter(matches).length === 1 &&
         [...live.entries()].filter(item => matches(item.options as Row)).length === 1 &&
         original === entry && tree.store[row.id] === entry && entry.parent.tree === tree &&
-        entry.getLocation() === undefined &&
+        excludesWorktreeFileSource(entry, tree, row) &&
         !!fiber && entry.fiber?.ctx.fiber === fiber
     }
     proof = original && check(ctx, original) ? check : () => false

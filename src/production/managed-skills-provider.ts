@@ -9,7 +9,7 @@ import type { Budget, OriginRef, Result } from '@dsh-plugin-multi-root-workspace
 import { SKILLS_PROVIDER, type SkillCatalogEntry, type SkillInvocation, type SkillsCatalog } from '@dsh-plugin-multi-root-workspace/features/context'
 import { createInstructionMessage } from '../compat/llm-message.ts'
 import { renderAdditionalSkill } from '../compat/skill-content.ts'
-import { observedSkillOrigin, skillAgent } from '../compat/skills.ts'
+import { hasSkillEnvironment, observedSkillOrigin, skillAgent } from '../compat/skills.ts'
 import { wrapMethod } from '../method-wrapper.ts'
 import { containsPath } from '../skills/reader.ts'
 import { installedAuthority } from './installed-authority.ts'
@@ -141,7 +141,7 @@ export async function installManagedSkillsProvider(ctx: Context, port: ManagedSk
     // Check all registered paths, including disabled rows, before upstream
     // filesystem discovery. A cold lookup never acquires an Agent identity.
     async function route(options: SkillViewOptions) {
-      if (options.environment !== undefined) return options
+      if (hasSkillEnvironment(options)) return options
       const agent = skillAgent(scope, options)
       const source = agent ? { id: agent.session.id, primary: agent.session.header.cwd } : cold.getStore()
       if (!source?.primary) return options

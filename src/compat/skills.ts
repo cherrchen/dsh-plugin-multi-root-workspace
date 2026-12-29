@@ -4,6 +4,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SkillLookupOptions } from '@deepseek-ai/dsh-skill'
 import { isPackageInstalled } from './agent-instructions.ts'
 
+/** Older SkillLookupOptions omit the environment selector entirely. */
+export function hasSkillEnvironment(options: SkillLookupOptions): boolean {
+  return 'environment' in options && options.environment !== undefined
+}
+
 /** Never infer authority from cwd, a preset key, or a lookalike Agent. */
 export function skillAgent(ctx: Context, options: SkillLookupOptions): Agent | undefined {
   const scope = (options as SkillLookupOptions & { scope?: unknown }).scope
