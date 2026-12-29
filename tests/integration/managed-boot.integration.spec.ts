@@ -112,7 +112,9 @@ describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () =
       readVerifiedCatalog: launch.readVerifiedCatalog,
     }
 
-    const supervisor = await openInstalledSupervisor(cold)
+    const supervisor = media && variant.startsWith('port-')
+      ? await media.open(cold, plan)
+      : await openInstalledSupervisor(cold)
     try {
       const child = supervisor.start()
       if (variant.startsWith('port-')) {

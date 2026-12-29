@@ -14,11 +14,13 @@ it('requests traverse on movable directory pins without listing, writing or shar
   let group = false
   let invalid = -1
   let inaccessible = false
+  let noToken = false
   const files = new Set<string>()
   const inspections: number[] = []
   let failed = -1
   let thrown = -1
   const func = (prototype: string): KoffiFunction => (...args) => {
+    if (noToken && prototype.includes('OpenProcessToken')) return 0
     if (busy && prototype.includes('GetLastError')) return 32
     if (prototype.includes('CloseHandle')) {
       const h = Number(args[0])
@@ -144,7 +146,18 @@ it('requests traverse on movable directory pins without listing, writing or shar
     expect(verifyDatabaseGroup(database, false)).toMatchObject({ ok: false, error: { code: 'store-missing' } })
     inaccessible = true
     expect(verifyDatabaseGroup(database, true)).toMatchObject({ ok: false, error: { code: 'store-file-unsafe' } })
-    inaccessible = group = false
+    // Missing files and inspection errors must precede native token acquisition.
+    noToken = true
+    expect(verifyDatabaseGroup(database, true)).toMatchObject({ ok: false, error: { code: 'store-file-unsafe' } })
+    inaccessible = false
+    expect(verifyDatabaseGroup(database, true)).toEqual({ ok: true, value: 'missing' })
+    expect(verifyDatabaseGroup(database, false)).toMatchObject({ ok: false, error: { code: 'store-missing' } })
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      files.add(database + suffix)
+      expect(verifyDatabaseGroup(database, true)).toMatchObject({ ok: false, error: { code: 'store-path-unsafe' } })
+      files.clear()
+    }
+    noToken = group = false
     opens.length = closed.length = 0
     denyLeaf = true
     expect(platform.verifyWindowsObject('C:\\parent\\Profile', true).ok).toBe(false)

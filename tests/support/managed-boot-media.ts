@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { ProfileReservation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
+import type { openInstalledSupervisor } from '../../src/production/launcher.ts'
 
 export async function bootMedia(label: string, cleanups: Array<() => void>) {
   if (label !== 'scoped' && label !== 'alias') throw new Error('unknown boot package')
@@ -10,7 +12,7 @@ export async function bootMedia(label: string, cleanups: Array<() => void>) {
   const { findLatestDualArtifacts } = await library('artifact-parity')
   const { MAX_ARCHIVE_BYTES } = await library('certification-artifact')
   const { openTarGz } = await library('tar')
-  const { verifyInstalledDistribution, launcher } = await library('managed-installation')
+  const { manageInstalledProfile, verifyInstalledDistribution, launcher } = await library('managed-installation')
   const pair = findLatestDualArtifacts()
   if (!pair) throw new Error('current dual packages required')
   const { name, version, sha256 } = pair[label]
@@ -34,5 +36,20 @@ export async function bootMedia(label: string, cleanups: Array<() => void>) {
   const expected = createHash('sha256').update(await reader.read('package/' + launcher)).digest('hex')
   const url = pathToFileURL(join(directory, launcher)).href
   if (verified.entry !== url || !verified.current()) throw new Error('boot media changed')
-  return { name, version, sha256, url, expected, current: verified.current }
+  // Use the same verified package for both ends of the management handoff.
+  // Restart confirmation needs an interactive terminal and stays in the
+  // separate direct supervisor scenario.
+  function open(options: Parameters<typeof openInstalledSupervisor>[0], plan: ProfileReservation): ReturnType<typeof openInstalledSupervisor> {
+    const { host, dir, root, legacyRoot, endpointDirectory, maxAdditionalRoots, config, health,
+      entry, args, execArgv, readVerifiedCatalog, desiredEnhancedVersion, budget } = options
+    return manageInstalledProfile({
+      inspect: () => ({
+        ...options.inspect(plan), directory, tarball, host, dir, root, legacyRoot, endpointDirectory,
+        maxAdditionalRoots, config, health, entry, args, execArgv,
+      }),
+      readVerifiedCatalog,
+      desiredEnhancedVersion,
+    }, { kind: 'open' }, budget)
+  }
+  return { name, version, sha256, url, expected, current: verified.current, open }
 }

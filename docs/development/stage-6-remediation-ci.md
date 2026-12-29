@@ -91,9 +91,9 @@ Linux 迁移作业还检查以下两组。
 
 ### 双包检查
 
-改动制品工作流、清单、分片复算、产品对账、受管启动、Windows 介质或 SQLite 身份检查时，用 `[s6r-media]` 触发[双包检查](../../.github/workflows/s6r-media.yml)。Linux 按开发 pin 干净构建一次，三端复算同一对归档、构建来源和运行环境，核验隔离、声明及安装消费。每次尝试分存构建记录与分步结果，缺失或失败不计通过，不写正式认证登记。
+改制品工作流、清单、分片复算、产品对账、受管启动管理、Windows 介质或 SQLite 身份检查时，用 `[s6r-media]` 触发[双包检查](../../.github/workflows/s6r-media.yml)。Linux 按开发 pin 干净构建一次。三端复核同一对归档、来源、环境、隔离、声明和安装消费。逐次留存构建与分步结果，缺失或失败不计通过，不登记认证。
 
-三端用本机 DSH 依赖分别启动两包。[测试夹具](../../tests/support/managed-boot-media.ts)通过 `DSH_TEST_BOOT_MEDIA` 选择 `scoped` 或 `alias`，核对检出、安装目录、子进程入口和字节。报告按包逐名核验上述 16 项。批准、原回执索引和旧写入方排除均为夹具，不能证明独立部署。
+三端以本机 DSH 和[夹具](../../tests/support/managed-boot-media.ts)按 `DSH_TEST_BOOT_MEDIA` 选择 `scoped` 或 `alias`，核对检出、安装目录与子入口字节。每包逐名查 16 项。十项端口经 `manageInstalledProfile` 启动同包父子进程，六项用源码监督器。重启确认、批准、回执索引和旧写入方排除均为模拟。
 
 ### 工程门禁和环境清单
 

@@ -10,6 +10,7 @@ on:
       - packages/adapters/src/sqlite/identity.ts
       - tests/integration/managed-boot.integration.spec.ts
       - tests/support/managed-boot-*.ts
+      - scripts/lib/managed-installation.mjs
       - scripts/lib/artifact-parity.mjs
       - scripts/lib/certification*.mjs
       - scripts/ci/shared-pair.mjs
