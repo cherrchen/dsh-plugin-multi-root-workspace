@@ -57,7 +57,7 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 #### 追加、更正与恢复
 
-[登记工具](../../scripts/lib/acceptance-evidence.mjs)核对每条不可变副本，并按[登记、移交和恢复流程](../development/stage-6-testing.md)发布有序索引。首次登记前允许没有索引，已发布的空索引无效。追加读取固定旧尾片，发布后复读新索引并重算全历史摘要。只有刚被替换且摘要仍匹配、没有别名的派生尾片可回收。不得清理原件、旧归档、未完成写入或其他孤立分片。移交与正式复核拒绝活动锁和遗漏的不可变记录。
+[登记工具](../../scripts/lib/acceptance-evidence.mjs)核对每条不可变副本，并按[登记、移交和恢复流程](../development/stage-6-testing.md)发布有序索引。首次登记前允许没有索引，已发布的空索引无效。核对已登记副本时，索引行和副本各自解析后再以 `JSON.stringify` 紧凑序列化，结果须一致。缩进可以不同，嵌套字段的顺序也须保留。追加读取固定旧尾片，发布后复读新索引并重算全历史摘要。只有刚被替换且摘要仍匹配、没有别名的派生尾片可回收。不得清理原件、旧归档、未完成写入或其他孤立分片。移交与正式复核拒绝活动锁和遗漏的不可变记录。
 
 同一组合最多一条有效的 accepted。`retryOf` 指向原记录，除 HostRun 可变外须保持用例、提交、规格、目标、验证类别、实际轴和运行身份。只有同一链上的已接受重试可解决前序失败。旁支的未决或失败记录继续阻断。
 
@@ -67,7 +67,7 @@ distribution → {hosts, features, adapters, execution, authority} → applicati
 
 正式运行的 `specCommit` 等于 `testedCommit`。运行、证据包及每个事件共同绑定 `executor`、验证类别、重试与更正关系、实际轴和 runtime。其 `ciRunId` 为正十进制字符串，`ciAttempt` 为正安全整数。一次[移交](../../scripts/transfer-acceptance.mjs)只接收同提交同次尝试，CI 导出另核 GitHub 环境身份。旧候选和其他尝试另存，其历史不替代或阻断本次结果。旧格式缺执行者或尝试身份时不能用于正式接受。
 
-[产品对账](../../scripts/check-stage6-product.mjs)要求外部可信渠道提供复核 JSON 的摘要。附件存为复核目录下的 `blobs/<sha256>`。运行者或工具自行声明的身份、摘要及测试夹具均不能提供独立授权。
+[产品对账](../../scripts/check-stage6-product.mjs)要求外部可信渠道提供复核 JSON 的摘要。历史中须有匹配候选提交、CI 运行和尝试编号的记录，否则拒绝复核。附件存为复核目录下的 `blobs/<sha256>`。运行者或工具自行声明的身份、摘要及测试夹具均不能提供独立授权。
 
 - `ci.evidenceSha256` 固定 GitHub CI 的 databaseId、attempt、headSha、headBranch、event、workflowName、url、status、conclusion 和 jobs。`ci.jobsSha256` 固定对应尝试的完整作业 API 原件，按作业 ID、提交、运行、尝试、名称和镜像核对。只接受 develop 上手动触发的正式 CI，所有必需作业及唯一 gate 均须实际成功。可选 Windows 版本车道不取代三条必需 Windows 作业。
 - `ci.coverageSha256` 固定同次 CI 的 `s66-coverage.json`。每个平台的 `metaSha256` 指向 `s66-meta.json` 原件，须与本次运行、系统、架构、Node、ABI、制品清单和认证登记摘要逐项相符。逐平台核对独立封存的 `dual-manifest.json` 与本地已核验候选的构建、输入、输出和两个包的身份，另核对 11 个认证目标、215 个槽位、六道能力门禁和每项必需能力。制品运行、声明制品或以任一双包名为 `variant` 的运行都须有精确包名与 SHA-256。真正的无包运行保留实际 `variant` 和 `nonArtifactReason`。平台实测的 `runtime.cpuArch` 和 `runtime.build` 分别等于对应平台的 `arch` 和 `osBuild`，DSH 或 TUI 版本另按 `axes.versions` 逐项核对。候选双包来源以 `candidatePair` 返回的完整清单为准，认证汇总的裁剪清单另作一致性核验。`s66` 作业按 `currentDualManifest` 只选本次运行和尝试的 `s66-<runId>-<attempt>.json`，缺件即拒绝。其他作业与离线复算按 `.engineering/build.json` 选择。独立恢复须保留对应 Linux 构建记录、双包及元文件。原始清单及其他人工附件只存于仓库外的私有审查目录。

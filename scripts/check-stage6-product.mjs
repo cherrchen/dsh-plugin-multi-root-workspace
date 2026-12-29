@@ -722,6 +722,7 @@ function verifyReview(file, digest, candidate, runs, historySha256, certificatio
   const scope = { candidate, historySha256, ciRunId: review.ci.runId, ciAttempt: review.ci.attempt,
     scopeSha256: review.scopeSha256, coverageSha256: review.ci.coverageSha256 }
   const ids = new Set(runs.filter(run => currentRun(run, candidate, review.ci)).map(run => run.runId))
+  if (!ids.size) throw new Error('no evidence for this candidate and CI attempt')
   const rows = runs.filter(run => ids.has(run.revokes ?? run.runId))
   const coverage = verifyCoverageReceipt(review.ci, candidate, certification, manifest, rows, data, join(dirname(file), 'blobs'))
   const companions = readCompanions(review, rows, scope, data, receipts)

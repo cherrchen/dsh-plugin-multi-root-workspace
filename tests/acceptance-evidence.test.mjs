@@ -1121,6 +1121,14 @@ test('review attachments pin a single gate and exclude execution identities acro
   assert.deepEqual(verify(), review)
   assert.throws(() => readReview(file, 'a'.repeat(64), candidate, [run]), /review digest/)
   assert.throws(() => verify({}, []), /history mismatch/)
+  for (const history of [
+    [],
+    [{ ...run, testedCommit: commitOf(root, 'HEAD~1') }],
+    [{ ...run, runtime: { ...run.runtime, ciRunId: '124' } }],
+    [{ ...run, runtime: { ...run.runtime, ciAttempt: 1 } }],
+  ]) {
+    assert.throws(() => verify({ historySha256: historyDigest(history) }, history), /no evidence for this candidate/)
+  }
   const [gate] = ci.jobs
   for (const jobs of [[], [gate, { ...gate, conclusion: 'failure' }], [...ci.jobs, gate], [gate],
     ci.jobs.slice(1), ci.jobs.slice(0, -1), [...ci.jobs, { name: 'other', conclusion: 'skipped' }]]) {
@@ -1173,6 +1181,30 @@ const withdrawal = (root, prior, changes = {}) => {
   writeFileSync(join(root, '.engineering/acceptance/runs', runId + '-revocation.json'), report)
   return { ...event, reportSha256: sha256(report) }
 }
+
+test('recovery and correction require the same compact original as the immutable copy', async t => {
+  const { transfer } = await import('../scripts/transfer-acceptance.mjs')
+  const root = rootWith(t)
+  const prior = recordEvidence({ root, input: sealedInput(root) })
+  const file = join(root, '.engineering/acceptance/runs', prior.runId + '-run.json')
+  const original = readFileSync(file)
+  writeFileSync(file, JSON.stringify(prior, null, 4))
+  assert.equal(verifiedProductHistory({ root }).historySha256, historyDigest([prior]))
+  const nested = { ...prior, runtime: Object.fromEntries(Object.entries(prior.runtime).reverse()) }
+  writeFileSync(file, JSON.stringify(nested))
+  assert.throws(() => verifiedProductHistory({ root }), /immutable run file differ/)
+  const reordered = Object.fromEntries(Object.entries(prior).reverse())
+  assert.notEqual(sha256(JSON.stringify(reordered)), sha256(JSON.stringify(prior)))
+  writeFileSync(file, JSON.stringify(reordered))
+  const input = withdrawal(root, prior)
+  const destination = join(root, 'archive')
+  assert.throws(() => recordEvidence({ root, input }), /immutable run file differ/)
+  assert.throws(() => transfer({ root, sources: [{ path: root }], destination }), /immutable run file differ/)
+  assert.equal(existsSync(destination), false)
+  writeFileSync(file, original)
+  recordEvidence({ root, input })
+  assert.equal(verifiedProductHistory({ root }).historySha256, historyDigest([prior, input]))
+})
 
 test('revocations preserve original records, require a new observation and block unlinked or cross-combination retries', async t => {
   const root = rootWith(t)

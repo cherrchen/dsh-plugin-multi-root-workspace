@@ -557,7 +557,8 @@ function acceptRecord(row, state, root, evidenceRoot, { retained = false, verify
   if (retained) {
     const runPath = join(evidenceRoot, DEFAULT_RUNS, row.runId + '-run.json')
     if (!existsSync(runPath)) fail('missing append-only run file')
-    if (!isDeepStrictEqual(JSON.parse(readBounded(runPath)), row)) fail('index and immutable run file differ')
+    // RDR-04 pins compact JSON, including field order, independently of indentation.
+    if (JSON.stringify(JSON.parse(readBounded(runPath))) !== JSON.stringify(row)) fail('index and immutable run file differ')
   }
   if (Object.hasOwn(row, 'revokes')) validateRevocation(row, batch, evidenceRoot)
   else {
