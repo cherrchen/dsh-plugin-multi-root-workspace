@@ -104,6 +104,10 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
     const execute = async (name: string, args: unknown) => await executeTool(ctx, {
       callId: randomUUID(), name, args, agent: { session } as never, signal: AbortSignal.timeout(20_000),
     }) as { isError?: boolean }
+    if (variant?.startsWith('file-')) {
+      const { checkManagedFileDispatch } = await import('./managed-file-dispatch.ts')
+      await checkManagedFileDispatch(ctx, session, base, binding.mode, variant, execute)
+    }
     if (variant === 'revoked' || variant === 'success') {
       await ctx.plugin(await import(pathToFileURL(fromHost.resolve('@deepseek-ai/dsh-tool-fs')).href) as never, {
         write: true, read: false, readImage: false, edit: false, applyPatch: false,
@@ -225,6 +229,9 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
     await ctx.settings.mutate('multi-root-worktrees', [{ op: 'set', path: ['enabled'], value: true }])
     writeFileSync(join(base, 'started-' + binding.mode), 'yes', { flag: 'wx' })
   },
+}
+if (variant?.startsWith('file-')) {
+  deployment.confirmRoots = async ({ plan, request }) => ({ id: plan.id, digest: plan.digest, request })
 }
 if (variant?.startsWith('port-') && variant !== 'port-absent') {
   deployment.confirmRoots = async function ({ plan, request, lookup }, signal) {

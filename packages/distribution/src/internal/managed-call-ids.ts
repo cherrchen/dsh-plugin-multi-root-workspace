@@ -42,7 +42,9 @@ type Parent = {
   origin: Invocation['origin']
   budget: Budget
   current: () => boolean
+  widths: readonly number[] | undefined
   index: number
+  offset: number
   busy: boolean
 }
 type Child = { parent: Parent; source: Invocation }
@@ -58,7 +60,7 @@ export function inFileDispatch() {
  * Authority invocation. Descendants cannot extend the lifetime of the tool. */
 export async function withFileDispatch(
   host: ManagedHost, wire: Invocation, raw: Invocation, source: Invocation,
-  budget: Budget, live: () => boolean, body: () => Promise<unknown>,
+  budget: Budget, live: () => boolean, body: () => Promise<unknown>, widths?: readonly number[],
 ) {
   const frame = activeOperationFrame()
   if (!frame || frame.invocation !== wire || inFileDispatch()) throw new Error('stale-authorization')
@@ -74,16 +76,16 @@ export async function withFileDispatch(
       isDeepStrictEqual(admission, snapshot) && source.origin === origin && isDeepStrictEqual(source, raw) && live()
   }
   try {
-    return await dispatch.run({ host, frame, raw, origin, budget, current, index: 0, busy: false }, body)
+    return await dispatch.run({ host, frame, raw, origin, budget, current, widths, index: 0, offset: 0, busy: false }, body)
   } finally { open = false }
 }
 
 function matches(parent: Parent, source: Invocation, call: Id) {
-  const { raw, index } = parent
+  const { raw, offset, index, widths } = parent
   if (source.origin !== parent.origin) return false
-  const target = raw.targets[index]
-  if (raw.targets.length && !target) return false
-  const targets = raw.tool === 'apply_patch' && target ? [target] : raw.targets
+  const width = widths ? widths[index] : 1
+  if (!width || (raw.targets.length && offset + width > raw.targets.length && raw.tool === 'apply_patch')) return false
+  const targets = raw.tool === 'apply_patch' ? raw.targets.slice(offset, offset + width) : raw.targets
   return isDeepStrictEqual(source, { ...raw, targets, call, parent: raw.call })
 }
 
@@ -100,10 +102,11 @@ function bindFileMutation(host: ManagedHost, source: Invocation): Result<Invocat
   seen.add(source)
   parent.busy = true
   // All nested members come from the frozen original wire invocation. A
-  // multi-target patch admits one ordered member path per actual mutation.
+  // move consumes both pre-bound endpoints in one admission. Never infer
+  // the width from the child, including after it has waited on a lock.
   const { invocation } = parent.frame
   const targets = invocation.tool === 'apply_patch' && invocation.targets.length
-    ? Object.freeze([invocation.targets[parent.index]!]) : invocation.targets
+    ? Object.freeze(invocation.targets.slice(parent.offset, parent.offset + (parent.widths?.[parent.index] ?? 1))) : invocation.targets
   const mapped = Object.freeze({ ...invocation, parent: invocation.call, call: source.call, targets })
   pending.set(mapped, { parent, source })
   return ok(mapped)
@@ -132,6 +135,7 @@ async function withInstalledMutation<T>(
     return await body(handle)
   })
   if (result.ok && parent.raw.tool === 'apply_patch') {
+    parent.offset += parent.widths?.[parent.index] ?? 1
     parent.index++
     parent.busy = false
   }

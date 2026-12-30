@@ -4,8 +4,8 @@ id: index-docs-development
 type: index
 status: current
 lang: en
-date: 2026-12-27
-source_sha256: 658fd8a519c31ee042d8be9ec9524c9d70ebcf0f01b0892cc4652b2829c8d2d3
+date: 2026-12-30
+source_sha256: d72b85b0c69da4a73a3a908aea290391072bb920ab585537111e96534ceea572
 ---
 
 # Development
@@ -23,6 +23,7 @@ This directory holds development, testing, build, and release procedures. It ans
 - [Stage 6 test facilities](./stage-6-testing.md): platform safety scaffold, real child-process harness, and same-commit foundation evidence gates.
 - [Stage 6 external evidence inventory](./stage-6-external.md) covers live test planning, manual observations and reconciliation of a single Vitest report.
 - [Stage 6-R development checks](./stage-6-remediation-ci.md) explain how to run and review focused regressions, package checks, engineering gates, and environment inventories.
+- [Stage 6-R engineering checks](./stage-6-remediation-engineering.md) cover engineering tests, environment inventories, and native platform regressions.
 - [Engineering resource governance](../reference/engineering-resource-governance.md): the task registry, shared resource policy, process/evidence lifecycle, artifact reuse, and baseline gates.
 - [Resource measurement guide](./resource-measurement.md): task scenarios, resource identity, sampling limits, candidate baselines, and regression gates.
 - [Release workflow](./release-workflow.md): release preparation, version bump, tags, npm publishing, and GitHub Release.

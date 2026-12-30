@@ -27,6 +27,8 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 上述三个系统还启用严格的本机对端校验，要求[三进程撤权与接管](../../tests/e2e/authority-process.e2e.ts)恰好通过一次。观察顺序可在作业日志按 `authority-recovery` 定位。三平台同时验证[独立子进程及默认严格策略](../../tests/integration/ipc-peer-auth.spec.ts)。各系统的[受管启动测试](../../tests/integration/lifecycle-activation.integration.spec.ts)须分别执行九个共享 Owner 变体，覆盖正常、故障和管理交接。每个指定项均须恰好通过一次。各作业复用 CI 的 rc.5 安装流程，单 worker 执行。漏跑文件、文件无通过项或测试失败均令作业失败。每个作业只归档 `focused.json` 中的提交、树、运行编号与尝试次数、环境、相对文件名、计数及指定回归的结果。Linux 驱动与 Windows 原生作业另核对退出码、子进程退出和测量回收。
 
+三平台逐名检查[文件派发](../../tests/integration/managed-file-dispatch.integration.spec.ts)的双模式文件效果与拒绝移动两项。开发 pin 的 Enhanced 双端移动检查不计为其他版本的正向证据。
+
 三平台先构建本次的私有启动器，逐名核验双模式启动、拒绝与回收六项，以及独立确认、取消、换源、迟到答复、原回执查询和修订类型十项。受管启动文件须至少 75 项全过，14 个卸载和重装场景须各通过一次。其中 `native-fixture` 覆盖写入与补丁观察（3 个真实回执），`native-files` 在独立子进程覆盖 Files 正向读取、二进制、列目录与作用域搜索（3 个真实回执），`native-files-revocation` 覆盖拒达、副本与漂移检查、移除竞争及移除后拒绝（3 个真实回执），`native-skills` 在独立子进程核验 Skills（5 个真实回执），`native-worktree` 在独立子进程覆盖私有只读 Git Worktree 发现与候选绑定的一次性 add 守卫接入 Owner，含开关关闭、副本与中止拒绝、准入形状、等待期间禁用重开后不交付、克隆候选与克隆 OriginRef 拒绝、取消不落成员、变更 Git config 后 plan-mismatch 拒绝、主检出 index 漂移后 plan-mismatch 且候选证明不变、current 精确配对核验、新证明提交后精确归因 memberId/path/addedAt/incarnation/access、守卫不可重用及面板移除，并核对守卫式 B 新增的持久 sidecar 跟踪：取消、config 漂移与 index 漂移均不落 sidecar 目录，成功提交后恰好一条映射且 rootId/adminId/common/path/rootAddedAt/mapRevision/registryRevision 与原始提交及实际回执精确一致；普通移除后显式 list 经私有 worktreeSnapshot 剪枝至 revision 2 空映射、重复 list 不再写、第二次真实新增落 revision 3 仅一条新映射、开关关闭时移除与 list 保留 revision 3 映射、通知重开后破坏主检出 include 的显式 list 成功且零根而 revision 3 映射保留（主检出 inactive 不录取证明）、恢复后显式 list 剪至 revision 4 且 linked 检出不被删除，另覆盖受管 worktreePrompt 只读桥：严格 schema 下仅 linked 一行且字段精确、不透明 id 跨读稳定且设置轮转后更新、陈旧会话、中止与注入路径拒绝，fresh 只读与 seen 去重、登记后隐藏且移除后重新提供；再经真实 worktreePromptResolve add 覆盖注入拒绝、未知 id 记 stale 跳过且无评审、read-only 提交后严格应答与 member id 精确归因、read-only 行与 sidecar 第二条映射、已消费 id 重放跳过且无评审、常规移除，以及显式 `worktreeRootsCleanup`：注入路径拒绝、检出仍在时记 `worktree/not-eligible` 跳过且无评审且 list 无徽标零计数、开关关闭对 missing 行直接 `worktree/not-enabled` 且无评审且无徽标、重开后 missing 行在 list 精确徽标 `directory-missing`+cleanupEligible+adminId/path、首轮清理评审中临时恢复检出导致 `revision-conflict` 提交被拒且不落回执、次轮评审中经 writeSidecar 漂移映射 adminId 后 plan-mismatch 记 not-eligible 跳过且成员不变、恢复映射后按显式 id 守卫式 remove 成功且三次评审均核对风险提示文本、最终 list 零根且 sidecar 剪至空映射、linked 检出本身不被删除（9 个真实回执），五者各沿用 60 秒超时。Enhanced 六项逐名核验。`switch-mode`、`files-mode`、`skills-mode` 分别核对写入与编辑、Files、Skills（真实回执各 2、2、4 个）。`continuity-mode` 核对换代锁定、显式恢复换证和撤回后两模式重启均拒读写（3 个回执）。`loss-mode` 和 `mixed-mode` 均须拒绝启动且无写入。各限 60 秒。检查包括持久化失败、原计划续办、重装回执变化和只恢复重新授权的根。受控 CLI 调用与 SQLite 故障注入不能证明外部部署已获批准。
 
 两种模式的 [Skills 旅程](../../tests/support/inherited-skills.ts)还在原会话核对受管 SQLite、Provider、模型调用限制、面板、文件失效、有序交出和一次撤回。测试观察到 pre-step 返回的决定。真实客户端、Host 最终接收和模型可见性仍需独立验证。
@@ -57,7 +59,7 @@ Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-
 | [调用与派发](../../tests/contracts/managed-dispatch-stage6.spec.ts) | 118 | 分别核对原 103 项和全部 118 项摘要。原有调用、嵌套、参数、信号、操作要求及 OPS 复核不变。新增前台 Bash 模拟准入各模式 4 项、退役 7 项 |
 | [Host 与调度](../../tests/integration/lifecycle-hosts.integration.spec.ts) | 9 | Host 夹具、实际 DSH 写工具与 guard 接缝、过期投影、能力条件与混合 Provider 拒绝 |
 | [已安装的会话身份](../../tests/contracts/managed-session-ids-stage6.spec.ts) | 36 | 两种模式下的原始标识、连接内映射、提案来源和过期拒绝，使用模拟端口 |
-| [已安装的调用身份](../../tests/contracts/managed-call-ids-stage6.spec.ts) | 69 | 两种模式下的原始标识、重复调用、父子关系、单次消费和失效拒绝，使用模拟端口 |
+| [已安装的调用身份](../../tests/contracts/managed-call-ids-stage6.spec.ts) | 78 | 分别核对原 69 项与全部 78 项摘要，新增 9 项检查移动的有序双端绑定及失效拒绝。两种模式下的原始标识、重复调用、父子关系、单次消费和失效拒绝，使用模拟端口 |
 | [私有 SSH 核验](../../tests/contracts/managed-ssh-stage6.spec.ts) | 121 | 按原主机核对跨入口调用标识、父操作预算、Windows 缺证拒绝和本地执行隔离 |
 | [OPS 原工具守卫](../../tests/contracts/managed-ops-stage6.spec.ts) | 176 | 设置来源、工具准入和交付前复核，使用模拟端口 |
 | [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 86 | 两模式投影、登记域、连接和执行核对，以及两项缺证拒绝 |
@@ -97,27 +99,7 @@ Linux 迁移作业还检查以下两组。
 
 ### 工程门禁和环境清单
 
-改动工程脚本、工程测试、客户端或两个面板套件时，可在 develop 推送消息中选择[临时工程检查](../../.github/workflows/s6r-engineering.yml)。`[s6r-baseline]` 使用开发 pin 复测资源治理、进程回收、能力六关、Skills 和八个隔离的 G0 配置。能力专项逐项要求通过，另存数量和测试标题清单的摘要。Linux 必须执行进程归属、命名空间、启动时刻、记录完整性和退出清理的指定回归。基线和 Linux 驱动作业都单独核对进程退出与状态读取同时发生时的处理，缺少独立退出事实、同号进程仍在或读取权限不明时均不得认定清理完成。`[s6r-ubuntu]` 独立复现 Ubuntu 第 1 组，使用 rc.5、Node 24.9.0 与原覆盖率和清理门禁。两项均按运行和尝试号保存摘要、计数及失败进度。配置文件和运行目录不随摘要上传。两项只提供开发验证，正式候选前撤下。
-
-使用 `[s6r-capabilities]` 在 Linux、macOS 与 `windows-2025` 三台独立运行器上检查[能力六关](../../tests/engineering/capability-gates.spec.ts)、[目录](../../tests/engineering/capability-catalog.spec.ts)与[证据输入](../../tests/engineering/capability-inputs.spec.ts)。固定开发 pin、Node 和锁文件。按文件核对所有测试的标题摘要、唯一性和逐项结果。修改测试清单时须复核对应摘要和数量，跳过、缺失或替换均阻断。基线作业同时核对六关的同一清单。
-
-每个平台只上传本次独占写入的 `capability.json`，记录提交、树、运行与尝试号、运行环境、原报告摘要和检查进度。失败时按本次作业的原始日志核对，不能将重试或其他系统的结果补入。同一轮三份记录均完整才可汇总。测试中的模拟报告不能证明部署方已提供受管实证。
-
-同一临时工作流的 `[s6r-platform]` 选项在三台托管运行器单独记录源码、系统、架构、Node、镜像和卷信息。Linux 另核实夹具盘，macOS 记录卷类型码。Windows 记录实际 Server 版本、系统 OpenSSH 客户端版本和 WSL 组件安装状态，不启动子系统。清单只用于安排后续实测，不能证明 WSL2、远端连接、内核隔离或任何认证用例已运行。
-
-同一临时工作流的 `[s6r-remote]` 在独立的 `windows-2025` 托管运行器执行[远端环境清单](../../scripts/ci/s6r/remote-preflight.mjs)。只读取系统 OpenSSH 客户端、WSL 版本和默认配置、按版本统计的发行版数量及夹具工具的文件状态。工具非零退出记录为 `FAILED`，缺失记 `NOT_RUN`，采集错误使作业失败。清单完成只代表完成查询。未启动发行版、SSH 连接或 Broker，不能据此推断 B/C 后端可用。只有本次执行独占写入后才上传清单。已写入但采集不完整的记录随失败作业保留。
-
-系统客户端首次运行 `ssh.exe -V` 退出码为 255 时，在同一台运行器上再做三次版本查询，分别使用空输入管道、补充 Windows 环境变量和两者并用。补充变量仅供该次本地查询使用。首次失败始终保留。仅三次均取得相同版本时标记版本一致，结果冲突、输出夹杂诊断或缺少对照环境均使清单不完整。
-
-临时工程检查的 `[s6r-wsl]` 在独立的 `windows-2025` GitHub 托管运行器执行 [WSL 前置清单](../../scripts/ci/s6r/wsl-preflight.mjs)。同一检出中只读系统组件、虚拟化标志、默认版本及登记数量。清单仅包含汇总信息，省略发行版名称。列表非零仍记 `FAILED`。仅当列表明确报告无发行版、登记计数为零且登记和状态均无默认发行版时，才可记录 `empty`。缺少交叉证据时记 `unknown`，结果冲突或采集错误时保留失败记录。清单完成仅表示已记录查询结果。它无法证明 WSL2 能启动或 Windows B/C 可用。此步骤不安装或运行发行版。
-
-系统查询按顺序记录登记、主机、处理器和两项可选组件。登记后使用系统盘固定目录下的 PowerShell 7 及其 CIM 模块，禁用自动发现。首次读取前中断时，`cimStage` 标明装入进度，`cimPoint` 进一步区分主机及清单检查、导入和命令核对。超时前已收到查询起始标记但缺少该项完整结果时，`queryPoint` 指出对应来源。阶段标记不证明读取成功。进程正常退出并交回完整失败标记时记 `module-load`，后四项缺测。工具非零退出记 `FAILED`，工具缺失记 `NOT_RUN`。两者均不采纳模块标记，清单完整也不代表查询成功。只用内存中的名称键查询组件。超时仍令作业失败，仅保留有效输出中已完整换行的分项。读取出错的分项记 `ERROR`，值为 `unknown`。缺少完整记录的尾部记 `UNRECORDED`。部分结果只能揭示矛盾。
-
-### 原生平台回归
-
-在临时工程检查中选择 `[s6r-native]`，可在托管 Ubuntu 与 `windows-2025` 上用 rc.5 运行原生平台专项回归。Linux 核对独立 ext4 卷、私有创建、跨进程租约及私有挂载命名空间的重挂载，另起启用 NoNewPrivs 的用例检查严格对端拒绝。Windows 核对本地固定 NTFS 卷、受限令牌、私有介质、未受保护目录拒绝和缺 Broker 时的启动拒绝。旧管理协议和当前 Authority IPC 分别核对。当前协议的 Windows 专项用同用户子进程的受限线程连接管道，要求监听端在第一帧前拒绝，随后在同一监听端完成正常回显并核对清理结果。每个必需标题只能通过一次。缺项、跳过、重复或无法核实前置条件均阻断对应作业。
-
-按平台、提交、运行编号和尝试号归档 `native.json`。核对作业结论、`complete`、各步骤和逐标题状态。失败时先查 `issues` 及失败类型，不上传原始测试报告、命令输出或本机路径。缺少本次独占写入的摘要时不上传同名旧文件。该检查不覆盖 Windows 进程主令牌受限的完整场景、实际 Broker 正例、人工终端或正式产品验收。
+资源治理、能力、环境清单与原生平台回归的触发选项及证据要求见[临时工程检查](./stage-6-remediation-engineering.md)。
 
 ## 检查与预期结果
 

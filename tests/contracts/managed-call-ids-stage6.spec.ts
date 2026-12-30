@@ -521,3 +521,88 @@ it('binds each ordered Native member patch target to a distinct mutation and sto
   expect(calls.map(row => row.targets)).toEqual([targets, [targets[0]], [targets[1]]])
   expect(calls.slice(1).every(row => row.parent === calls[0]!.call)).toBe(true)
 })
+
+it('admits a pre-bound Enhanced move as one ordered pair between two independent actions', async () => {
+  const f = await fixture('enhanced')
+  const input = f.call('ordered-move', 'apply_patch')
+  const targets = ['first', 'source', 'destination', 'last'].map(name => ({ member: f.member, components: [name] }))
+  input.invocation.targets = targets
+  Object.assign(f.inputs.get(input.exec)!, { fileSteps: Object.freeze([1, 2, 1]) })
+  const body = vi.fn(async () => ok(true))
+  expect(input.guard()).toBeUndefined()
+  await input.execute(async () => {
+    const step = (...indices: number[]) => ({ ...childOf(input), targets: indices.map(i => targets[i]!) })
+    const deny = (...indices: number[]) => expect(f.resolve(step(...indices))).toMatchObject({ error: { code: stale } })
+    const run = async (...indices: number[]) => {
+      const mapped = must(f.resolve(step(...indices)))
+      deny(...indices)
+      expect(await f.host.enforcement.withOperation(mapped, input.budget, body)).toEqual(ok(true))
+      deny(...indices)
+    }
+    deny(0, 1)
+    await run(0)
+    deny(1)
+    deny(2, 1)
+    deny(1, 3)
+    deny(1, 2, 3)
+    await run(1, 2)
+    await run(3)
+    deny()
+  })
+  expect(body).toHaveBeenCalledTimes(3)
+  expect(f.memory.state.calls.map(call => call.targets)).toEqual([targets, [targets[0]], targets.slice(1, 3), [targets[3]]])
+})
+
+it.each(['native', 'wrong-length', 'mutable', 'bad-width', 'late-change', 'expired'] as const)(
+  'rejects invalid or expired move binding (%s)', async variant => {
+    const f = await fixture(variant === 'native' ? 'native' : 'enhanced')
+    const input = f.call('move', 'apply_patch')
+    input.invocation.targets = ['from', 'to'].map(name => ({ member: f.member, components: [name] }))
+    const source = f.inputs.get(input.exec)!
+    const widths = variant === 'wrong-length' ? [2, 1] : variant === 'bad-width' ? [0, 2] : [2]
+    Object.assign(source, { fileSteps: variant === 'mutable' ? widths : Object.freeze(widths) })
+    if (variant !== 'late-change' && variant !== 'expired') {
+      expect(input.guard()).toBe(stale)
+      return
+    }
+    expect(input.guard()).toBeUndefined()
+    if (variant === 'late-change') {
+      Object.assign(source, { fileSteps: Object.freeze([1, 1]) })
+      await expect(input.execute()).rejects.toThrow(stale)
+      expect(f.memory.state.calls).toHaveLength(0)
+      return
+    }
+    const mapped = await input.execute(async () => must(f.resolve(childOf(input)))) as Invocation
+    const body = vi.fn(async () => ok(true))
+    expect(await f.host.enforcement.withOperation(mapped, input.budget, body)).toMatchObject({ error: { code: stale } })
+    expect(body).not.toHaveBeenCalled()
+    expect(f.memory.state.calls).toHaveLength(1)
+  },
+)
+
+it.each(['locked', 'admitted'] as const)('rejects a changed pair after the move is %s', async point => {
+  const f = await fixture('enhanced')
+  const input = f.call('move', 'apply_patch')
+  input.invocation.targets = ['from', 'to'].map(name => ({ member: f.member, components: [name] }))
+  const adapter = f.inputs.get(input.exec)!
+  Object.assign(adapter, { fileSteps: Object.freeze([2]) })
+  const change = () => Object.assign(adapter, { fileSteps: Object.freeze([1, 1]) })
+  const body = vi.fn(async () => ok(true))
+  expect(input.guard()).toBeUndefined()
+  const result = await input.execute(async () => {
+    const mapped = must(f.resolve(childOf(input)))
+    if (point === 'locked') change()
+    else {
+      const admit = f.transport.admitExecution.getMockImplementation()!
+      f.transport.admitExecution.mockImplementationOnce(async (...args) => {
+        const response = await admit(...args)
+        change()
+        return response
+      })
+    }
+    return await f.host.enforcement.withOperation(mapped, input.budget, body)
+  })
+  expect(result).toMatchObject({ error: { code: stale } })
+  expect(body).not.toHaveBeenCalled()
+  expect(f.memory.state.calls).toHaveLength(point === 'locked' ? 1 : 2)
+})

@@ -4,7 +4,7 @@ id: index-docs-development
 type: index
 status: current
 lang: zh
-date: 2026-12-27
+date: 2026-12-30
 ---
 
 # 开发流程（Development）
@@ -22,6 +22,7 @@ date: 2026-12-27
 - [Stage 6 测试设施](./stage-6-testing.md)：平台安全脚手架、真实子进程 harness 与同提交基础证据门禁。
 - [Stage 6 外部实证清单](./stage-6-external.md)说明现场排期、人工观察与单次 Vitest 报告核对。
 - [Stage 6-R 临时开发检查](./stage-6-remediation-ci.md)说明专项回归、双包、工程门禁和环境清单的触发与复核。
+- [Stage 6-R 临时工程检查](./stage-6-remediation-engineering.md)说明工程专项、环境清单与原生平台回归。
 - [工程资源治理](../reference/engineering-resource-governance.md)：工程任务清单、统一资源策略、进程/证据生命周期、制品复用与基线门禁。
 - [资源测量指南](./resource-measurement.md)：逐任务测量场景、资源身份、采样限制、候选基线与回归门禁。
 - [发版流程](./release-workflow.md)：发版准备、版本号变更、tag、npm 发布与 GitHub Release。

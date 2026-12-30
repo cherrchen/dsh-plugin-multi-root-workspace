@@ -11,6 +11,7 @@ import type { DispatchBinding, DispatchExecution, ManagedHost, ManagedHostCallOp
 type Facts = NonNullable<ManagedHostCallOptions['facts']>
 type Check = ManagedHostCallOptions & { need: CapabilityNeed; facts: Facts }
 type Prepared = {
+  widths: readonly number[] | undefined
   invocation: Invocation; budget: Budget; check: Check; requirements: readonly CapabilityNeed[]
   call: Id; binding: ManagedHost['binding']; source: Invocation; origin: Invocation['origin']
 }
@@ -44,6 +45,7 @@ function identify(exec: DispatchExecution & {
   return {
     name: exec.name, call: exec.callId, signal: exec.signal, token: exec.token, root: exec.rootCallId,
     parent: exec.parent, parentCallId: exec.parentCallId, schema: exec.schema,
+    fileBody: ['write', 'edit', 'apply_patch'].includes(exec.name) ? (exec.definition as { execute?: unknown } | undefined)?.execute : undefined,
     toolSet: exec.toolSet, toolStep: exec.toolStep, definition: exec.definition,
     agent: exec.agent, session, sessionId: session?.id, args: exec.arguments, environment: exec.environment,
     digest: exec.arguments === undefined ? undefined : sha256Hex(canonicalJson(exec.arguments)),
@@ -74,7 +76,7 @@ function matches(first: Prepared, current: Prepared, preparing: boolean) {
   // Its synchronous guard budget is provisional; the prepared one is final.
   const invocation = preparing && first.invocation.targets.length === 0
     ? { ...first.invocation, targets: current.invocation.targets } : first.invocation
-  return first.budget.signal === current.budget.signal &&
+  return isDeepStrictEqual(first.widths, current.widths) && first.budget.signal === current.budget.signal &&
     (preparing || first.budget.deadlineMonoMs === current.budget.deadlineMonoMs) &&
     isDeepStrictEqual(invocation, current.invocation) && isDeepStrictEqual(first.requirements, current.requirements) &&
     isDeepStrictEqual(first.check.facts, current.check.facts)
@@ -133,6 +135,17 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
     const call = readCall.call(port, exec)
     if (!call.ok) return call
     const { invocation, facts, budget } = call.value
+    // Local adapter metadata only, never taken from DSH arguments or sent
+    // over the Authority wire. Bind the parsed grouping before preparation.
+    let widths: readonly number[] | undefined
+    if (installed && Object.hasOwn(call.value, 'fileSteps')) {
+      const steps = Reflect.get(call.value, 'fileSteps')
+      if (!host.enhanced || installed.release !== '0.2.3-alpha.4' || invocation.tool !== 'apply_patch' ||
+        !Array.isArray(steps) || !steps.length || !Object.isFrozen(steps)) return changed()
+      widths = Object.freeze([...steps]) as readonly number[]
+      if (widths.some(n => n !== 1 && n !== 2) ||
+        (invocation.targets.length && widths.reduce((sum, n) => sum + n, 0) !== invocation.targets.length)) return changed()
+    }
     const source = identify(exec)
     if (original && !sameSource(original, source)) return changed()
     let requirements: readonly CapabilityNeed[] | undefined = call.value.need ? [call.value.need] : undefined
@@ -179,7 +192,7 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
       const verified = host.precheck({ ...check, need })
       if (!verified.ok) return verified
     }
-    return ok({ call: id.value, binding, source: invocation, origin: invocation.origin,
+    return ok({ call: id.value, binding, widths, source: invocation, origin: invocation.origin,
       invocation: copy.invocation, budget: Object.freeze({ ...budget }), check, requirements: copy.requirements })
   }
 
@@ -281,7 +294,14 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
           unwrap(current())
           if (invocation.kind === 'process') return await next()
           return await withFileDispatch(host, invocation, prepared.invocation, prepared.source, budget,
-            () => sameSource(initial.source, identify(exec)) && host.opsDispatchGuard() === ops, next)
+            () => {
+              if (!sameSource(initial.source, identify(exec)) || host.opsDispatchGuard() !== ops) return false
+              // This check also runs inside the child frame, where current()
+              // would incorrectly require the parent to be topmost.
+              const live = resolve(exec, initial.source, prepared)
+              return live.ok && live.value.source === prepared.source && live.value.origin === prepared.origin &&
+                matches(prepared, live.value, false)
+            }, next, prepared.widths)
         }, () => current().ok))
       }
       if (capture?.enabled) {

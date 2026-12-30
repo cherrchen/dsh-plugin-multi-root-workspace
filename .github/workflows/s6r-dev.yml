@@ -68,6 +68,7 @@ jobs:
             files: >-
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/managed-boot.integration.spec.ts
+              tests/integration/managed-file-dispatch.integration.spec.ts
               tests/integration/lifecycle-composition.integration.spec.ts
           - lane: native-macos
             os: macos-latest
@@ -96,6 +97,7 @@ jobs:
             files: >-
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/managed-boot.integration.spec.ts
+              tests/integration/managed-file-dispatch.integration.spec.ts
           - lane: authority-windows
             os: windows-2025
             files: >-
@@ -115,6 +117,7 @@ jobs:
               tests/integration/authority-workspace.spec.ts
               tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/managed-boot.integration.spec.ts
+              tests/integration/managed-file-dispatch.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
               tests/contracts/managed-session-ids-stage6.spec.ts
               tests/managed-worktree-settings.spec.ts
@@ -272,6 +275,8 @@ jobs:
               title, statuses: suite.assertionResults.filter(test => test.title === title).map(test => test.status),
             }))
           }
+          const fileDispatch = observe('tests/integration/managed-file-dispatch.integration.spec.ts',
+            ['file-effects', 'file-no-move'].map(name => 'binds the built Host to real file tools in both modes (' + name + ')'))
           const platformChecks = []
           if (LANE === 'authority' || LANE === 'native-macos' || LANE === 'authority-windows') {
             platformChecks.push({ file: 'tests/integration/authority-host-cleanup.spec.ts', cases: observe('tests/integration/authority-host-cleanup.spec.ts', [
@@ -549,6 +554,7 @@ jobs:
             managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
             nativeJourneys,
             enhancedJourneys,
+            fileDispatch,
             retirementContinuity,
             installerContinuity,
             coldHandoff,
@@ -600,6 +606,8 @@ jobs:
                 'port-approved', 'port-late', 'port-lookup-late', 'port-revision'].map(name => 'supervises ' + name))
             assert.equal(boot?.length, 16)
             for (const test of boot) assert.deepEqual(test.statuses, ['passed'], test.title)
+            assert.equal(fileDispatch?.length, 2)
+            for (const test of fileDispatch) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(retirementContinuity?.length, 14)
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')
@@ -645,8 +653,18 @@ jobs:
             assert.equal(managedSessions?.length, 36)
             assert.equal(caseDigest(managedSessions),
               'b8b223b7ffe7f37bb60cdb9e5fd49a91b5f035adc6a7d36638852a2e57171904', 'installed session cases changed')
-            assert.equal(managedCalls?.length, 69)
+            assert.equal(managedCalls?.length, 78)
+            const moveCases = new Set([
+              'admits a pre-bound Enhanced move as one ordered pair between two independent actions',
+              ...['native', 'wrong-length', 'mutable', 'bad-width', 'late-change', 'expired']
+                .map(reason => 'rejects invalid or expired move binding (' + reason + ')'),
+              ...['locked', 'admitted'].map(point => 'rejects a changed pair after the move is ' + point),
+            ])
+            const priorCalls = managedCalls.filter(test => !moveCases.has(test.title))
+            assert.equal(priorCalls.length, 69)
             assert.equal(caseDigest(managedCalls),
+              '642e88fe18779652cbc85ca00f833ddf319a2bd3befc88278476f50eff1b90ad', 'installed move cases changed')
+            assert.equal(caseDigest(priorCalls),
               '3540ff346045549b5cc7907b723d8345f57606b956bcb28fef5ef50c738a5f5e', 'installed call cases changed')
             assert.equal(managedSsh?.length, 121)
             assert.equal(caseDigest(managedSsh),
@@ -710,7 +728,7 @@ jobs:
               ['tests/contracts/process-fence-stage6.spec.ts', 4],
               ['tests/contracts/managed-composition-stage6.spec.ts', 86],
               ['tests/contracts/managed-session-ids-stage6.spec.ts', 36],
-              ['tests/contracts/managed-call-ids-stage6.spec.ts', 69],
+              ['tests/contracts/managed-call-ids-stage6.spec.ts', 78],
               ['tests/contracts/managed-ssh-stage6.spec.ts', 121],
               ['tests/contracts/managed-ops-stage6.spec.ts', 176],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],

@@ -169,6 +169,7 @@ describe('test groups', () => {
       'tests/integration/lifecycle-hosts.integration.spec.ts',
       'tests/integration/lifecycle-retirement.integration.spec.ts',
       'tests/integration/managed-boot.integration.spec.ts',
+      'tests/integration/managed-file-dispatch.integration.spec.ts',
       'tests/integration/managed-worktree-settings.integration.spec.ts',
       'tests/integration/ssh-helper-production.integration.spec.ts',
       'tests/remote-profile-guard.integration.spec.ts',
