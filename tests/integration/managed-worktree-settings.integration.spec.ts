@@ -8,7 +8,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { type, release } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -23,6 +23,8 @@ import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/appli
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
+import { primaryKey } from '../../src/roots.ts'
+import { SIDECAR_DIRECTORY, sidecarPath } from '../../src/worktrees/sidecar.ts'
 import { observeInstallationMedium } from '../../src/production/legacy-source.ts'
 import { installProfile, openInstalledSupervisor } from '../../src/production/launcher.ts'
 import { readInstalledVersion } from '../../src/compat/dsh-version.ts'
@@ -251,10 +253,17 @@ describe('WSET managed worktree switch lifecycle', () => {
       readVerifiedCatalog: launch.readVerifiedCatalog,
     }
     linkedRepo()
+    const file = sidecarPath(join(installed.legacy, SIDECAR_DIRECTORY), primaryKey(join(base, 'primary')))
+    const reminders = () => JSON.parse(readFileSync(file, 'utf8'))
+    const linked = realpathSync(join(base, 'linked'))
     const supervisor = await openInstalledSupervisor(cold)
     try {
       const child = supervisor.start()
-      expect(await child.ready, 'native worktree-settings child failed to start').toBe(true)
+      const nativeReady = await child.ready
+      const failure = join(base, 'wset-ready-failure-native')
+      expect(nativeReady, existsSync(failure) ? readFileSync(failure, 'utf8') : 'Native startup').toBe(true)
+      expect(reminders()).toMatchObject({ revision: 1, ignored: [], worktreeRoots: [],
+        snoozes: [{ mode: 'until', keys: ['worktree\0' + linked] }] })
       for (const name of worktreeMarkers) expect(existsSync(join(base, `wset-${name}-native`)), name).toBe(true)
       const until = Date.now() + 60_000
       await expect(supervisor.activateEnhanced(child.run, version, until)).rejects.toThrow('confirmation-required')
@@ -269,6 +278,17 @@ describe('WSET managed worktree switch lifecycle', () => {
       for (const name of ['installed', 'persisted', 'disabled', 'rotated', 'duplicate']) {
         expect(existsSync(join(base, `wset-${name}-enhanced`)), name).toBe(true)
       }
+      expect(reminders()).toMatchObject({ revision: 2, ignored: [], snoozes: [], worktreeRoots: [] })
+      const next = supervisor.start()
+      const joined = await next.ready
+      const diagnostic = join(base, 'wset-ready-failure-reopened')
+      expect(joined, existsSync(diagnostic) ? readFileSync(diagnostic, 'utf8') : 'concurrent Native Follower').toBe(true)
+      expect(existsSync(join(base, 'wset-shared-ignore'))).toBe(true)
+      const ignored = reminders()
+      expect(ignored).toMatchObject({ revision: 3, ignored: [{ key: 'worktree\0' + linked, path: linked }], worktreeRoots: [] })
+      // Reading back a document normalizes an empty snoozes list to absence.
+      expect(ignored.snoozes).toBeUndefined()
+      expect(await next.stop()).toBe(true)
       expect(await successor.stop()).toBe(true)
       for (const mode of ['native', 'enhanced']) expect(existsSync(join(base, 'wset-released-' + mode))).toBe(true)
       const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
@@ -276,6 +296,10 @@ describe('WSET managed worktree switch lifecycle', () => {
         const run = db.prepare('SELECT phase FROM host_run WHERE run=?')
         expect(run.get(child.run)?.phase).toBe('retired')
         expect(run.get(successor.run)?.phase).toBe('retired')
+        expect(run.get(next.run)?.phase).toBe('retired')
+        for (const table of ['commits', 'member', 'receipt']) {
+          expect(db.prepare('SELECT count(*) AS n FROM ' + table).get()?.n).toBe(0)
+        }
       } finally { db.close() }
     } finally { await supervisor.close() }
   }, 120_000)

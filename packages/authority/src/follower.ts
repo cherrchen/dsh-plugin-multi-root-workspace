@@ -86,6 +86,11 @@ const MUTATION_OPS: readonly AuthorityOp[] = [
 export type AuthorityFollowerOptions = {
   /** Original supervised dispatch only. Absence never enables the private SSH operation. */
   readonly sshRegistrationCurrent?: (registration: HostRegistration) => boolean
+  /** Read-only peer observation of the same supervised registration. Consulted
+   * only by the private reminder port — a supervised Follower never holds the
+   * writer lock — and never by SSH admission. Falls back to
+   * `sshRegistrationCurrent` when absent; both absent disables the port. */
+  readonly reminderRegistrationPeer?: (registration: HostRegistration) => boolean
   profile: Profile
   transport: AuthorityTransport
   health: Hash
@@ -563,6 +568,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
   }
 
   const sshRegistrationCurrent = options.sshRegistrationCurrent
+  const reminderRegistrationPeer = options.reminderRegistrationPeer ?? sshRegistrationCurrent
   const sshCalls = new Set<string>()
   const sshOrigins = new WeakMap<Origin, Channel>()
   let sshRegistration: HostRegistration | undefined
@@ -952,7 +958,7 @@ export function createAuthorityFollower(options: AuthorityFollowerOptions): Auth
       const registration = sshRegistration
       const channel = f.channel
       const trusted = () => !!origin && !!channel && !!registration && registration === sshRegistration &&
-        sshRegistrationCurrent?.(structuredClone(registration)) === true && sshOrigins.get(origin) === channel &&
+        reminderRegistrationPeer?.(structuredClone(registration)) === true && sshOrigins.get(origin) === channel &&
         !pendingBindings.has(origin.session) && knownOriginFor(ref) === origin && this.businessReady
       if (!origin || !trusted()) return fail('session-stale', 'reminder origin unavailable')
       const request = parseReminderRequest(input)

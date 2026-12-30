@@ -255,6 +255,11 @@ export async function activateInstalledAuthority(ctx: Context, startup: Startup,
         reserve: () => reservation.locked(observed.digest, () => current() && proof.verify()),
       } : proof, {
       digest: observed.digest, current,
+      // A Follower can never claim the writer lock. Its private reminder and
+      // supervised registration checks read the same intact medium instead.
+      peer() {
+        try { return intact() } catch { return false }
+      },
       async acquire() {
         if (!freshLease && !legacy) {
           if (!observed.current()) return false

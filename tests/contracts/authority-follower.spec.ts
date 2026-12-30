@@ -1,7 +1,9 @@
 /** Follower and wire codec contracts. Only the transport boundary is scripted. */
 import { describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import {
-  fail, ok, type AuthorityControlFacade, type Change, type Origin, type Plan, type Profile, type Result,
+  fail, ok, type AuthorityControlFacade, type Change, type HostRegistration, type Origin, type Plan, type Profile,
+  type Result,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { createWorkspaceKey } from '@dsh-plugin-multi-root-workspace/domain'
 import { createAuthorityFollower, type AuthorityFollowerOptions } from '../../packages/authority/src/follower.ts'
@@ -415,5 +417,99 @@ describe('Follower references and confirmation cache', () => {
       expect(api.matchesPlan(pending)).toMatchObject({ error: { code: 'plan-not-found' } })
     }
     await follower.dispose()
+  })
+})
+
+describe('Follower private reminder port', () => {
+  const reminderView = { revision: 0, epoch: health, ignored: [], snoozed: [] }
+  const read = { op: 'read', candidates: [] } as const
+  const registration: HostRegistration = {
+    runtime, binding: health, version: asU64('0'), domains: [
+      { key, scope: barrier.scope, version: asU64('0'), use: 'grant', routes: [{ id: asId('route'), class: 'ordered' }] },
+    ],
+  }
+  const sshInvocation = {
+    call: asId(randomUUID()), origin: ref,
+    env: { kind: 'ssh', environment: asId(randomUUID()), binding: fakeHash('env'), deployment: asId(randomUUID()) },
+    tool: 'remote_preview', kind: 'preview', args: fakeHash('args'), policy: origin.policy,
+    limits: fakeHash('limits'), targets: [],
+  } as const
+
+  function peerFixture(options: { strict?: (r: HostRegistration) => boolean; peer?: (r: HostRegistration) => boolean } = {}) {
+    const transport = new FakeTransport(() => one)
+    const channels: ReturnType<typeof channel>[] = []
+    transport.attach = async () => {
+      const next = channel()
+      next.script.replies['worktree-reminders'] = reminderView
+      channels.push(next)
+      return ok(next.c)
+    }
+    const follower = createAuthorityFollower({ profile, health, transport,
+      ...(options.strict ? { sshRegistrationCurrent: options.strict } : {}),
+      ...(options.peer ? { reminderRegistrationPeer: options.peer } : {}) })
+    return { follower, api: follower.facade, channels, b: fakeBudget() }
+  }
+
+  async function supervised(f: ReturnType<typeof peerFixture>) {
+    value(await f.follower.connect(f.b))
+    value(await f.api.register(registration, f.b))
+    value(await f.api.bindOrigin(origin, f.b))
+  }
+
+  it('serves reminders through the peer check while SSH keeps the writer-lock gate', async () => {
+    const f = peerFixture({ strict: () => false, peer: () => true })
+    await supervised(f)
+    expect(value(await f.follower.reminders(ref, f.b, read))).toEqual(reminderView)
+    // The same coexisting Follower rejects private SSH admission through the
+    // original gate — locally, before any 'ssh' request can reach the Owner.
+    expect(await f.api.admitSsh!(sshInvocation, f.b)).toMatchObject({ ok: false, error: { code: 'authority-changed' } })
+    expect(f.channels[0]!.c.sent.map(msg => msg.kind)).toEqual(['register', 'bind-origin', 'worktree-reminders'])
+    await f.follower.dispose()
+  })
+
+  it('refuses reminders when the peer observation is missing or lost', async () => {
+    let intact = true
+    const f = peerFixture({ strict: () => false, peer: () => intact })
+    await supervised(f)
+    value(await f.follower.reminders(ref, f.b, read))
+    intact = false
+    expect(await f.follower.reminders(ref, f.b, read)).toMatchObject({ error: { code: 'session-stale' } })
+    intact = true
+    expect(value(await f.follower.reminders(ref, f.b, read))).toEqual(reminderView)
+    await f.follower.dispose()
+
+    // Without the read-only observation the strict predicate alone stays fail-closed.
+    const bare = peerFixture({ strict: () => false })
+    await supervised(bare)
+    expect(await bare.follower.reminders(ref, bare.b, read)).toMatchObject({ error: { code: 'session-stale' } })
+    await bare.follower.dispose()
+
+    // Without any supervised predicate no trusted reminder port exists at all.
+    const plain = peerFixture()
+    value(await plain.follower.connect(plain.b))
+    value(await plain.api.register(registration, plain.b))
+    value(await plain.api.bindOrigin(origin, plain.b))
+    expect(await plain.follower.reminders(ref, plain.b, read)).toMatchObject({ error: { code: 'session-stale' } })
+    await plain.follower.dispose()
+  })
+
+  it('refuses reminders once the generation is uncertain or a reply drifts', async () => {
+    const f = peerFixture({ strict: () => false, peer: () => true })
+    await supervised(f)
+    const { script } = f.channels[0]!
+    // A mutation denied with an unknown outcome marks the generation uncertain.
+    script.denial = { code: 'timeout', outcome: 'unknown' }
+    expect(await f.api.cancel(plan.id, f.b)).toMatchObject({ error: { code: 'outcome-unknown' } })
+    script.denial = null
+    expect(await f.follower.reminders(ref, f.b, read)).toMatchObject({ error: { code: 'session-stale' } })
+    await f.follower.dispose()
+
+    // An authenticated reply carrying another generation fences the channel.
+    const g = peerFixture({ strict: () => false, peer: () => true })
+    await supervised(g)
+    g.channels[0]!.script.override = { gen: two }
+    expect(await g.follower.reminders(ref, g.b, read)).toMatchObject({ error: { code: 'authority-changed' } })
+    await expect.poll(() => g.channels[0]!.c.disposed).toBe(true)
+    await g.follower.dispose()
   })
 })

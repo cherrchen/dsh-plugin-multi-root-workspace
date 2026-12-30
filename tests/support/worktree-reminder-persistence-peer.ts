@@ -33,7 +33,10 @@ const transport = createNativeTransport({
 })
 const binding = sha256Hex('binding:' + profile.run)
 const follower = createAuthorityFollower({ profile, health: anchor, transport,
-  sshRegistrationCurrent: registration => registration.binding === binding && registration.runtime.mode === mode })
+  // Same supervised registration as the SSH gate but under the read-only peer
+  // observation: this Follower never holds the writer lock.
+  sshRegistrationCurrent: registration => registration.binding === binding && registration.runtime.mode === mode,
+  reminderRegistrationPeer: registration => registration.binding === binding && registration.runtime.mode === mode })
 try {
   must(await follower.connect(budget))
   must(await follower.facade.register({

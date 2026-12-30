@@ -1,8 +1,11 @@
 /** Trusted load callback consumes the private launch descriptor in a temporary Profile. */
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
+import type { Context } from '@deepseek-ai/cordis'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import Commands from '@deepseek-ai/dsh-commands'
@@ -17,16 +20,23 @@ import { ensureWindowsUserOwner } from './windows.ts'
 import Scope from '../../src/scope.ts'
 import { installedAuthority } from '../../src/production/installed-authority.ts'
 import { getProductionRuntime } from '../../src/production/runtime.ts'
+import { rootOriginOf } from '../../src/production/root-gate.ts'
+import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
   installWorktreeSettings,
   productionWorktreeSettings,
   worktreeSettingsInstalled,
 } from '../../src/compat/worktree-settings.ts'
-import { serveInheritedHost, serveInheritedNative } from '../../src/production/launcher.ts'
+import { serveInheritedHost, serveInheritedNative, serveInstalledHost } from '../../src/production/launcher.ts'
+import { createWorktreeClient } from '../../src/client/worktree-client.ts'
+import { PANEL_CHANNEL } from '../../src/contract.ts'
+import { SIDECAR_DIRECTORY } from '../../src/worktrees/sidecar.ts'
 
 const base = process.argv[2]!
 const variant = process.argv[3] ?? 'wset-native'
 const restarted = variant === 'wset-native' && existsSync(join(base, 'wset-released-native'))
+const paired = variant === 'wset-enhanced'
+const reopened = paired && existsSync(join(base, 'wset-world-enhanced'))
 const label = (mode: string) => restarted ? 'successor' : mode
 const primary = join(base, 'primary')
 const linked = existsSync(join(base, 'linked')) ? realpathSync(join(base, 'linked')) : ''
@@ -50,6 +60,53 @@ type Descriptor = Parameters<Parameters<typeof serveInheritedHost>[0]>[1]
 
 const budget = () => ({ signal: AbortSignal.timeout(20_000), deadlineMonoMs: performance.now() + 20_000 })
 const marker = (name: string, content = 'yes') => writeFileSync(join(base, name), content, { flag: 'wx' })
+
+// Only the transport is in memory. Route the browser client's requests to
+// the handler registered by the supervised command plugin on this Host.
+type Handler = (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<unknown>
+const handlers = new Map<string, Handler>()
+const client = createWorktreeClient({ rpc: {
+  call(channel: string, endpoint: string, payload: unknown, signal = AbortSignal.timeout(20_000)) {
+    assert.equal(channel, PANEL_CHANNEL)
+    const handler = handlers.get(channel)
+    assert.ok(handler, 'managed panel was not registered')
+    return handler(endpoint, payload, signal)
+  },
+} } as never)
+
+async function preparePolicy(ctx: Context) {
+  ctx.provide('appReady', { onReady: (callback: () => void) => { callback(); return () => {} } } as never)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: primary })
+}
+
+async function prepareSession(ctx: Context) {
+  await ctx.plugin(SessionStore)
+  return createTestSession(ctx, 'session-live' as never, { meta: { cwd: primary } })
+}
+
+async function prepareCommands(ctx: Context) {
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(Tools)
+  await installToolExecutor(ctx)
+  ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
+  await ctx.plugin(Commands)
+  if (paired) {
+    ctx.provide('webServer', {} as never)
+    ctx.provide('connection', { rpc: { handle(channel: string, handler: Handler) {
+      handlers.set(channel, handler)
+      return () => handlers.delete(channel)
+    } } } as never)
+  }
+}
+
+async function offer(sessionId: string, fresh: boolean) {
+  const { prompts } = await client.prompt(sessionId, { fresh })
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0]!.kind, 'worktree')
+  assert.equal(prompts[0]!.path, linked)
+  return prompts[0]!.id
+}
 
 async function buildWorld(mode: 'native' | 'enhanced', descriptor: Descriptor) {
   const enhanced = mode === 'enhanced'
@@ -91,30 +148,23 @@ async function buildWorld(mode: 'native' | 'enhanced', descriptor: Descriptor) {
     packageDir: bundle, patchPath: join(bundle, 'cordis.patch.yml'), insert: wrongSource ? [...insert, descriptor.row] : insert,
   }, async ctx => {
     ctx.provide('profileContext', profile as never)
-    ctx.provide('appReady', { onReady: (callback: () => void) => { callback(); return () => {} } } as never)
     Object.assign(ctx.loader.builtins, { settings: Settings, ...descriptor.builtins,
       ...(ConfigEditor !== undefined && { editor: ConfigEditor }) })
     if (foreign) {
       const key = 'managed-worktree-settings'
       ctx.loader.builtins[key] = { ...descriptor.builtins[key], apply() {} }
     }
-    await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(SandboxPolicyService, { mode: 'workspace-write', workspaceRoot: primary })
+    await preparePolicy(ctx)
     if (!enhanced) {
       const { SandboxedFileSystem } = await import('@deepseek-ai/dsh-fs-sandbox')
       const { LocalSandboxProvider } = await import('@deepseek-ai/dsh-sandbox-local')
       await ctx.plugin(SandboxedFileSystem, { cwd: primary })
       await ctx.plugin(LocalSandboxProvider, {})
     }
-    await ctx.plugin(SessionStore)
-    session = createTestSession(ctx, 'session-live' as never, { meta: { cwd: primary } }) as never
+    session = await prepareSession(ctx)
     await mountCompat(ctx)
     await ctx.plugin(Scope)
-    await ctx.plugin(SystemPrompt)
-    await ctx.plugin(Tools)
-    await installToolExecutor(ctx)
-    ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
-    await ctx.plugin(Commands)
+    await prepareCommands(ctx)
   })
   const conflict = variant === 'wset-native-before' ? installWorktreeSettings(ctx, () => true, () => {}) : undefined
   return {
@@ -208,12 +258,21 @@ async function exercise(world: Awaited<ReturnType<typeof buildWorld>>, mode: 'na
   // Enhanced successor instead inherits the Native child's persisted `true`,
   // which is the whole point of the cross-mode lifecycle check.
   const persistedOn = restarted || variant === 'wset-enhanced' && mode === 'enhanced'
+  const sessionId = world.session.id
+  if (paired) assert.equal(installedAuthority(ctx)?.host?.role, 'owner')
   if (persistedOn) {
     if (enabled() !== true) throw new Error('the persisted switch did not carry into the Enhanced world')
     if (!hasLinked(await discover(origin.value as never, budget()))) {
       throw new Error('the Enhanced world did not inherit supervised worktree discovery')
     }
     mark('persisted')
+    if (paired) {
+      // A snooze follows the workspace into a new Owner, but only filters fresh.
+      assert.deepEqual((await client.prompt(sessionId, { fresh: true })).prompts, [])
+      const manual = await offer(sessionId, false)
+      assert.deepEqual(await client.reset(sessionId), { cleared: true })
+      assert.equal((await client.seen(sessionId, [manual])).seen, 0)
+    }
     await settings.mutate('multi-root-worktrees', [{ op: 'set', path: ['enabled'], value: false }])
     const denied = await discover(origin.value as never, budget())
     if (denied.ok || denied.error.code !== 'worktree/not-enabled') throw new Error('a disabled switch still served discovery')
@@ -225,6 +284,11 @@ async function exercise(world: Awaited<ReturnType<typeof buildWorld>>, mode: 'na
     if (!worktreeSettingsInstalled(ctx)) throw new Error('a duplicate mount dropped the switch')
     if (!hasLinked(await discover(origin.value as never, budget()))) throw new Error('a duplicate mount clobbered the live switch')
     mark('duplicate')
+    if (paired) {
+      const id = await offer(sessionId, true)
+      assert.equal((await client.seen(sessionId, [id])).seen, 1)
+      assert.deepEqual((await client.prompt(sessionId, { fresh: true })).prompts, [])
+    }
     return
   }
   if (enabled() !== false) throw new Error('the managed switch defaulted on')
@@ -251,6 +315,7 @@ async function exercise(world: Awaited<ReturnType<typeof buildWorld>>, mode: 'na
     throw new Error('supervised worktree discovery did not return the real B proof')
   }
   mark('enabled')
+  const original = paired ? await offer(sessionId, true) : undefined
 
   const held = discover.captureEnabled()
   if (!held?.()) throw new Error('no live switch epoch')
@@ -288,12 +353,22 @@ async function exercise(world: Awaited<ReturnType<typeof buildWorld>>, mode: 'na
   const denied = await discover(origin.value as never, budget())
   if (denied.ok || denied.error.code !== 'worktree/not-enabled') throw new Error('a disabled switch still served discovery')
   mark('disabled')
+  if (paired) await assert.rejects(client.prompt(sessionId, { fresh: true }), { code: 'worktree/not-enabled' })
 
   // Rotate back -> enable again.
   await settings.mutate('multi-root-worktrees', [{ op: 'set', path: ['enabled'], value: true }])
   if (!hasLinked(await discover(origin.value as never, budget()))) throw new Error('worktree discovery did not resume after rotation')
   if (held()) throw new Error('a prior epoch revived')
   mark('rotated')
+  if (original !== undefined) {
+    const id = await offer(sessionId, true)
+    assert.notEqual(id, original)
+    assert.equal((await client.seen(sessionId, [original])).seen, 0)
+    assert.equal((await client.seen(sessionId, [id])).seen, 1)
+    assert.equal(existsSync(join(base, 'legacy', SIDECAR_DIRECTORY)), false)
+    const result = await client.snooze(sessionId, [id], { mode: '7d' })
+    assert.deepEqual(result.resolved.map(row => row.id), [id])
+  }
 
   // A duplicate mount must not clobber the loader row's live read.
   await (await ctx.plugin(world.descriptor.builtins['managed-worktree-settings'])).dispose()
@@ -334,5 +409,56 @@ const load: Parameters<typeof serveInheritedHost>[0] = async (mode, descriptor) 
     throw error
   }
 }
-if (variant === 'wset-native') await serveInheritedNative(descriptor => load('native', descriptor))
+if (reopened) {
+  // Re-open the same approved Profile without regenerating its bundle or
+  // overriding its persisted Settings with the Enhanced Owner live.
+  const packageName = 'wset-fixture'
+  const packageDir = join(primary, 'node_modules', packageName)
+  const installAnchor = join(base, 'package.json')
+  let sessionId: string
+  await serveInstalledHost({
+    host, settings: Settings, editor: ConfigEditor!,
+    approve: () => ({
+      profile: { name: 'wset', dir: primary, home: base, startedBundles: [packageName],
+        patchPath: join(primary, 'cordis.patch.yml'), installAnchor,
+        cwd: base, overlays: [], overlayPaths: [], telemetryDisabledEnv: undefined },
+      approved: { dir: primary, installAnchor, packageName, packageDir, patchPath: join(packageDir, 'cordis.patch.yml') },
+      legacyRoot: join(base, 'legacy'),
+    }),
+    current: () => true,
+    async prepare(ctx) {
+      await preparePolicy(ctx)
+      sessionId = (await prepareSession(ctx)).id
+      await prepareCommands(ctx)
+    },
+    async start(ctx, binding) {
+      try {
+        assert.equal(binding.mode, 'native')
+        assert.equal(installedAuthority(ctx)?.host?.role, 'follower')
+        // The Enhanced Owner's seen claim must not hide this Host's offer.
+        const id = await offer(sessionId, true)
+        const result = await client.resolve(sessionId, [id], 'dismiss', { dontRemind: true })
+        assert.deepEqual(result.resolved.map(row => row.id), [id])
+        assert.deepEqual((await client.prompt(sessionId)).prompts, [])
+        // Reminders answered on the same live Follower where private SSH
+        // admission still rejects through the original writer-lock gate.
+        const origin = rootOriginOf(ctx, sessionId)
+        assert.ok(origin.ok)
+        const deniedSsh = await installedAuthority(ctx)!.host!.facade.admitSsh!({
+          call: randomUUID() as never, origin: origin.value,
+          env: { kind: 'ssh', environment: randomUUID() as never, binding: sha256Hex('ssh-env'),
+            deployment: randomUUID() as never },
+          tool: 'remote_list', kind: 'list', args: sha256Hex('ssh-args'), policy: sha256Hex('ssh-policy'),
+          limits: sha256Hex('ssh-limits'), targets: [],
+        } as never, budget())
+        assert.equal(deniedSsh.ok, false)
+        assert.equal(!deniedSsh.ok && deniedSsh.error.code, 'authority-changed')
+        marker('wset-shared-ignore')
+      } catch (error) {
+        marker('wset-ready-failure-reopened', String(error))
+        throw error
+      }
+    },
+  })
+} else if (variant === 'wset-native') await serveInheritedNative(descriptor => load('native', descriptor))
 else await serveInheritedHost(load)

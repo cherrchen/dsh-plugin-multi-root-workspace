@@ -161,11 +161,15 @@ export function createAuthorityReferences(): AuthorityReferences {
 export type AuthorityHostOptions = {
   /** Trusted launcher's lexical Profile locator, distinct from its physical anchor. */
   readonly locator: Hash
-  /** Only the elected Owner holds the original writer lock. */
+  /** Only the elected Owner holds the original writer lock. A supervised
+   * Follower never acquires it: `peer` is the read-only medium observation —
+   * the same pinned installation medium and protected boundaries, without the
+   * exclusive lock the Owner proves through `current`. */
   readonly mediumGuard?: {
     digest: Hash
     acquire(): Promise<boolean>
     current(): boolean
+    peer?(): boolean
   }
   readonly profileOperation?: Parameters<typeof createAuthorityOwner>[0]['profileOperation']
   readonly migrationSource?: Parameters<typeof createAuthorityOwner>[0]['migrationSource']
@@ -737,17 +741,26 @@ async function openAuthorityHost(
     health,
     now,
     newId,
-    ...(supervised && control && options.mediumGuard ? {
-      sshRegistrationCurrent(registration: HostRegistration): boolean {
+    ...(supervised && control && options.mediumGuard ? (() => {
+      const registrationCurrent = (registration: HostRegistration, medium: () => boolean | undefined): boolean => {
         const active = state.follower
         const dispatch = supervised()
         return !!active && !state.owner && !!dispatch && active.connected && active.businessReady &&
           active.generation === state.generation && dispatch.binding.authorityGeneration === state.generation &&
           dispatch.binding.role === 'follower' && registration.runtime.processInstance === control.instance &&
-          valid() && options.mediumGuard?.current() === true && options.policyCurrent?.() === true &&
+          valid() && medium() === true && options.policyCurrent?.() === true &&
           dispatch.matches(registration) && state.follower === active && supervised() === dispatch
-      },
-    } : {}),
+      }
+      return {
+        // SSH admission still requires the exclusive writer lock the Owner
+        // proves through `current`; only the private reminder port reads the
+        // same pinned medium as a peer.
+        sshRegistrationCurrent: (registration: HostRegistration) =>
+          registrationCurrent(registration, () => options.mediumGuard?.current()),
+        reminderRegistrationPeer: (registration: HostRegistration) =>
+          registrationCurrent(registration, () => options.mediumGuard?.peer?.()),
+      }
+    })() : {}),
     resolveCandidate: (reference: Opaque) => references.candidates.resolve(reference),
     resolveEdit: (reference: Opaque) => references.edits.resolve(reference),
     resolveSelection: (reference: Opaque) => references.selections.resolve(reference),
