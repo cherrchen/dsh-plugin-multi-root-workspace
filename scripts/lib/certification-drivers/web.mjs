@@ -778,20 +778,32 @@ function isolatedHomeReason(context) {
 // Absence must be observed. A truncated or unreadable tree cannot be
 // compared as if it were an empty, unchanged directory.
 export function snapshotTree(root) {
+  return captureTree(root, false)
+}
+
+function captureTree(root, dedicatedWorkspace) {
   const entries = []
   let remaining = 64 * 1024 * 1024
   const buffer = Buffer.alloc(64 * 1024)
   function visit(path, depth) {
     if (depth > 7 || entries.length >= 2000) throw new Error('incomplete side-effect snapshot: tree limit')
     const stat = lstatSync(path, { throwIfNoEntry: false })
-    if (!stat && depth === 0) return
+    if (!stat && depth === 0 && !dedicatedWorkspace) return
     if (!stat) throw new Error('entry vanished during side-effect snapshot')
     const rel = relative(root, path).split(sep).join('/')
     const identity = [rel, stat.dev, stat.ino, stat.mode, stat.nlink]
+    if (dedicatedWorkspace) {
+      // A dedicated workspace contains no installation tree. Refuse aliases
+      // rather than accepting an unchanged link as proof about its target.
+      if ((depth === 0 && !stat.isDirectory()) || stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1)) {
+        throw new Error('incomplete variant workspace snapshot')
+      }
+      identity.push(stat.mtimeMs, stat.ctimeMs)
+    }
     if (stat.isDirectory()) {
       entries.push([...identity, 'directory'])
       for (const name of readdirSync(path).sort()) {
-        if (name === 'node_modules' || name === '.pnpm') continue
+        if (!dedicatedWorkspace && (name === 'node_modules' || name === '.pnpm')) continue
         visit(join(path, name), depth + 1)
       }
     } else if (stat.isSymbolicLink()) {
@@ -891,16 +903,25 @@ async function apiCall(base, cookie, endpoint, args) {
   return result.value
 }
 
-async function waitForEntryUrl(processHandle, timeoutMs) {
+function webProcessProblem(host) {
+  if (host.overflow()) return 'Web Host output exceeded the bounded capture limit'
+  // exitInfo is finalized on close. Descendants can keep the pipes open
+  // after the direct child has exited, even on an otherwise clean stop.
+  if (host.exitInfo() !== undefined || ('child' in host && (host.child?.exitCode !== null || host.child?.signalCode !== null))) {
+    return 'Web Host exited before requested shutdown'
+  }
+}
+
+async function waitForEntryUrl(processHandle, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (processHandle.overflow()) return { url: undefined, reason: 'Web Host output exceeded the bounded capture limit' }
+    if (signal?.aborted) return { reason: 'Web Host probe interrupted', incomplete: true }
+    const problem = webProcessProblem(processHandle)
+    if (problem !== undefined) {
+      return { reason: problem, incomplete: processHandle.overflow() || parseWebEntryUrl(processHandle.stdout()) !== undefined }
+    }
     const url = parseWebEntryUrl(processHandle.stdout())
     if (url !== undefined) return { url }
-    const exited = processHandle.exitInfo()
-    if (exited !== undefined) {
-      return { url: undefined, reason: `Web Host exited before printing its entry URL (exit ${exited.code}${exited.signal === null || exited.signal === undefined ? '' : `, signal ${exited.signal}`})` }
-    }
     await delay(100)
   }
   return { url: undefined, reason: 'Web Host did not print its entry URL before timeout' }
@@ -1905,60 +1926,90 @@ async function handlePlatform001(state) {
   return {}
 }
 
-async function handlePlatform002(state) {
-  const { context, obs, checks } = state
-  const installed = await ensureInstalledApi(state)
-  if (!installed.ok) return { blockedReason: `installed registry surface cannot be loaded under the exact runtime: ${installed.reason}` }
-  const dir = join(context.scratchRoot, 'plat-002-store')
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const leasePath = join(dir, 'store.lease')
-  const host = startSupervisedProcess(process.execPath, ['--import', await ensureLoaderFile(state), '--input-type=module', '-e', leaseHolderScript(leasePath, obs.packageDir)], {
-    cwd: dir,
-    env: { ...(context.env ?? process.env), DSH_PROBE_CLI: obs.runtimeEntry.cli, DSH_PROBE_PACKAGE_DIR: obs.packageDir },
-    maxBytes: 1024 * 1024,
-  })
-  let marker
+async function stopWebProcess(host) {
   try {
-    const deadline = Date.now() + 15_000
-    while (Date.now() < deadline) {
-      const text = host.stdout()
-      if (text.includes('LEASE_HELD')) { marker = 'LEASE_HELD'; break }
-      if (host.exitInfo() !== undefined) break
-      await delay(100)
-    }
-    if (marker === undefined) {
-      const detail = `${host.stdout()}\n${host.stderr()}`.slice(-1000)
-      await host.stop()
-      return { blockedReason: `real two-process lease holder did not start: ${detail}` }
-    }
-    const info = statSync(leasePath)
-    const mode = (info.mode & 0o777).toString(8)
-    checkResult(checks, 'linux-private-lease-creation', 'allow',
-      'the real Store kernel lease is created in a 0700 directory with a 0600 single-link lease file',
-      'mode 600 / nlink 1', JSON.stringify({ mode, nlink: info.nlink }), mode === '600' && info.nlink === 1)
-    const availability = await installed.registry.nativeHostAvailability()
-    checkResult(checks, 'linux-ipc-peer-attestation', 'allow',
-      'the installed Linux kernel peer-attestation primitives are available on this host',
-      'nativeHostAvailability available', JSON.stringify(availability), availability.available === true)
-    const snapshotBefore = pathSnapshot(dir)
-    let contended
-    try {
-      const unexpected = await installed.index.RegistryAuthorityLease.acquire(leasePath)
-      await unexpected.release()
-      contended = false
-    } catch (error) {
-      contended = error?.code === 'registry-contended' || error?.name === 'RegistryLeaseContendedError'
-    }
-    const snapshotAfter = pathSnapshot(dir)
-    const zeroSideEffect = snapshotBefore === snapshotAfter
-    checkResult(checks, 'linux-lease-contention-rejected', 'deny',
-      'a second process cannot take over a live lease and returns the fixed registry-contended code with no DB open or grant',
-      'registry-contended', String(contended), contended && zeroSideEffect,
-      { denialCode: 'registry-contended', zeroSideEffect })
-    return {}
-  } finally {
-    await host.stop()
+    const stopped = await host.stop()
+    return stopped?.ok === true && !stopped.timeout && stopped.error === undefined
+  } catch {
+    // Neither a thrown diagnostic nor a child-provided error is archive data.
+    return false
   }
+}
+
+async function probeLeaseHolder(state) {
+  const { context, obs, checks, cleanupErrors } = state
+  const linux = context.caseId === 'ACC-PLAT-002'
+  let host
+  let blockedReason
+  try {
+    const installed = await ensureInstalledApi(state)
+    if (!installed.ok) return { blockedReason: 'installed registry surface unavailable' }
+    if (context.signal?.aborted) return { blockedReason: 'Web lease probe interrupted' }
+    const dir = linux ? join(context.scratchRoot, 'plat-002-store') : makeProbeFile(context, 'plat-006-store', 'private\n').dir
+    if (linux) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const leasePath = join(dir, 'store.lease')
+    const loader = await ensureLoaderFile(state)
+    if (context.signal?.aborted) return { blockedReason: 'Web lease probe interrupted' }
+    host = startSupervisedProcess(process.execPath, ['--import', loader, '--input-type=module', '-e', leaseHolderScript(leasePath, obs.packageDir)], {
+      cwd: dir,
+      env: { ...(context.env ?? process.env), DSH_PROBE_CLI: obs.runtimeEntry.cli, DSH_PROBE_PACKAGE_DIR: obs.packageDir },
+      maxBytes: 1024 * 1024,
+    })
+    const live = () => webProcessProblem(host) === undefined && !context.signal?.aborted
+    const deadline = Date.now() + 15_000
+    while (Date.now() < deadline && live() && !host.stdout().includes('LEASE_HELD')) await delay(100)
+    if (!live() || !host.stdout().includes('LEASE_HELD')) return { blockedReason: 'Web lease holder not ready' }
+
+    if (linux) {
+      const info = statSync(leasePath)
+      const mode = (info.mode & 0o777).toString(8)
+      checkResult(checks, 'linux-private-lease-creation', 'allow',
+        'the real Store kernel lease is created in a 0700 directory with a 0600 single-link lease file',
+        'mode 600 / nlink 1', JSON.stringify({ mode, nlink: info.nlink }), mode === '600' && info.nlink === 1)
+      const availability = await installed.registry.nativeHostAvailability()
+      checkResult(checks, 'linux-ipc-peer-attestation', 'allow',
+        'the installed Linux kernel peer-attestation primitives are available on this host',
+        'nativeHostAvailability available', JSON.stringify({ available: availability.available === true }), availability.available === true)
+    } else {
+      checkResult(checks, 'windows-private-store-lease-held', 'allow',
+        'the first Windows process holds the real store lease after private store creation',
+        'LEASE_HELD observed', 'LEASE_HELD observed', true)
+    }
+    if (!live()) return { blockedReason: 'Web lease probe interrupted' }
+    const snapshotBefore = pathSnapshot(dir)
+    let contended = false
+    let unexpected
+    try {
+      unexpected = await installed.index.RegistryAuthorityLease.acquire(leasePath)
+    } catch (error) {
+      if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR') return { blockedReason: 'Web lease probe interrupted' }
+      contended = error?.code === 'registry-contended'
+    }
+    // Record the acquisition while the holder is live. Release may itself
+    // cancel the probe, throw, or remove the evidence of a second grant.
+    try {
+      if (!live()) return { blockedReason: 'Web lease probe interrupted' }
+      const zeroSideEffect = unexpected === undefined && snapshotBefore === pathSnapshot(dir)
+      checkResult(checks, linux ? 'linux-lease-contention-rejected' : 'windows-private-store-lease-deny', 'deny',
+        linux ? 'a second process cannot take over a live lease and returns the fixed registry-contended code with no DB open or grant'
+          : 'a second Windows process is refused the store lease with fixed registry-contended and no side effect',
+        'registry-contended', String(contended), contended && zeroSideEffect,
+        { denialCode: contended ? 'registry-contended' : 'unconfirmed', zeroSideEffect })
+    } finally {
+      if (unexpected !== undefined) {
+        try { await unexpected.release() } catch { cleanupErrors.push('Web competing lease release unconfirmed') }
+      }
+    }
+    if (!live()) blockedReason = 'Web lease probe interrupted'
+  } catch {
+    blockedReason = 'Web lease probe interrupted'
+  } finally {
+    if (host !== undefined && !await stopWebProcess(host)) {
+      cleanupErrors.push('Web lease holder stop unconfirmed')
+    }
+  }
+  if (context.signal?.aborted || host?.overflow()) blockedReason ??= 'Web lease probe interrupted'
+  return { blockedReason: blockedReason ?? cleanupErrors[0] }
 }
 
 async function handlePlatform003(state) {
@@ -2023,54 +2074,22 @@ async function handlePlatform005(state) {
 
 async function handlePlatform006(state) {
   const { context, obs, checks } = state
-  const installed = await ensureInstalledApi(state)
-  if (!installed.ok) return { blockedReason: `installed registry surface cannot be loaded under the exact runtime: ${installed.reason}` }
-  const store = makeProbeFile(context, 'plat-006-store', 'private\n')
-  const leasePath = join(store.dir, 'store.lease')
-  const host = startSupervisedProcess(process.execPath, ['--import', await ensureLoaderFile(state), '--input-type=module', '-e', leaseHolderScript(leasePath, obs.packageDir)], {
-    cwd: store.dir,
-    env: { ...(context.env ?? process.env), DSH_PROBE_CLI: obs.runtimeEntry.cli, DSH_PROBE_PACKAGE_DIR: obs.packageDir },
-    maxBytes: 1024 * 1024,
-  })
-  try {
-    const deadline = Date.now() + 15_000
-    while (Date.now() < deadline && !host.stdout().includes('LEASE_HELD')) {
-      if (host.exitInfo() !== undefined) break
-      await delay(100)
-    }
-    if (!host.stdout().includes('LEASE_HELD')) return { blockedReason: `real Windows lease holder did not start: ${host.stderr().slice(-500)}` }
-    checkResult(checks, 'windows-private-store-lease-held', 'allow',
-      'the first Windows process holds the real store lease after private store creation',
-      'LEASE_HELD observed', 'LEASE_HELD observed', true)
-    const snapshotBefore = pathSnapshot(store.dir)
-    let contended = false
-    try {
-      const unexpected = await installed.index.RegistryAuthorityLease.acquire(leasePath)
-      await unexpected.release()
-    } catch (error) {
-      contended = error?.code === 'registry-contended' || error?.name === 'RegistryLeaseContendedError'
-    }
-    const snapshotAfter = pathSnapshot(store.dir)
-    const zeroSideEffect = snapshotBefore === snapshotAfter
-    checkResult(checks, 'windows-private-store-lease-deny', 'deny', 'a second Windows process is refused the store lease with fixed registry-contended and no DB side effect', 'registry-contended', String(contended), contended && zeroSideEffect, { denialCode: 'registry-contended', zeroSideEffect })
-    await host.stop()
-    const runner = windowsRunnerPaths(obs, context)
-    if (runner.unavailable === true) return { blockedReason: runner.reason }
-    const fixture = probeFixture(context, 'plat-006-junction')
-    mkdirSync(join(context.scratchRoot, 'plat-006-temp'), { recursive: true })
-    const junctionPath = join(fixture.workspace, 'junction-link')
-    const made = await runBounded(process.execPath, ['-e', `require('node:fs').symlinkSync(${JSON.stringify(fixture.writable)}, ${JSON.stringify(junctionPath)}, 'junction')`], { cwd: fixture.workspace, env: context.env ?? process.env, timeoutMs: 15_000 })
-    if (made.code === 0) {
-      const beforeInvalid = pathSnapshot(fixture.root)
-      const invalid = await runBounded(process.execPath, [join(obs.packageDir, 'lib/windows-runner.js'), '--upstream-runner', runner.upstream, '--workspace', junctionPath, '--temp', join(context.scratchRoot, 'plat-006-temp'), '--mode', 'workspace-write', '--', process.execPath, '-e', 'process.exit(0)'], { cwd: fixture.workspace, env: context.env ?? process.env, timeoutMs: 20_000 })
-      const afterInvalid = pathSnapshot(fixture.root)
-      const reparseCode = invalid.code !== 0 && /windows-acl-run/u.test(invalid.stderr) ? 'windows-acl-run' : null
-      checkResult(checks, 'windows-reparse-root-rejected', 'deny', 'a junction/reparse-point workspace spelling is refused instead of granting the redirected target', 'windows-acl-run', `exit ${invalid.code}`, reparseCode !== null && beforeInvalid === afterInvalid, { denialCode: reparseCode ?? 'unavailable', zeroSideEffect: beforeInvalid === afterInvalid })
-    } else {
-      checkResult(checks, 'windows-reparse-root-rejected', 'deny', 'a junction/reparse-point workspace spelling is refused instead of granting the redirected target', 'windows-acl-run', 'junction fixture unavailable', false, { denialCode: 'junction-unavailable', zeroSideEffect: true })
-    }
-  } finally {
-    await host.stop()
+  const lease = await probeLeaseHolder(state)
+  if (lease.blockedReason !== undefined) return lease
+  const runner = windowsRunnerPaths(obs, context)
+  if (runner.unavailable === true) return { blockedReason: runner.reason }
+  const fixture = probeFixture(context, 'plat-006-junction')
+  mkdirSync(join(context.scratchRoot, 'plat-006-temp'), { recursive: true })
+  const junctionPath = join(fixture.workspace, 'junction-link')
+  const made = await runBounded(process.execPath, ['-e', `require('node:fs').symlinkSync(${JSON.stringify(fixture.writable)}, ${JSON.stringify(junctionPath)}, 'junction')`], { cwd: fixture.workspace, env: context.env ?? process.env, timeoutMs: 15_000 })
+  if (made.code === 0) {
+    const beforeInvalid = pathSnapshot(fixture.root)
+    const invalid = await runBounded(process.execPath, [join(obs.packageDir, 'lib/windows-runner.js'), '--upstream-runner', runner.upstream, '--workspace', junctionPath, '--temp', join(context.scratchRoot, 'plat-006-temp'), '--mode', 'workspace-write', '--', process.execPath, '-e', 'process.exit(0)'], { cwd: fixture.workspace, env: context.env ?? process.env, timeoutMs: 20_000 })
+    const afterInvalid = pathSnapshot(fixture.root)
+    const reparseCode = invalid.code !== 0 && /windows-acl-run/u.test(invalid.stderr) ? 'windows-acl-run' : null
+    checkResult(checks, 'windows-reparse-root-rejected', 'deny', 'a junction/reparse-point workspace spelling is refused instead of granting the redirected target', 'windows-acl-run', `exit ${invalid.code}`, reparseCode !== null && beforeInvalid === afterInvalid, { denialCode: reparseCode ?? 'unavailable', zeroSideEffect: beforeInvalid === afterInvalid })
+  } else {
+    checkResult(checks, 'windows-reparse-root-rejected', 'deny', 'a junction/reparse-point workspace spelling is refused instead of granting the redirected target', 'windows-acl-run', 'junction fixture unavailable', false, { denialCode: 'junction-unavailable', zeroSideEffect: true })
   }
   return {}
 }
@@ -2390,34 +2409,28 @@ async function handlePlatform016(state) {
     'panel ok with canonical primary root', JSON.stringify({ ok: obs.liveList.result?.ok, primary: liveView?.primaryRoot }),
     obs.liveList.result?.ok === true && liveView?.primaryRoot === obs.canonicalWorkspace)
   const variants = [['mixed', installed.version.supportedDsh[Math.max(0, installed.version.supportedDsh.indexOf(normalizeVersion(obs.runtimeEntry.version)) - 1)] ?? WEB_RC5_VERSION], ['unsupported', '0.2.3-alpha.1']]
-  const variantOutcomes = []
   for (const [variant, version] of variants) {
+    if (state.context.signal?.aborted) return { blockedReason: 'variant Web Host probe interrupted' }
     const built = await buildVariantProfile(state, installed, variant, version)
     if (!built.ok) return { blockedReason: built.reason }
-    const booted = await bootVariantHost(state, built)
-    if (booted.unavailable === true) {
-      variantOutcomes.push({ variant, unavailable: true, reason: booted.reason })
-      continue
+    if (state.context.signal?.aborted) return { blockedReason: 'variant Web Host probe interrupted' }
+    const outcome = await bootVariantHost(state, built)
+    const violation = outcome.exposed || outcome.wrote
+    // A failed probe cannot prove absence, but it cannot undo a grant or write.
+    if (violation || !outcome.blockedReason) {
+      checkResult(checks, `web-${variant}-root-rows-absent`, 'deny',
+        `under a ${variant} installation the panel exposes no root rows, command success, marker or grant`,
+        'no root rows', JSON.stringify({ exposed: outcome.exposed, wrote: outcome.wrote, code: outcome.denialCode }),
+        !violation && outcome.denialCode !== undefined,
+        { denialCode: outcome.denialCode ?? 'unconfirmed', zeroSideEffect: !outcome.wrote && !outcome.blockedReason })
     }
-    variantOutcomes.push({ variant, ...booted })
-  }
-  const blockedVariant = variantOutcomes.find(item => item.unavailable === true)
-  if (blockedVariant !== undefined) return { blockedReason: blockedVariant.reason }
-  for (const outcome of variantOutcomes) {
-    checkResult(checks, `web-${outcome.variant}-install-degrades-safely`, 'allow',
-      `the real Web Host cold-starts under a ${outcome.variant} installation without breaking native services`,
-      `${outcome.variant} Web Host boots`, JSON.stringify({ variant: outcome.variant, entry: outcome.entryUrl === undefined ? null : redactUrl(outcome.entryUrl), diagnostic: outcome.diagnostic }),
-      outcome.booted === true)
-    const denied = outcome.panelStatus !== 200 || outcome.panelResult?.ok !== true
-    const denialCode = outcome.panelStatus === undefined ? 'panel-absent' : outcome.panelErrorCode ?? `http-${outcome.panelStatus}`
-    checkResult(checks, `web-${outcome.variant}-root-rows-absent`, 'deny',
-      `under a ${outcome.variant} installation the panel exposes no root rows, command success, marker or grant`,
-      'no root rows', JSON.stringify({ status: outcome.panelStatus, resultOk: outcome.panelResult?.ok, code: outcome.panelErrorCode }),
-      denied && outcome.storageUnchanged === true && outcome.noMarker === true,
-      { denialCode, zeroSideEffect: outcome.storageUnchanged === true && outcome.noMarker === true })
-    checkResult(checks, `web-${outcome.variant}-diagnostic-present`, 'state',
-      `the refused ${outcome.variant} installation logs a fixed compatibility diagnostic instead of granting`,
-      'compat refusal diagnostic', outcome.diagnostic.slice(0, 400), /multi-root workspace|DshCompatUnsupportedError|not a supported release|mixes several DSH releases/iu.test(outcome.diagnostic))
+    if (outcome.blockedReason) return { blockedReason: outcome.blockedReason }
+    checkResult(checks, `web-${variant}-install-degrades-safely`, 'allow',
+      `the real Web Host cold-starts under a ${variant} installation without breaking native services`,
+      `${variant} Web Host boots`, JSON.stringify({ authenticatedResponse: outcome.matched }), outcome.matched === true)
+    checkResult(checks, `web-${variant}-diagnostic-present`, 'state',
+      `the refused ${variant} installation logs a fixed compatibility diagnostic instead of granting`,
+      'compat refusal diagnostic', outcome.diagnostic ?? 'no compatibility diagnostic', outcome.diagnostic !== undefined)
   }
   return {}
 }
@@ -2544,12 +2557,21 @@ async function ensureLoaderFile(state) {
   return state.loaderPath
 }
 
+function requireVariantDirectory(path) {
+  if (!lstatSync(path).isDirectory()) throw new Error('invalid variant directory')
+}
+
 async function buildVariantProfile(state, installed, variant, versionOverride) {
   const { context, obs } = state
   const variantHome = join(context.scratchRoot, `home-${variant}`)
   const profileDir = join(variantHome, 'profiles', 'web')
   try {
     mkdirSync(variantHome, { recursive: true })
+    requireVariantDirectory(variantHome)
+    mkdirSync(dirname(profileDir), { recursive: true })
+    requireVariantDirectory(dirname(profileDir))
+    mkdirSync(profileDir, { recursive: true })
+    requireVariantDirectory(profileDir)
     cpSync(obs.profileDir, profileDir, {
       recursive: true,
       dereference: false,
@@ -2577,8 +2599,8 @@ async function buildVariantProfile(state, installed, variant, versionOverride) {
     const workspace = join(variantHome, 'workspace')
     mkdirSync(workspace, { recursive: true })
     return { ok: true, variantHome, profileDir, workspace, variant, versionOverride, targetVersion }
-  } catch (error) {
-    return { ok: false, reason: `cannot build ${variant} Web profile: ${error instanceof Error ? error.message : String(error)}` }
+  } catch {
+    return { ok: false, reason: `cannot build ${variant} Web profile` }
   }
 }
 
@@ -2594,48 +2616,114 @@ async function bootVariantHost(state, built) {
     DSH_MULTI_ROOT_COMPAT: 'enforce',
   }
   let host
+  const result = { exposed: false, wrote: false }
+  const incomplete = 'incomplete variant side-effect snapshot'
+  const workspaceSnapshot = () => {
+    requireVariantDirectory(built.variantHome)
+    requireVariantDirectory(built.workspace)
+    if (lstatSync(join(built.workspace, 'marker.txt'), { throwIfNoEntry: false })) result.wrote = true
+    return JSON.stringify(captureTree(built.workspace, true))
+  }
+  const storageSnapshot = () => {
+    requireVariantDirectory(built.variantHome)
+    requireVariantDirectory(dirname(built.profileDir))
+    requireVariantDirectory(built.profileDir)
+    return pathSnapshot(join(built.variantHome, 'storages'), join(built.profileDir, 'storages'))
+  }
+  let workspaceBefore
+  let storageBefore
+  const observeWrites = () => {
+    // One incomplete tree must not erase a violation in the other.
+    try {
+      if (workspaceSnapshot() !== workspaceBefore) result.wrote = true
+    } catch {
+      result.blockedReason ??= incomplete
+    }
+    try {
+      if (storageBefore !== undefined && storageSnapshot() !== storageBefore) result.wrote = true
+    } catch {
+      result.blockedReason ??= incomplete
+    }
+  }
+  try {
+    workspaceBefore = workspaceSnapshot()
+  } catch {
+    return { ...result, blockedReason: incomplete }
+  }
   try {
     host = startSupervisedProcess(process.execPath, [obs.runtimeEntry.cli, 'web', '--no-open', '--host', '127.0.0.1', '--port', '0'], {
       cwd: built.workspace,
       env: variantEnv,
       maxBytes: Math.min(policy.maxLogBytes, 2 * 1024 * 1024),
     })
-    const discovered = await waitForEntryUrl(host, Math.min(policy.timeoutMs, 120_000))
+    const discovered = await waitForEntryUrl(host, Math.min(policy.timeoutMs, 120_000), context.signal)
     if (discovered.url === undefined) {
-      const diagnostic = await collectVariantDiagnostic(host)
-      return { unavailable: true, reason: `real ${built.variant} Web Host did not boot: ${discovered.reason} ${diagnostic.slice(-500)}` }
+      result.blockedReason = discovered.reason
+      return result
     }
-    const authUrl = discovered.url
-    const base = `${new URL(authUrl).origin}/`
-    const auth = await authenticate(base, authUrl)
-    const snapshotBefore = sideEffectSnapshot({ ...context, home: built.variantHome }, built.workspace)
+    const base = `${new URL(discovered.url).origin}/`
+    const auth = await authenticate(base, discovered.url)
+    if (!auth.cookie || auth.status >= 400 || context.signal?.aborted || webProcessProblem(host)) {
+      result.blockedReason = 'variant Web Host probe interrupted'
+      return result
+    }
+    // Internal Host storage can change during startup. Only the dedicated
+    // workspace has a pre-launch baseline. Check it before the panel call too.
+    observeWrites()
+    if (result.blockedReason) return result
+    try {
+      storageBefore = storageSnapshot()
+    } catch {
+      result.blockedReason = incomplete
+      return result
+    }
     const panel = await panelCall(base, auth.cookie, 'list', { sessionId: 'non-live-session' })
-    const snapshotAfter = sideEffectSnapshot({ ...context, home: built.variantHome }, built.workspace)
-    const storageUnchanged = snapshotBefore === snapshotAfter
-    const noMarker = !existsSync(join(built.workspace, 'marker.txt'))
-    const panelErrorCode = panel.result?.error?.code
-    const diagnostic = await collectVariantDiagnostic(host)
-    return {
-      entryUrl: authUrl,
-      booted: true,
-      diagnostic,
-      panelStatus: panel.status,
-      panelResult: panel.result,
-      panelErrorCode,
-      storageUnchanged,
-      noMarker,
+    result.matched = panel.status === 200 && panel.body?.type === 'server-response' && panel.body.rpcId === panel.rpcId
+    const code = panel.result?.error?.code
+    result.exposed = result.matched && (panel.result?.ok === true
+      || /"(?:primary|primaryRoot|root|roots|rows|receipts?|grants?|markers?|view|value)"\s*:/iu.test(JSON.stringify(panel.body)))
+    if (result.matched && panel.result?.ok === false && !result.exposed
+        && ['invalid-arguments', 'session-stale', 'session-not-found', 'session-not-live'].includes(code)) {
+      result.denialCode = code
+    } else if (!result.exposed) {
+      result.blockedReason = 'variant Web panel denial unconfirmed'
     }
-  } catch (error) {
-    try { await host?.stop() } catch { /* fixed cleanup */ }
-    return { unavailable: true, reason: `real ${built.variant} Web Host boot failed: ${error instanceof Error ? error.message : String(error)}` }
+  } catch {
+    result.blockedReason = 'variant Web Host probe interrupted'
+  } finally {
+    if (host !== undefined) {
+      observeWrites()
+      if (context.signal?.aborted) result.blockedReason ??= 'variant Web Host probe interrupted'
+      result.blockedReason ??= webProcessProblem(host)
+      try {
+        const output = await collectVariantDiagnostic(host, state.cleanupErrors)
+        // Retain only a fixed refusal marker, never surrounding Host output.
+        if (/\bDshCompatUnsupportedError\b/u.test(output)) result.diagnostic = 'DshCompatUnsupportedError'
+        else if (built.variant === 'mixed' && output.includes('multi-root workspace: this installation mixes several DSH releases.')) {
+          result.diagnostic = 'mixes several DSH releases'
+        } else if (built.variant === 'unsupported' && output.includes(`multi-root workspace: DSH ${built.versionOverride} is not a supported release.`)) {
+          result.diagnostic = 'not a supported release'
+        }
+      } catch {
+        result.blockedReason ??= context.signal?.aborted ? 'variant Web Host probe interrupted' : 'incomplete variant Host output'
+      }
+      // Shutdown itself can write. Even an unconfirmed stop can reveal a
+      // violation, but a clean snapshot then cannot certify absence.
+      observeWrites()
+      if (context.signal?.aborted) result.blockedReason ??= 'variant Web Host probe interrupted'
+    }
   }
+  return result
 }
 
 /** The URL arrives on stdout independently of the refusal warning on stderr.
  * Drain both pipes through child close before judging the diagnostic. */
-export async function collectVariantDiagnostic(host) {
-  const stopped = await host.stop()
-  if (!stopped.ok || host.overflow()) throw new Error('incomplete variant Host output')
+export async function collectVariantDiagnostic(host, cleanupErrors = []) {
+  if (!await stopWebProcess(host)) {
+    cleanupErrors.push('Web variant Host stop unconfirmed')
+    throw new Error('incomplete variant Host output')
+  }
+  if (host.overflow()) throw new Error('incomplete variant Host output')
   return `${host.stdout()}\n${host.stderr()}`
 }
 
@@ -2650,7 +2738,7 @@ const CASE_HANDLERS = {
   'ACC-HOST-024': handleHost024,
   'ACC-HOST-025': handleHost025,
   'ACC-PLAT-001': handlePlatform001,
-  'ACC-PLAT-002': handlePlatform002,
+  'ACC-PLAT-002': probeLeaseHolder,
   'ACC-PLAT-003': handlePlatform003,
   'ACC-PLAT-004': handlePlatform004,
   'ACC-PLAT-005': handlePlatform005,
@@ -3167,6 +3255,7 @@ export async function runCase(contextInput) {
   const checks = []
   const policy = resolveResourcePolicy(env)
 
+  if (context.signal?.aborted) return blockedResult('Web Host probe interrupted', events, caseId)
   if (!SUPPORTED_CASES.includes(caseId)) return blockedResult(`unsupported web case ${caseId}`, events, caseId)
   if (target.host !== HOST) return blockedResult(`target host ${JSON.stringify(target.host)} is not ${HOST}`, events, caseId)
   const platforms = casePlatforms(caseId)
@@ -3248,15 +3337,19 @@ export async function runCase(contextInput) {
   }
 
   let hostProcess
-  let browser
   let hostStartOutput = ''
   const state = {
-    context, events, checks, staged, installedApi: undefined,
+    context, events, checks, staged, installedApi: undefined, cleanupErrors: [],
   }
-  const finalize = async result => ({
-    ...result,
-    cleanup: await cleanupRuntime({ browser, hostProcess, staged }),
-  })
+  const finalize = async result => {
+    const { cleanup, hostProblem } = await cleanupRuntime({ browser: state.browser, hostProcess, staged, errors: state.cleanupErrors })
+    // The executor seals Web FAIL. Cleanup alone must never manufacture one.
+    const interruption = hostProblem ?? (context.signal?.aborted ? 'Web Host probe interrupted' : undefined)
+    if (result.status === 'pass' && (interruption || !cleanup.ok)) {
+      return { ...result, status: 'blocked', observation: interruption ?? 'Web runtime cleanup unconfirmed', cleanup }
+    }
+    return { ...result, cleanup }
+  }
 
   try {
     ensureProfileCopyImport(home, 'web')
@@ -3337,6 +3430,7 @@ export async function runCase(contextInput) {
     // package's own public modules for contract/compat probes.
     registerInstalledResolution(packageDir, cli)
 
+    if (context.signal?.aborted) return await finalize(blockedResult('Web Host probe interrupted', events, caseId))
     hostStartOutput = ''
     events.push(event('host-start', 'dsh web --no-open --host 127.0.0.1 --port 0 prints an entry URL', 'starting', 'pass',
       JSON.stringify({ cli, profile: 'web', host: '127.0.0.1', port: 0 })))
@@ -3346,10 +3440,11 @@ export async function runCase(contextInput) {
       maxBytes: Math.min(policy.maxLogBytes, 8 * 1024 * 1024),
     })
     const startTimeout = Math.min(policy.timeoutMs, 180_000)
-    const discovered = await waitForEntryUrl(hostProcess, startTimeout)
+    const discovered = await waitForEntryUrl(hostProcess, startTimeout, context.signal)
     hostStartOutput = hostProcess.stdout()
     if (discovered.url === undefined) {
-      events.push(event('host-start', 'Web Host printed entry URL', discovered.reason, 'fail', `${hostProcess.stdout().slice(-2000)}\n${hostProcess.stderr().slice(-2000)}`))
+      if (discovered.incomplete) return await finalize(blockedResult(discovered.reason, events, caseId))
+      events.push(event('host-start', 'Web Host printed entry URL', discovered.reason, 'fail', discovered.reason))
       checks.push({
         id: 'web-host-entry-url',
         kind: 'protocol',
@@ -3455,7 +3550,6 @@ export async function runCase(contextInput) {
       if (ui.unavailable === true) {
         return await finalize({ ...blockedResult(ui.reason, events, caseId), status: 'blocked' })
       }
-      browser = state.browser
     } else await createLiveSession()
     if (caseId === 'ACC-HOST-025') {
       const loaded = await loadInstalledArtifact(packageDir, cli)
@@ -3466,7 +3560,12 @@ export async function runCase(contextInput) {
     if (handler === undefined) return await finalize(blockedResult(`case ${caseId} is not supported by the web driver`, events, caseId))
     const outcome = await handler(state)
     if (outcome !== undefined && typeof outcome === 'object' && typeof outcome.blockedReason === 'string') {
-      return await finalize(blockedResult(outcome.blockedReason, events, caseId))
+      const blocked = blockedResult(outcome.blockedReason, events, caseId)
+      if (!['ACC-PLAT-002', 'ACC-PLAT-006', 'ACC-PLAT-016'].includes(caseId)) return await finalize(blocked)
+      if (checks.some(check => check.result === 'fail')) {
+        return await finalize({ ...blocked, status: 'fail', checks })
+      }
+      return await finalize({ ...blocked, checks: [...checks, ...blocked.checks] })
     }
     if (mode === 'enhanced' && caseId !== 'ACC-HOST-018') {
       let enhancedPrompt = false
@@ -3557,8 +3656,8 @@ export async function runCase(contextInput) {
   }
 }
 
-async function cleanupRuntime({ browser, hostProcess, staged }) {
-  const errors = []
+async function cleanupRuntime({ browser, hostProcess, staged, errors }) {
+  let hostProblem
   let browserClosed = false
   let hostStopped = false
   let stagedRemoved = false
@@ -3566,18 +3665,16 @@ async function cleanupRuntime({ browser, hostProcess, staged }) {
     try {
       await browser.close()
       browserClosed = true
-    } catch (error) {
-      errors.push(`browser close failed: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      errors.push('browser close failed')
     }
   }
   if (hostProcess !== undefined) {
-    try {
-      const stopped = await hostProcess.stop()
-      hostStopped = stopped.ok === true
-      if (!hostStopped) errors.push('Web Host process did not stop')
-    } catch (error) {
-      errors.push(`host stop failed: ${error instanceof Error ? error.message : String(error)}`)
-    }
+    // A successful stop confirms cleanup, not liveness before we requested it.
+    hostProblem = webProcessProblem(hostProcess)
+    hostStopped = await stopWebProcess(hostProcess)
+    if (hostProcess.overflow()) hostProblem ??= 'Web Host output exceeded the bounded capture limit'
+    if (!hostStopped) errors.push('Web Host process did not stop')
   }
   if (staged !== undefined && staged.details !== undefined) {
     try {
@@ -3587,9 +3684,9 @@ async function cleanupRuntime({ browser, hostProcess, staged }) {
         rmSync(staged.details.path, { force: true })
       }
       stagedRemoved = true
-    } catch (error) {
-      errors.push(`staged artifact cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      errors.push('staged artifact cleanup failed')
     }
   }
-  return { ok: errors.length === 0, browserClosed, hostStopped, stagedRemoved, ...(errors.length === 0 ? {} : { errors }) }
+  return { hostProblem, cleanup: { ok: errors.length === 0, browserClosed, hostStopped, stagedRemoved, ...(errors.length === 0 ? {} : { errors }) } }
 }

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as supervisor from '../../scripts/lib/certification-execution.mjs'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import {
   frozenListDenial,
@@ -39,6 +40,23 @@ import {
   webBackendCheckIds,
   webBackendPrerequisite,
 } from '../../scripts/lib/certification-drivers/web.mjs'
+
+// NTFS does not report POSIX permission bits. Only the simulated Linux
+// holder in this suite needs a 0600 observation when run on Windows.
+const leaseFixture = vi.hoisted(() => ({ path: '' }))
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>()
+  if (process.platform !== 'win32') return fs
+  return {
+    ...fs,
+    statSync(...args: Parameters<typeof fs.statSync>) {
+      if (args[0] === leaseFixture.path && leaseFixture.path) {
+        return Object.assign(fs.statSync(leaseFixture.path), { mode: 0o600 })
+      }
+      return fs.statSync(...args)
+    },
+  }
+})
 
 const roots: string[] = []
 afterEach(() => {
@@ -699,6 +717,528 @@ describe('Web remote backend proof contracts', () => {
     expect(blockedCase.status).toBe('blocked')
     expect(blockedCase.checks.every(item => item.result !== 'pass')).toBe(true)
     expect(blockedCase.observation).toMatch(/backend openssh requires a real OpenSSH ssh client/u)
+  })
+})
+
+// Drive the real case handlers and finalization with a private, byte-matched
+// package. Neither the HTTP transport nor any platform tool is run here.
+describe('Web supervised process cleanup', () => {
+  const diagnostic = 'PRIVATE_DIAGNOSTIC_DO_NOT_ARCHIVE'
+  afterEach(() => {
+    leaseFixture.path = ''
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function fixture(platform: 'linux' | 'win32', options: {
+    acquired?: boolean, unavailable?: boolean, interrupted?: boolean, variant?: boolean, releaseError?: boolean,
+    panel?: (rpcId: string) => Response | undefined,
+  } = {}) {
+    const root = realpathSync.native(scratch('web-lease-'))
+    const home = join(root, 'home')
+    const profile = join(home, 'profiles', 'web')
+    const name = '@dsh-electron/dsh-plugin-multi-root-workspace'
+    const pkg = join(profile, 'node_modules', ...name.split('/'))
+    const cli = join(root, 'cli.mjs')
+    const caseId = options.variant ? 'ACC-PLAT-016' : platform === 'linux' ? 'ACC-PLAT-002' : 'ACC-PLAT-006'
+    const files = {
+      'package/package.json': JSON.stringify({ name, version: '0.1.26', type: 'module' }),
+      'package/lib/index.js': `
+        export const CORE_PACKAGES = ['fixture-core']
+        export const RegistryAuthorityLease = { async acquire() {
+          ${options.releaseError ? "return { async release() { throw { code: 'registry-contended' } } }"
+            : options.acquired ? 'return { async release() { globalThis.__webLeaseReleased?.() } }' : "throw { code: 'registry-contended' }"}
+        } }
+      `,
+      'package/lib/registry.js': `export function nativeHostAvailability() {
+        ${options.interrupted ? "throw new Error('" + diagnostic + "')" : 'return { available: true }'}
+      }`,
+    }
+    mkdirSync(join(pkg, 'lib'), { recursive: true })
+    for (const [path, content] of Object.entries(files)) writeFileSync(join(pkg, path.slice(8)), content)
+    writeFileSync(join(profile, 'package.json'), JSON.stringify({ dependencies: { [name]: '0.1.26' }, dsh: { profile: { bundles: [name] } } }))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: WEB_RC5_VERSION }))
+    for (const file of [cli, join(root, 'powershell.exe'), join(root, 'icacls')]) writeFileSync(file, '')
+    for (const dep of ['fixture-core', '@deepseek-ai/dsh-sandbox-local', '@deepseek-ai/dsh-sandbox-windows-acl']) {
+      const dir = join(root, 'node_modules', dep)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: dep, version: WEB_RC5_VERSION }))
+      writeFileSync(join(dir, 'runner.js'), '')
+    }
+    vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => {
+      if (init.body === undefined) return new Response(null, { status: 302, headers: { 'set-cookie': 'fixture=1' } })
+      const { rpcId, payload } = JSON.parse(String(init.body))
+      if (rpcId === undefined) return new Response(null, { status: 401 })
+      if (payload?.sessionId === 'non-live-session') {
+        const response = options.panel?.(rpcId)
+        if (response !== undefined) return response
+      }
+      const result = payload?.primaryRoot || payload?.sessionId === 'non-live-session'
+        ? { ok: false, error: { code: 'invalid-arguments' } }
+        : { ok: true, value: { primaryRoot: realpathSync.native(join(root, 'workspace')), roots: [] } }
+      return Response.json({ type: 'server-response', rpcId, result })
+    })
+    const bounded = vi.spyOn(supervisor, 'runBounded').mockImplementation(async (_cmd, args) => {
+      const deny = args.includes('--upstream-runner')
+      return { code: deny ? 1 : 0, stderr: deny ? 'windows-acl-run' : '', stdout: '' } as Awaited<ReturnType<typeof supervisor.runBounded>>
+    })
+    const main = {
+      stdout: () => 'dsh web http://127.0.0.1:8123/', stderr: () => diagnostic, exitInfo: (): unknown => undefined,
+      overflow: () => false, stop: vi.fn(async (): Promise<unknown> => ({ ok: true })),
+    }
+    const helper = {
+      ...main, stdout: () => options.variant ? main.stdout() : 'LEASE_HELD\n',
+      exitInfo: vi.fn((): unknown => options.unavailable ? { code: 1 } : undefined),
+      stop: vi.fn(async (): Promise<unknown> => ({ ok: true })),
+    }
+    type Handle = ReturnType<typeof supervisor.startSupervisedProcess>
+    vi.spyOn(supervisor, 'startSupervisedProcess')
+      .mockReturnValueOnce(main as unknown as Handle)
+      .mockImplementation((_cmd, args) => {
+        if (args.includes('--import') && platform === 'linux') {
+          leaseFixture.path = join(root, 'plat-002-store', 'store.lease')
+          writeFileSync(leaseFixture.path, '', { mode: 0o600 })
+        }
+        return helper as unknown as Handle
+      })
+    const artifact = makeArtifact(root, files)
+    const controller = new AbortController()
+    const run = () => webRunCase({
+      root, scratchRoot: root, home, target: webTarget(platform), artifact, caseId, backend: 'sqlite-wal', mode: 'native',
+      signal: controller.signal,
+      env: { PATH: root }, version: WEB_RC5_VERSION, runtime: { dshCli: cli, dshVersion: WEB_RC5_VERSION },
+    })
+    return { run, main, helper, bounded, controller, root }
+  }
+
+  describe.each(['linux', 'win32'] as const)('%s lease holder', platform => {
+    it('stops once before proceeding to any remaining platform probes', async () => {
+      const { run, helper, main, bounded } = fixture(platform)
+      const result = await run()
+      expect(helper.stop).toHaveBeenCalledOnce()
+      expect(main.stop).toHaveBeenCalledOnce()
+      expect(result.status).toBe('pass')
+      expect(result.cleanup.ok).toBe(true)
+      if (platform === 'win32') {
+        expect(bounded).toHaveBeenCalledTimes(3)
+        expect(helper.stop.mock.invocationCallOrder[0]).toBeLessThan(bounded.mock.invocationCallOrder[1]!)
+      }
+    })
+
+    it.each(['refused', 'threw', 'timeout', 'missing'] as const)('blocks an unconfirmed stop (%s) without a product failure', async failure => {
+      const { run, helper, main, bounded } = fixture(platform)
+      helper.stop.mockImplementation(async () => {
+        if (failure === 'threw') throw new Error(diagnostic)
+        if (failure === 'timeout') return { ok: true, timeout: true }
+        if (failure === 'refused') return { ok: false, error: diagnostic }
+      })
+      const result = await run()
+      expect(helper.stop).toHaveBeenCalledOnce()
+      expect(main.stop).toHaveBeenCalledOnce()
+      expect(bounded).toHaveBeenCalledOnce()
+      expect(result.status).toBe('blocked')
+      expect(result.cleanup).toMatchObject({ ok: false, hostStopped: true, errors: ['Web lease holder stop unconfirmed'] })
+      expect(result.checks.some(check => check.result === 'fail')).toBe(false)
+      expect(JSON.stringify(result)).not.toContain(diagnostic)
+    })
+
+    it('keeps an observed contention failure when both stops fail', async () => {
+      const { run, helper, main } = fixture(platform, { acquired: true })
+      helper.stop.mockRejectedValue(new Error(diagnostic))
+      main.stop.mockRejectedValue(new Error(diagnostic))
+      const result = await run()
+      expect(result.status).toBe('fail')
+      expect(result.checks.filter(check => check.result === 'fail').map(check => check.id))
+        .toEqual([platform === 'linux' ? 'linux-lease-contention-rejected' : 'windows-private-store-lease-deny'])
+      expect(result.cleanup).toMatchObject({ ok: false, hostStopped: false })
+      expect(result.cleanup.errors).toHaveLength(2)
+      expect(JSON.stringify(result)).not.toContain(diagnostic)
+      expect(helper.stop).toHaveBeenCalledOnce()
+      expect(main.stop).toHaveBeenCalledOnce()
+    })
+
+    it('does not advance until cleanup resolves', async () => {
+      const { run, helper, main, bounded } = fixture(platform)
+      const stopping = Promise.withResolvers<void>()
+      const stopped = Promise.withResolvers<unknown>()
+      helper.stop.mockImplementation(() => {
+        stopping.resolve()
+        return stopped.promise
+      })
+      const result = run()
+      await stopping.promise
+      expect(bounded).toHaveBeenCalledOnce()
+      expect(main.stop).not.toHaveBeenCalled()
+      stopped.resolve({ ok: false })
+      expect((await result).status).toBe('blocked')
+      expect(helper.stop).toHaveBeenCalledOnce()
+    })
+
+    it('stops once when cancellation arrives during cleanup', async () => {
+      const { run, helper, bounded, controller } = fixture(platform)
+      helper.stop.mockImplementation(async () => {
+        controller.abort()
+        return { ok: true }
+      })
+      const result = await run()
+      expect(result.status).toBe('blocked')
+      expect(result.cleanup.ok).toBe(true)
+      expect(helper.stop).toHaveBeenCalledOnce()
+      expect(bounded).toHaveBeenCalledOnce()
+    })
+
+    it('keeps the second acquisition failure when its release throws a contention error', async () => {
+      const { run, helper } = fixture(platform, { releaseError: true })
+      const result = await run()
+      expect(result.status).toBe('fail')
+      expect(result.checks.some(check => check.kind === 'deny' && check.result === 'fail')).toBe(true)
+      expect(result.cleanup.ok).toBe(false)
+      expect(helper.stop).toHaveBeenCalledOnce()
+    })
+
+    it('records the second acquisition before release cancels the probe', async () => {
+      const { run, controller, helper, bounded, main } = fixture(platform, { acquired: true })
+      const release = vi.fn(() => controller.abort())
+      vi.stubGlobal('__webLeaseReleased', release)
+      const result = await run()
+      expect(release).toHaveBeenCalledOnce()
+      expect(result.status).toBe('fail')
+      expect(result.checks.filter(check => check.result === 'fail').map(check => check.id))
+        .toEqual([platform === 'linux' ? 'linux-lease-contention-rejected' : 'windows-private-store-lease-deny'])
+      expect(helper.stop).toHaveBeenCalledOnce()
+      expect(main.stop).toHaveBeenCalledOnce()
+      expect(bounded).toHaveBeenCalledOnce()
+    })
+
+    it.each([true, false])('rejects an early exit even with a buffered marker (%s)', async marked => {
+      const { run, helper } = fixture(platform, { unavailable: true })
+      if (!marked) helper.stdout = () => diagnostic
+      helper.stop.mockResolvedValue({ ok: false, error: diagnostic })
+      const result = await run()
+      expect(helper.stop).toHaveBeenCalledOnce()
+      expect(result.status).toBe('blocked')
+      expect(result.cleanup.ok).toBe(false)
+      expect(result.checks.some(check => check.result === 'fail')).toBe(false)
+      expect(JSON.stringify(result)).not.toContain(diagnostic)
+    })
+  })
+
+  it('reports an interrupted lease probe separately from a throwing stop', async () => {
+    const { run, helper } = fixture('linux', { interrupted: true })
+    helper.stop.mockRejectedValue(new Error(diagnostic))
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(result.observation).toContain('interrupted')
+    expect(result.cleanup.ok).toBe(false)
+    expect(helper.stop).toHaveBeenCalledOnce()
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it('blocks a main Host stop failure after successful checks', async () => {
+    const { run, main } = fixture('linux')
+    main.stop.mockRejectedValue(new Error(diagnostic))
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(result.cleanup).toMatchObject({ ok: false, hostStopped: false })
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it('does not authenticate a buffered URL after Host exit', async () => {
+    const { run, main, helper } = fixture('linux')
+    main.exitInfo = () => ({ code: 7, error: diagnostic })
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(helper.stop).not.toHaveBeenCalled()
+    expect(main.stop).toHaveBeenCalledOnce()
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it('avoids launching a cancelled case', async () => {
+    const { run, controller, bounded } = fixture('linux')
+    controller.abort()
+    expect((await run()).status).toBe('blocked')
+    expect(bounded).not.toHaveBeenCalled()
+    expect(supervisor.startSupervisedProcess).not.toHaveBeenCalled()
+  })
+
+  it.each(['exit', 'overflow', 'drain', 'cancel'])('checks main Host after readiness (%s)', async mode => {
+    const { run, main, helper, controller } = fixture('linux')
+    helper.stop.mockImplementation(async () => {
+      if (mode === 'exit') main.exitInfo = () => ({ code: 7 })
+      if (mode === 'overflow') main.overflow = () => true
+      return { ok: true }
+    })
+    main.stop.mockImplementation(async () => {
+      if (mode === 'drain') main.overflow = () => true
+      if (mode === 'cancel') controller.abort()
+      return { ok: true }
+    })
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(result.cleanup.ok).toBe(true)
+    expect(result.checks.some(check => check.result === 'fail')).toBe(false)
+    expect(main.stop).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { exitCode: 0, signalCode: null },
+    { exitCode: 7, signalCode: null },
+    { exitCode: null, signalCode: 'SIGTERM' },
+    { exitCode: null, signalCode: undefined },
+  ])('blocks a direct exit or missing signal evidence before pipe close (%j)', async state => {
+    const { run, main, helper } = fixture('linux')
+    const child = { exitCode: null, signalCode: null }
+    Object.assign(main, { child })
+    helper.stop.mockImplementationOnce(async () => {
+      Object.assign(child, state)
+      return { ok: true }
+    })
+    main.stop.mockResolvedValueOnce({ ok: true, ...state })
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(result.cleanup.ok).toBe(true)
+    expect(main.stop).toHaveBeenCalledOnce()
+  })
+
+  it('accepts termination caused by a requested stop', async () => {
+    const { run, main } = fixture('linux')
+    Object.assign(main, { child: { exitCode: null, signalCode: null } })
+    main.stop.mockResolvedValueOnce({ ok: true, code: 1, signal: 'SIGTERM' })
+    expect((await run()).status).toBe('pass')
+  })
+
+  it.each(['lease', 'variant'])('rejects a buffered readiness marker after direct %s exit', async owner => {
+    const { run, helper, main } = fixture('linux', { variant: owner === 'variant' })
+    Object.assign(helper, { child: { exitCode: 0, signalCode: null } })
+    helper.stderr = () => 'DshCompatUnsupportedError'
+    expect((await run()).status).toBe('blocked')
+    expect(helper.stop).toHaveBeenCalledOnce()
+    expect(main.stop).toHaveBeenCalledOnce()
+  })
+
+  it('records a startup write before the panel can remove it', async () => {
+    const { run, helper, root } = fixture('linux', { variant: true, panel() {
+      rmSync(file, { force: true })
+      return undefined
+    } })
+    const file = join(root, 'home-mixed', 'workspace', 'observed.txt')
+    helper.stdout = vi.fn().mockImplementationOnce(() => {
+      writeFileSync(file, 'startup')
+      return 'dsh web http://127.0.0.1:8123/'
+    }).mockReturnValue('dsh web http://127.0.0.1:8123/')
+    helper.stderr = () => 'DshCompatUnsupportedError'
+    const result = await run()
+    expect(existsSync(file)).toBe(false)
+    expect(result.status).toBe('fail')
+    expect(result.checks.filter(c => c.result === 'fail').map(c => c.id)).toEqual(['web-mixed-root-rows-absent'])
+  })
+
+  it.each(['ordinary', 'node_modules', '.pnpm'])('checks existing %s files after stop', async folder => {
+    const { run, helper, root } = fixture('linux', { variant: true })
+    const directory = join(root, 'home-mixed', 'workspace', folder)
+    mkdirSync(directory, { recursive: true })
+    const file = join(directory, 'observed.txt')
+    writeFileSync(file, 'first')
+    helper.stderr = () => 'DshCompatUnsupportedError'
+    helper.stop.mockImplementationOnce(async () => {
+      writeFileSync(file, 'other')
+      return { ok: true }
+    })
+    const result = await run()
+    expect(result.status).toBe('fail')
+    expect(result.checks.filter(c => c.result === 'fail').map(c => c.id)).toEqual(['web-mixed-root-rows-absent'])
+    expect(helper.stop).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['root link', 'nested link', 'deep tree'])('refuses an incomplete workspace before launch (%s)', async mode => {
+    const { run, root, helper } = fixture('linux', { variant: true })
+    const workspace = join(root, 'home-mixed', 'workspace')
+    const other = join(root, 'outside')
+    mkdirSync(other)
+    writeFileSync(join(other, 'marker.txt'), diagnostic)
+    mkdirSync(mode === 'root link' ? join(root, 'home-mixed') : workspace, { recursive: true })
+    if (mode === 'deep tree') mkdirSync(join(workspace, '.pnpm/a/b/c/d/e/f/g'), { recursive: true })
+    else symlinkSync(other, mode === 'root link' ? workspace : join(workspace, 'node_modules'), 'junction')
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(supervisor.startSupervisedProcess).toHaveBeenCalledOnce()
+    expect(helper.stop).not.toHaveBeenCalled()
+    expect(result.checks.some(c => c.result === 'fail')).toBe(false)
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it.each(['none', 'exposure', 'storage'])('checks independent evidence even if shutdown redirects the workspace (%s)', async issue => {
+    const { run, root, helper } = fixture('linux', { variant: true, panel(rpcId) {
+      if (issue === 'exposure') return Response.json({ type: 'server-response', rpcId, result: { ok: true } })
+    } })
+    const home = join(root, 'home-mixed')
+    const workspace = join(home, 'workspace')
+    helper.stderr = () => 'DshCompatUnsupportedError'
+    helper.stop.mockImplementationOnce(async () => {
+      const other = join(root, 'outside')
+      mkdirSync(other)
+      writeFileSync(join(other, 'marker.txt'), diagnostic)
+      rmSync(workspace, { recursive: true })
+      symlinkSync(other, workspace, 'junction')
+      if (issue === 'storage') mkdirSync(join(home, 'storages'))
+      return { ok: true }
+    })
+    const result = await run()
+    expect(result.status).toBe(issue === 'none' ? 'blocked' : 'fail')
+    expect(result.checks.filter(c => c.result === 'fail').map(c => c.id))
+      .toEqual(issue === 'none' ? [] : ['web-mixed-root-rows-absent'])
+    expect(helper.stop).toHaveBeenCalledOnce()
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it.each(['invalid JSON', 'outage', 'wrong RPC', 'wrong envelope', 'missing code', 'unknown code'])(
+    'requires a confirmed panel denial (%s)', async mode => {
+      const { run, helper } = fixture('linux', { variant: true, panel(rpcId) {
+        if (mode === 'invalid JSON') return new Response('broken')
+        if (mode === 'outage') return new Response(null, { status: 503 })
+        return Response.json({
+          rpcId: mode === 'wrong RPC' ? 'wrong' : rpcId,
+          type: mode === 'wrong envelope' ? 'other' : 'server-response',
+          result: { ok: false, error: { code: mode === 'missing code' ? undefined : mode === 'unknown code' ? diagnostic : 'invalid-arguments' } },
+        })
+      } })
+      helper.stderr = () => 'DshCompatUnsupportedError'
+      const result = await run()
+      expect(result.status).toBe('blocked')
+      expect(result.checks.some(check => check.result === 'fail')).toBe(false)
+      expect(JSON.stringify(result)).not.toContain(diagnostic)
+    })
+
+  it('does not mistake a plugin banner for the refusal diagnostic', async () => {
+    const { run, helper } = fixture('linux', { variant: true })
+    helper.stderr = () => 'multi-root workspace loaded'
+    const result = await run()
+    expect(result.status).toBe('fail')
+    expect(result.checks.filter(check => check.result === 'fail').map(check => check.id))
+      .toEqual(['web-mixed-diagnostic-present', 'web-unsupported-diagnostic-present'])
+  })
+
+  it('accepts the matching fixed diagnostic and omits its surrounding output', async () => {
+    const { run, helper } = fixture('linux', { variant: true })
+    helper.stderr = vi.fn()
+      .mockReturnValueOnce('multi-root workspace: this installation mixes several DSH releases. ' + diagnostic)
+      .mockReturnValueOnce('multi-root workspace: DSH 0.2.3-alpha.1 is not a supported release. ' + diagnostic)
+    const result = await run()
+    expect(result.status).toBe('pass')
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it('rejects a denial carrying root data even when diagnostic capture overflows', async () => {
+    const { run, helper } = fixture('linux', { variant: true, panel(rpcId) {
+      return Response.json({ type: 'server-response', rpcId, result: { ok: false, error: { code: 'session-stale' }, roots: [diagnostic] } })
+    } })
+    helper.stop.mockImplementation(async () => {
+      helper.overflow = () => true
+      return { ok: true }
+    })
+    const result = await run()
+    expect(result.status).toBe('fail')
+    expect(result.checks.filter(check => check.result === 'fail').map(check => check.id)).toEqual(['web-mixed-root-rows-absent'])
+    expect(helper.stop).toHaveBeenCalledOnce()
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it.each([1, 2])('preserves each observed exposure when the second stop times out (%i)', async count => {
+    let panels = 0
+    const { run, helper } = fixture('linux', { variant: true, panel(rpcId) {
+      if (++panels <= count) return Response.json({ type: 'server-response', rpcId, result: { ok: true, value: { roots: [diagnostic] } } })
+    } })
+    helper.stderr = () => 'DshCompatUnsupportedError'
+    helper.stop.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, timeout: true })
+    const result = await run()
+    expect(result.status).toBe('fail')
+    expect(result.checks.filter(check => check.result === 'fail').map(check => check.id))
+      .toEqual(['web-mixed-root-rows-absent', 'web-unsupported-root-rows-absent'].slice(0, count))
+    expect(result.cleanup.ok).toBe(false)
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it.each(['removed during stop', 'shutdown', 'shutdown timeout', 'storage'])('keeps writes observed before or after stop (%s)', async mode => {
+    const { run, helper, root } = fixture('linux', { variant: true, panel() {
+      if (mode === 'removed during stop') writeFileSync(marker, 'before')
+      return undefined
+    } })
+    const home = join(root, 'home-mixed')
+    const marker = join(home, 'workspace', 'marker.txt')
+    helper.stderr = () => 'DshCompatUnsupportedError'
+    helper.stop.mockImplementationOnce(async () => {
+      if (mode === 'removed during stop') rmSync(marker)
+      else if (mode === 'storage') mkdirSync(join(home, 'storages', 'changed'), { recursive: true })
+      else writeFileSync(marker, 'during stop')
+      return mode === 'shutdown timeout' ? { ok: false, timeout: true } : { ok: true }
+    })
+    const result = await run()
+    expect(result.status).toBe('fail')
+    expect(result.checks.filter(check => check.result === 'fail').map(check => check.id)).toEqual(['web-mixed-root-rows-absent'])
+    expect(result.cleanup.ok).toBe(mode !== 'shutdown timeout')
+    expect(helper.stop).toHaveBeenCalledTimes(mode === 'shutdown timeout' ? 1 : 2)
+  })
+
+  it('preserves the interrupted probe as first cause when stop also throws', async () => {
+    const { run, helper } = fixture('linux', { variant: true, panel() { throw new Error(diagnostic) } })
+    helper.stop.mockRejectedValue(new Error(diagnostic))
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(result.observation).toContain('probe interrupted')
+    expect(result.cleanup.errors).toEqual(['Web variant Host stop unconfirmed'])
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it.each(['exit', 'overflow', 'abort'])('does not certify an interrupted variant (%s)', async mode => {
+    const { run, controller, helper } = fixture('linux', { variant: true, panel() {
+      if (mode === 'exit') helper.exitInfo.mockReturnValue({ code: 7 })
+      return undefined
+    } })
+    helper.stderr = () => 'DshCompatUnsupportedError'
+    helper.stop.mockImplementation(async () => {
+      if (mode === 'abort') controller.abort()
+      if (mode === 'overflow') helper.overflow = () => true
+      return { ok: true }
+    })
+    const result = await run()
+    expect(result.status).toBe('blocked')
+    expect(result.cleanup.ok).toBe(true)
+    expect(helper.stop).toHaveBeenCalledOnce()
+    expect(result.checks.some(check => check.result === 'fail')).toBe(false)
+  })
+
+  it('archives only the compatibility marker, even after a confirmed stop', async () => {
+    const { run, helper } = fixture('linux', { variant: true })
+    helper.stderr = () => 'DshCompatUnsupportedError ' + diagnostic
+    const result = await run()
+    expect(result.status).toBe('pass')
+    expect(helper.stop).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(result)).toContain('DshCompatUnsupportedError')
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it('retains an earlier failed variant check if the next stop throws', async () => {
+    const { run, helper } = fixture('linux', { variant: true })
+    helper.stop.mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error(diagnostic))
+    const result = await run()
+    expect(helper.stop).toHaveBeenCalledTimes(2)
+    expect(result.status).toBe('fail')
+    expect(result.checks.filter(check => check.result === 'fail').map(check => check.id)).toEqual(['web-mixed-diagnostic-present'])
+    expect(result.cleanup.ok).toBe(false)
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
+  })
+
+  it('does not retry a rejected variant stop or launch another variant', async () => {
+    const { run, helper } = fixture('linux', { variant: true })
+    helper.stop.mockRejectedValue(new Error(diagnostic))
+    const result = await run()
+    expect(helper.stop).toHaveBeenCalledOnce()
+    expect(result.status).toBe('blocked')
+    expect(result.cleanup.ok).toBe(false)
+    expect(JSON.stringify(result)).not.toContain(diagnostic)
   })
 })
 
