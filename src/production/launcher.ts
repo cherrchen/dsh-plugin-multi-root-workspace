@@ -13,6 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { bindManagedReminders, takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
 import { installManagedSkillsProvider } from './managed-skills-provider.ts'
+import { createManagedRemotePanel } from './managed-remote-panel.ts'
 import { createManagedSkillsPanel } from './managed-skills-panel.ts'
 import { createManagedWorktreeLoad } from './managed-worktree-settings.ts'
 import { createManagedWorktreePanel } from './managed-worktree-panel.ts'
@@ -110,6 +111,7 @@ export async function serveInheritedHost(load: LoadWorld) {
             canOfferWrite: instance.canOfferWrite,
             ...(managementCurrent && { managementCurrent }),
             ...(confirmRoots && { confirm: confirmRoots }),
+            ...(instance.remoteFiles && { remoteFiles: createManagedRemotePanel(world.ctx, instance.remoteFiles) }),
             skills: createManagedSkillsPanel(world.ctx, instance.skills),
             ...(instance.discoverWorktrees && {
               discoverWorktrees: instance.discoverWorktrees,

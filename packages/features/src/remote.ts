@@ -1290,9 +1290,13 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
 
   // Production grants are read from the Owner for a live origin. The
   // connection store never supplies authorization, even after a restart.
-  const loadStored = async (origin?: OriginRef, budget?: Budget): Promise<Result<RemoteStoredState>> => {
+  const loadStored = async (
+    origin?: OriginRef, budget?: Budget, checkProbe?: () => RemoteErrorCode | null,
+  ): Promise<Result<RemoteStoredState>> => {
     try {
       const loaded = await store.load()
+      const afterLoad = checkProbe?.()
+      if (afterLoad) return fixedFailure(afterLoad)
       if (!loaded.ok) return fixedFailure('storage-failed')
       if (!options.grants) {
         const validated = validateStoredState(loaded.value)
@@ -1313,6 +1317,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
        if (!metadata.ok || !origin) return metadata
        const windows = await readWindowsBinding()
        if (!windows.ok) return windows
+       const beforeRead = checkProbe?.()
+       if (beforeRead) return fixedFailure(beforeRead)
        const records = await options.grants.read(origin, budget ?? { signal: AbortSignal.timeout(15000), deadlineMonoMs: nowMono() + 15000 })
       if (!records.ok) return fixedFailure('admission-denied')
       const grants: RemoteAuthorizationGrant[] = []
@@ -3578,6 +3584,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
   }
   const probeFilesBinding = async (
     request: Readonly<{ origin: OriginRef; environmentId: string; rootId: string }>,
+    budget?: Budget,
   ): Promise<Result<RemoteFilesBindingProbe>> => {
     if (!isRecord(request) || !hasOnlyKeys(request, ['origin', 'environmentId', 'rootId'])) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
@@ -3588,7 +3595,10 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isValidEnvironmentId(request.environmentId) || !isValidRootId(request.rootId)) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const loaded = await loadStored(original)
+    const check = budget && (() => budgetFailure(budget, nowMono))
+    const early = check?.()
+    if (early) return fixedFailure(early)
+    const loaded = await loadStored(original, budget, check)
     if (!loaded.ok) return loaded
     const grant = loaded.value.grants.find(entry =>
       entry.environmentId === request.environmentId

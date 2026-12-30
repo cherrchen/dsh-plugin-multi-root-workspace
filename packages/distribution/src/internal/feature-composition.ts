@@ -9,6 +9,7 @@
  * and route a strict panel endpoint to this composition.
  */
 
+import { privateRemoteReads } from './managed-remote-files.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
@@ -109,7 +110,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import type { FeatureGate } from './feature-gate.ts'
 import { createManagedFeatureGate, featureAdmissionRequired } from './feature-gate.ts'
-import { supervisedReadGate } from './managed-files.ts'
+import { registerRemoteReads, supervisedReadGate } from './managed-files.ts'
 import {
   createDefaultOpenSshHelper,
   toTrustedSshHelperEndpoint,
@@ -878,13 +879,18 @@ export async function createFeatureComposition(
   const filesLocal = options.files?.local ?? adapters.localFiles
   const filesRemoteIo = options.files?.remote ?? filesBridge.io
   const filesAuthorization = options.files?.authorization ?? filesBridge.authorization
+  const authority = options.host.authority
+  const reader = authority?.readRemoteGrants
+  const privateReads = featureAdmissionRequired(options.host) && reader &&
+    filesRemoteIo === filesBridge.io && filesAuthorization === filesBridge.authorization
+    ? privateRemoteReads(filesAuthorization) : undefined
   const files = createFilesFeature({
     // Only the installed composition narrows its Files gate to the private
     // supervised slot; every other path keeps the ordinary gate identity.
     gate: featureAdmissionRequired(options.host) ? supervisedReadGate(gate) : gate,
     local: filesLocal,
     remote: filesRemoteIo,
-    authorization: filesAuthorization,
+    authorization: privateReads?.authorization ?? filesAuthorization,
     ...(options.files?.viewerCandidates === undefined ? {} : { viewerCandidates: options.files.viewerCandidates }),
     ...(options.files?.limits === undefined ? {} : { limits: options.files.limits }),
     ...(options.files?.newId === undefined ? {} : { newId: options.files.newId }),
@@ -1919,6 +1925,27 @@ export async function createFeatureComposition(
       await dispose()
       return fail(applied.error.code, applied.error.message)
     }
+  }
+  if (privateReads) {
+    const bind = privateReads.bind(files)
+    const { authorize } = filesAuthorization
+    const { list, read } = filesRemoteIo
+    const { filesEndpoint, filesAuthorization: authorizer } = remoteFeature
+    const verify = authorizer.authorize
+    const probe = authorizer.probe
+    registerRemoteReads(composition, (current, resolve) => bind(
+      () => !disposed && current() && composition.files === files && composition.remote === remoteFeature &&
+        composition.filesRemoteBridge === filesBridge && options.host.authority === authority &&
+        authority?.readRemoteGrants === reader && filesBridge.authorization === filesAuthorization &&
+        filesAuthorization.authorize === authorize && filesBridge.io === filesRemoteIo &&
+        filesRemoteIo.list === list && filesRemoteIo.read === read &&
+        remoteFeature.filesEndpoint === filesEndpoint && remoteFeature.filesAuthorization === authorizer &&
+        authorizer.authorize === verify && authorizer.probe === probe,
+      origin => {
+        const check = resolve(origin)
+        return check && (() => originStillLive(origin) && check())
+      },
+    ))
   }
   options.host.ownDispatch(() => { void dispose() })
   return ok(composition)

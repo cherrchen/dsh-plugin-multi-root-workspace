@@ -12,6 +12,7 @@ import { open } from 'node:fs/promises'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { fail, ok, type Id, type Invocation, type Budget, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { managedRemoteSource } from './managed-remote-source.ts'
 import { mountManagedDispatch, supervisedFiles, supervisedWorktreeDiscovery, type DispatchExecution, type DispatchPort, type ManagedHost, type ManagedEnhancedOptions, type ManagedNativeOptions } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { activeOperationFrame, authorizeWritePath } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import type { FileIntent, PatchHunkLike, FileMutationRequest } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
@@ -938,7 +939,7 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
       (frame, budget) => takeInstalledOperation(host, frame, budget),
     )
     if (supervised === undefined) throw new Error('authority-unavailable')
-    const { skills: skillsPort, ...fileMethods } = supervised
+    const { skills: skillsPort, remote, ...fileMethods }: typeof supervised & { remote?: unknown } = supervised
     const skills: SupervisedSkills = skillsPort
     const files: SupervisedFiles = Object.freeze(fileMethods)
     const discoverWorktrees = supervisedWorktreeDiscovery(
@@ -949,6 +950,7 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
     return {
       host,
       files,
+      remoteFiles: Object.hasOwn(supervised, 'remote') ? managedRemoteSource(remote) : undefined,
       skills,
       ...(discoverWorktrees && { discoverWorktrees }),
       canOfferWrite(sessionId: string) {

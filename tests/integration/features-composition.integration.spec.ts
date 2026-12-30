@@ -1,3 +1,6 @@
+import { createFilesFeature } from '@dsh-plugin-multi-root-workspace/features/files'
+import { privateRemoteReads } from '../../packages/distribution/src/internal/managed-remote-files.ts'
+import { requireFeatureAdmission } from '../../packages/distribution/src/internal/feature-gate.ts'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -671,7 +674,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     })
 
 
-  async function remoteFixture() {
+  async function remoteFixture(restricted = false) {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'mrw-cr-')))
     cleanup.push(() => rmSync(base, { recursive: true, force: true }))
     const primary = join(base, 'primary')
@@ -760,7 +763,9 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const liveEpoch = auth.origin.epoch
     const liveSession: HostSession = { id: liveId, epoch: liveEpoch, header: { cwd: primary }, live: true }
     let liveSessions: HostSession[] = [liveSession]
+    let localViews = 0
     const rootsView = async (): Promise<Result<RootsView>> => {
+      localViews++
       const current = await auth.facade.list(auth.origin, auth.budget)
       if (!current.ok) return current
       const rows: ClassifiedRoot[] = current.value.rows.map((row, index) => ({
@@ -786,6 +791,7 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
       scopeResolver: () => ok(scope),
     }))
     managedHosts.push(managed)
+    if (restricted) requireFeatureAdmission(managed)
     let handleSeq = 0
     const handles = new Map<string, string>()
     const resolvePath = (basePath: string, relativePath: string): string => {
@@ -887,13 +893,69 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     const composition = must(created)
     const bind = { feature: 'remote', endpoint: 'remote.bind', sessionId: liveId,
       body: { environmentId: 'env-a', rootId: 'root-a', path: '/srv/root', actions: ['read', 'write'] } }
-    return { composition, auth, HOST_KEY, liveId, liveEpoch, liveSession, tools, logs, bind, remoteStoreDir, helperPath,
+    return { composition, auth, localViews: () => localViews, HOST_KEY, liveId, liveEpoch, liveSession, tools, logs, bind, remoteStoreDir, helperPath,
       setDiagnostic(value: string) { diagnostic = value },
       setSessions(value: HostSession[]) { liveSessions = value },
       advanceClock() { nowMs += 20_000 },
       failures: () => failures,
       handlesOpened: () => handleSeq }
   }
+
+  it('supervised remote reads cannot replace a missing registered reader with a live ordinary Authority', async () => {
+    const { composition, liveId, auth, handlesOpened, localViews } = await remoteFixture(true)
+    const bridge = composition.filesRemoteBridge!
+    const reads = privateRemoteReads(bridge.authorization)
+    const files = createFilesFeature({ gate: composition.gate, authorization: reads.authorization, remote: bridge.io })
+    try {
+      const remote = reads.bind(files)(() => !composition.disposed,
+        origin => origin === auth.origin ? () => !composition.disposed : undefined)
+      const before = localViews()
+      const request = { sessionId: liveId, environmentId: 'env-a', rootId: 'root-a' }
+      expect(await remote.list(auth.origin, request, auth.budget))
+        .toMatchObject({ ok: false, error: { code: 'binding-changed' } })
+      expect(await remote.search(auth.origin, { ...request, query: 'remote' }, auth.budget))
+        .toMatchObject({ ok: false, error: { code: 'binding-changed' } })
+      expect(localViews()).toBe(before)
+      expect(handlesOpened()).toBe(0)
+      await composition.dispose()
+      expect(remote.current()).toBe(false)
+    } finally {
+      await files.dispose()
+      await composition.dispose()
+    }
+  })
+
+  it('denies restricted remote Files without a supervised dispatch or a registered reader', async () => {
+    const { composition, liveId, auth, handlesOpened, localViews } = await remoteFixture(true)
+    const web = composition.host('web', { kernelTrusted: true })
+    const root = { environmentId: 'env-a', rootId: 'root-a' }
+    const file = { ...root, relativePath: 'remote.txt' }
+    const before = localViews()
+    for (const [operation, body] of [
+      ['list', root],
+      ['search', { ...root, query: 'remote' }],
+      ['download', file],
+      ['downloadCancel', { ...file, transferId: '11111111-1111-4111-8111-111111111111' }],
+      ['openPreview', { ...file, rowKind: 'file' }],
+      ['waitForAuthorizationChange', { ...root, authorization: sha256Hex('unissued') }],
+    ] as const) {
+      const result = await web.feature({ feature: 'files', endpoint: `files.remote.${operation}`, sessionId: liveId, body })
+      expect(result, operation).toMatchObject({ ok: false, error: { code: 'capability-condition-unavailable' } })
+    }
+    expect(localViews()).toBe(before)
+    for (const purpose of ['list', 'search', 'download', 'preview'] as const) {
+      const result = await composition.remote.filesAuthorization.authorize({
+        ...root, origin: auth.origin, purpose, budget: auth.budget,
+      })
+      expect(result, purpose).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+      const bridged = await composition.filesRemoteBridge?.authorization.authorize({
+        ...root, sessionId: liveId, origin: auth.origin, purpose,
+      }, auth.budget)
+      expect(bridged, purpose).toMatchObject({ ok: false, error: { code: 'binding-changed' } })
+    }
+    expect(handlesOpened()).toBe(0)
+    await composition.dispose()
+  })
 
   it('binds trusted confirmation to the initiating contribution and persists only workspace-scoped grants', async () => {
     const { composition, auth, bind, liveId } = await remoteFixture()

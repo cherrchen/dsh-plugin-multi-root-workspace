@@ -86,8 +86,7 @@ type Began = Readonly<{
   origin: OriginRef
   budget: Budget
   source: ManagedRemoteFiles
-  valid(): boolean
-  refusal(): RemoteFilesFailureCode
+  refusal(): RemoteFilesFailureCode | undefined
 }>
 
 const requestBudget = (deadlineMs: number, signal?: AbortSignal) => {
@@ -167,7 +166,14 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
    */
   function begin(sessionId: string, control: ReturnType<typeof requestBudget>): Result<Began> {
     const { budget, interruption } = control
-    if (!mounted() || source === undefined || !source.current()) {
+    const current = (candidate: ManagedRemoteFiles) => {
+      try {
+        return candidate.current()
+      } catch {
+        return false
+      }
+    }
+    if (!mounted() || source === undefined || !current(source)) {
       return fail('provider-unavailable', 'the managed remote files source is not mounted')
     }
     const origin = rootOriginOf(ctx, sessionId)
@@ -175,17 +181,17 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
     const live = resolveRootLiveSession(ctx, origin.value)
     if (!live.ok) return fail('session-unavailable', 'the session is not live or has no resolvable workspace')
     const bound = source
-    const valid = () => mounted() && installedAuthority(ctx) === owner && !owner.retired &&
-      owner.host === peer && peer.businessReady && connected() && bound.current() &&
-      recheckLiveSession(ctx, live.value).ok && !budget.signal.aborted && performance.now() < budget.deadlineMonoMs
-    const refusal = (): RemoteFilesFailureCode => {
+    // Classify each observation once. A transient failure may disappear on a second read.
+    const refusal = (): RemoteFilesFailureCode | undefined => {
+      const available = mounted() && installedAuthority(ctx) === owner && !owner.retired &&
+        owner.host === peer && peer.businessReady && connected() && current(bound)
+      const liveSession = available && recheckLiveSession(ctx, live.value).ok
       const stopped = interruption()
       if (stopped !== undefined) return stopped
-      if (!mounted() || !bound.current() || installedAuthority(ctx) !== owner || owner.retired ||
-        owner.host !== peer || !peer.businessReady || !connected()) return 'provider-unavailable'
-      return 'session-unavailable'
+      if (!available) return 'provider-unavailable'
+      return liveSession ? undefined : 'session-unavailable'
     }
-    return ok({ origin: origin.value, budget, source: bound, valid, refusal })
+    return ok({ origin: origin.value, budget, source: bound, refusal })
   }
 
   /**
@@ -209,15 +215,17 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
     try {
       const began = begin(request.sessionId, control)
       if (!began.ok) return failure(mapped(began.error.code))
-      const { origin, source: bound, valid, refusal } = began.value
-      if (!valid()) return failure(refusal())
+      const { origin, source: bound, refusal } = began.value
+      let reason = refusal()
+      if (reason !== undefined) return failure(reason)
       let result: Result<unknown> | undefined
       try {
         result = asResult(await call(bound, origin, request, budget))
       } catch {
         result = undefined
       }
-      if (!valid()) return failure(refusal())
+      reason = refusal()
+      if (reason !== undefined) return failure(reason)
       if (result === undefined) return failure('provider-unavailable')
       if (!result.ok) return failure(mapped(result.error.code))
       // Schema validation can itself read a throwing property of the reply.
@@ -225,10 +233,11 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
       try {
         checked = schema.safeParse(result.value)
       } catch {
-        return failure(valid() ? 'provider-unavailable' : refusal())
+        return failure(refusal() ?? 'provider-unavailable')
       }
       if (!checked.success || (extra !== undefined && !extra(request, checked.data))) return failure(invalid)
-      if (!valid()) return failure(refusal())
+      reason = refusal()
+      if (reason !== undefined) return failure(reason)
       return frame(checked.data)
     } finally {
       control.dispose()

@@ -34,6 +34,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/features/files'
 import { parseSkillInvocation, type SkillInvocation, type SkillsCatalog } from '@dsh-plugin-multi-root-workspace/features/context'
 import { dispatchCallId, inFileDispatch } from './managed-call-ids.ts'
+import type { BindRemoteReads, SupervisedRemoteFiles } from './managed-remote-files.ts'
 import { managedSkills, type SkillReview } from './managed-skills-batch.ts'
 import { inOpsProjection } from './managed-ops.ts'
 import type { InstalledDispatch } from './managed-dispatch.ts'
@@ -46,6 +47,14 @@ import type {
   FeatureRegisteredRoot,
   FeatureScope,
 } from './feature-gate.ts'
+
+const remoteBindings = new WeakMap<FeatureComposition, BindRemoteReads>()
+
+// The composition can deposit its private binding once. Only this module
+// can retrieve it when the installed Host attaches its Files service.
+export function registerRemoteReads(composition: FeatureComposition, bind: BindRemoteReads): void {
+  if (!remoteBindings.has(composition)) remoteBindings.set(composition, bind)
+}
 
 type Root = 'primary' | Readonly<{ kind: 'additional'; rootId: string }>
 type Endpoint<T> = (
@@ -127,7 +136,7 @@ export function managedFiles(
   serving: () => boolean,
   resolve: (ref: OriginRef) => Result<ManagedFileSource>,
   observe: (frame: OperationView, budget: Budget) => Result<ManagedFileObservation>,
-): SupervisedFiles & Readonly<{ skills: SupervisedSkills }> {
+): SupervisedFiles & Readonly<{ skills: SupervisedSkills; remote?: SupervisedRemoteFiles }> {
   const files = composition.files
   const skillsFeature = composition.skills
   const skillsList = skillsFeature.listCatalog
@@ -495,6 +504,14 @@ export function managedFiles(
     }
   }
 
+  const remote = remoteBindings.get(composition)?.(
+    () => serving() && !composition.disposed && host.binding === binding && host.capabilityResolver === resolver &&
+      reads.getStore() === undefined && activeOperationFrame() === undefined && !inFileDispatch() && !inOpsProjection(),
+    origin => {
+      const source = resolve(origin)
+      return source.ok ? source.value.current : undefined
+    },
+  )
   const bytes = bind('readBytes', files.readBytes)
   const found = bind('search', files.search)
   const skills = managedSkills(
@@ -514,5 +531,6 @@ export function managedFiles(
     search: (origin, root, components, budget, query) =>
       found(origin, root, components, budget, undefined, query),
     skills,
-  } satisfies SupervisedFiles & Readonly<{ skills: SupervisedSkills }>)
+    ...(remote ? { remote } : {}),
+  } satisfies SupervisedFiles & Readonly<{ skills: SupervisedSkills; remote?: SupervisedRemoteFiles }>)
 }

@@ -3154,6 +3154,61 @@ describe('installed SSH Files business check with simulated installation and in-
     return { ...f, ...context, channelPort: f.transport, bridge, input }
   }
 
+  it.each(['timeout', 'cancelled'] as const)('keeps the bridge probe budget during the Owner read (%s)', async code => {
+    const f = await business()
+    const controller = new AbortController()
+    const budget = { ...featureBudget(500), signal: controller.signal }
+    const read = f.channelPort.readRemoteGrants
+    let observed: typeof budget | undefined
+    const probe = vi.spyOn(f.feature.filesAuthorization, 'probe')
+    let probeReads = 0
+    read.mockImplementation(async (...args: unknown[]) => {
+      if (!probe.mock.calls.length) return ok(f.rows)
+      probeReads++
+      observed = args[1] as typeof budget
+      if (code === 'cancelled') controller.abort()
+      else vi.spyOn(performance, 'now').mockReturnValue(budget.deadlineMonoMs)
+      return ok(f.rows)
+    })
+    const answer = await f.bridge.authorization.authorize(f.input, budget)
+    expect(answer).toMatchObject({ ok: false, error: { code } })
+    expect(observed?.deadlineMonoMs).toBe(budget.deadlineMonoMs)
+    expect(observed?.signal === controller.signal).toBe(true)
+    expect(observed?.signal.aborted).toBe(code === 'cancelled')
+    expect(probeReads).toBe(1)
+    expect(f.channelPort.admitSsh).toHaveBeenCalledOnce()
+    expect(f.transport.calls.capabilities).toBe(1)
+    expect(f.transport.calls.open).toHaveLength(0)
+  })
+
+  it('stops before the Owner read when the bridge probe loses its budget during metadata loading', async () => {
+    const f = await business()
+    const controller = new AbortController()
+    const probe = vi.spyOn(f.feature.filesAuthorization, 'probe')
+    const load = f.store.load.bind(f.store)
+    const read = f.channelPort.readRemoteGrants
+    let readsAtAbort = -1
+    vi.spyOn(f.store, 'load').mockImplementation(async () => {
+      if (probe.mock.calls.length && !controller.signal.aborted) {
+        readsAtAbort = read.mock.calls.length
+        controller.abort()
+      }
+      return load()
+    })
+    const answer = await f.bridge.authorization.authorize(f.input, { ...featureBudget(), signal: controller.signal })
+    expect(answer).toMatchObject({ error: { code: 'cancelled' } })
+    expect(read).toHaveBeenCalledTimes(readsAtAbort)
+    expect(f.transport.calls.open).toHaveLength(0)
+  })
+
+  it('rejects budget fields on ordinary probe requests before reading grants', async () => {
+    const f = await business()
+    const { origin, environmentId, rootId } = f.input
+    const request = { origin, environmentId, rootId, budget: featureBudget() }
+    expect(await f.feature.filesAuthorization.probe(request)).toMatchObject({ error: { code: 'invalid-arguments' } })
+    expect(f.channelPort.readRemoteGrants).not.toHaveBeenCalled()
+  })
+
   it.each(['list', 'search', 'preview', 'download'] as const)('checks the original row and %s intent on each turn', async purpose => {
     const f = await business()
     for (let i = 0; i < 2; i++) {

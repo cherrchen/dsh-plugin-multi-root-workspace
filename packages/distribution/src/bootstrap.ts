@@ -22,7 +22,7 @@ import { sshHostPlatform, supervisedSshSource } from './internal/managed-ssh.ts'
 import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import type { FeatureComposition } from './internal/feature-composition.ts'
-import { managedFiles, type SupervisedFiles, type SupervisedSkills } from './internal/managed-files.ts'
+import { managedFiles } from './internal/managed-files.ts'
 import { managedWorktreeDiscovery, attachReminders, type ReminderConsumer, type TranslateReminderOrigin, type SupervisedWorktreeDiscovery } from './internal/managed-worktrees.ts'
 import type { ManagedOpsSource } from './internal/managed-ops.ts'
 import { requireFeatureAdmission } from './internal/feature-gate.ts'
@@ -1730,7 +1730,7 @@ export function attachSupervisedOps(
   return ok(true)
 }
 
-/** Only the original supervised Host exposes one narrow local Files port. It
+/** Only the original supervised Host exposes a narrow Files and Skills port. It
  * returns the port or undefined and never hands the raw run to a caller. */
 export function supervisedFiles(
   ticket: ReturnType<typeof issueEvidence>,
@@ -1738,7 +1738,7 @@ export function supervisedFiles(
   composition: FeatureComposition,
   resolve: Parameters<typeof managedFiles>[4],
   observe: Parameters<typeof managedFiles>[5],
-): (SupervisedFiles & Readonly<{ skills: SupervisedSkills }>) | undefined {
+): ReturnType<typeof managedFiles> | undefined {
   const dispatch = supervisedDispatch.get(ticket)
   const certified = certifiedDispatch.get(host)
   const ops = supervisedOps.get(host)

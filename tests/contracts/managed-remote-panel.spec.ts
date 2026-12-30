@@ -279,6 +279,24 @@ describe('managed remote files panel', () => {
     expect(failCode(await pending)).toBe('session-unavailable')
   })
 
+  it('refuses a single throwing status read without probing again to classify it', async () => {
+    const { panel, mount, source, mock, sessionA } = fixture()
+    mount()
+    const current = vi.mocked(source.current)
+    const broken = () => { throw new Error('private source failure') }
+    const request = requests.list(sessionA.id)
+    current.mockImplementationOnce(broken)
+    expect(failCode(await panel.dispatch(REMOTE_FILES_LIST, request))).toBe('provider-unavailable')
+    expect(mock.list).not.toHaveBeenCalled()
+    const pending = panel.dispatch(REMOTE_FILES_LIST, request)
+    const remove = vi.spyOn(mock.list.mock.calls[0]![2].signal, 'removeEventListener')
+    current.mockClear().mockImplementationOnce(broken)
+    expect(failCode(await pending)).toBe('provider-unavailable')
+    expect(current).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function))
+    expect((await panel.dispatch(REMOTE_FILES_LIST, request)).ok).toBe(true)
+  })
+
   it('refuses a reply that arrives after the mount, the Authority or the connection changed', async () => {
     for (const disturb of ['unmount', 'retire', 'disconnect', 'unready', 'source-down'] as const) {
       const { panel, mount, mock, sessionA, management, startup, host, stop } = fixture()
@@ -294,6 +312,17 @@ describe('managed remote files panel', () => {
       held.resolve(ok({ entries: [], truncated: false }))
       expect(failCode(await pending), disturb).toBe('provider-unavailable')
     }
+  })
+
+  it.each(['cancelled', 'timeout'] as const)('keeps %s ahead of a throwing status check', async expected => {
+    const { panel, mount, source, mock, sessionA } = fixture()
+    mount()
+    const caller = new AbortController()
+    const pending = panel.dispatch(REMOTE_FILES_LIST, requests.list(sessionA.id), caller.signal)
+    vi.mocked(source.current).mockImplementationOnce(() => { throw new Error('private source failure') })
+    if (expected === 'cancelled') caller.abort()
+    else vi.spyOn(performance, 'now').mockReturnValue(mock.list.mock.calls[0]![2].deadlineMonoMs)
+    expect(failCode(await pending)).toBe(expected)
   })
 
   it('refuses a reply that arrives after the caller cancelled the request', async () => {

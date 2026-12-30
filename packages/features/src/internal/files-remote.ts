@@ -326,9 +326,9 @@ type PreviewRecord = {
  * operation at first admission.
  */
 type RemoteAdmission = Readonly<{
-  admit(context: FeatureGateContext, budget: Budget, use?: 'metadata' | 'io'): Promise<Result<NormalizedGrant>>
-  verify(context: FeatureGateContext, budget: Budget): Promise<Result<NormalizedGrant>>
-  deliver(context: FeatureGateContext, grant: NormalizedGrant, budget: Budget): Promise<Result<NormalizedGrant>>
+  admit(context: Pick<FeatureGateContext, 'origin'>, budget: Budget, use?: 'metadata' | 'io'): Promise<Result<NormalizedGrant>>
+  verify(context: Pick<FeatureGateContext, 'origin'>, budget: Budget): Promise<Result<NormalizedGrant>>
+  deliver(context: Pick<FeatureGateContext, 'origin'>, grant: NormalizedGrant, budget: Budget): Promise<Result<NormalizedGrant>>
 }>
 
 type RemoteAdmissionBinding = Readonly<{
@@ -366,7 +366,7 @@ type RemoteOpSpec<T, Req extends ParsedRemoteFilesRequest> = Readonly<{
   onDiscard?: () => void
   buildWire?: (input: RemoteRootInput, sessionId: string, authorization: string, relativePath: string) => Result<ParsedRemoteFilesRequest>
   run: (
-    context: FeatureGateContext,
+    context: Pick<FeatureGateContext, 'origin'>,
     grant: NormalizedGrant,
     request: Req,
     budget: Budget,
@@ -951,10 +951,21 @@ export class RemoteFilesEngine {
     }
   }
 
+  // A one-use entry belongs to the private authorizer wrapper. No field
+  // of the wire request or ambient gate context can select this path.
+  private takeRead(input: RemoteRootInput): (() => boolean) | undefined {
+    const table = this.authorization && Object.getOwnPropertyDescriptor(this.authorization, 'supervisedRemoteReads')?.value
+    if (!(table instanceof WeakMap)) return undefined
+    const current = table.get(input)
+    table.delete(input)
+    return current
+  }
+
   private async runRemoteOp<T, Req extends ParsedRemoteFilesRequest>(
     input: RemoteRootInput,
     explicitBudget: Budget | undefined,
     spec: RemoteOpSpec<T, Req>,
+    current?: () => boolean,
   ): Promise<Result<T>> {
     const runtime = this.runtime
     if (this.disposed || runtime.disposed()) return remoteFilesFailure('provider-unavailable')
@@ -996,13 +1007,10 @@ export class RemoteFilesEngine {
       ...(control.origin === undefined ? {} : { callerOrigin: control.origin }),
     })
     const { budget: ioBudget, end } = requestWindow(budget)
-    const pre = await runtime.gate.run(request, budget, async context => {
-      runtime.updateScope(context.scope)
-      const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
-      if (!sessionCheck.ok) return sessionCheck
-      this.reconcilePreviewsForScope(context.scope)
+    const execute = async (context: Pick<FeatureGateContext, 'origin'>): Promise<Result<{ value: T; grant: NormalizedGrant }>> => {
       const grantRes = await admission.admit(context, ioBudget, 'io')
       if (!grantRes.ok) return grantRes as Result<never>
+      if (current && !current()) return remoteFilesFailure('session-unavailable')
       const grant = grantRes.value
       this.reconcilePreviewsForGrant(grant)
       if (!remoteFilesBindingAccepts(grant.binding, spec.purpose)) {
@@ -1021,7 +1029,34 @@ export class RemoteFilesEngine {
       if (io === undefined) return remoteFilesFailure('provider-unavailable')
       const value = await spec.run(context, grant, wire.value as Req, ioBudget, io, admission)
       if (!value.ok) return value
-      return ok({ value: value.value, scope: context.scope, grant, metadataKey: grant.metadataKey })
+      return ok({ value: value.value, grant })
+    }
+    if (current) {
+      const context = { origin: origin.value }
+      const live = () => current() && !this.disposed && !runtime.disposed() &&
+        control.origin === context.origin && sessionId === context.origin.session &&
+        (control.session === undefined || control.session === sessionId)
+      try {
+        if ((spec.purpose !== 'list' && spec.purpose !== 'search') || !live()) {
+          return remoteFilesFailure('session-unavailable')
+        }
+        const result = await execute(context)
+        if (!result.ok) return result
+        if (!live()) return remoteFilesFailure('session-unavailable')
+        const fresh = await admission.deliver(context, result.value.grant, budget)
+        if (!fresh.ok) return fresh
+        return live() ? ok(result.value.value) : remoteFilesFailure('session-unavailable')
+      } finally {
+        end()
+      }
+    }
+    const pre = await runtime.gate.run(request, budget, async context => {
+      runtime.updateScope(context.scope)
+      const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
+      if (!sessionCheck.ok) return sessionCheck
+      this.reconcilePreviewsForScope(context.scope)
+      const result = await execute(context)
+      return result.ok ? ok({ ...result.value, scope: context.scope }) : result
     }).finally(end)
     if (!pre.ok) return pre as Result<never>
     const post = await runtime.gate.run(request, budget, async context => {
@@ -1078,7 +1113,7 @@ export class RemoteFilesEngine {
           if (utf8Length(JSON.stringify(listing)) > this.limits.responseBytes) return remoteFilesFailure('invalid-listing')
           return ok(listing)
         },
-      })
+      }, this.takeRead(input))
     } finally {
       this.active.list -= 1
     }
@@ -1117,6 +1152,7 @@ export class RemoteFilesEngine {
     }
     this.active.search += 1
     try {
+      const current = this.takeRead(input)
       return await this.runRemoteOp<RemoteFilesSearchResult, RemoteFilesSearchRequest>(searchInput, undefined, {
         operation: 'files.remote.search',
         kind: 'search',
@@ -1139,9 +1175,9 @@ export class RemoteFilesEngine {
             excludedPaths,
             includeHidden,
             respectGitignore,
-          })
+          }, current)
         },
-      })
+      }, current)
     } finally {
       this.active.search -= 1
     }
@@ -1153,6 +1189,7 @@ export class RemoteFilesEngine {
     budget: Budget,
     io: RemoteFilesIoPort,
     options: Readonly<{ query: string; excludedPaths: readonly string[]; includeHidden: boolean; respectGitignore: boolean }>,
+    current?: () => boolean,
   ): Promise<Result<RemoteFilesSearchResult>> {
     if (typeof io.list !== 'function' || typeof io.read !== 'function') {
       return remoteFilesFailure('provider-unavailable')
@@ -1180,6 +1217,7 @@ export class RemoteFilesEngine {
       ...(grant.path === undefined ? {} : { rootPath: grant.path }),
     }
     const listRemote = async (relative: string): Promise<Result<RemoteFilesListing>> => {
+      if (current && !current()) return remoteFilesFailure('session-unavailable')
       const raw = await callIo<unknown>(() => io.list!({ ...baseIo, relativePath: relative }, budget))
       if (!raw.ok) return raw as Result<never>
       const parsed = parseRemoteFilesResponse(REMOTE_FILES_ENDPOINTS.list, raw.value)
@@ -1188,6 +1226,7 @@ export class RemoteFilesEngine {
     }
     const readIgnore = async (relative: string, maxBytes: number): Promise<Result<Uint8Array>> => {
       if (!validRemoteRelativePath(relative) || relative === '') return remoteFilesFailure('invalid-content')
+      if (current && !current()) return remoteFilesFailure('session-unavailable')
       const raw = await callIo<unknown>(() => io.read!({ ...baseIo, relativePath: relative, maxBytes }, budget))
       if (!raw.ok) return raw as Result<never>
       const parsed = parseRemoteFilesResponse(REMOTE_FILES_ENDPOINTS.read, raw.value)

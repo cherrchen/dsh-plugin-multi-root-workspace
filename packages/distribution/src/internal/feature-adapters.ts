@@ -1178,11 +1178,15 @@ export function createRemoteFilesBridge(
       if (!isDeepStrictEqual(grant.origin, origin) || grant.purpose !== mappedPurpose ||
         grant.environmentId !== input.environmentId || grant.rootId !== input.rootId ||
         (input.authorization !== undefined && input.authorization !== grant.grantDigest)) return filesFailure('binding-changed')
-      const probe = await remote.filesAuthorization.probe({
+      // Keep the public probe request closed. Only the bridge supplies the second argument.
+      type Probe = RemoteFeature['filesAuthorization']['probe']
+      const probeBinding: (request: Parameters<Probe>[0], budget: Budget) => ReturnType<Probe> =
+        remote.filesAuthorization.probe
+      const probe = await probeBinding.call(remote.filesAuthorization, {
         origin,
         environmentId: input.environmentId,
         rootId: input.rootId,
-      })
+      }, budget)
       const afterProbe = stopped()
       if (afterProbe) return afterProbe
       if (!probe.ok) return filesFailure(mapRemoteAuthFailure(probe.error.code))

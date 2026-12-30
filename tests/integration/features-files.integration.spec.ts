@@ -1,3 +1,4 @@
+import { privateRemoteReads } from '../../packages/distribution/src/internal/managed-remote-files.ts'
 import { createHash } from 'node:crypto'
 import {
   lstatSync,
@@ -748,6 +749,88 @@ describe('ACC-FILES-006 remote search', () => {
     }
     return { auth, io }
   }
+
+  it('supervised remote reads keep the original session through list, search and delivery', async () => {
+    const scope = featureScope()
+    const gate = createTestFeatureGate(scope)
+    const { auth, io } = searchFixture()
+    const origins: unknown[] = []
+    const reads = privateRemoteReads({
+      authorize(input) {
+        origins.push(input.origin)
+        return auth.authorize(input)
+      },
+    })
+    const files = featureWith({ gate, remote: io, authorization: reads.authorization })
+    let serving = true
+    const origin = scope.origin
+    const remote = reads.bind(files)(() => serving, ref => ref === origin ? () => serving : undefined)
+    const budget = { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 10_000 }
+    const request = { sessionId: origin.session, environmentId: ENVIRONMENT, rootId: ROOT, authorization: TOKEN }
+    expect(await remote.list(origin, request, budget)).toMatchObject({ ok: true, value: { truncated: false } })
+    expect(await remote.search(origin, { ...request, query: 'app' }, budget)).toMatchObject({
+      ok: true, value: { matches: expect.arrayContaining([expect.objectContaining({ path: 'src/app.ts' })]) },
+    })
+    expect(origins).toHaveLength(4)
+    expect(origins.every(ref => ref === origin)).toBe(true)
+    expect(gate.state.admissions).toHaveLength(0)
+    expect((await remote.list({ ...origin }, request, budget)).ok).toBe(false)
+    expect((await remote.list(origin, { ...request, sessionId: 'other' }, budget)).ok).toBe(false)
+    expect((await remote.search(origin, { ...request, query: 'app', session: 'other' }, budget)).ok).toBe(false)
+    expect((await remote.list(origin, request, { ...budget, deadlineMonoMs: 0 })).ok).toBe(false)
+    expect((await remote.list(origin, request, { ...budget, signal: AbortSignal.abort() })).ok).toBe(false)
+    expect(origins).toHaveLength(4)
+    auth.binding = fullBinding({ fileSearch: undefined })
+    expect(denialCode(await remote.search(origin, { ...request, query: 'app' }, budget))).toBe('search-not-authorized')
+    io.listImpl = async () => {
+      auth.incarnation = 'replacement'
+      return { entries: [], truncated: false }
+    }
+    expect(denialCode(await remote.list(origin, request, budget))).toBe('binding-changed')
+    io.listImpl = async () => {
+      serving = false
+      return { entries: [], truncated: false }
+    }
+    expect((await remote.list(origin, request, budget)).ok).toBe(false)
+    expect(remote.current()).toBe(false)
+    expect((await remote.list(origin, request, budget)).ok).toBe(false)
+  })
+
+  it.each([
+    { retire: 'root', respectGitignore: false, calls: ['list:'] },
+    { retire: 'root', respectGitignore: true, calls: ['list:'] },
+    { retire: 'first ignore file', respectGitignore: true, calls: ['list:', 'read:.rgignore'] },
+  ])('stops supervised DFS after $retire with respectGitignore=$respectGitignore', async ({ retire, respectGitignore, calls }) => {
+    const scope = featureScope()
+    const { auth, io } = searchFixture()
+    const reads = privateRemoteReads({ authorize: input => auth.authorize(input) })
+    const files = featureWith({ gate: createTestFeatureGate(scope), remote: io, authorization: reads.authorization })
+    let serving = true
+    const origin = scope.origin
+    const remote = reads.bind(files)(() => serving, ref => ref === origin ? () => serving : undefined)
+    io.listImpl = async () => {
+      if (retire === 'root') serving = false
+      return { entries: [
+        { name: 'child', type: 'directory' },
+        { name: '.rgignore', type: 'file' },
+        { name: '.ignore', type: 'file' },
+      ], truncated: false }
+    }
+    io.readImpl = async () => {
+      serving = false
+      return { kind: 'file', size: 0, complete: true, bytes: new Uint8Array() }
+    }
+    try {
+      const result = await remote.search(origin, {
+        sessionId: origin.session, environmentId: ENVIRONMENT, rootId: ROOT, authorization: TOKEN,
+        query: 'app', respectGitignore,
+      }, { signal: new AbortController().signal, deadlineMonoMs: performance.now() + 10_000 })
+      expect(result.ok).toBe(false)
+      expect(io.calls).toEqual(calls)
+    } finally {
+      await files.dispose()
+    }
+  })
 
   it('ACC-FILES-006 requires the independent search opt-in and sftp-search-v1 before any I/O and never inherits from preview', async () => {
     const base = tempBase()

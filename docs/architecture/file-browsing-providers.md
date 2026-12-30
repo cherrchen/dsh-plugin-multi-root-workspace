@@ -68,9 +68,23 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 
 受信 gate 请求通过 `argsHash`（完整请求去除授权令牌后的摘要）与 `limitsHash`（期限摘要）绑定，执行端请求由同一组采集值生成，任何准入后的调用方改写都不能使实际请求偏离准入摘要。`admit` 是实际 I/O 前的实质核验，且仅当调用方自己出示原 `OriginRef` 时才把 gate 复核的 origin 传给真实授权器，缓存 scope 或解析副本不能代替原件；`deliver` 是交付前的第二次核验，要求新 grant 的 `metadataKey` 与本操作首次准入绑定的 grant 完全一致并重新断言 binding；下载在每一帧与提交帧之间同样经此复核，取消也先核验再发 `downloadCancel` 且只在自有 `transferId` 上清理。会话丢失/替换、binding 或 incarnation 变化、grant 到期分别以 `session-unavailable`/`binding-changed`/固定码拒绝；已取回的字节与新建的预览资源在交付失败时丢弃或过期，绝不借用前次授权。`waitForAuthorizationChange` 仍是元数据租约：初验、通知触发的复验与最终核验都走真实授权器，租约存活期不做任何远端 I/O。预览资源记录绑定打开时的原 OriginRef 与会话字段，`readPreview`/`previewDestination(s)` 的每次核验都以记录字段连同 gate 复核的 origin 送入授权器。未安装 `remote`/`authorization` 端口时各操作保持 `provider-unavailable`；受管面板、原会话接入与部署证明属后续装配，此层不开放。
 
-**受管远端浏览。** [命令通道](../../src/command.ts)注册时固定受监督 Host 和面板实例。面板缺失、被替换或 Host 已退役时拒绝请求，禁止回退旧 Registry。当前生产装配尚未提供受管远端来源。受监督入口下七个冻结端点（remoteFiles.list/read/search/downloadStart/downloadNext/downloadCancel 与 remotes.waitForAuthorizationChange）由[私有面板适配器](../../src/production/managed-remote-panel.ts)服务：仅当该面板挂到 `startup.management.remoteFiles` 且装配方注入的窄受管回调集 `ManagedRemoteFiles` 活跃时受理。请求先按冻结 schema 解码，再按自身 `sessionId` 经[根会话核验](../../src/production/root-gate.ts)解析出原始活会话的来源 OriginRef；只有该引用、已解码请求与当次有界预算越过来源边界——适配器不构造 grant、Admission、scope 或部署拼写，也不查询兼容 Registry。每次异步应答前后复核挂载行、原 Authority/Host/连接、来源存活性、会话核验与预算；应答再按冻结 wire 形态复审后才成帧，read 与 downloadNext 以元数据加单个 `bytes` attachment 交付，downloadNext 另校验帧 offset 与请求一致。整文件冒充分帧、超界帧与未知错误一律固定码拒绝；真实装配点（受监督分支管理行的 remoteFiles 接线）未接入前全部请求保持拒绝，绝不回落旧 Registry `remoteFilesService`。
+**受管远端浏览。** [命令通道](../../src/command.ts)注册时固定受监督 Host 和面板实例。面板缺失、被替换或 Host 已退役时拒绝请求，禁止回退旧 Registry。受监督入口下七个冻结端点（remoteFiles.list/read/search/downloadStart/downloadNext/downloadCancel 与 remotes.waitForAuthorizationChange）由[私有面板适配器](../../src/production/managed-remote-panel.ts)服务：仅当该面板挂到 `startup.management.remoteFiles` 且装配方注入的窄受管回调集 `ManagedRemoteFiles` 活跃时受理。请求先按冻结 schema 解码，再按自身 `sessionId` 经[根会话核验](../../src/production/root-gate.ts)解析出原始活会话的来源 OriginRef；只有该引用、已解码请求与当次有界预算越过来源边界——适配器不构造 grant、Admission、scope 或部署拼写，也不查询兼容 Registry。每次异步应答前后复核挂载行、原 Authority/Host/连接、来源存活性、会话核验与预算；应答再按冻结 wire 形态复审后才成帧，read 与 downloadNext 以元数据加单个 `bytes` attachment 交付，downloadNext 另校验帧 offset 与请求一致。整文件冒充分帧、超界帧与未知错误一律固定码拒绝。
 
 面板按[远端失败分类](../contracts/remote-environments.md)保留首次中止原因。预算定时器触发或单调时钟达到截止点均算 `timeout`；两者之前的调用方撤销算 `cancelled`，即使来源在预算到期后才返回也不改判。面板不依据调用方提供的中止理由分类，请求结束时移除分类监听。
+
+**受监督来源映射。** [native](../../src/production/native.ts) 从同一次 `supervisedFiles` 返回值分离可选的 `remote`，交给[私有适配器](../../src/production/managed-remote-source.ts)。[launcher](../../src/production/launcher.ts) 仅在有该来源时挂载受管远端面板，交给安装方的 Files 仍限本地。缺槽时不挂载，来源失效或 `current()` 抛错时以 `provider-unavailable` 拒绝，复核不重读来源以改判首因，已记录的在途中断优先；普通 Files、客户端与旧 Registry 均不补位。原会话引用与预算单独传入，严格解码后的会话必须与原引用一致。浏览授权摘要原样传递，不能替代业务授权与部署证明。见[离线适配与拒绝测试](../../tests/contracts/managed-remote-source.spec.ts)。
+
+可选槽已接线，但[生产运行时](../../src/production/runtime.ts) 尚未向组合提供远端元数据存储或存储目录，挂载面板本身不能使生产读取可用。受管搜索在每次列举目录和读取忽略文件前复核私有来源，失效即终止遍历。
+
+| 冻结端点 | 受管适配与限制 |
+| --- | --- |
+| list | 透传环境、根和 POSIX 相对路径，空串表示根，不进行本地路径转换。 |
+| search | 仅根内搜索，透传环境、根、查询、排除路径、隐藏项和 Git 忽略设置。 |
+| read | `openPreview` 返回不透明资源，`readPreview` 消费资源。缺受管的一次读取与资源回收路径，不能绕过独立预览授权。 |
+| downloadStart | `remote.download` 内部持有传输，未向面板交付可继续使用的传输标识。 |
+| downloadNext | 同一方法返回整文件，未提供按 offset 取帧和最终提交帧的业务入口。 |
+| downloadCancel | `remote.downloadCancel` 接受传输标识，缺受管派发及与本面板启动的传输对应的归属证据。 |
+| waitForAuthorizationChange | 同名业务方法缺受管元数据派发。冻结成功应答只容许 `unchanged: true`，变更结果不能作为成功交付。 |
 
 ## 失败与安全边界
 
