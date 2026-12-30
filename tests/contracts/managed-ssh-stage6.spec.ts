@@ -1,6 +1,10 @@
 /** Private SSH boundary, development only. The provider, lifecycle, Session,
  * installer observations and Authority transport are fixtures. No deployment
  * credentials or remote I/O. The Host facade itself is the production code. */
+import { mkdirSync, symlinkSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { remoteMetadata } from '../../packages/distribution/src/internal/managed-remote-metadata.ts'
 import { randomUUID } from 'node:crypto'
 import { fixture } from '../support/managed-ssh-fixture.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -543,5 +547,103 @@ describe.each(['native', 'enhanced'] as const)('%s private SSH Host entry with s
     expect((await f.run(first)).ok).toBe(false)
     expect(f.transport.admitSsh).toHaveBeenCalledTimes(2)
     expect(f.adapter.execute).toHaveBeenCalledExactlyOnceWith(first)
+  })
+})
+
+describe('installed remote metadata evidence', () => {
+  it.each(['original', 'projection', 'binding', 'reading', 'rejection'])('rejects bindOrigin replacement at %s', async stage => {
+    const f = await fixture('enhanced')
+    Object.assign(f.startup, { management: { host: f.host } })
+    const { invocation: { origin }, budget } = f.request()
+    const original = f.transport.bindOrigin
+    const replacement = vi.fn(async () => ok(asU64('1')))
+    expect(f.control.bindOrigin).toBe(original)
+    expect(f.control.readRemoteGrants).not.toBe(f.transport.readRemoteGrants)
+    const replace = () => Object.assign(stage === 'projection' ? f.control : f.transport, { bindOrigin: replacement })
+    if (stage === 'binding') original.mockImplementationOnce(async () => { replace(); return ok(asU64('1')) })
+    else if (stage === 'reading') f.transport.readRemoteGrants.mockImplementationOnce(async () => { replace(); return ok([]) })
+    else if (stage === 'rejection') f.transport.readRemoteGrants.mockImplementationOnce(async () => { replace(); throw new Error('lost') })
+    else replace()
+    expect(await f.control.readRemoteGrants!(origin, budget)).toMatchObject({ ok: false })
+    expect(replacement).not.toHaveBeenCalled()
+    expect(f.transport.readRemoteGrants).toHaveBeenCalledTimes(stage === 'reading' || stage === 'rejection' ? 1 : 0)
+  })
+
+  it('retires a lease across an observed primary redirect and ignores a late old callback', async () => {
+    const f = await fixture('enhanced')
+    const base = f.session.header.cwd
+    const alias = join(base, 'observed')
+    const first = join(base, 'first')
+    const next = join(base, 'next')
+    mkdirSync(first)
+    mkdirSync(next)
+    const link = (to: string) => symlinkSync(to, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    link(first)
+    f.session.header.cwd = alias
+    const { invocation: { origin } } = f.request()
+    const initial = must(root.resolveRootLiveSession(f.ctx, origin))
+    const old = must(root.installedFileSource(f.ctx, origin)).observeRemote()!
+    expect(old.current()).toBe(true)
+    unlinkSync(alias)
+    link(next)
+    expect(must(root.resolveRootLiveSession(f.ctx, origin)).primaryRoot).not.toBe(initial.primaryRoot)
+    unlinkSync(alias)
+    link(first)
+    expect(must(root.resolveRootLiveSession(f.ctx, origin)).primaryRoot).toBe(initial.primaryRoot)
+    expect(old.signal.aborted).toBe(true)
+    const fresh = must(root.installedFileSource(f.ctx, origin)).observeRemote()!
+    expect(old.current()).toBe(false)
+    expect(fresh.current()).toBe(true)
+    expect(fresh.signal.aborted).toBe(false)
+  })
+
+  it.each(['disposed', 'created', 'replacement', 'missing', 'policy', 'transient'])('withdraws outstanding session signals on %s', async stage => {
+    const f = await fixture('enhanced')
+    const { invocation: { origin } } = f.request()
+    const source = must(root.installedFileSource(f.ctx, origin))
+    const remote = source.observeRemote()!
+    const { signal } = remote
+    expect(source.current()).toBe(true)
+    expect(signal.aborted).toBe(false)
+    const { primary } = remote
+    const input = { sessionId: origin.session, environmentId: 'test', rootId: 'root', authorization: 'a'.repeat(64) }
+    const authorize = vi.fn(async () => ok({ environmentId: input.environmentId, rootId: input.rootId,
+      purpose: 'list', grantDigest: input.authorization, capabilities: { read: true, list: true } }))
+    const metadata = remoteMetadata({ primary, environmentId: input.environmentId, rootId: input.rootId,
+      platform: 'linux', search: false }, { authorize } as unknown as Parameters<typeof remoteMetadata>[1],
+    () => ({ primary, owner: new AbortController().signal, session: signal, current: remote.current }),
+    new AbortController().signal, new AsyncLocalStorage(), () => true)
+    const waiting = metadata.authorizationWait(origin, input, testBudget(30_000))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(authorize).toHaveBeenCalledOnce()
+    if (stage === 'disposed') {
+      Object.assign(f.transport, { unbindOrigin: async () => ok('unbound') })
+      f.ctx.emit('session/disposed', f.session as never)
+    } else if (stage === 'created') {
+      f.ctx.emit('session/created', { ...f.session } as never)
+    } else if (stage === 'missing') {
+      Object.assign(f.ctx.get('sessions' as never) as object, { list: () => [] })
+      expect(root.rootHostSessions(f.ctx)).toEqual([])
+    } else if (stage === 'transient') {
+      const service = f.ctx.get('sandboxPolicy' as never) as unknown as { resolve(): unknown }
+      const spy = vi.spyOn(service, 'resolve').mockImplementationOnce(() => { throw new Error('unavailable') })
+      try {
+        expect(root.resolveRootLiveSession(f.ctx, origin).ok).toBe(false)
+      } finally { spy.mockRestore() }
+      expect(root.resolveRootLiveSession(f.ctx, origin).ok).toBe(true)
+    } else if (stage === 'replacement') {
+      Object.assign(f.ctx.get('sessions' as never) as object, { get: () => ({ ...f.session }) })
+      must(root.rootOriginOf(f.ctx, f.session.id))
+    } else {
+      f.startup.policyCurrent = () => false
+      expect(remote.current()).toBe(false)
+      f.startup.policyCurrent = () => true
+    }
+    expect(signal.aborted).toBe(true)
+    expect(await waiting).toMatchObject({ error: { code: 'binding-changed' } })
+    expect(authorize).toHaveBeenCalledOnce()
+    expect(remote.current()).toBe(false)
+    // Local reads still use their own live checks after a transient observation.
+    if (stage === 'transient' || stage === 'missing' || stage === 'policy') expect(source.current()).toBe(true)
   })
 })

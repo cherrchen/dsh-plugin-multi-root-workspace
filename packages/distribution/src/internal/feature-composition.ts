@@ -934,7 +934,8 @@ export async function createFeatureComposition(
   const reader = authority?.readRemoteGrants
   const privateReads = featureAdmissionRequired(options.host) && reader &&
     filesRemoteIo === filesBridge.io && filesAuthorization === filesBridge.authorization
-    ? privateRemoteReads(filesAuthorization, restricted ? { activeRead, signal: restricted.signal } : undefined) : undefined
+    ? privateRemoteReads(filesAuthorization, restricted ? { activeRead, signal: restricted.signal,
+      manifest: generationManifest, authorizer: remoteFeature.filesAuthorization } : undefined) : undefined
   const files = createFilesFeature({
     // Only the installed composition narrows its Files gate to the private
     // supervised slot; every other path keeps the ordinary gate identity.
@@ -1992,7 +1993,7 @@ export async function createFeatureComposition(
     const { filesEndpoint, filesAuthorization: authorizer } = remoteFeature
     const verify = authorizer.authorize
     const probe = authorizer.probe
-    registerRemoteReads(composition, (current, resolve) => bind(
+    registerRemoteReads(composition, (current, resolve, observe) => bind(
       () => !disposed && installationCurrent() && current() && composition.files === files && composition.remote === remoteFeature &&
         composition.filesRemoteBridge === filesBridge && options.host.authority === authority &&
         authority?.readRemoteGrants === reader && filesBridge.authorization === filesAuthorization &&
@@ -2004,6 +2005,7 @@ export async function createFeatureComposition(
         const check = resolve(origin)
         return check && (() => originStillLive(origin) && check())
       },
+      observe,
     ))
   }
   options.host.ownDispatch(() => { void dispose() })

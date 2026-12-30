@@ -319,7 +319,36 @@ const inactiveOwners = new WeakMap<ManagedHost, Readonly<{
   closed(): boolean
 }>>()
 
+// Install before Owner startup. Publish the replacement before aborting so
+// synchronous observers can never recapture the superseded generation.
+function createRemoteEpoch(ticket: ReturnType<typeof issueEvidence>) {
+  let current: AbortController | undefined = new AbortController()
+  const epoch = {
+    ticket,
+    signal: () => current?.signal,
+    checkPorts: undefined as (() => void) | undefined,
+    change(event: 'changed' | 'lost') {
+      const previous = current
+      if (!previous) return
+      current = event === 'changed' ? new AbortController() : undefined
+      if (!current) epoch.checkPorts = undefined
+      previous.abort()
+    },
+  }
+  return epoch
+}
+// Session installation wraps propose. The original bindOrigin port survives that projection.
+const ownerEpochs = new WeakMap<AuthorityControlFacade['bindOrigin'], {
+  epoch: ReturnType<typeof createRemoteEpoch>
+  facade: AuthorityControlFacade
+  bind: AuthorityControlFacade['bindOrigin']
+  read: AuthorityControlFacade['readRemoteGrants']
+  admit: AuthorityControlFacade['admitSsh']
+}>()
+
 type OrderedDispatch = Readonly<{
+  remoteEpoch?: () => AbortSignal | undefined
+  withdrawRemote?: () => void
   binding: RunBinding
   digest: Hash
   phase(): 'serving' | 'disposed' | undefined
@@ -418,7 +447,7 @@ export async function attachInstalledAuthority(dir: string, launch: InstalledAut
     ...(mediumGuard ? { mediumGuard } : {}),
     ...(boundaries && { policyCurrent: boundaries.policyCurrent, boundariesCurrent: boundaries.boundariesCurrent, protectedPaths: boundaries.protectedPaths, primaryDirectory: boundaries.primaryDirectory,
       maxAdditionalRoots: boundaries.maxAdditionalRoots }),
-  }, supervised, control, coldExit)
+  }, supervised, control, coldExit, ticket)
   if (!attached.ok) return installation && !verified() ? invalidate() : attached
   return withInstallationResources<Result<AuthorityHost>>(async own => {
     let transferred = false
@@ -514,6 +543,7 @@ async function openAuthorityHost(
   supervised?: () => OrderedDispatch | undefined,
   control?: ReturnType<typeof childExitPort>,
   coldExit?: Parameters<typeof createAuthorityOwner>[0]['orderedInstallation'],
+  ticket?: ReturnType<typeof issueEvidence>,
 ): Promise<Result<AuthorityHost>> {
   const { profile } = options
   const platform = hostPlatform(options.platform)
@@ -537,6 +567,7 @@ async function openAuthorityHost(
     throw new Error('authority host is not started')
   }
   const valid = () => !options.boundariesCurrent || options.boundariesCurrent()
+  const epoch = supervised && ticket ? createRemoteEpoch(ticket) : undefined
   let shutdown: Promise<void> | undefined
   const makeHost = (): AuthorityHost => ({
     get role() { return stateView().role },
@@ -551,7 +582,10 @@ async function openAuthorityHost(
       const peer = state.owner ?? state.follower
       if (!peer) return () => false
       const current = peer.captureConnection()
-      return () => peer === (state.owner ?? state.follower) && current() && valid()
+      return () => {
+        epoch?.checkPorts?.()
+        return peer === (state.owner ?? state.follower) && current() && valid()
+      }
     },
     get businessReady() {
       const peer = state.owner ?? state.follower
@@ -569,6 +603,7 @@ async function openAuthorityHost(
       state.owner = undefined
       state.follower = undefined
       shutdown = Promise.resolve().then(() => peer?.dispose())
+      epoch?.change('lost')
       return shutdown
     },
   })
@@ -671,6 +706,7 @@ async function openAuthorityHost(
     return opened
   }
   const owner = createAuthorityOwner({
+    ...(epoch ? { remoteEpochChanged: epoch.change } : {}),
     ...(options.mediumGuard ? { mediumCurrent: options.mediumGuard.current } : {}),
     locator: options.locator,
     ...(options.profileOperation ? { profileOperation: options.profileOperation } : {}),
@@ -711,6 +747,11 @@ async function openAuthorityHost(
   state.owner = owner
   const started = await owner.start(options.budget)
   if (started.ok) {
+    if (epoch) {
+      const facade = owner.facade
+      const bind = facade.bindOrigin
+      ownerEpochs.set(bind, { epoch, facade, bind, read: facade.readRemoteGrants, admit: facade.admitSsh })
+    }
     state.generation = owner.generation
     listenGeneration = owner.generation
     return ok(host())
@@ -1198,6 +1239,9 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   if (ticket && (!attested || (options.mode === 'enhanced' && !enhancedProviders) || options.capabilities || options.capabilityCatalog)) {
     return fail('invalid-composition', 'installation evidence is absent, replayed or mixed')
   }
+  const candidateEpoch = attested && ticket && options.mode === 'enhanced' && authority && role === 'owner'
+    ? ownerEpochs.get(authority.bindOrigin) : undefined
+  const remoteEpoch = candidateEpoch && candidateEpoch.epoch.ticket === ticket ? candidateEpoch.epoch : undefined
   const originalBinding = binding
   const sourceCatalog = attested?.catalog ?? options.capabilityCatalog
   const context = attested?.context ?? options.capabilityContext ?? binding.profile.id
@@ -1233,6 +1277,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
     if (dispatchCheck && !invalidated) {
       try { invalidated = !dispatchCheck() } catch { invalidated = true }
     }
+    if (invalidated) remoteEpoch?.change('lost')
     // The mandatory capability projection and the Authority axis describe
     // one synchronous observation. Each call still probes the live connection.
     const approved = attested?.approved()
@@ -1280,7 +1325,10 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
 
   const currentState = (): CompositionState => {
     const derived = deriveCompositionState(live())
-    if (derived.health === 'invalid-composition') invalidated = true
+    if (derived.health === 'invalid-composition') {
+      invalidated = true
+      remoteEpoch?.change('lost')
+    }
     if (derived.effective === null && derived.lastObserved === undefined && effective !== null) {
       lastObserved = { effective, health: derived.health }
     }
@@ -1474,11 +1522,13 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       return ok(() => {
         invalidated = true
         dispatchCheck = undefined
+        remoteEpoch?.change('lost')
       })
     },
      ownDispatch(close) { fenceRestores.push(close) },
      setAuthorityConnected(next) {
        connected = next
+       if (!next) remoteEpoch?.change('lost')
      },
      async confirmFeaturePlan(request) {
        const provider = options.bridge?.confirmFeaturePlan
@@ -1543,6 +1593,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       if (change.managed !== undefined) managed = change.managed
       capabilityResolver?.invalidate('binding-change')
       binding = next.value
+      remoteEpoch?.change('lost')
       capabilityResolver = bindCapabilities()
       currentState()
       return ok(binding)
@@ -1609,6 +1660,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
         if (failures.length) throw new AggregateError(failures, 'managed Host cleanup incomplete')
         cleanupComplete = true
       })
+      remoteEpoch?.change('lost')
       return cleanup
     },
   }
@@ -1654,8 +1706,27 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
         return 'disposed'
       }
     }
+    if (remoteEpoch && candidateEpoch) {
+      const { facade, bind, read, admit } = candidateEpoch
+      // Recheck both sides of the projection even on a reader checkpoint
+      // where no new metadata lease is being acquired.
+      remoteEpoch.checkPorts = () => {
+        try {
+          if (authority && hostObject.authority === authority && authority.bindOrigin === bind &&
+            facade.bindOrigin === bind && facade.readRemoteGrants === read && facade.admitSsh === admit &&
+            ownerEpochs.get(bind) === candidateEpoch) return
+        } catch { /* inaccessible ports lose their evidence */ }
+        remoteEpoch.change('lost')
+      }
+      remoteEpoch.checkPorts()
+    }
     supervisedDispatch.set(ticket, {
       binding: originalBinding, digest, phase, precheck,
+      ...(remoteEpoch ? { withdrawRemote: () => remoteEpoch.change('lost'), remoteEpoch() {
+        remoteEpoch.checkPorts?.()
+        if (!connectionAvailable() || effective !== 'enhanced') return undefined
+        return remoteEpoch.signal()
+      } } : {}),
       matches(request) {
         const runtime = request.runtime
         const state = currentState()
@@ -1754,7 +1825,16 @@ export function supervisedFiles(
     composition.managedHost === host && supervisedOps.get(host) === ops &&
     matchesEvidence(ticket, host) &&
     dispatch.binding === host.binding && dispatch.phase() === 'serving'
-  return managedFiles(host, composition, certified, serving, resolve, observe)
+  const epoch = dispatch.remoteEpoch
+  const remoteEpoch = epoch && (() => {
+    try {
+      const signal = serving() && epoch()
+      if (signal && !signal.aborted) return signal
+    } catch { /* lost evidence is terminal */ }
+    dispatch.withdrawRemote?.()
+    return undefined
+  })
+  return managedFiles(host, composition, certified, serving, resolve, observe, remoteEpoch)
 }
 
 const boundWorktreeReaders = new WeakSet<ManagedHost>()

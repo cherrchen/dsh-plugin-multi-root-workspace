@@ -15,11 +15,11 @@ date: 2026-12-30
 
 ## 组件与依赖
 
-在干净的 Stage 6 认证检出中，部署方调用 `manageCertifiedProfile`。该入口复用[候选双包校验](../../scripts/check-stage6-product.mjs)和[正式认证检查](../../scripts/check-formal-certification.mjs)，按实际系统、Node、ABI、DSH、Host、构建和包身份逐模式匹配唯一上下文。独立批准中的目录原件和上下文摘要必须一致。确认、安装、恢复及冷启动沿用同一份批准快照，失配不改选另一行。此检查不产生批准、认领或停写证明。
+部署方在干净的 Stage 6 认证检出中调用 `manageCertifiedProfile`。入口复用[候选双包校验](../../scripts/check-stage6-product.mjs)和[正式认证检查](../../scripts/check-formal-certification.mjs)，按实际系统、Node、ABI、DSH、Host、构建和包身份逐模式匹配唯一上下文。须匹配独立批准的目录原件和上下文摘要。确认、安装、恢复及冷启共用批准快照，失配不改选。检查不签发批准、认领或停写证明。
 
 隔离管理进程只从部署对象自身的 `managedSource` 取得[只读证明来源](../../scripts/lib/managed-capability-proof.mjs)。`inspectManagedEvidence()` 按独立管理渠道核对批准主体、授权依据摘要和索引摘要，`readManagedEvidence()` 读取相应的原始索引。管理入口在首次调用部署方的 `inspect` 前固定来源对象、两个方法和批准摘要，调用后立即复核。检查期间新增、撤下或替换来源，或更换读取方法，均在双包检查前拒绝。管理入口保留原绑定，将只读端口交给正式认证检查，并核对返回的 `capability.managedIndexSha256`。缺少来源仍交由正式检查报告缺证，不能从操作参数、配置、环境或安装包补齐。Provider 只匹配所选包的 `packageDigest`，构建输入摘要用于适配器。
 
-独立部署方持监督器并负责退役。获批子程序调用同包的 `serveInstalledHost` 装配 DSH，或经 `serveInheritedHost` 提供空闲宿主。单次同步状态投影共用一次连接观测。会话逐次核对租约与通道，换代重查，不跨调用复用。
+部署方持监督器并负责退役。获批子程序用同包的 `serveInstalledHost` 装配 DSH，或经 `serveInheritedHost` 提供空闲宿主。同步状态投影每次观测一次连接。会话逐次核对租约与通道，换代重查。
 
 两个入口在首次等待前固定部署方的 `inspect`、`readVerifiedCatalog`、`authorize` 与 `desiredEnhancedVersion`（含缺省）。只用原接收方和原方法，调用前后复查身份。交接时重验程序、部署批准、目录读端和检出原件，认证后按批准摘要重验索引字节。回调抛错、方法替换、目录字节变化或重检失败均永久关闭本次交接，嵌套调用发现的失效不能被外层成功覆盖。部署方返回的批准对象在操作确认前逐项快照：先固定批准种类，新装只保留操作标识并把 `verifyNoLegacy` 一次性绑定到原对象，旧域深拷贝认领并把 `verify` 一次性绑定到原对象，不展开返回方的可变对象，畸形批准同样拒绝。安装、恢复和监督器冷启沿用这些检查，观察到方法替换、来源替换、批准失效或原件不一致后，本次交接持续拒绝。恢复原值或同名方法也须由管理方重新发起。
 
@@ -29,11 +29,15 @@ date: 2026-12-30
 
 [私有交接](../../packages/distribution/src/internal/launch-evidence.ts)只向受管组合根传递一次性票据，绑定 Profile、HostRun、Host、模式、安装、制品、配置和连接。Desktop 和 TUI 驱动与受管启动按同一格式记录操作系统类型、空格及内核发行号，核验时不改写已有认证记录。实载 DSH 不匹配时在打开介质前拒绝。受管工具必须使用该绑定内的操作要求和能力目录。缺少所选模式的真实 Provider 组合或工具调度时不启用能力，不能从测试确认、外部目录或客户端标记恢复 Ready。
 
-受管启动对[操作要求](../../packages/distribution/src/internal/operation-needs.ts)逐行核验。`write` 及其六项已固定的可选文件效果沿用原摘要。其他已登记操作如有配置，必须匹配合同和拒绝范围，保留全部常规要求和每个条件下的能力下限。同一条件可拆成多行，单个能力数组内的标识须有效、唯一、已定义且未退役。启动时冻结包含附加约束的独立副本。缺少可选行不会阻止其他操作启动，未知行不能创建执行入口。每次实际调用仍须独立核验当前事实和准入。
+受管启动按[操作要求](../../packages/distribution/src/internal/operation-needs.ts)逐行核验。`write` 及其六项已固定的可选文件效果沿用原摘要。其他已配置登记项须匹配合同与拒绝范围，保留常规要求及各条件能力下限。同一条件可分行，数组内能力标识须有效、唯一、已定义且未退役。启动时冻结含附加约束的独立副本。缺可选行不阻塞其他操作，未知行不建入口。逐次核验当前事实与准入。
 
 仅 Enhanced 从[原部署](../../src/production/managed-boot.ts)自有的 `inspectRemoteFiles(binding, profile)` 取得[冻结原件](../../src/production/managed-remote-deployment.ts)。管理方独立核验隔离只读连接库、控制面和清单，将开启与风险确认绑定安装、Profile 和清单版本，换代或撤回前中止原信号。私有 `installedRemoteDeployment(ctx)` 只读连接和主机密钥，不承接授权。缺证关闭，失配、异常或退役永久拒绝迟交付。[运行时](../../src/production/managed-remote-runtime.ts)只将有效输入交给[受管列举与搜索](./file-browsing-providers.md)，不启用远端工具。见[离线测试](../../tests/contracts/managed-remote-deployment.spec.ts)。
 
 ## 数据流与生命周期
+
+仅持原监督票据的 Enhanced Owner 在启动前接入 Files 进程内通知。`remote-bind` 提交即同步换代并中止旧信号。读取前后核对原件与投影的 `bindOrigin` 身份。失证、结果不确定或退役即终止。Follower 无即时通知，拒绝远端面板。
+
+会话销毁或换代立即中止等待。无事件时，观测到会话或策略失效即撤回，不轮询。仅远端租约订阅。
 
 1. `verifyInstalledDistribution` 先检查管理方批准的归档 SHA-256，再用[发行包检查器](../../scripts/lib/packed-lifecycle.mjs)逐项核对独立安装目录的成员、权限、字节及包身份。加载前后核对目录和文件身份。依赖由受控宿主独立提供，包目录不得包含归档之外的文件，如嵌套依赖。
 2. 首次安装和恢复均先核实 Host 程序及能力目录。管理方提供具体操作的独立批准。交互终端展示 Host、安装摘要、Profile、Store、操作及来源摘要，需逐次输入当次确认码。旧域的具体映射由管理方显式提供。封存还须核对原计划、会话和请求并单独确认。安装、重启、卸载与重装确认都附带固定的 LC-1 风险说明：本 Host 保护未生效或被宿主强制全部撤除后，独立原生 Full 可能写入仍登记为只读的目录，其他 Host 的保护不变，已准入操作可稍后完成，已启动进程和旧终端后续命令保留原权限，回收需结束或重建。卸载与续办前置卸载范围限于该 Profile 与 Store 的关联运行、须先停止新准入并核验退役、不删除共享授权；重装前置说明不会自动恢复授权。无交互终端、取消或过期不批准。

@@ -16,7 +16,7 @@ import type { PanelRequest, RootView, RootsView } from '../../src/contract.ts'
 import type { FilesState } from '../../src/client/files-tree/store.ts'
 import * as client from '../../src/client/index.ts'
 import type { RemotesView } from '../../src/remote/panel-contract.ts'
-import type { RemoteFilesFailureCode, RemoteFilesListing } from '../../src/remote/files-contract.ts'
+import type { RemoteFilesFailureCode, RemoteFilesListing, RemoteFilesSearchResult } from '../../src/remote/files-contract.ts'
 
 /** One captured channel call. */
 export interface Call {
@@ -164,6 +164,7 @@ export interface RemoteStub {
   /** `remoteFiles.list` answers per request; a `{code}` answer is the coded failure; a Promise parks the call. */
   list: (request: { readonly relativePath: string; readonly authorization: string }) =>
     RemoteFilesListing | { readonly code: RemoteFilesFailureCode } | Promise<RemoteFilesListing | { readonly code: RemoteFilesFailureCode }>
+  readonly searchResult?: RemoteFilesSearchResult
   /** The lease behavior: park until `releaseWaits`, resolve unchanged, or fail with a code. */
   wait: 'park' | 'resolve' | { readonly code: RemoteFilesFailureCode }
 }
@@ -226,6 +227,9 @@ export function mount(withConnection = true, services: HostServices = {}, option
           return 'code' in outcome
             ? { ok: false, error: { code: outcome.code, message: outcome.code } }
             : { ok: true, value: outcome }
+        }
+        if (endpoint === 'remoteFiles.search' && options.remotes?.searchResult !== undefined) {
+          return { ok: true, value: options.remotes.searchResult }
         }
         if (endpoint === 'remotes.waitForAuthorizationChange' && options.remotes !== undefined) {
           remoteWaitCalls.push({ authorization: (payload as { readonly authorization: string }).authorization })

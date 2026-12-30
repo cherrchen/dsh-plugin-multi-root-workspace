@@ -1,3 +1,8 @@
+import { fileURLToPath } from 'node:url'
+import { openLaunchSupervisor } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
+import { authorityFixtureDirectory } from '../support/authority-host.ts'
+import { installCli } from '../support/managed-boot-fixture.ts'
+import { NODE_SOURCE_ARGS } from '../support/node-ts.ts'
 import { createFilesFeature } from '@dsh-plugin-multi-root-workspace/features/files'
 import { privateRemoteReads } from '../../packages/distribution/src/internal/managed-remote-files.ts'
 import { requireFeatureAdmission } from '../../packages/distribution/src/internal/feature-gate.ts'
@@ -25,7 +30,7 @@ import { createInitialSettings, type SettingsState } from '@dsh-plugin-multi-roo
 import type { HostContribution, HostPlanConfirmationRequest, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
 import { mountDshNativeWorld, startLifecycleAuthority, type DshNativeWorld, type LifecycleAuthorityHost } from '../support/lifecycle-fixtures.ts'
 import { testScope } from '../support/execution-fixtures.ts'
-import { asId } from '../support/application-memory.ts'
+import { asId, asU64 } from '../support/application-memory.ts'
 import { prepareProtectedStore } from '@dsh-plugin-multi-root-workspace/adapters/platform'
 import { createPlatformFixture } from '../support/platform-fixture.ts'
 
@@ -1200,3 +1205,35 @@ describe('S6-5 unified composition over a real ManagedHost', () => {
     await composition.dispose()
   }, 45_000)
 })
+
+const registrationCase = process.platform === 'win32'
+  ? 'keeps Enhanced grants empty across processes without Windows initiator evidence'
+  : 'persists a confirmed Enhanced remote binding across independent Authority processes'
+it(registrationCase, async () => {
+  const base = authorityFixtureDirectory('owner')
+  cleanup.push(() => rmSync(base, { recursive: true, force: true }))
+  const { plan, options } = await installCli(base, sha256Hex('cli'))
+  const version = asU64('1')
+  for (const phase of ['register', 'read']) {
+    const root = join(base, phase)
+    mkdirSync(root, { mode: 0o700 })
+    const supervisor = await openLaunchSupervisor({
+      root, profile: plan.profile, host: 'cli', inspect: options.inspect,
+      entry: fileURLToPath(new URL('../support/remote-binding-child.ts', import.meta.url)),
+      args: [base, phase], execArgv: NODE_SOURCE_ARGS,
+      desiredEnhancedVersion: () => version,
+      confirmRestart: async p => p.mode === 'enhanced' && p.version === version && p.host === 'cli',
+      confirm: async () => false,
+    })
+    try {
+      const first = supervisor.start()
+      expect(await first.ready).toBe(true)
+      const next = await supervisor.activateEnhanced(first.run, version, Date.now() + 60_000)
+      expect(await next.ready).toBe(true)
+      expect(await next.stop()).toBe(true)
+    } finally { await supervisor.close() }
+  }
+  const digest = (phase: string) => readFileSync(join(base, phase + '.digest'), 'utf8')
+  expect(digest('register')).toMatch(/^[a-f0-9]{64}$/u)
+  expect(digest('read')).toBe(digest('register'))
+}, 60_000)

@@ -20,6 +20,7 @@ import {
   REMOTE_FILES_READ,
   REMOTE_FILES_SEARCH,
   REMOTE_FILES_SEARCH_LIMITS,
+  REMOTE_FILES_SEARCH_TRANSPORT,
   REMOTE_FILE_PREVIEW_LIMITS,
 } from '../../src/remote/files-contract.ts'
 import type { ConnectionRpcHandlerResult } from '@deepseek-ai/dsh-client-connection'
@@ -35,6 +36,13 @@ import {
 
 const AUTH = 'a'.repeat(64)
 const TRANSFER = '11111111-2222-4333-8444-555555555555'
+
+const endpointView = {
+  environmentId: 'env-a1', rootId: 'root-1', path: '/data', platform: 'linux', state: 'registered',
+  actions: ['read'], transfers: [], browseAuthorization: AUTH, search: REMOTE_FILES_SEARCH_TRANSPORT,
+  capabilities: { read: true, write: false, exec: false, send: false, receive: false },
+}
+const view = { primaryRoot: '/primary', mode: 'read-only', status: { state: 'ready' }, endpoints: [endpointView] }
 
 const requests = {
   list: (sessionId: string) => ({ sessionId, environmentId: 'env-a1', rootId: 'root-1', relativePath: '', authorization: AUTH }),
@@ -60,6 +68,7 @@ function fixture(options: { serve?: boolean } = {}) {
   const originB = Object.freeze({ session: sessionB.id, epoch: 'epoch/b', hostRun: 'run/1' }) as unknown as OriginRef
   const origins = new Map<string, OriginRef>([[sessionA.id, originA], [sessionB.id, originB]])
   const lives = new Map<string, { session: unknown }>([[sessionA.id, { session: sessionA }], [sessionB.id, { session: sessionB }]])
+  for (const live of lives.values()) Object.assign(live, { sessionCwd: sessionA.header.cwd })
   const host = {
     connection: 1,
     ready: true,
@@ -90,6 +99,7 @@ function fixture(options: { serve?: boolean } = {}) {
   const call = (impl: () => Promise<Result<unknown>>) =>
     vi.fn(async (_origin: OriginRef, _request: unknown, _budget: Budget) => await impl())
   const mock = {
+    discover: call(async () => ok(view)),
     list: call(async () => ok({ entries: [{ name: 'a.txt', type: 'file' }], truncated: false })),
     read: call(async () => ok({ kind: 'file', size: 4, modifiedAt: 7, complete: true, bytes: new Uint8Array([1, 2, 3, 4]) })),
     search: call(async () => ok({ matches: [{ path: 'dir/a.txt', type: 'file' }], incomplete: false, truncated: false })),
@@ -98,7 +108,7 @@ function fixture(options: { serve?: boolean } = {}) {
     downloadCancel: call(async () => ok({ cancelled: true })),
     authorizationWait: call(async () => ok({ unchanged: true })),
   }
-  const source: ManagedRemoteFiles = { current: vi.fn(() => serving), ...mock }
+  const source: ManagedRemoteFiles = { current: vi.fn(() => serving), metadataCurrent: () => true, ...mock }
   const registry = { remoteFilesService: { list: vi.fn(), read: vi.fn(), search: vi.fn(), downloadStart: vi.fn(), downloadNext: vi.fn(), downloadCancel: vi.fn(), waitForAuthorizationChange: vi.fn() } }
   ;(ctx as { multiRootRegistry?: unknown }).multiRootRegistry = registry
   const panel = createManagedRemotePanel(ctx, source)
@@ -131,6 +141,7 @@ describe('managed remote files panel', () => {
     const invoke = handlers.get(PANEL_CHANNEL)!
     const id = sessionA.id
     const replies = [
+      ['remotes', { sessionId: id }],
       [REMOTE_FILES_LIST, requests.list(id)],
       [REMOTE_FILES_READ, requests.read(id)],
       [REMOTE_FILES_SEARCH, requests.search(id)],
@@ -159,6 +170,58 @@ describe('managed remote files panel', () => {
     expect(failCode(await invoke(REMOTE_FILES_LIST, requests.list(id)))).toBe('provider-unavailable')
     expect(mock.list).toHaveBeenCalledTimes(1)
     for (const fn of Object.values(registry.remoteFilesService)) expect(fn).not.toHaveBeenCalled()
+  })
+
+  it('accepts only a session and a single registered read-only projection', async () => {
+    const { panel, mount, mock, sessionA, stop } = fixture()
+    mount()
+    const request = { sessionId: sessionA.id }
+    expect(failCode(await panel.dispatch('remotes', { ...request, rootId: 'root' }))).toBe('panel/bad-request')
+    expect(mock.discover).not.toHaveBeenCalled()
+    expect(await panel.dispatch('remotes', request)).toEqual(ok(view))
+    for (const invalid of [
+      { ...view, primaryRoot: '/other' }, { ...view, endpoints: [endpointView, endpointView] },
+      { ...view, status: { state: 'ready', diagnostic: 'private' } },
+      ...[{ target: 'private' }, { preview: 'extra' }, { path: '../bad' }, { browseAuthorization: '' },
+        { actions: ['read', 'write'] }, { capabilities: { ...endpointView.capabilities, exec: true } },
+      ].map(fields => ({ ...view, endpoints: [{ ...endpointView, ...fields }] })),
+    ]) {
+      mock.discover.mockResolvedValueOnce(ok(invalid))
+      expect(failCode(await panel.dispatch('remotes', request))).toBe('provider-unavailable')
+    }
+    const pending = panel.dispatch('remotes', request)
+    stop()
+    expect(failCode(await pending)).toBe('provider-unavailable')
+  })
+
+  it('checks the original metadata budget after decoding discovery and wait replies', async () => {
+    const { panel, mount, source, mock, sessionA } = fixture()
+    mount()
+    const check = vi.fn((_budget: Budget) => false)
+    Object.assign(source, { metadataCurrent: check })
+    for (const [endpoint, payload, method] of [
+      ['remotes', { sessionId: sessionA.id }, mock.discover],
+      [REMOTE_FILES_AUTHORIZATION_WAIT, requests.wait(sessionA.id), mock.authorizationWait],
+    ] as const) {
+      expect(failCode(await panel.dispatch(endpoint, payload))).toBe('provider-unavailable')
+      expect(check.mock.lastCall?.[0]).toBe(method.mock.calls[0]![2])
+    }
+    expect(check.mock.calls[0]![0]).not.toBe(check.mock.calls[1]![0])
+  })
+
+  it('propagates cancellation to discovery and lease budgets and discards late success', async () => {
+    const { panel, mount, mock, sessionA } = fixture()
+    mount()
+    for (const [endpoint, payload, method] of [
+      ['remotes', { sessionId: sessionA.id }, mock.discover],
+      [REMOTE_FILES_AUTHORIZATION_WAIT, requests.wait(sessionA.id), mock.authorizationWait],
+    ] as const) {
+      const controller = new AbortController()
+      const pending = panel.dispatch(endpoint, payload, controller.signal)
+      controller.abort()
+      expect(method.mock.calls[0]![2].signal.aborted).toBe(true)
+      expect(failCode(await pending)).toBe('cancelled')
+    }
   })
 
   it('exposes only the seven frozen endpoints and nothing else', () => {

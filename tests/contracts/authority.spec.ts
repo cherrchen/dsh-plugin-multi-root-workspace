@@ -151,6 +151,7 @@ type SshTrust = { serving: boolean; active: boolean; peer: boolean; install: Ret
 
 function createHarness(options: {
   ssh?: SshTrust
+  remoteEpochChanged?: (event: 'changed' | 'lost') => void
   closureSource?: 'missing' | 'unavailable'
   seed?: FakeStoreSeed
   profile?: Partial<Profile>
@@ -180,6 +181,7 @@ function createHarness(options: {
   const transport = new FakeTransport(() => holder.owner?.generation ?? ZERO_U64)
   const closures = new AdapterClosures()
   const owner = createAuthorityOwner({
+    ...(options.remoteEpochChanged ? { remoteEpochChanged: options.remoteEpochChanged } : {}),
     ...(options.ssh ? {
       orderedInstallation: () => options.ssh?.serving ? {
         profile, gen: holder.owner!.generation, install: options.ssh.install,
@@ -1381,14 +1383,34 @@ describe('S6-2 Authority shared logic', () => {
       }
     })
 
+    it('withdraws the original Owner connection synchronously on disconnect', async () => {
+      const events: string[] = []
+      const h = await startHarness({ remoteEpochChanged: event => events.push(event) })
+      try {
+        const disconnected = h.owner.facade.disconnect()
+        expect(events).toEqual(['lost'])
+        await disconnected
+      } finally { await h.owner.dispose() }
+    })
+
+    it('withdraws the Owner signal before asynchronous retirement starts', async () => {
+      const events: string[] = []
+      const h = await startHarness({ remoteEpochChanged: event => events.push(event) })
+      const closing = h.owner.dispose()
+      expect(events).toEqual(['lost'])
+      await closing
+    })
+
     it('keeps the original receipt after a high-water update fails following commit', async () => {
-      const h = await startHarness()
+      const events: string[] = []
+      const h = await startHarness({ remoteEpochChanged: event => events.push(event) })
       try {
         expect(await h.owner.start(h.budget())).toEqual(ok({ gen: h.owner.generation }))
         expect(h.leaseProvider.acquireCount).toBe(1)
         h.store.identity.advanceHighWater = () => fail('store-unavailable', 'index unavailable')
         const result = await protoAdd(h, '/committed', 'read-only')
         expect(result).toMatchObject({ error: { code: 'outcome-unknown' } })
+        expect(events).toEqual(['lost'])
         const committed = h.store.commits[0]!
         expect(await h.owner.facade.receipt(h.origin, committed.request, h.budget())).toMatchObject({
           ok: true, value: { rev: committed.rev },
@@ -2532,8 +2554,8 @@ describe('Follower over the Owner request dispatcher', () => {
     } finally { await follower.dispose(); await h.owner.dispose() }
   })
 
-  async function pair(ssh?: SshTrust) {
-    const h = await startHarness({ prepare: false, ...(ssh ? { ssh } : {}) })
+  async function pair(ssh?: SshTrust, remoteEpochChanged?: (event: 'changed' | 'lost') => void) {
+    const h = await startHarness({ prepare: false, ...(remoteEpochChanged ? { remoteEpochChanged } : {}), ...(ssh ? { ssh } : {}) })
     const profile = { ...h.profile, run: asId(randomUUID()) }
     const origin = originOf(profile, h.key)
     const follower = createAuthorityFollower({ profile, transport: h.transport, health: fakeHash('health'),
@@ -2563,7 +2585,11 @@ describe('Follower over the Owner request dispatcher', () => {
   })
 
   it('commits remote grants through the Owner and rejects stale replacements and foreign keys', async () => {
-    const { h, follower, api, b, origin, profile } = await pair()
+    const events: string[] = []
+    const { h, follower, api, b, origin, profile } = await pair(undefined, event => {
+      events.push(event)
+      throw new Error('observer failure')
+    })
     function value<T>(result: Result<T>): T {
       if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
       return result.value
@@ -2619,7 +2645,9 @@ describe('Follower over the Owner request dispatcher', () => {
         const token = value(await api.approve(plan.id, interaction, b))
         return api.submit(plan.id, token, asId(randomUUID()), b)
       }
+      expect(events).toEqual([])
       const receipt = value(await submit())
+      expect(events).toEqual(['changed'])
       expect(value(await api.receipt(origin, receipt.request, b))).toEqual(receipt)
       expect(value(await api.readRemoteGrants!(ref, b))).toEqual([record])
       const sshInvocation = (overrides: Partial<Invocation> = {}): Invocation => ({
@@ -2647,6 +2675,7 @@ describe('Follower over the Owner request dispatcher', () => {
         ok: false, error: { code: 'admission-denied' },
       })
       expect(await submit()).toMatchObject({ ok: false, error: { code: 'plan-mismatch' } })
+      expect(events).toEqual(['changed'])
       const foreignBase = { ...base, key: keyOf('/foreign') }
       const foreign = value(await api.bindSelection({
         kind: 'remote-bind', origin: ref, record: { ...foreignBase, digest: remoteGrantDigest(foreignBase) }, expected: null,

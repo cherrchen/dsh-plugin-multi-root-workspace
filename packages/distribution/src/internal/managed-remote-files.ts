@@ -1,29 +1,34 @@
+import { panelTarget, remoteMetadata, type PanelObservation } from './managed-remote-metadata.ts'
 import { fail, type Budget, type OriginRef, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type {
   FilesFeature, RemoteFilesAuthorizationPort, RemoteListInput, RemoteSearchInput,
 } from '@dsh-plugin-multi-root-workspace/features/files'
 
-export type SupervisedRemoteFiles = Readonly<{
+export type SupervisedRemoteFiles = Partial<ReturnType<typeof remoteMetadata>> & Readonly<{
   current(): boolean
   list(origin: OriginRef, request: RemoteListInput, budget: Budget): Promise<Result<unknown>>
   search(origin: OriginRef, request: RemoteSearchInput, budget: Budget): Promise<Result<unknown>>
 }>
 
 type Current = () => boolean
-export type BindRemoteReads = (current: Current, resolve: (origin: OriginRef) => Current | undefined) => SupervisedRemoteFiles
+export type BindRemoteReads = (current: Current, resolve: (origin: OriginRef) => Current | undefined,
+  observe?: (origin: OriginRef) => PanelObservation | undefined) => SupervisedRemoteFiles
 
 // Only the engine sees this wrapper. Neither the public bridge nor the
 // caller's request can acquire or populate the per-composition table.
 export function privateRemoteReads(port: RemoteFilesAuthorizationPort, restriction?: {
   activeRead: import('node:async_hooks').AsyncLocalStorage<() => boolean>
   signal: AbortSignal
+  manifest?: unknown
+  authorizer?: import('@dsh-plugin-multi-root-workspace/features/remote').RemoteFilesAuthorizationPortShape
 }) {
   const supervisedRemoteReads = new WeakMap<object, Current>()
   const authorization = Object.freeze({ ...port, supervisedRemoteReads })
   const bind = (files: FilesFeature): BindRemoteReads => {
     const list = files.remoteList
     const search = files.remoteSearch
-    return (current, resolve) => {
+    const target = panelTarget(restriction?.manifest)
+    return (current, resolve, observe) => {
       const ready = () => current() && files.remoteList === list && files.remoteSearch === search
       const stale = () => fail<never>('session-unavailable', 'the remote files session is unavailable')
       async function run<T extends RemoteListInput>(
@@ -62,6 +67,8 @@ export function privateRemoteReads(port: RemoteFilesAuthorizationPort, restricti
         }
       }
       return Object.freeze({
+        ...(target && restriction?.authorizer && observe
+          ? remoteMetadata(target, restriction.authorizer, observe, restriction.signal, restriction.activeRead, ready) : {}),
         current: ready,
         list: (origin, request, budget) => run(origin, request, budget, list),
         search: (origin, request, budget) => run(origin, request, budget, search),

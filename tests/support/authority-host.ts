@@ -104,7 +104,9 @@ export type AuthorityTestHostOptions = {
   readonly agent?: Id
   readonly policy?: Hash
   readonly cwd?: string
-  readonly ownerOptions?: Pick<AuthorityHostOptions, 'maxAdditionalRoots' | 'protectedPaths' | 'planTtlMs'>
+  readonly installedLocator?: Hash
+  readonly ownerOptions?: Pick<AuthorityHostOptions, 'maxAdditionalRoots' | 'protectedPaths' | 'planTtlMs' |
+    'mediumGuard' | 'primaryDirectory' | 'boundariesCurrent' | 'policyCurrent' | 'install' | 'artifact' | 'activation'>
   readonly health?: Hash
   readonly physicalFactory?: (references: AuthorityReferences) => PhysicalIdentity
   readonly fakePhysicalPaths?: readonly string[]
@@ -186,9 +188,10 @@ export async function startAuthorityTestHost(options: AuthorityTestHostOptions):
     policy: options.policy ?? hash('policy'),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
   })
-  const locator = profile.anchor
+  const locator = options.installedLocator ?? profile.anchor
   const paths = authorityStorePaths(options.root, store)
   if (!statSync(paths.database, { throwIfNoEntry: false })?.size) {
+    if (options.installedLocator !== undefined) throw new Error('missing installed Authority')
     const provisioned = await provisionAuthorityStore({
       root: options.root, profile, locator, operation: asId(randomUUID()), budget,
       ...(options.platform === undefined ? {} : { platform: options.platform }),

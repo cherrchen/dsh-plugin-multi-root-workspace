@@ -15,7 +15,7 @@ import { NODE_CHILD_WARNING_ARGS, SOURCE_LOADER_PATH } from '../support/node-ts.
 const install = asHash('1'.repeat(64))
 const coreDigest = asHash('2'.repeat(64))
 const overlayDigest = asHash('3'.repeat(64))
-async function installCli(base: string, artifact: ReturnType<typeof asHash>) {
+export async function installCli(base: string, artifact: ReturnType<typeof asHash>) {
   ensureWindowsUserOwner()
   const dir = join(base, 'primary')
   const endpointDirectory = join(base, 'ipc')

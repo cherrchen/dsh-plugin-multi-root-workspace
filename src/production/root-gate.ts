@@ -172,6 +172,22 @@ interface RootPolicyService {
 }
 
 const sessionEpochs = new WeakMap<Session, Id>()
+type RemoteLifetime = { primary: string; primaryRoot: string; cwd: string; epoch: Id; controller: AbortController; policy: string; limits: string }
+const remoteSessions = new WeakMap<Context, Map<string, RemoteLifetime>>()
+
+function withdrawSession(root: Context, id: string, lifetime: RemoteLifetime) {
+  const sessions = remoteSessions.get(root)
+  if (sessions?.get(id) === lifetime) sessions.delete(id)
+  lifetime.controller.abort()
+}
+
+function observeSession(root: Context, id: string, session: Session | undefined) {
+  const previous = remoteSessions.get(root)?.get(id)
+  if (previous && (!session || session.id !== id || sessionEpochs.get(session) !== previous.epoch)) {
+    withdrawSession(root, id, previous)
+  }
+}
+
 const observedRoots = new WeakSet<Context>()
 const authorityRefs = new WeakMap<RootLiveSession, OriginRef>()
 
@@ -180,9 +196,12 @@ function sessionsOf(ctx: Context): RootSessionStore | undefined {
   if (sessions && !observedRoots.has(ctx)) {
     // A detached Session object can itself be entered again on newer hosts.
     const on = ctx.on as unknown as (event: string, fn: (session: Session) => void, options: { global: boolean }) => unknown
+    on.call(ctx, 'session/created', session => observeSession(ctx, session.id, session), { global: true })
     on.call(ctx, 'session/disposed', session => {
       const epoch = sessionEpochs.get(session)
       sessionEpochs.delete(session)
+      const remote = remoteSessions.get(ctx)?.get(session.id)
+      if (remote && remote.epoch === epoch) withdrawSession(ctx, session.id, remote)
       const host = installedAuthority(ctx)?.host
       if (host && epoch) {
         const binding = removeInstalledSession(host, session, epoch)
@@ -254,6 +273,11 @@ export function rootHostSessions(ctx: Context): readonly HostSession[] {
   } catch {
     return []
   }
+  const tracked = remoteSessions.get(root)
+  if (tracked?.size && typeof sessions.list === 'function') {
+    const live = new Map(list.map(session => [String(session.id), session]))
+    for (const id of [...tracked.keys()]) observeSession(root, id, live.get(id))
+  }
   const result: HostSession[] = []
   for (const session of list) {
     const epoch = rootSessionEpoch(session)
@@ -269,6 +293,7 @@ export function rootOriginOf(ctx: Context, sessionId: string): Result<OriginRef>
   const root = productionRootContext(ctx)
   const sessions = sessionsOf(root)
   if (sessions === undefined || typeof sessions.get !== 'function') {
+    observeSession(root, sessionId, undefined)
     return fail('session-stale', 'the sessions service is unavailable')
   }
   let session: Session | undefined
@@ -277,6 +302,7 @@ export function rootOriginOf(ctx: Context, sessionId: string): Result<OriginRef>
   } catch {
     session = undefined
   }
+  observeSession(root, sessionId, session)
   if (session === undefined) return fail('session-stale', `session "${sessionId}" is not live`)
   const epoch = rootSessionEpoch(session)
   if (epoch.length === 0) return fail('session-stale', 'the live Session has no identity')
@@ -299,6 +325,7 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
   }
   const sessions = sessionsOf(root)
   if (sessions === undefined || typeof sessions.get !== 'function') {
+    observeSession(root, origin.session, undefined)
     return fail('session-stale', 'the sessions service is unavailable')
   }
   let session: Session | undefined
@@ -307,31 +334,42 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
   } catch {
     session = undefined
   }
+  observeSession(root, origin.session, session)
   if (session === undefined) return fail('session-stale', 'the feature invocation does not resolve to one live Session')
   const epoch = rootSessionEpoch(session)
   if (epoch === '' || origin.epoch !== epoch || String(session.id) !== origin.session) {
     return fail('session-stale', 'the feature origin epoch does not match the live Session')
   }
+  // A second request can observe a transient loss while an earlier lease is quiet.
+  // Never retire a replacement that was created during policy resolution.
+  const observed = remoteSessions.get(root)?.get(origin.session)
+  const withdraw = () => {
+    if (observed?.epoch === epoch) withdrawSession(root, origin.session, observed)
+  }
+  const stale = (message: string) => {
+    withdraw()
+    return fail<never>('session-stale', message)
+  }
   const sessionCwd = rootSessionCwd(session)
-  if (sessionCwd === undefined) return fail('session-stale', 'the live Session has no original cwd')
+  if (sessionCwd === undefined) return stale('the live Session has no original cwd')
   let primaryRoot: string
   try {
     primaryRoot = canonicalPath(sessionCwd)
   } catch {
-    return fail('session-stale', 'the live Session origin cwd cannot be canonicalized')
-  }
-  const policyService = policyServiceOf(root)
-  if (policyService === undefined || typeof policyService.resolve !== 'function') {
-    return fail('session-stale', 'the live Session policy cannot be resolved: sandboxPolicy is unavailable')
+    return stale('the live Session origin cwd cannot be canonicalized')
   }
   let policy: SandboxExecutionPolicy
   try {
-    policy = policyService.resolve({ session })
+    const service = policyServiceOf(root)
+    if (!service || typeof service.resolve !== 'function') {
+      return stale('the live Session policy cannot be resolved: sandboxPolicy is unavailable')
+    }
+    policy = structuredClone(service.resolve({ session }))
   } catch (error) {
-    return fail('session-stale', `the live Session policy cannot be resolved: ${error instanceof Error ? error.message : String(error)}`)
+    return stale(`the live Session policy cannot be resolved: ${error instanceof Error ? error.message : String(error)}`)
   }
   if (policy === null || typeof policy !== 'object' || typeof policy.mode !== 'string' || typeof policy.workspaceRoot !== 'string') {
-    return fail('session-stale', 'the live Session policy is incomplete')
+    return stale('the live Session policy is incomplete')
   }
   const normalized: OriginRef = Object.freeze({ session: origin.session, epoch, hostRun: identity.hostRun })
   const live: RootLiveSession = {
@@ -340,7 +378,7 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
     origin: normalized,
     sessionCwd,
     effectiveCwd: rootSessionEffectiveCwd(root, session, sessionCwd),
-    policy: structuredClone(policy),
+    policy,
     primaryRoot,
   }
   const host = installedAuthority(root)?.host
@@ -351,8 +389,17 @@ export function resolveRootLiveSession(ctx: Context, origin: OriginRef): Result<
           String(session.id) === normalized.session && sessionsOf(root)?.get?.(session.id) === session
       } catch { return false }
     })
-    if (!ref.ok) return ref
+    if (!ref.ok) {
+      withdraw()
+      return ref
+    }
     authorityRefs.set(live, ref.value)
+  }
+  if (observed?.epoch === epoch) {
+    try {
+      if (observed.primary !== sessionCwd || observed.primaryRoot !== primaryRoot || observed.cwd !== live.effectiveCwd ||
+        observed.policy !== sha256Hex(canonicalJson(live.policy))) withdraw()
+    } catch { withdraw() }
   }
   return ok(live)
 }
@@ -1083,8 +1130,20 @@ function prepareInstalledSsh(
   if (!ticket || !supervisedEntry || !admit) return
   const connected = peer.captureConnection()
   const used = new WeakSet<object>()
+  const bind = facade.bindOrigin
   const read = facade.readRemoteGrants
   if (read) {
+    // A rejected transport promise must also run the post-call checkpoint.
+    const checked = async <T>(current: () => boolean, run: () => Promise<Result<T>>) => {
+      if (!current()) return sshChanged()
+      try {
+        const result = await run()
+        return current() ? result : sshChanged()
+      } catch {
+        current()
+        return sshChanged()
+      }
+    }
     // A grant read binds metadata to the actual Session, not to its spelling.
     // Only the original record and budget can enter Files verification once.
     type Pending = { origin: OriginRef; budget: Budget; wire: Origin; record: RemoteGrantRecord; current(): boolean }
@@ -1097,8 +1156,8 @@ function prepareInstalledSsh(
         if (!active.has(source) || !source.current()) return sshChanged()
         const { record, wire } = source.pending
         // A read can veto a superseded admission, never supply a missing one.
-        const fresh = await read.call(facade, structuredClone(wire), source.budget)
-        if (!fresh.ok || !source.current()) return sshChanged()
+        const fresh = await checked(source.current, () => read.call(facade, structuredClone(wire), source.budget))
+        if (!source.current() || !fresh.ok) return sshChanged()
         const matches = fresh.value.filter(item => item.environmentId === record.environmentId && item.rootId === record.rootId)
         return matches.length === 1 && isDeepStrictEqual(matches[0], record) ? ok(true) : sshChanged()
       },
@@ -1120,17 +1179,17 @@ function prepareInstalledSsh(
           host.authority !== control || host.binding !== binding || managed.currentRegistration !== registration ||
           budget.deadlineMonoMs !== deadlineMonoMs || budget.signal !== signal || !guard.check().ok ||
           managed.launch.ticket !== ticket || !managed.launch.supervisedEntry || facade.admitSsh !== admit ||
+          facade.bindOrigin !== bind || control.bindOrigin !== bind ||
           control.readRemoteGrants !== reader || facade.readRemoteGrants !== read || !peer.businessReady) return false
         const fresh = recheckLiveSession(root, live.value)
         const ref = sessionProposalRef(peer, origin, true)
         return fresh.ok && ref.ok && ref.value.session === wire.session &&
           isDeepStrictEqual(managedSessionOrigin(root, fresh.value), wire)
       }
-      if (!current()) return sshChanged()
-      const bound = await facade.bindOrigin(structuredClone(wire), budget)
-      if (!bound.ok || !current()) return sshChanged()
-      const rows = await read.call(facade, structuredClone(wire), budget)
-      if (!rows.ok || !current()) return sshChanged()
+      const bound = await checked(current, () => bind.call(facade, structuredClone(wire), budget))
+      if (!bound.ok) return sshChanged()
+      const rows = await checked(current, () => read.call(facade, structuredClone(wire), budget))
+      if (!current() || !rows.ok) return sshChanged()
       const result = structuredClone(rows.value)
       for (const row of result) {
         if (!isDeepStrictEqual(row.key, wire.key)) return sshChanged()
@@ -1295,6 +1354,8 @@ export function installedFileSource(ctx: Context, ref: OriginRef) {
   const service = raw(scopeServiceOf(root))
   if (!live.ok || !service || service.toolAccessInvalid || service.dshHomeConfig.kind === 'invalid' ||
     !sessionProposalRef(peer, ref).ok) {
+    const previous = remoteSessions.get(root)?.get(ref.session)
+    if (previous?.epoch === ref.epoch) withdrawSession(root, ref.session, previous)
     return fail<never>('session-stale', 'original file Session required')
   }
   const policy = sha256Hex(canonicalJson(live.value.policy))
@@ -1308,7 +1369,38 @@ export function installedFileSource(ctx: Context, ref: OriginRef) {
       sha256Hex(canonicalJson(fresh.value.policy)) === policy &&
       sha256Hex(canonicalJson(['files', fresh.value.effectiveCwd, service.dshHomeConfig])) === limits
   }
-  return ok({ policy, limits, namespace, current, management: (budget: Budget) => readInstalledRoots(root, ref, budget, 'management') })
+  // Local Files, Skills and Worktree readers never acquire a remote lifetime.
+  const observeRemote = (): { primary: string; signal: AbortSignal; current(): boolean } | undefined => {
+    const { session: id, epoch } = live.value.origin
+    const captured = remoteSessions.get(root)?.get(id)
+    let valid = false
+    try { valid = current() } finally {
+      if (!valid && captured?.epoch === epoch) withdrawSession(root, id, captured)
+    }
+    if (!valid) return
+    let sessions = remoteSessions.get(root)
+    if (!sessions) {
+      sessions = new Map()
+      remoteSessions.set(root, sessions)
+    }
+    const { sessionCwd: primary, primaryRoot } = live.value
+    const previous = sessions.get(id)
+    const lifetime = previous && previous.epoch === epoch && previous.primary === primary &&
+      previous.primaryRoot === primaryRoot && previous.policy === policy && previous.limits === limits
+      ? previous : { primary, primaryRoot, cwd: live.value.effectiveCwd, epoch, policy, limits, controller: new AbortController() }
+    sessions.set(id, lifetime)
+    if (previous && previous !== lifetime) withdrawSession(root, id, previous)
+    const signal = lifetime.controller.signal
+    const stillLive = () => {
+      try {
+        if (!signal.aborted && current()) return !signal.aborted
+      } catch { /* refuse and notify the captured lifetime */ }
+      withdrawSession(root, id, lifetime)
+      return false
+    }
+    return { primary, signal, current: stillLive }
+  }
+  return ok({ policy, limits, namespace, current, observeRemote, management: (budget: Budget) => readInstalledRoots(root, ref, budget, 'management') })
 }
 
 function matchesOpsReview(view: ManagementView, projection: ExecutionProjection, stamp: Stamp) {

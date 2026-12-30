@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandlerResult } from '@deepseek-ai/dsh-client-connection'
 import type { Budget, OriginRef, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
-import type { z } from 'zod'
+import { z } from 'zod'
 import {
   REMOTE_FILES_AUTHORIZATION_WAIT,
   REMOTE_FILES_DOWNLOAD_CANCEL,
@@ -25,6 +25,7 @@ import {
   REMOTE_FILES_READ,
   REMOTE_FILES_SEARCH,
   REMOTE_FILES_SEARCH_LIMITS,
+  REMOTE_FILES_SEARCH_TRANSPORT,
   REMOTE_FILE_PREVIEW_LIMITS,
   remoteFilesAuthorizationAnswer,
   remoteFilesAuthorizationRequest,
@@ -50,8 +51,40 @@ import {
   type RemoteFilesReadRequest,
   type RemoteFilesSearchRequest,
 } from '../remote/files-contract.ts'
+import { checkRemotePath } from '../remote/manifest.ts'
 import { installedAuthority } from './installed-authority.ts'
 import { recheckLiveSession, resolveRootLiveSession, rootOriginOf } from './root-gate.ts'
+
+export const discoveryRequest = remoteFilesAuthorizationRequest.pick({ sessionId: true }).strict()
+
+const identity = remoteFilesAuthorizationRequest.shape
+const discoveryView = z.object({
+  primaryRoot: z.string().min(1),
+  mode: z.literal('read-only'),
+  status: z.object({ state: z.literal('ready') }).strict(),
+  endpoints: z.tuple([z.object({
+    environmentId: identity.environmentId,
+    rootId: identity.rootId,
+    path: z.string().refine(path => {
+      try {
+        checkRemotePath(path)
+        return true
+      } catch {
+        return false
+      }
+    }),
+    platform: z.enum(['linux', 'darwin']),
+    state: z.literal('registered'),
+    actions: z.tuple([z.literal('read')]),
+    transfers: z.tuple([]),
+    capabilities: z.object({
+      read: z.literal(true), write: z.literal(false), exec: z.literal(false),
+      receive: z.literal(false), send: z.literal(false),
+    }).strict(),
+    browseAuthorization: identity.authorization,
+    search: z.literal(REMOTE_FILES_SEARCH_TRANSPORT).optional(),
+  }).strict()]),
+}).strict()
 
 export const MANAGED_REMOTE_FILES_ENDPOINTS = [
   REMOTE_FILES_LIST,
@@ -73,6 +106,8 @@ export const MANAGED_REMOTE_FILES_ENDPOINTS = [
  */
 export type ManagedRemoteFiles = Readonly<{
   current(): boolean
+  metadataCurrent?(budget: Budget): boolean
+  discover?(origin: OriginRef, request: { sessionId: string }, budget: Budget): Promise<Result<unknown>>
   list(origin: OriginRef, request: RemoteFilesListRequest, budget: Budget): Promise<Result<unknown>>
   read(origin: OriginRef, request: RemoteFilesReadRequest, budget: Budget): Promise<Result<unknown>>
   search(origin: OriginRef, request: RemoteFilesSearchRequest, budget: Budget): Promise<Result<unknown>>
@@ -86,6 +121,7 @@ type Began = Readonly<{
   origin: OriginRef
   budget: Budget
   source: ManagedRemoteFiles
+  sessionCwd: string
   refusal(): RemoteFilesFailureCode | undefined
 }>
 
@@ -191,7 +227,7 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
       if (!available) return 'provider-unavailable'
       return liveSession ? undefined : 'session-unavailable'
     }
-    return ok({ origin: origin.value, budget, source: bound, refusal })
+    return ok({ origin: origin.value, budget, source: bound, sessionCwd: live.value.sessionCwd, refusal })
   }
 
   /**
@@ -207,8 +243,9 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
     call: (source: ManagedRemoteFiles, origin: OriginRef, request: Req, budget: Budget) => Promise<Result<unknown>>,
     schema: z.ZodType<Res>,
     invalid: RemoteFilesFailureCode,
-    extra: ((request: Req, value: Res) => boolean) | undefined,
+    extra: ((request: Req, value: Res, sessionCwd: string) => boolean) | undefined,
     frame: (value: Res) => ConnectionRpcHandlerResult,
+    metadata = false,
   ): Promise<ConnectionRpcHandlerResult> {
     const control = requestBudget(deadlineMs, signal)
     const { budget } = control
@@ -235,9 +272,14 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
       } catch {
         return failure(refusal() ?? 'provider-unavailable')
       }
-      if (!checked.success || (extra !== undefined && !extra(request, checked.data))) return failure(invalid)
+      if (!checked.success || (extra !== undefined && !extra(request, checked.data, began.value.sessionCwd))) return failure(invalid)
       reason = refusal()
       if (reason !== undefined) return failure(reason)
+      if (metadata) {
+        try {
+          if (bound.metadataCurrent?.(budget) !== true) return failure('provider-unavailable')
+        } catch { return failure('provider-unavailable') }
+      }
       return frame(checked.data)
     } finally {
       control.dispose()
@@ -249,6 +291,16 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
   const panel = Object.freeze({
     async dispatch(endpoint: string, payload: unknown, signal?: AbortSignal): Promise<ConnectionRpcHandlerResult> {
       switch (endpoint) {
+        case 'remotes': {
+          const parsed = discoveryRequest.safeParse(payload)
+          if (!parsed.success) return badRequest('invalid remotes request')
+          return await serve(parsed.data, REMOTE_FILES_LIMITS.deadlineMs, signal,
+            async (bound, origin, request, budget) =>
+              typeof bound.discover === 'function' && typeof bound.authorizationWait === 'function'
+                ? bound.discover(origin, request, budget)
+                : fail('provider-unavailable', 'remote discovery unavailable'),
+            discoveryView, 'provider-unavailable', (_request, view, cwd) => view.primaryRoot === cwd, pass, true)
+        }
         case REMOTE_FILES_LIST: {
           const parsed = remoteFilesListRequest.safeParse(payload)
           if (!parsed.success) return badRequest('invalid remoteFiles.list request')
@@ -304,7 +356,7 @@ export function createManagedRemotePanel(ctx: Context, source?: ManagedRemoteFil
           if (!parsed.success) return badRequest('invalid remotes.waitForAuthorizationChange request')
           return await serve(parsed.data, REMOTE_FILES_LIMITS.waitLeaseMs + REMOTE_FILES_LIMITS.waitAdmissionMs, signal,
             (bound, origin, request, budget) => bound.authorizationWait(origin, request, budget),
-            remoteFilesAuthorizationAnswer, 'provider-unavailable', undefined, pass)
+            remoteFilesAuthorizationAnswer, 'provider-unavailable', undefined, pass, true)
         }
         default:
           return badRequest('unsupported remote files endpoint')

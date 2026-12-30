@@ -111,6 +111,7 @@ export function supervisedReadGate(gate: FeatureGate, service: 'files' | 'skills
 }
 
 export type ManagedFileSource = Readonly<{
+  observeRemote?(): Readonly<{ primary: string; signal: AbortSignal; current(): boolean }> | undefined
   namespace: Hash
   policy: Hash
   limits: Hash
@@ -136,6 +137,7 @@ export function managedFiles(
   serving: () => boolean,
   resolve: (ref: OriginRef) => Result<ManagedFileSource>,
   observe: (frame: OperationView, budget: Budget) => Result<ManagedFileObservation>,
+  remoteEpoch?: () => AbortSignal | undefined,
 ): SupervisedFiles & Readonly<{ skills: SupervisedSkills; remote?: SupervisedRemoteFiles }> {
   const files = composition.files
   const skillsFeature = composition.skills
@@ -511,6 +513,16 @@ export function managedFiles(
       const source = resolve(origin)
       return source.ok ? source.value.current : undefined
     },
+    remoteEpoch && (origin => {
+      const epoch = remoteEpoch()
+      if (!epoch || epoch.aborted) return
+      const source = resolve(origin)
+      const remote = source.ok && source.value.observeRemote?.()
+      if (!remote) return
+      const { primary, signal } = remote
+      return { primary, session: signal, owner: epoch,
+        current: () => remote.current() && remoteEpoch() === epoch && !epoch.aborted }
+    }),
   )
   const bytes = bind('readBytes', files.readBytes)
   const found = bind('search', files.search)

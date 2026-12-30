@@ -297,7 +297,7 @@ export function apply(ctx: Context, config: CommandConfig = {}): void {
     const disposePanel = rpc.handle(PANEL_CHANNEL, async (endpoint, payload, signal) => {
       // Bind the channel to its mounting Host. A retired channel cannot use
       // its replacement's panel or fall through to the compatibility Registry.
-      if (native && (MANAGED_REMOTE_FILES_ENDPOINTS as readonly string[]).includes(endpoint)) {
+      if (native && (endpoint === 'remotes' || (MANAGED_REMOTE_FILES_ENDPOINTS as readonly string[]).includes(endpoint))) {
         if (remoteFiles && installedAuthority(ctx) === startup && !startup.retired &&
           startup.management?.remoteFiles === remoteFiles) {
           return await remoteFiles.dispatch(endpoint, payload, signal)

@@ -210,6 +210,8 @@ export const MAX_COMMITTED_PLANS = 4096
 
 /** Options for {@link createAuthorityOwner}. */
 export type AuthorityOwnerOptions = {
+  /** In-process only. Never transport an observer or a signal over the facade. */
+  readonly remoteEpochChanged?: (event: 'changed' | 'lost') => void
   /** Launcher-resolved locator for a persistent Profile. */
   readonly locator?: Hash
   readonly policyCurrent?: () => boolean
@@ -754,6 +756,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     return ok(binding)
   }
 
+  const notifyRemote = (event: 'changed' | 'lost') => {
+    try { options.remoteEpochChanged?.(event) } catch { /* observers cannot alter a receipt */ }
+  }
+
   // A receipt proves a Store commit, not persistence of its independent
   // rollback anchor. Preserve receipt queries but fence this Owner until
   // takeover verifies the whole chain and catches up the Identity Index.
@@ -854,7 +860,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       return ok(true)
     }, { signal: AbortSignal.timeout(5000), deadlineMonoMs: performance.now() + 5000 }).catch(() =>
       fail<never>('authority-unavailable', 'failed to record a lost registration'))
-    if (!result.ok) rosterCurrent = false
+    if (!result.ok) {
+      rosterCurrent = false
+      notifyRemote('lost')
+    }
     return result
   }
 
@@ -922,7 +931,10 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       }
       return result
     }).then(result => {
-      if (!result.ok) rosterCurrent = false
+      if (!result.ok) {
+        rosterCurrent = false
+        notifyRemote('lost')
+      }
       if (exit?.channel === prior.channel) exit.lost.resolve(result.ok)
     })
   }
@@ -2520,6 +2532,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
       // Fork commits to its own receiving Store. That Store must recover
       // under its own lease. A rebind instead affects this Owner's Store.
       if (!outcome.ok && outcome.error.code === 'outcome-unknown' && record.change.kind !== 'fork') unanchored = true
+      if (record.change.kind !== 'fork' && (outcome.ok || unanchored)) notifyRemote('lost')
       dropPlan(connection, planId)
       if (outcome.ok) {
         o.committedPlans.set(planId, { request, receipt: outcome.value })
@@ -2557,10 +2570,14 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     let committed: Result<Receipt>
     try {
       committed = store.commit(lease, o.generation, request, record.plan, proof)
+    } catch (error) {
+      notifyRemote('lost')
+      throw error
     } finally {
       o.proofs.release(proof)
     }
     if (!committed.ok) {
+      if (committed.error.code === 'outcome-unknown') notifyRemote('lost')
       if (committed.error.code === 'capability-used' || committed.error.code === 'plan-mismatch'
         || (committed.error.code === 'authority-changed' && record.version.gen !== o.generation)) {
         dropPlan(connection, planId)
@@ -2602,8 +2619,11 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
         receiptDigest: receipt.digest,
       })
       if (!highWater.ok) return pendingAnchor(request)
-    } catch { return pendingAnchor(request) }
-    unanchored = false
+      unanchored = false
+    } catch { return pendingAnchor(request) } finally {
+      if (unanchored) notifyRemote('lost')
+      else if (record.change.kind === 'remote-bind') notifyRemote('changed')
+    }
     for (const barrier of verified) committedClosures.set(barrier, { actor: common.actor, receipt: { ...receipt } })
     if (connection === o.selfConnection
       && committedPlan.worktree !== undefined
@@ -3716,6 +3736,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     current.origins.clear()
     current.tombstones.clear()
     current.closed = true
+    notifyRemote('lost')
     withdrawRegistration(current)
     o.selfConnection = createConnectionState({
       id: asId('owner-self:' + profile.id + ':' + profile.run),
@@ -3937,6 +3958,7 @@ export function createAuthorityOwner(options: AuthorityOwnerOptions): AuthorityO
     // Publish before any external release can synchronously reenter dispose.
     const retirement = Promise.withResolvers<void>()
     o.disposePromise = retirement.promise
+    notifyRemote('lost')
     const drain = async (): Promise<void> => {
       // A start in flight may still be awaiting the lease, storage recovery or
       // listener creation; finish it before tearing down so no handle can be

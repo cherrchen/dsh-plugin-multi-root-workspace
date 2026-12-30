@@ -1349,6 +1349,67 @@ describe('the Files-tab remote root switcher', () => {
     expect(pane.querySelector('[data-files-path="/repos/payments/src"]')).not.toBeNull()
   })
 
+  it.each(['root-identity-changed', 'provider-unavailable', 'discovery-failed'] as const)(
+    'clears the read-only tree and search on %s even when the same grant returns',
+    async code => {
+      const { displayName: _name, ...endpoint } = remoteEndpoint({ search: 'sftp-search-v1' })
+      const view: RemotesView = { ...remoteView([endpoint]), mode: 'read-only' }
+      const stub = remoteStub({
+        view,
+        searchResult: { matches: [{ path: 'former.ts', type: 'file' }], incomplete: false, truncated: false },
+      })
+      const harness = mount(true, {}, { workspaceSearch: true, remotes: stub })
+      const { pane } = renderInPane(harness, { absolutePath: '/repos/primary',
+        renderFactorySlot: (_name: string, _input: object, options: { fallback: ReactElement }) => options.fallback,
+      }, false, true)
+      const select = async (): Promise<void> => {
+        await openRemoteMenu()
+        fireEvent.click(await screen.findByRole('button', { name: 'out · device · /srv/root · SSH' }))
+      }
+      await screen.findByText('Platform')
+      await select()
+      await screen.findByText('inner.ts')
+      fireEvent.click(document.querySelector<HTMLElement>('[data-mrfw-files-search-toggle]')!)
+      fireEvent.change(await screen.findByRole('searchbox'), { target: { value: 'former' } })
+      await waitFor(() => { expect(remoteRowPaths()).toEqual(['/mrfw/former.ts']) })
+      const identity = { sessionId: 'session-1', environmentId: 'device', rootId: 'out', authorization: TOKEN_A }
+      expect(harness.calls.find(call => call.endpoint === 'remoteFiles.search')?.payload)
+        .toMatchObject({ ...identity, query: 'former' })
+      expect(harness.calls.filter(call => call.endpoint === 'remotes.waitForAuthorizationChange')
+        .map(call => call.payload)).toEqual([identity])
+
+      stub.view = undefined
+      if (code === 'discovery-failed') {
+        await openRemoteMenu()
+      } else {
+        stub.wait = { code }
+        act(() => { harness.releaseWaits() })
+      }
+      await waitFor(() => { expect(document.querySelector('.mrfw-rootSwitchLabel')?.textContent).toBe('Platform') })
+      if (screen.queryByText(`${NS}.switcher.manage`) !== null) {
+        fireEvent.click(document.querySelector<HTMLElement>('.mrfw-rootSwitchBtn')!)
+      }
+      expect(remoteRowPaths()).toEqual([])
+      expect(pane.textContent).not.toContain('former.ts')
+      expect(screen.queryByRole('searchbox')).toBeNull()
+
+      stub.view = view
+      stub.wait = 'park'
+      let deliver!: (listing: RemoteFilesListing) => void
+      stub.list = () => new Promise<RemoteFilesListing>(resolve => { deliver = resolve })
+      await select()
+      await waitFor(() => { expect(harness.remoteListCalls).toHaveLength(2) })
+      expect(remoteRowPaths()).toEqual([])
+      expect(screen.queryByRole('searchbox')).toBeNull()
+      deliver({ entries: [{ name: 'fresh.ts', type: 'file' }], truncated: false })
+      await screen.findByText('fresh.ts')
+      expect(remoteRowPaths()).toEqual(['/mrfw/fresh.ts'])
+      expect(screen.queryByRole('searchbox')).toBeNull()
+      expect(harness.calls.filter(call => call.endpoint === 'remoteFiles.search')).toHaveLength(1)
+      expect(harness.remoteListCalls).toHaveLength(2)
+    },
+  )
+
   it('retires the remote tree when the authorization lease fails, and disables rows when the plane revokes tokens', async () => {
     const stub = remoteStub()
     const harness = mount(true, {}, { remotes: stub })
