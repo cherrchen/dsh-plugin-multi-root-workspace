@@ -21,12 +21,13 @@ import { PROVIDER_BRAND, PROVIDER_META } from '@dsh-plugin-multi-root-workspace/
 import type { ReviewForkGatePort, ReviewLoaderPort } from '@dsh-plugin-multi-root-workspace/features/review'
 import type { OpsFeature } from '@dsh-plugin-multi-root-workspace/features/ops'
 import type { HostRequestContext, HostSession } from '@dsh-plugin-multi-root-workspace/hosts/commands'
-import { createInitialSettings, type SettingsState } from '@dsh-plugin-multi-root-workspace/hosts/settings'
+import { SETTINGS_FIELD_KEYS, createInitialSettings, type SettingsState } from '@dsh-plugin-multi-root-workspace/hosts/settings'
 import type { RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
 import type {} from '../compat.ts'
 import type {} from '../registry.ts'
 import type {} from '../scope.ts'
 import type {} from '../skills.ts'
+import type {} from '../ops-compatibility.ts'
 import { MultiRootFileSystem } from '../fs.ts'
 import { MultiRootSandboxProvider } from '../sandbox.ts'
 import { productionWorktreeSettings, publishWorktreeFeatureGate } from '../compat/worktree-settings.ts'
@@ -79,6 +80,89 @@ interface RuntimeEntry {
 }
 
 const runtimes = new WeakMap<Context, RuntimeEntry>()
+
+type SettingsMutation = Readonly<{ op: 'set'; path: readonly string[]; value: unknown }>
+type SettingsFormsLike = Readonly<{
+  writable?: boolean
+  describe(): readonly Readonly<{ ns: string; revision: number }>[]
+  mutate(ns: string, ops: readonly SettingsMutation[], expectedRevision?: number): Promise<void>
+  configure?: unknown
+  installSection?: unknown
+}>
+
+const VOLATILE_SETTINGS_TARGETS: Readonly<Record<string, Readonly<{
+  ns: string
+  path: readonly string[]
+  value(after: SettingsState, explicit: Readonly<Record<string, unknown>>): unknown
+}>>> = Object.freeze({
+  mode: {
+    ns: 'multi-root-skills',
+    path: ['preferEnhanced'],
+    value: (after, explicit) => (Object.hasOwn(explicit, 'mode') ? explicit.mode === 'enhanced' : after.desiredMode === 'enhanced'),
+  },
+  skillsGlobal: {
+    ns: 'multi-root-skills',
+    path: ['enabled'],
+    value: (after, explicit) => (Object.hasOwn(explicit, 'skillsGlobal') ? explicit.skillsGlobal : after.values.skillsGlobal),
+  },
+  worktreeSuggestions: {
+    ns: 'multi-root-worktrees',
+    path: ['enabled'],
+    value: (after, explicit) => (Object.hasOwn(explicit, 'worktreeSuggestions') ? explicit.worktreeSuggestions : after.values.worktreeSuggestions),
+  },
+})
+
+function modernSettingsForms(root: Context): SettingsFormsLike | undefined {
+  const forms = root.get('settings') as SettingsFormsLike | undefined
+  if (forms === undefined || typeof forms.describe !== 'function' || typeof forms.mutate !== 'function' ||
+    typeof forms.configure !== 'function' || typeof forms.installSection === 'function') return undefined
+  return forms
+}
+
+function settingsWriterError(key: string) {
+  return fail<never>('settings-owner-unavailable', `edit ${key} through its authoritative Settings owner`)
+}
+
+const VOLATILE_SETTINGS_NAMESPACES = Object.freeze([...new Set(Object.values(VOLATILE_SETTINGS_TARGETS).map(target => target.ns))])
+
+/** Write the volatile Host settings rows that this runtime can prove to exist. */
+function writeVolatileSettings(root: Context, revisions: ReadonlyMap<string, number>) {
+  return async (input: Readonly<{
+    before: SettingsState
+    after: SettingsState
+    changedKeys: readonly string[]
+    explicitKeys: readonly string[]
+    explicitValues: Readonly<Record<string, unknown>>
+  }>): Promise<Result<void>> => {
+    const keys = [...new Set([...input.changedKeys, ...input.explicitKeys])]
+    const groups = new Map<string, SettingsMutation[]>()
+    for (const key of keys) {
+      const target = VOLATILE_SETTINGS_TARGETS[key]
+      if (target === undefined) return settingsWriterError(key)
+      const ops = groups.get(target.ns) ?? []
+      ops.push({ op: 'set', path: target.path, value: target.value(input.after, input.explicitValues) })
+      groups.set(target.ns, ops)
+    }
+    if (groups.size === 0) return ok(undefined)
+    if (groups.size !== 1) {
+      return fail('settings-owner-unavailable', 'write one authoritative Settings namespace at a time')
+    }
+    const [ns, ops] = [...groups.entries()][0]!
+    const forms = modernSettingsForms(root)
+    if (forms === undefined || forms.writable !== true) return settingsWriterError(keys[0] ?? ns)
+    const revision = revisions.get(ns)
+    if (revision === undefined || !Number.isInteger(revision) || revision < 0) return settingsWriterError(keys[0] ?? ns)
+    try {
+      await forms.mutate(ns, ops, revision)
+    } catch (error) {
+      if (error !== null && typeof error === 'object' && Reflect.get(error, 'code') === 'SETTINGS_CONFLICT') {
+        return fail('SETTINGS_CONFLICT', error instanceof Error ? error.message : 'the settings form changed before saving')
+      }
+      return fail('settings-owner-unavailable', error instanceof Error ? error.message : 'the authoritative Settings write failed')
+    }
+    return ok(undefined)
+  }
+}
 
 /**
  * Wrap a genuine root provider in a transparent native port.
@@ -191,6 +275,9 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   }
   const overlay = installed?.launch.enhanced
   const mode = overlay ? 'enhanced' : 'native'
+  const worktreeSettings = productionWorktreeSettings(root)
+  let hooks: AutoReviewHooks = {}
+  let hookToken = 0
   const initialSettings = createInitialSettings({
     effectiveMode: mode,
     values: {
@@ -201,11 +288,88 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
       remoteRiskConfirmed: false,
     },
   })
-  // The settings row may mount after the composition. Its preference remains
-  // live even for consumers retaining the original settings object.
+  const settingsRevisions = new Map<string, number>()
+  const versionRevisions = new Map<string, number>()
+  const settingsVersionBase = BigInt(initialSettings.version)
+  let settingsVersionFloor = settingsVersionBase
+  let settingsRevisionEpoch = 0n
+  let settingsScanStarted = false
+  const scanSettingsVersion = (): string => {
+    const forms = modernSettingsForms(root)
+    const record = (ns: string, revision: number | undefined): void => {
+      const previous = versionRevisions.get(ns)
+      if (revision !== undefined) {
+        if (previous === undefined) {
+          if (settingsScanStarted) settingsRevisionEpoch += 1n
+        } else if (revision > previous) {
+          settingsRevisionEpoch += BigInt(revision - previous)
+        } else if (revision < previous) {
+          settingsRevisionEpoch += 1n
+        }
+        versionRevisions.set(ns, revision)
+        settingsRevisions.set(ns, revision)
+      } else {
+        if (versionRevisions.delete(ns)) settingsRevisionEpoch += 1n
+        settingsRevisions.delete(ns)
+      }
+    }
+    if (forms !== undefined) {
+      try {
+        const descriptors = forms.describe()
+        for (const ns of VOLATILE_SETTINGS_NAMESPACES) {
+          const descriptor = descriptors.find(row => row.ns === ns)
+          record(ns, descriptor !== undefined && Number.isInteger(descriptor.revision) && descriptor.revision >= 0 ? descriptor.revision : undefined)
+        }
+      } catch {
+        for (const ns of VOLATILE_SETTINGS_NAMESPACES) record(ns, undefined)
+      }
+    } else {
+      for (const ns of VOLATILE_SETTINGS_NAMESPACES) record(ns, undefined)
+    }
+    settingsScanStarted = true
+    const candidate = settingsVersionBase + settingsRevisionEpoch
+    if (candidate > settingsVersionFloor) settingsVersionFloor = candidate
+    return `${settingsVersionFloor}`
+  }
+  // Settings rows may mount after the composition. Their published values
+  // remain live even for consumers retaining the original settings object.
+  // Each row projects only on read: a single-field read must not consult,
+  // pay for or fail on an unrelated owner.
   const settings: SettingsState = {
     ...initialSettings,
+    liveKeys: ['mode', 'skillsGlobal', 'worktreeSuggestions'],
+    get version() { return scanSettingsVersion() as SettingsState['version'] },
     get desiredMode() { return root.get('multiRootSkills')?.desiredMode ?? mode },
+    get values() {
+      const values: Record<string, unknown> = { ...initialSettings.values }
+      const live: Readonly<Record<string, () => unknown>> = {
+        skillsGlobal: () => root.get('multiRootSkills')?.enabled ?? initialSettings.values.skillsGlobal,
+        worktreeSuggestions: () => worktreeSettings.enabled(),
+        autoReview: () => hooks.loader !== undefined,
+        opsCompatibility: () => root.get('multiRootOpsCompatibility')?.enabled === true,
+        remoteEnvironments: () => root.get('multiRootRegistry')?.remoteEnabled === true,
+      }
+      for (const [key, read] of Object.entries(live)) {
+        Object.defineProperty(values, key, { get: read, enumerable: true, configurable: true })
+      }
+      return values
+    },
+    get editableKeys() {
+      const forms = modernSettingsForms(root)
+      if (forms === undefined || forms.writable !== true) return []
+      let described: readonly Readonly<{ ns: string; revision: number }>[]
+      try {
+        described = forms.describe()
+      } catch {
+        return []
+      }
+      const present = new Set(described.flatMap(row =>
+        Number.isInteger(row.revision) && row.revision >= 0 ? [row.ns] : []))
+      return SETTINGS_FIELD_KEYS.filter(key => {
+        const target = VOLATILE_SETTINGS_TARGETS[key]
+        return target !== undefined && present.has(target.ns)
+      })
+    },
   }
   const settingsState = () => settings
   const ticket = installed?.launch.ticket
@@ -264,8 +428,6 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   }
   const sharedOps = getSharedOpsFeature(root)
   const sharedContext = getSharedContextFeature(root)
-  let hooks: AutoReviewHooks = {}
-  let hookToken = 0
   const reviewLoader: ReviewLoaderPort = {
     async loadImplementation(baseline) {
       const hook = hooks.loader
@@ -284,12 +446,13 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
       return await hook.verify(input)
     },
   }
-  const worktreeSettings = productionWorktreeSettings(root)
   const compositionResult = await createFeatureComposition({
     host: managedHost,
     sessions,
     rootsView,
     settings: settingsState,
+    settingsWriteUnavailable: SETTINGS_FIELD_KEYS.filter(key => key !== 'effectiveMode'),
+    settingsWrite: writeVolatileSettings(root, settingsRevisions),
     ...(release === undefined ? {} : { release }),
     context: { prebuilt: sharedContext.feature },
     ops: { prebuilt: sharedOps.feature },

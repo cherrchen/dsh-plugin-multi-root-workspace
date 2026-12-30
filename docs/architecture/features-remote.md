@@ -49,7 +49,7 @@ Host panel feature request (feature, endpoint, sessionId, body)
 - 独立业务调用通过 `FeatureGate.run` 申请 Authority 准入，按活 Session 和 Registry 视图派生只读 `FeatureScope`。`Ready`、`health`、缓存投影和客户端 body 均不能授权。Files 远端操作、Context/Skills/LSP 交付与 Worktree 解析按各自合同执行双阶段准入或交付前复验。Worktree 等待器复核范围、成员代次、会话、模式和授权状态，发现失效时以 `lost` 结束。`context.reviewSnapshot` 在扫描后第二次准入并比较 `sameScopeIdentity`。Review 路由在交付前比较完整的范围投影。
 - [Skills 调用](../../packages/features/src/internal/context-skills.ts)在首次准入回调内重新定位并按需读取正文。读取前检查取消、预算与全局开关，交付时另行准入并比对会话、根授权代次和逐根设置。
 - Host feature 路由拒绝 `origin`、`sessionId`、`budget`、`interaction` 等 Host 绑定字段注入；`review` 上下文的 mode/sessionMode/effectiveCwd 从当前 `FeatureScope` 派生，不从客户端覆盖，`maxBytes` 仅接受 0..65536 的整数上限。Host feature request 超时由组合根预算限制，不能绕过 `ManagedHost` 生命周期。
-- `createFeatureComposition.applySettings(state)` 负责组合内的配置更新。它调用 Auto Review 设置回环，将 Remote 设置和非启用条件写入受保护存储后刷新，同步 Worktree 设置并使 Skills 缓存失效。Context 在下次准备时读取新 `instructionsBudget`。启用 Remote 需要受保护目录，启用 Auto Review 需要 loader 和 fork gate。组合自己管理的 OPS 实例还需要明确的 Settings 可用性，单凭版本无法启用。
+- `createFeatureComposition.applySettings(state)` 负责组合内的配置更新。它调用 Auto Review 设置回环，将 Remote 设置和非启用条件写入受保护存储后刷新，同步 Worktree 设置并使 Skills 缓存失效。Context 在下次准备时读取新 `instructionsBudget`。启用 Remote 需要受保护目录，启用 Auto Review 需要 loader 和 fork gate。组合自己管理的 OPS 实例还需要明确的 Settings 可用性，单凭版本无法启用。组合可由装配方标记外部持有的 Settings 键并接入权威写端；显式补丁（包括同值补丁）先通过参数和 CAS 检查，再交给该写端，写端必须先整次拒绝不支持的键，不能部分写入或用内存状态冒充已保存。带 live 投影的状态在权威写端交付后无剩余内部差异时直接以原状态应答，不运行上述同步也不采纳补丁快照；组合自持的内存状态沿用原有采纳与同步。
 
 ### 域间独立性与远端预览
 
@@ -68,7 +68,7 @@ Host panel feature request (feature, endpoint, sessionId, body)
 
 ### 受监督安装中的 OPS 守卫
 
-- [生产组合根](../../src/production/runtime.ts) 用原安装票据、原 Host 和当前派发绑定调用私有 `attachSupervisedOps`。同一根的 Settings 服务维护共享实例，开关遵循 [OPS 合同](../contracts/ops-compatibility.md)。显式报告服务可用或不可用均不转交共享实例的写入权。无写入端的通用设置路由先检查参数和版本，含 `opsCompatibility` 的补丁即使同值也整次拒绝并返回 `ops-settings-unavailable`。更新或回滚其他设置时保留共享实例的实际代次。
+- [生产组合根](../../src/production/runtime.ts) 用原安装票据、原 Host 和当前派发绑定调用私有 `attachSupervisedOps`。同一根的 Settings 服务维护共享实例，开关遵循 [OPS 合同](../contracts/ops-compatibility.md)。显式报告服务可用或不可用均不转交共享实例的写入权。生产组合把 Host 可编辑字段全部标为外部持有；通用设置路由先检查参数和版本，`mode`/`skillsGlobal` 写入现代 volatile `multi-root-skills` 表单的 `preferEnhanced`/`enabled`，`worktreeSuggestions` 写入 `multi-root-worktrees` 表单的 `enabled`，并按表单 revision 执行 CAS。为保持整次语义，一次补丁只能落到一个权威 Settings 命名空间；跨命名空间、缺失表单、legacy 写端和其他键仍失败闭合，`opsCompatibility` 返回 `ops-settings-unavailable`，其他无写端键返回 `settings-owner-unavailable`。组合版本扫描相关表单 revision，外部表单修改会使旧 `baseVersion` 冲突；空补丁可以完成 CAS 且不冻结真实 Settings 行投影的模式或值。空补丁及全部由权威写端完成的补丁不再调用 Review、Remote、Worktree 或 Skills 的同步、回滚与清缓存，也不采纳游离快照；只有带可写权威行的键在视图中标为可编辑。更新或回滚其他设置时保留共享实例的实际代次。
 - 同一根上、保护条件相同的多个活会话共用[开关代次](../../packages/features/src/ops.ts)。每个已进入的调用分别固定会话、会话代次和完整的调用身份。切换会话本身不轮换开关。与已替换会话关联的旧调用仍计入排空，原结果不得重新取得交付资格。
 - [原工具派发](../../packages/distribution/src/internal/managed-dispatch.ts) 在准备前固定守卫、保护代次与能力解析器。开启时还要满足 `TGT-OPS` 的 `ops.guard`。关闭时保留原工具的准入和原生围栏。[OPS 投影](../../packages/distribution/src/internal/managed-ops.ts) 仅在原工具已获准入的活帧内按顺序提供正文前和结果交付前两次观察。两次共享原始来源、操作、目标、参数摘要和预算。业务正文在投影回调的上下文之外运行。两次观察均不创建新执行帧。原工具的独立子操作仍须各自准入。
 - `runGuarded` 在正文返回后调用结果检查。已安装的原工具通过[根适配器](../../src/production/root-gate.ts)复查同一注册、连接、会话、完整版本和成员代次，再将原执行范围交给 `beforeResultStore`。管理视图只可否决交付。保护代次变化、授权失效或重入时拒绝。交还 DSH 后的后处理和最终存储仍由宿主负责。

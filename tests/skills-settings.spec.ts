@@ -89,7 +89,10 @@ describe('live Host Skills settings', () => {
       await instance.settings.mutate('multi-root-skills' as never, [{ op: 'set', path: ['enabled'], value: false }], descriptor!.revision)
       expect((instance.multiRootSkills as unknown as Record<symbol, unknown>)[marker]).toBe(token)
       expect(service.enabled).toBe(false); expect(service.generation).toBeGreaterThan(generation)
-      await instance.settings.mutate('multi-root-skills' as never, [{ op: 'set', path: ['enabled'], value: true }])
+      const disabledRevision = instance.settings.describe().find(row => row.ns === 'multi-root-skills')!.revision
+      expect(disabledRevision).toBeGreaterThan(descriptor!.revision)
+      await expect(instance.settings.mutate('multi-root-skills' as never, [{ op: 'set', path: ['enabled'], value: true }], descriptor!.revision)).rejects.toMatchObject({ code: 'SETTINGS_CONFLICT' })
+      await instance.settings.mutate('multi-root-skills' as never, [{ op: 'set', path: ['enabled'], value: true }], disabledRevision)
       expect(service.enabled).toBe(true)
       expect(service.desiredMode).toBe('native')
       for (const preferEnhanced of [true, false]) {

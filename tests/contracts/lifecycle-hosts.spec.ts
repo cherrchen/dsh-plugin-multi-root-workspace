@@ -241,6 +241,7 @@ describe('hosts panel and commands', () => {
       { baseVersion: '1', values: { toolAccess: { bash: 'write' } } },
       { baseVersion: '1', values: { maxAdditionalRoots: 0 } },
       { baseVersion: '1', values: { backgroundRecovery: 'yes' } },
+      { baseVersion: '1', values: { protectedHome: 3 } },
     ]) {
       expect(applySettingsPatch(initial, patch).ok, JSON.stringify(patch)).toBe(false)
     }
@@ -260,6 +261,46 @@ describe('hosts panel and commands', () => {
         expect(sameMode.value.view.fields.find(field => field.key === 'mode')?.value).toBe('enhanced')
       }
     }
+    let backingMode: 'native' | 'enhanced' = 'native'
+    let backingValues = { ...initial.values }
+    let backingVersion = initial.version
+    const liveState = {
+      effectiveMode: initial.effectiveMode,
+      liveKeys: ['mode', 'worktreeSuggestions'],
+      get version() { return backingVersion },
+      get desiredMode() { return backingMode },
+      get values() { return backingValues },
+    }
+    const liveNoop = applySettingsPatch(liveState, { baseVersion: initial.version, values: {} })
+    expect(liveNoop.ok).toBe(true)
+    if (liveNoop.ok) {
+      backingMode = 'enhanced'
+      backingValues = { ...backingValues, instructionsBudget: 1024 }
+      expect(liveNoop.value.state.desiredMode).toBe('enhanced')
+      expect(liveNoop.value.state.values.instructionsBudget).toBe(1024)
+      backingVersion = asU64('4')
+      expect(liveNoop.value.state.version).toBe(asU64('4'))
+      backingVersion = initial.version
+    }
+    const livePartial = applySettingsPatch(liveState, { baseVersion: initial.version, values: { worktreeSuggestions: true } })
+    expect(livePartial.ok).toBe(true)
+    if (livePartial.ok) {
+      backingValues = { ...backingValues, instructionsBudget: 2048, worktreeSuggestions: false }
+      expect(livePartial.value.state.values.instructionsBudget).toBe(2048)
+      expect(livePartial.value.state.values.worktreeSuggestions).toBe(false)
+    }
+    expect(createSettingsView({ ...initial, editableKeys: ['mode', 'skillsGlobal'] }).fields
+      .filter(field => field.editable).map(field => field.key)).toEqual(['mode', 'skillsGlobal'])
+    const gatedPatch = applySettingsPatch(
+      { ...liveState, get editableKeys() { return ['mode'] } },
+      { baseVersion: initial.version, values: {} },
+    )
+    expect(gatedPatch.ok).toBe(true)
+    if (gatedPatch.ok) {
+      expect(gatedPatch.value.state.editableKeys).toEqual(['mode'])
+      expect(gatedPatch.value.view.fields.filter(field => field.editable).map(field => field.key)).toEqual(['mode'])
+    }
+
     const effective = createInitialSettings({ desiredMode: 'enhanced', effectiveMode: 'native', version: asU64('3') })
     expect(createSettingsView(effective).fields.find(field => field.key === 'effectiveMode')).toMatchObject({
       value: 'native',

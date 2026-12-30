@@ -54,6 +54,14 @@ export type SettingsState = Readonly<{
   values: SettingsValues
   effectiveMode: Mode | null
   unavailable?: string
+  /** Keys whose accessors project a live authoritative Settings row rather than composition memory. */
+  liveKeys?: readonly string[]
+  /**
+   * Keys with a proven connected writer in this delivery mode. When present,
+   * every other field renders as not editable; when absent, all fields keep
+   * the legacy editable presentation.
+   */
+  editableKeys?: readonly string[]
 }>
 
 export type SettingsPatch = Readonly<{
@@ -89,6 +97,11 @@ export function createInitialSettings(input: {
 
 /** Render the shared settings view; runtime effective values are read-only. */
 export function createSettingsView(state: SettingsState): HostSettingsView {
+  // Each live projection is sampled once per view so one field's read cannot
+  // multiply another owner's cost or failure.
+  const desiredMode = state.desiredMode
+  const values = state.values
+  const editableKeys = state.editableKeys
   const fields = SETTINGS_FIELD_SPECS.flatMap(spec => {
     if (spec.liveReadOnly === true) {
       if (state.effectiveMode === null) return []
@@ -100,11 +113,11 @@ export function createSettingsView(state: SettingsState): HostSettingsView {
         owner: spec.owner,
       }]
     }
-    const value = spec.key === 'mode' ? state.desiredMode : state.values[spec.key]
+    const value = spec.key === 'mode' ? desiredMode : values[spec.key]
     return [{
       key: spec.key,
       value,
-      editable: true,
+      editable: editableKeys === undefined ? true : editableKeys.includes(spec.key),
       requiresRestart: spec.requiresRestart,
       owner: spec.owner,
     }]
@@ -112,7 +125,7 @@ export function createSettingsView(state: SettingsState): HostSettingsView {
   return {
     kind: 'settings',
     version: state.version,
-    desiredMode: state.desiredMode,
+    desiredMode,
     fields,
   }
 }
@@ -172,6 +185,9 @@ export function applySettingsPatch(state: SettingsState, raw: unknown): Result<{
   if (values.backgroundRecovery !== undefined && typeof values.backgroundRecovery !== 'boolean') {
     return fail('invalid-arguments', 'backgroundRecovery must be a boolean')
   }
+  if (values.protectedHome !== undefined && typeof values.protectedHome !== 'string') {
+    return fail('invalid-arguments', 'protectedHome must be a string')
+  }
   for (const key of ['skillsGlobal', 'worktreeSuggestions', 'autoReview', 'opsCompatibility', 'remoteEnvironments', 'remoteRiskConfirmed'] as const) {
     if (values[key] !== undefined && typeof values[key] !== 'boolean') {
       return fail('invalid-arguments', `${key} must be a boolean`)
@@ -198,9 +214,43 @@ export function applySettingsPatch(state: SettingsState, raw: unknown): Result<{
     values: known,
     ...(state.unavailable === undefined ? {} : { unavailable: state.unavailable }),
   }
+  // Live Host projections use accessors backed by the real Settings rows. A
+  // patch that does not write those rows must not freeze their last values.
+  const copyAccessor = (key: 'version' | 'desiredMode' | 'values' | 'editableKeys'): void => {
+    const descriptor = Object.getOwnPropertyDescriptor(state, key)
+    if (descriptor?.get === undefined) return
+    Object.defineProperty(next, key, {
+      get: descriptor.get,
+      ...(descriptor.set === undefined ? {} : { set: descriptor.set }),
+      enumerable: descriptor.enumerable ?? true,
+      configurable: descriptor.configurable ?? true,
+    })
+  }
+  const liveKeys = new Set(state.liveKeys ?? [])
+  // A live version projects the authoritative rows' revisions; a patch must
+  // not invent an increment those rows never recorded.
+  copyAccessor('version')
+  copyAccessor('editableKeys')
+  if (values.mode === undefined || liveKeys.has('mode')) copyAccessor('desiredMode')
+  const valuesDescriptor = Object.getOwnPropertyDescriptor(state, 'values')
+  const readValues = valuesDescriptor?.get
+  if (valuesDescriptor !== undefined && readValues !== undefined) {
+    const overriddenKeys = Object.keys(values).filter(key => key !== 'mode' && !liveKeys.has(key))
+    if (overriddenKeys.length === 0) {
+      copyAccessor('values')
+    } else {
+      const overrides: Record<string, unknown> = {}
+      for (const key of overriddenKeys) overrides[key] = known[key]
+      Object.defineProperty(next, 'values', {
+        get: () => ({ ...(readValues.call(next) as Record<string, unknown>), ...overrides }),
+        enumerable: valuesDescriptor.enumerable ?? true,
+        configurable: valuesDescriptor.configurable ?? true,
+      })
+    }
+  }
   return ok({
     state: next,
-    requiresRestart: next.desiredMode !== state.desiredMode,
+    requiresRestart: values.mode !== undefined && values.mode !== state.desiredMode,
     view: createSettingsView(next),
   })
 }

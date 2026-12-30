@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { join, win32 } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AuthorityControlFacade,
   Budget,
@@ -247,6 +248,22 @@ export type FeatureCompositionOptions = Readonly<{
   /** Optional adapter override for LspRouter queries. */
   lsp?: Readonly<{ query?: LspQueryPort; hasProvider?: () => boolean | Promise<boolean>; configAvailable?: boolean; hasConfig?: () => boolean | Promise<boolean> }>
   featureRequestTimeoutMs?: number
+  /**
+   * Host settings keys whose authoritative writer is outside this composition.
+   * Explicit patches for these keys fail closed instead of reporting a memory-only edit.
+   */
+  settingsWriteUnavailable?: readonly string[]
+  /**
+   * Write externally owned settings before the composition commits its desired-state view.
+   * The writer must reject unsupported keys without writing any part of the patch.
+   */
+  settingsWrite?: (input: Readonly<{
+    before: SettingsState
+    after: SettingsState
+    changedKeys: readonly string[]
+    explicitKeys: readonly string[]
+    explicitValues: Readonly<Record<string, unknown>>
+  }>) => Promise<Result<void>>
   /** Apply the settings snapshot immediately during creation (default true). */
   applyInitialSettings?: boolean
 }>
@@ -411,12 +428,25 @@ function makeBudget(timeoutMs: number): { budget: Budget; dispose(): void } {
   }
 }
 
+function changedSettingsKeys(before: SettingsState, after: SettingsState): readonly string[] {
+  const changed: string[] = []
+  if (before.desiredMode !== after.desiredMode) changed.push('mode')
+  const beforeValues = before.values
+  const afterValues = after.values
+  const keys = new Set([...Object.keys(beforeValues), ...Object.keys(afterValues)])
+  for (const key of keys) {
+    if (!isDeepStrictEqual(beforeValues[key], afterValues[key])) changed.push(key)
+  }
+  return changed
+}
+
 export async function createFeatureComposition(
   options: FeatureCompositionOptions,
 ): Promise<Result<FeatureComposition>> {
   const adapters = createNodeFeatureAdapters({ supervisedFiles: featureAdmissionRequired(options.host) })
   const platform = platformOf(options.platform)
   let currentSettings = options.settings()
+  const settingsWriteUnavailable = new Set(options.settingsWriteUnavailable ?? [])
   let disposed = false
   let disposedPromise: Promise<void> | undefined
   const release = options.release
@@ -503,6 +533,9 @@ export async function createFeatureComposition(
   // preference update or rollback must not replace that live generation.
   // A service availability flag does not transfer configuration ownership.
   const missingOpsWriter = () => fail<never>(OPS_ERROR_CODES.settingsUnavailable, 'edit OPS through its independent Settings service')
+  const missingSettingsWriter = (key: string) => key === 'opsCompatibility'
+    ? missingOpsWriter()
+    : fail<never>('settings-owner-unavailable', `edit ${key} through its authoritative Settings owner`)
   const opsSettingsAvailable = () => opsOptions.settingsAvailable === true
   opsFeature = prebuiltOps ?? createOpsCompatibilityFeature({
     gate,
@@ -984,13 +1017,44 @@ export async function createFeatureComposition(
     await disposedPromise
   }
 
-  const applySettings = async (state: SettingsState): Promise<Result<SettingsState>> => {
+  const applySettings = async (
+    state: SettingsState,
+    explicitKeys: readonly string[] = [],
+    explicitValues: Readonly<Record<string, unknown>> = {},
+  ): Promise<Result<SettingsState>> => {
     if (disposed) return fail('host-disposed', 'the feature composition is disposed')
+    const previousSettings = currentSettings
+    const changedKeys = changedSettingsKeys(previousSettings, state)
+    const liveKeys = new Set(previousSettings.liveKeys ?? [])
+    const internalChangedKeys = changedKeys.filter(key => !liveKeys.has(key))
+    const externalChangedKeys = changedKeys.filter(key => settingsWriteUnavailable.has(key))
+    const externalExplicitKeys = explicitKeys.filter(key => settingsWriteUnavailable.has(key))
+    const externalKeys = [...new Set([...externalChangedKeys, ...externalExplicitKeys])]
     if (state.values.remoteEnvironments === true && !remoteStoreAvailable) {
       return fail('storage-failed', 'remote environments are enabled but no protected remote metadata store is configured')
     }
     if (!ownsOpsFeature && state.values.opsCompatibility !== currentSettings.values.opsCompatibility) return missingOpsWriter()
-    const previousSettings = currentSettings
+    if (externalKeys.length > 0) {
+      const writer = options.settingsWrite
+      if (writer === undefined) return missingSettingsWriter(externalKeys[0]!)
+      const written = await writer({
+        before: previousSettings,
+        after: state,
+        changedKeys: externalChangedKeys,
+        explicitKeys: externalExplicitKeys,
+        explicitValues,
+      })
+      if (!written.ok) return written
+    }
+    // On a live-backed state every requested change was delivered to its
+    // authoritative owner, or the patch carried none. The live projection
+    // already reflects the result, so no feature-owner sync runs and no
+    // detached snapshot is adopted. Composition-owned memory states keep the
+    // adopt-and-sync path below, and a caller re-applying the identical
+    // settings object still runs it.
+    if (state !== previousSettings && liveKeys.size > 0 && internalChangedKeys.length === 0) {
+      return ok(previousSettings)
+    }
     const previousReview = reviewSettingsFrom(previousSettings, reviewOptions)
     const opsInput = (settings: SettingsState) => ({
       enabled: settings.values.opsCompatibility === true,
@@ -1629,9 +1693,10 @@ export async function createFeatureComposition(
       if (!applied.ok) return applied
       // A shared Settings service can differ from the desired-state view.
       // Even an explicit same-value patch must reach its actual owner.
-      if (!ownsOpsFeature && plainRecord(input.body) && plainRecord(input.body.values) &&
-        Object.hasOwn(input.body.values, 'opsCompatibility')) return missingOpsWriter()
-      const saved = await applySettings(applied.value.state)
+      const explicitKeys = plainRecord(input.body) && plainRecord(input.body.values) ? Object.keys(input.body.values) : []
+      if (!ownsOpsFeature && explicitKeys.includes('opsCompatibility')) return missingOpsWriter()
+      const explicitValues = plainRecord(input.body) && plainRecord(input.body.values) ? input.body.values : {}
+      const saved = await applySettings(applied.value.state, explicitKeys, explicitValues)
       if (!saved.ok) return saved
       return ok({ requiresRestart: applied.value.requiresRestart, view: createSettingsView(saved.value) })
     }

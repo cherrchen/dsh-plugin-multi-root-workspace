@@ -944,6 +944,9 @@ describe.each(['native', 'enhanced'] as const)('%s managed OPS on the original t
       expect(await patch('0', value)).toMatchObject({ ok: false, error: { code: 'SETTINGS_CONFLICT' } })
       expect(await patch(before.version, 'true')).toMatchObject({ ok: false, error: { code: 'invalid-arguments' } })
       expect(await patch(before.version, value)).toMatchObject({ ok: false, error: { code: 'ops-settings-unavailable' } })
+      expect(await f.composition.protectedRequest({ op: 'settings.apply', body: {
+        baseVersion: before.version, values: { instructionsBudget: 600, opsCompatibility: value },
+      } })).toMatchObject({ ok: false, error: { code: 'ops-settings-unavailable' } })
       expect(f.composition.settings()).toBe(before)
       expect(f.composition.ops.captureToken()).toBe(token)
       expect(await f.composition.applySettings({ ...before, values: { ...before.values, opsCompatibility: true } }))
