@@ -4,7 +4,7 @@ id: arch-execution-adapter
 type: architecture
 status: current
 lang: zh
-date: 2026-12-30
+date: 2026-12-31
 ---
 
 # 架构：执行适配（S6-3）
@@ -57,6 +57,12 @@ Native 和 Enhanced 文件调用同时服从调用方与预算的取消信号，
 **方言与进程围栏。** Enhanced sandbox Provider 在原 Host `base` 之上按当前帧 scope 的同一 `writableRoots`、`deniedRoots` 与 `protectedHome` 改写真名（Seatbelt/bwrap/Landlock/Windows），原方言无法识别或无法减法时返回 `SandboxUnavailable`/`sandbox-unavailable`，不静默放宽。`wrapShell`/`wrapPtcRuntime` 在真实异步入口前走 `withOperation`，同步 confine/spawn 在有效帧内核对本次 profile；Full 分支也进入 fence 并调用受限/收窄前缀。`wrapSubprocess` 与 `installProcessFence` 包装公开入口并可逆恢复。
 
 **Agent PTY 与 PTC。** `spawnTerminalWithFence` 对无 `DSH_PTY_SESSION_ID` 的用户终端原样直通；带标记的 Agent 终端按 `DSH_SESSION_ID` 解析活 Session 并核对标记，启动时准入并重新生成受限 profile，登记终端 ID、session、启动快照与句柄。句柄的 `done` 成功或失败均按记录身份解除关联。后续 `pty.send` 校验会话归属与存活对象，拒绝跨 Session、失效会话或已退出终端，不自动 kill。PTC 每次 `run` 独立准入；持久运行的 `stateOwner` 在真实 runtime 上绑定一个私有内部 owner 与启动上界（来源、环境、授权版本、策略、工具上限、工作区与根集合），仅在上界不变且无在途/未知状态时复用。要求显式私有 owner 隔离能力和 release 接缝，真实 runtime 的 `stateOwner` 使用私有对象；`release` 拒绝在途释放、调用真实 release 并向原 owner 传达一次 state-lost。
+
+### 会话切换到 Full
+
+[生产入口](../../src/production/full-transition.ts)在上游收集会话事件的同步阶段，按活会话对象、HostRun 和会话代次检查预设与直接模式变更。[组合根](../../packages/distribution/src/bootstrap.ts)核对已生效或失证尚未解除的保护，以及仍在执行的拒写操作帧。重叠帧各自保留限制到操作结束。只有新进入 Full 才需核对 `protect.transition` 和 Full 下的拒写与主目录保护能力。无法证明时，首条变更落盘前以 `session-full-veto` 拒绝，保留原预设、审批、保护和授权。Cordis 会聚合监听器错误。未受保护的其他会话不受影响。
+
+[切换回归](../../tests/contracts/managed-full-transition.spec.ts)使用真实会话和预设服务，保护登记与执行准入使用夹具。已处于 Full 时的保护准入与单次提权仍按[本地授权合同](../contracts/local-authorization.md)独立判断。
 
 ### 共享进程生命周期
 

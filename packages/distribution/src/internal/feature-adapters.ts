@@ -919,7 +919,8 @@ function mapRemoteAuthFailure(code: string): string {
     case 'confirmation-required':
     case 'unsupported-mode':
     case 'legacy-broker-rejected': return 'root-unregistered'
-    case 'capability-missing': return 'capability-unsupported'
+    case 'capability-missing':
+    case 'capability-unsupported-on-host': return 'capability-unsupported'
     case 'admission-denied':
     case 'session-stale':
     case 'admission-changed': return 'binding-changed'

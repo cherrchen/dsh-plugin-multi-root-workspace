@@ -46,6 +46,7 @@ v0.1.14 及更早版本写入的 canonical-key 记录，在首次串行访问时
 | 候选位于受保护路径 | 新增拒绝为 `protected-path`；保护集合无法证明时 `protected-boundary-unknown`。存量受保护记录保留登记、withheld，但可信 deny 继续生效 |
 | 记录缺少授予字段或声明多个 grant | 读取时判 `invalid`；无关写操作不得扩散损坏 |
 | 同主根下重复 id | 所有该 id 记录判 `invalid`，不授予，可逐条移除 |
+| 根引用不唯一 | 按路径拼写命中多条记录拒绝为 `ambiguous-target`；id/entry 引用多命中仍为 `invalid-ref`，零命中 `not-found`；均在任何写入之前拒绝 |
 | 根数量超限 | `root-limit-reached`，只拒新增 |
 | 存储域打开/写入失败 | authority 不可用；保留拒绝边界，只允许主根回退 |
 | 并发 mutation | 队列串行；不得丢操作或复活已删除记录 |

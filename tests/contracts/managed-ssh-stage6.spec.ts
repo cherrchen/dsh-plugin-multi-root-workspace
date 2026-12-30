@@ -474,6 +474,23 @@ describe.each(['native', 'enhanced'] as const)('%s private SSH Host entry with s
     expect(f.adapter.execute).not.toHaveBeenCalled()
   })
 
+  it('keeps a host-capability refusal distinguishable at the fixed dispatch boundary', async () => {
+    const f = await simulated(mode)
+    f.required.mockReturnValue(fail('capability-unsupported-on-host', 'private diagnostic'))
+    const denied = await f.run(f.request())
+    expect(denied).toMatchObject({ error: { code: 'capability-unsupported-on-host' } })
+    expect(JSON.stringify(denied)).not.toContain('private diagnostic')
+    expect(f.adapter.execute).not.toHaveBeenCalled()
+    // A code outside the fixed boundary still folds to the generic refusal.
+    for (const code of ['capability-gate-failed', 'native-contract-unsupported'] as const) {
+      f.required.mockReturnValue(fail(code, 'private diagnostic'))
+      const folded = await f.run(f.request())
+      expect(folded).toMatchObject({ error: { code: 'authority-unavailable' } })
+      expect(JSON.stringify(folded)).not.toContain('private diagnostic')
+    }
+    expect(f.adapter.execute).not.toHaveBeenCalled()
+  })
+
   it.each(['signal', 'deadline', 'cancelled', 'expired'] as const)(
     'rejects a child using a different or invalid parent %s before ordering it', async field => {
     const f = await simulated(mode)

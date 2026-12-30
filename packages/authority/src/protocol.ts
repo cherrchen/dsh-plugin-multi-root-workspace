@@ -1193,7 +1193,7 @@ export async function sshResult<T>(run: () => Task<T>): Task<T> {
     const code = result.error.code
     if ([
       'admission-denied', 'authority-changed', 'authority-unavailable', 'binding-stale', 'cancelled',
-      'capability-unsupported', 'closing-required', 'invalid-ref', 'lease-lost', 'outcome-unknown',
+      'capability-unsupported', 'capability-unsupported-on-host', 'closing-required', 'invalid-ref', 'lease-lost', 'outcome-unknown',
       'peer-rejected', 'profile-mismatch', 'queue-overflow', 'registration-changed', 'registration-required',
       'replay-rejected', 'session-stale', 'store-corrupt', 'store-mismatch', 'store-quarantined',
       'store-unavailable', 'timeout',

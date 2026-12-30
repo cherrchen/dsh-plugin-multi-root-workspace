@@ -500,6 +500,29 @@ describe('reservedRootBoundary', () => {
     expect(reservedRootBoundary(statuses[1]!)).toBe(nested)
   })
 
+  it.each(['trailing separator', 'dot segment'])('withholds both memberships for a mixed spelling with a %s', kind => {
+    // join() would normalize the spelling before it reached the compatibility path.
+    const spelling = sibling + sep + (kind === 'dot segment' ? '.' : '')
+    for (const readOnlyFirst of [true, false]) {
+      const a = stored(sibling, 'canonical', readOnlyFirst ? 'readOnlyRecordedPath' : 'readWriteRecordedPath')
+      const b = { ...stored(sibling, 'legacy', readOnlyFirst ? 'readWriteRecordedPath' : 'readOnlyRecordedPath'), path: spelling }
+      const independent = stored(other, 'unrelated')
+      for (const records of [[a, b, independent], [b, a, independent]]) {
+        const snapshot = structuredClone(records)
+        const statuses = classifyStoredRoots(primary, records)
+        expect(availableRoots(statuses)).toEqual([canonicalPath(other)])
+        for (const row of statuses.slice(0, 2)) {
+          expect(row).toMatchObject({ state: 'invalid', invalidReason: 'membership-conflict' })
+          expect(reservedRootBoundary(row)).toBe(sibling)
+        }
+        expect(statuses.find(row => row.readOnlyRecordedPath)?.readOnlyRecordedPath).toBe(sibling)
+        expect(records).toEqual(snapshot)
+      }
+      expect(classifyStoredRoots(primary, [a])[0]?.state).toBe('available')
+      expect(classifyStoredRoots(primary, [b])[0]?.state).toBe('available')
+    }
+  })
+
   it('returns nothing for a structurally invalid record', () => {
     const noGrant: RegisteredRoot = {
       id: additionalRootId('legacy'), path: sibling, access: 'inherit', addedAt: '2026-09-12T00:00:00.000Z',
@@ -584,12 +607,27 @@ describe('indexedStatuses and removeStatusAt', () => {
   it('rejects an id that matches more than one record', () => {
     expect(() => removeStatusAt(duplicateId(), { kind: 'id', id: 'same' }))
       .toThrowError(/matches more than one/)
+    expect(() => removeStatusAt(duplicateId(), { kind: 'id', id: 'same' }))
+      .toThrow(expect.objectContaining({ code: 'invalid-ref' }))
   })
 
   it('rejects an entry snapshot when the stored rows are completely indistinguishable', () => {
     const first = duplicateId()[0]!
     const identical = [first, { ...first }]
     expect(() => removeStatusAt(identical, entryRootRef(first, 1))).toThrowError(/matches more than one/)
+    expect(() => removeStatusAt(identical, entryRootRef(first, 1)))
+      .toThrow(expect.objectContaining({ code: 'invalid-ref' }))
+  })
+
+  it('rejects a path spelling that hits more than one record as ambiguous-target, removing nothing', () => {
+    const first = duplicateId()[0]!
+    const ambiguous = [first, { ...first, id: additionalRootId('twin') }]
+    const before = structuredClone(ambiguous)
+    const ref = { kind: 'path', path: first.path } as const
+    const refusal = expect.objectContaining({ code: 'ambiguous-target', message: expect.stringMatching(/matches more than one/) })
+    expect(() => removeStatusAt(ambiguous, ref)).toThrow(refusal)
+    expect(() => resolveRootRef(ambiguous, ref)).toThrow(refusal)
+    expect(ambiguous).toEqual(before)
   })
 
   it('removes by canonical path spelling', () => {

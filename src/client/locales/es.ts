@@ -126,6 +126,7 @@ export const es = {
   'error.invalid-alias': 'El alias no puede contener caracteres de control ni ser demasiado largo.',
   'error.not-found': 'Ningún registro coincide con esa referencia.',
   'error.invalid-ref': 'A la solicitud le falta un identificador obligatorio.',
+  'error.ambiguous-target': 'Esa escritura de ruta coincide con más de un registro; use su número mostrado.',
   'error.storage-unavailable': 'El almacén del registro de raíces no está disponible; compruebe los archivos de $DSH_HOME/storages.',
   'error.registry-contended': 'Otro proceso de DSH está usando el registro de raíces; este proceso no concede raíces adicionales. Cierre el otro proceso y vuelva a intentarlo.',
   'error.root-limit-reached': 'Se alcanzó el límite de raíces adicionales; elimine una antes de añadir otra.',

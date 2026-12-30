@@ -10,6 +10,7 @@
 
 import { isDeepStrictEqual } from 'node:util'
 import { createSessionRegistration } from './registration.ts'
+import { watchFullTransitions } from './full-transition.ts'
 import { supervisedRemoteInput } from './managed-remote-runtime.ts'
 import { disposeInstalledAuthority, installedAuthority, installedRemoteDeployment, observeColdOwner } from './installed-authority.ts'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
@@ -415,6 +416,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   })
   if (!managedResult.ok) return managedResult
   const managedHost = managedResult.value
+  watchFullTransitions(root, managedHost)
   if ((native || enhanced) && ticket) {
     try {
       const mounted = enhanced ? await enhanced.mount(managedHost) : native!.mount(managedHost)

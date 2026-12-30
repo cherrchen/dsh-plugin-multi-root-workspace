@@ -3128,6 +3128,7 @@ export function runSixGates(input = {}) {
 
 export const FIXED_DENIAL_REASONS = Object.freeze({
   'capability-missing': { code: 'capability-missing', remedy: 'verify the required capabilities for this operation' },
+  'capability-unsupported-on-host': { code: 'capability-unsupported-on-host', remedy: 'verify the required capabilities are supported on this Host' },
   'native-contract-unsupported': { code: 'native-contract-unsupported', remedy: 'run this operation in the certified Enhanced mode for this exact host and version' },
   'condition-unavailable': { code: 'capability-condition-unavailable', remedy: 'refresh trusted capability probes and retry the operation' },
   'missing-fact': { code: 'capability-condition-unavailable', remedy: 'refresh trusted capability probes and retry the operation' },
@@ -3474,7 +3475,8 @@ export function requireCapabilities(input = {}) {
     }
     if (uncovered) missing.push('ptc.snapshot')
     const enhanced = !uncovered && enhancedRemedy(modeRemedy, requiredUnique) === 'enhanced'
-    const reason = enhanced ? 'native-contract-unsupported' : 'capability-missing'
+    const reason = enhanced ? 'native-contract-unsupported'
+      : denialScope === 'host' ? 'capability-unsupported-on-host' : 'capability-missing'
     return {
       ok: false,
       error: fixedDenialDescriptor(reason, {

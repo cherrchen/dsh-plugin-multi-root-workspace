@@ -2425,6 +2425,39 @@ describe('evaluateCapabilityNeed', () => {
     })
   })
 
+  it('attributes a missing capability to the Host only for host-scoped needs', () => {
+    const remote = need({
+      operation: 'remote_bash',
+      contract: 'TGT-REMOTE',
+      all: [cap('ssh.control'), cap('ssh.exec')],
+      denialScope: 'host',
+    })
+    expect(errorOf(evaluateCapabilityNeed(remote, available, facts, options))).toMatchObject({
+      code: 'capability-unsupported-on-host',
+      contract: 'TGT-REMOTE',
+      missing: ['ssh.control', 'ssh.exec'],
+      scope: 'host',
+      correlation: id('corr-1'),
+    })
+    // Other scopes keep the generic code; the Enhanced remedy, the explicit
+    // override and missing conditions are all unchanged for host-scoped needs.
+    for (const scope of ['operation', 'root', 'tool', 'session'] as const) {
+      expect(errorOf(evaluateCapabilityNeed(need({ all: [cap('missing.one')], denialScope: scope }), available, facts, options)))
+        .toMatchObject({ code: 'capability-missing', scope })
+    }
+    expect(errorOf(evaluateCapabilityNeed(remote, available, facts, {
+      correlation: id('corr-2'),
+      modeRemedy: { ...modeRemedy, available: new Set(['ssh.control', 'ssh.exec']) },
+    }))).toMatchObject({ code: 'native-contract-unsupported', requiredMode: 'enhanced', scope: 'host' })
+    expect(errorOf(evaluateCapabilityNeed(remote, available, facts, { correlation: id('corr-3'), code: 'custom-code' })))
+      .toMatchObject({ code: 'custom-code', scope: 'host' })
+    const conditioned = evaluateCapabilityNeed({
+      ...remote,
+      extra: [{ when: factCondition('targets.pinned', true), require: [cap('ssh.copy')] }],
+    }, available, facts, options)
+    expect(errorOf(conditioned)).toMatchObject({ code: 'capability-condition-unavailable', scope: 'host' })
+  })
+
   it('does not suggest switching without exact context, authorization and full coverage', () => {
     for (const proof of [
       { ...modeRemedy, certified: false },

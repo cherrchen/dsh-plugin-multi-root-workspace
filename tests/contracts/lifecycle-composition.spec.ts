@@ -633,6 +633,103 @@ describe('capability gates, resolver and host integration', () => {
     expect(approved.gates.regression.ok).toBe(true)
   })
 
+  it('attributes host-scoped capability denials to capability-unsupported-on-host', () => {
+    const hostNeed = {
+      operation: 'remote_bash',
+      contract: 'TGT-REMOTE',
+      all: ['grant.cap' as never],
+      extra: [],
+      denialScope: 'host' as const,
+    }
+    const denied = evaluateSixGates({ catalog: catalog(), context: contextId, need: hostNeed, facts: {} })
+    expect(denied.ok).toBe(false)
+    expect(denied.gates.condition.code).toBe('capability-unsupported-on-host')
+    expect(denied.denial).toMatchObject({ code: 'capability-unsupported-on-host', scope: 'host', missing: ['grant.cap'] })
+
+    // Other scopes keep the generic code for the same missing capability.
+    for (const scope of ['operation', 'root', 'tool', 'session'] as const) {
+      const same = evaluateSixGates({
+        catalog: catalog(), context: contextId,
+        need: { ...hostNeed, denialScope: scope }, facts: {},
+      })
+      expect(same.ok).toBe(false)
+      expect(same.denial).toMatchObject({ code: 'capability-missing', scope })
+    }
+
+    // Missing conditions and registry problems keep their own codes even on a
+    // Host-scoped need; only the missing-capability attribution changes.
+    const conditioned = evaluateSixGates({
+      catalog: catalog(), context: contextId,
+      need: { ...hostNeed, extra: [{ when: { fact: 'targets.pinned', equals: true }, require: ['grant.cap' as never] }] },
+      facts: {},
+    })
+    expect(conditioned.ok).toBe(false)
+    expect(conditioned.gates.condition.code).toBe('capability-condition-unavailable')
+
+    // A mandatory capability absent on this Host is attributable to the Host.
+    const hostOnly = evaluateSixGates({
+      catalog: catalog({
+        evidence: [supportEvidence('00000000-0000-4000-8000-000000000051', ['composition.guard'])],
+        rules: [{
+          id: asId('00000000-0000-4000-8000-000000000061'),
+          contexts: [contextId],
+          cap: 'composition.guard' as never,
+          verdict: { status: 'UNSUPPORTED', basis: 'this Host cannot enforce' },
+        }],
+      }),
+      context: contextId,
+      need: { ...hostNeed, all: [] },
+      facts: {},
+    })
+    expect(hostOnly.ok).toBe(false)
+    expect(hostOnly.gates.consistency.code).toBe('capability-missing')
+    expect(hostOnly.denial).toMatchObject({ code: 'capability-unsupported-on-host', scope: 'host' })
+    const otherScope = evaluateSixGates({
+      catalog: catalog({
+        evidence: [supportEvidence('00000000-0000-4000-8000-000000000051', ['composition.guard'])],
+        rules: [{
+          id: asId('00000000-0000-4000-8000-000000000061'),
+          contexts: [contextId],
+          cap: 'composition.guard' as never,
+          verdict: { status: 'UNSUPPORTED', basis: 'this Host cannot enforce' },
+        }],
+      }),
+      context: contextId,
+      need,
+      facts: {},
+    })
+    expect(otherScope.denial).toMatchObject({ code: 'capability-missing', scope: 'operation' })
+
+    // The admission leaf without a catalog keeps the same attribution.
+    const pair = enhancedPair()
+    const live = baseInput(
+      { fs: pair.fs, sandbox: pair.sandbox },
+      {
+        expectedBoot: pair.pair.boot,
+        expectedActivation: pair.pair.activation,
+        expectedGeneration: pair.pair.generation,
+        expectedArtifact: pair.pair.artifact,
+        running: {
+          run: profile.run,
+          generation: pair.pair.generation,
+          activation: pair.pair.activation,
+          artifact: pair.pair.artifact,
+          compositionEpoch: asU64('1'),
+        },
+      },
+    )
+    const empty = { available: new Set<never>() }
+    expect(gateManagedCall({ live, need: hostNeed, capability: empty })).toMatchObject({
+      error: { code: 'capability-unsupported-on-host', scope: 'host' },
+    })
+    expect(gateManagedCall({ live, need: { ...hostNeed, denialScope: 'operation' }, capability: empty })).toMatchObject({
+      error: { code: 'capability-missing', scope: 'operation' },
+    })
+    expect(gateManagedCall({ live, need: hostNeed, capability: empty, probes: { freshness: 'stale' } })).toMatchObject({
+      error: { code: 'capability-condition-unavailable' },
+    })
+  })
+
   it('resolves capabilities with cache invalidation and stamp checks', () => {
     const binding = mustOk(createRunBinding(bindingInput()))
     const resolver = createCapabilityResolver({ catalog: catalog(), binding, context: contextId })

@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AdmissionDomain, Budget, Invocation, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { createStoreId, createWorkspaceKey, type StoreId } from '@dsh-plugin-multi-root-workspace/domain'
+import { createStoreId, createWorkspaceKey, type CapabilityId, type StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import { sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { createManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { computeRoster } from '../../packages/authority/src/admission.ts'
@@ -252,10 +252,34 @@ describe('S6-4 real composition across two live Hosts', () => {
     expect(managedA.gateCall()).toMatchObject({ ok: false, error: { code: 'admission-required' } })
     const invocationA: Invocation = { ...hostA.invocation([{ member: memberId, components: [] }]), kind: 'read' }
     const invocationB: Invocation = { ...hostB.invocation([{ member: memberId, components: [] }]), kind: 'read' }
+    const admit = vi.spyOn(hostA.facade, 'admit')
     const resultA = await managedA.runManaged(invocationA, hostA.budget, async () => ({ ok: true as const, value: 'host-a' }))
     expect(resultA).toEqual({ ok: true, value: 'host-a' })
     const resultB = await managedB.runManaged(invocationB, hostB.budget, async () => ({ ok: true as const, value: 'host-b' }))
     expect(resultB).toEqual({ ok: true, value: 'host-b' })
+
+    // The grant is shared, but a missing Host capability must stop execution
+    // before A asks the real Owner for admission. The Host capability requirement and catalog are synthetic.
+    expect(admit).toHaveBeenCalledTimes(1)
+    admit.mockClear()
+    const body = vi.fn(async () => ({ ok: true as const, value: 'unexpected' }))
+    const cap = 'files.local' as CapabilityId
+    const context = hostA.profile.run
+    try {
+      const denied = await managedA.runManaged(
+        { ...invocationA, call: asId(randomUUID()) }, hostA.budget, body, {
+          context,
+          catalog: {
+            schema: 1, contexts: [context], rules: [],
+            definitions: [{ id: cap, guarantee: 'local files', owner: 'arch', kind: 'operation',
+              platforms: ['darwin', 'linux', 'win32'], nativeProof: false }],
+          },
+          need: { operation: invocationA.tool, contract: 'TGT-HOST', denialScope: 'host', all: [cap], extra: [] },
+        })
+      expect(denied).toMatchObject({ ok: false, error: { code: 'capability-unsupported-on-host', missing: [cap] } })
+      expect(admit).not.toHaveBeenCalled()
+      expect(body).not.toHaveBeenCalled()
+    } finally { admit.mockRestore() }
 
     managedA.setAuthorityConnected(false)
     expect(managedA.currentState().health).toBe('degraded')

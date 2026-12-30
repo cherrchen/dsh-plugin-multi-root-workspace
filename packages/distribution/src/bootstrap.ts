@@ -132,7 +132,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/hosts/settings'
 import { createLifecycleStatusView, type LifecycleStatusView, type RevealView, type RootsView } from '@dsh-plugin-multi-root-workspace/application/views'
 import type { Fact, Mode } from '@dsh-plugin-multi-root-workspace/domain'
-import type { CapabilityNeed } from '@dsh-plugin-multi-root-workspace/domain'
+import type { CapabilityId, CapabilityNeed, OriginRef } from '@dsh-plugin-multi-root-workspace/domain'
 import {
   evaluateColdRecovery,
   evaluateRetirement,
@@ -1065,6 +1065,15 @@ function composeLifecycleView(state: CompositionState): LifecycleStatusView {
   })
 }
 
+// This check can only veto a Session event. It grants no execution rights.
+type TransitionCheck = (origin: OriginRef, enteringFull: () => boolean) => Result<true>
+const transitionChecks = new WeakMap<ManagedHost, TransitionCheck>()
+
+export function checkFullTransition(host: ManagedHost, origin: OriginRef, enteringFull: () => boolean): Result<true> {
+  const check = transitionChecks.get(host)
+  return check ? check(origin, enteringFull) : fail('host-disposed', 'no active transition check')
+}
+
 /**
  * Create the S6-4 composition root for one Host Run. It verifies the live
  * provider pair, assembles the Enhanced pair or wire Native Plan A, creates
@@ -1084,6 +1093,7 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
   })
   // All adapters enter through the same lifecycle check, including direct
   // Native mutations and process fences that do not call runManaged.
+  const restrictions = new Set<OriginRef>()
   const operations: ExecutionEnforcement = {
     ...frames,
     async withOperation<T>(invocation: Invocation, budget: Budget, body: (handle: Opaque) => Task<T>): Task<T> {
@@ -1092,7 +1102,12 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
         const after = precheck()
         if (!after.ok) return after
         if (admittedBinding !== binding) return fail('stale-composition', 'the binding changed during admission')
-        return await body(handle)
+        const { scope, invocation: admitted } = frames.assertActive(handle)
+        if (!scope.deniedRoots.length && scope.protectedHome === undefined) return await body(handle)
+        // Distinct tokens keep overlapping operations protected until the last exit.
+        const token = { ...admitted.origin }
+        restrictions.add(token)
+        try { return await body(handle) } finally { restrictions.delete(token) }
       })
     },
   }
@@ -1738,6 +1753,22 @@ export function createManagedHost(options: ManagedHostOptions): Result<ManagedHo
       },
     })
   }
+  transitionChecks.set(hostObject, (origin, enteringFull) => {
+    const matches = (ref: OriginRef) => ref.hostRun === origin.hostRun &&
+      ref.session === origin.session && ref.epoch === origin.epoch
+    if (!protection.some(row => row.state !== 'inactive' && row.state !== 'pending' && matches(row.origin)) &&
+        !Array.from(restrictions).some(matches)) return ok(true)
+    const veto = () => fail<never>('session-full-veto', 'session protection cannot be maintained in Full')
+    try {
+      if (!enteringFull()) return ok(true)
+      const need = attested?.requirements.find(row => row.operation === 'protect.transition')
+      const facts = { 'targets.pinned': true, 'target.unrestricted': true }
+      if (origin.hostRun !== originalBinding.hostRun || !need || !precheck({ need, facts }).ok) return veto()
+      const caps = capabilityResolver?.narrow({ facts })
+      return caps?.ok && caps.value.has('grant.deny.full' as CapabilityId) &&
+        caps.value.has('home.protect.full' as CapabilityId) ? ok(true) : veto()
+    } catch { return veto() }
+  })
   return ok(hostObject)
 }
 

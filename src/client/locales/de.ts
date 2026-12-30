@@ -126,6 +126,7 @@ export const de = {
   'error.invalid-alias': 'Ein Alias darf keine Steuerzeichen enthalten und nicht zu lang sein.',
   'error.not-found': 'Zu dieser Referenz gibt es keine Registrierung.',
   'error.invalid-ref': 'Der Anfrage fehlt eine erforderliche Kennung.',
+  'error.ambiguous-target': 'Diese Pfadschreibweise passt zu mehreren Registrierungen; verwenden Sie die angezeigte Nummer.',
   'error.storage-unavailable': 'Der Speicher der Ordnerregistrierung ist nicht verfügbar; prüfen Sie die Dateien unter $DSH_HOME/storages.',
   'error.registry-contended': 'Die Ordnerregistrierung wird von einem anderen DSH-Prozess gehalten; dieser Prozess gewährt keinen Zugriff auf zusätzliche Ordner. Beenden Sie den anderen Prozess und versuchen Sie es erneut.',
   'error.root-limit-reached': 'Das Limit für zusätzliche Ordner ist erreicht; entfernen Sie zuerst einen Ordner, bevor Sie einen weiteren hinzufügen.',

@@ -56,7 +56,7 @@ date: 2026-12-08
 | 登记目录被删除 | 根为 `missing`，不授予；目录恢复后一次 `refresh` / `list` 自动复原 |
 | 登记目录或其链接链被替换 | 根为 `redirected`，撤销授予；不跟随新目标 |
 | 记录结构损坏、缺少授予字段或声明多个 grant | 记录为 `invalid`，不发布成员投影；其不可信的边界声明也不发布 |
-| 两条记录仅因 recorded 边界重叠冲突（`membership-conflict`） | 双方成员与写授权 withheld，但每条明确的只读边界仍作为 deny 发布 |
+| 两条记录仅因 recorded 边界重叠冲突（`membership-conflict`），包括普通 Registry 兼容处理末尾分隔符或点段后识别出的重叠 | 双方成员与写授权 withheld，但每条明确的只读边界仍作为 deny 发布 |
 | 存量记录落在受保护路径（`protected-path`）或与当前 canonical 主根重叠（`primary-overlap`） | 成员 withheld，可信 deny 边界保留；不因主根换链或列表顺序丢失 |
 | 新增重复、嵌套、与主根重叠或受保护路径 | 分别以 `duplicate` / `nested` / `primary-overlap` / `protected-path` 拒绝 |
 | 达到根数量上限 | `root-limit-reached`；既有记录不受影响 |

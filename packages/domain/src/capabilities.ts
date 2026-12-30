@@ -516,7 +516,8 @@ export function evaluateCapabilityNeed(
   }
   if (missing.length > 0) {
     const requiredMode = enhancedRemedy(options.modeRemedy, required)
-    const code = options.code ?? (requiredMode === 'enhanced' ? 'native-contract-unsupported' : 'capability-missing')
+    const code = options.code ?? (requiredMode === 'enhanced' ? 'native-contract-unsupported'
+      : need.denialScope === 'host' ? 'capability-unsupported-on-host' : 'capability-missing')
     return {
       ok: false,
       error: needError(code, need, missing, remedy, options.correlation, requiredMode),

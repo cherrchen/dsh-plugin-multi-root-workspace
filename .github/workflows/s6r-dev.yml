@@ -21,6 +21,7 @@ jobs:
             os: ubuntu-latest
             files: >-
               tests/contracts/authority.spec.ts
+              tests/contracts/authority-queue.spec.ts
               tests/contracts/authority-follower.spec.ts
               tests/contracts/file-effects-stage6.spec.ts
               tests/contracts/process-fence-stage6.spec.ts
@@ -41,6 +42,7 @@ jobs:
               tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/managed-dispatch-stage6.spec.ts
               tests/contracts/managed-command-queue.spec.ts
+              tests/contracts/managed-full-transition.spec.ts
               tests/contracts/installed-owner-retirement.spec.ts
               tests/managed-root-receipts.spec.ts
               tests/client-root-receipts.spec.tsx
@@ -83,6 +85,8 @@ jobs:
               tests/integration/platform-lease-contention.spec.ts
               tests/integration/owner-cleanup.spec.ts
               tests/integration/darwin-acl.spec.ts
+              tests/integration/platform-creation.spec.ts
+              tests/integration/physical-identity.spec.ts
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/production-identity.spec.ts
@@ -289,6 +293,17 @@ jobs:
           const fileCancellation = observe('tests/integration/managed-file-dispatch.integration.spec.ts', [
             'cancels in-flight managed file writes and moves deterministically (file-cancel)',
           ])
+          const darwinIdentity = LANE === 'native-macos' ? observe('tests/integration/physical-identity.spec.ts', [
+            'pins a real APFS directory with canonical path, volume UUID, FileID and capability evidence',
+            'pins a root-owned sticky directory such as /private/tmp as trusted evidence',
+            'returns stable volume and object anchors across repeated pins with independent descriptors',
+            'reports root-missing after deletion and missing from a held descriptor',
+            'reports changed evidence after rename, replacement and symlink retargeting',
+            'rejects missing, non-directory and untrusted candidates with structured denials',
+            'compares recorded anchors as same, changed or unprovable only on matching proof fields',
+            'resolves relative children through the anchored descriptor and rejects escapes and links',
+            'reports unrun non-Darwin platforms honestly without simulated evidence',
+          ]) : undefined
           const platformChecks = []
           if (LANE === 'authority' || LANE === 'native-macos' || LANE === 'authority-windows') {
             platformChecks.push({ file: 'tests/integration/authority-host-cleanup.spec.ts', cases: observe('tests/integration/authority-host-cleanup.spec.ts', [
@@ -353,6 +368,14 @@ jobs:
             ]) })
           }
           if (LANE === 'native-macos') {
+            platformChecks.push({ file: 'tests/integration/platform-creation.spec.ts', cases: observe('tests/integration/platform-creation.spec.ts', [
+              'observes private automatic SQLite sidecars on initial recovery and reopen under three parent umasks',
+              'creates 0700 directories and 0600 files under parent umasks 000, 022 and 077 without changing the parent umask',
+              'rejects a wrong-mode, symlinked, hard-linked or non-regular database without chmod or write',
+              'rejects unsafe root, store and identity directories and replaceable ancestors without chmod',
+              'rejects Darwin ACL-widened protected directories and files observed through ls -lde',
+              'tolerates private SQLite sidecars and rejects widened or unexpected ones',
+            ]) })
             platformChecks.push({ file: 'tests/integration/darwin-acl.spec.ts', cases: observe('tests/integration/darwin-acl.spec.ts', [
               'observes ACL changes on the same real directory without retaining the previous decision',
               'releases each acquired filesec and falls back on failed or incomplete observations',
@@ -453,6 +476,7 @@ jobs:
             ?.assertionResults.map(({ ancestorTitles, title, fullName, status }) => ({
               ancestorTitles, title, fullName, status,
             }))
+          const authorityQueue = casePaths('tests/contracts/authority-queue.spec.ts')
           const authorityContracts = casePaths('tests/contracts/authority.spec.ts')
           const managedProjection = casePaths('tests/contracts/managed-composition-stage6.spec.ts')
           const managedSessions = casePaths('tests/contracts/managed-session-ids-stage6.spec.ts')
@@ -521,6 +545,7 @@ jobs:
           const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedQueue = casePaths('tests/contracts/managed-command-queue.spec.ts')
+          const fullTransitions = casePaths('tests/contracts/managed-full-transition.spec.ts')
           const skillsWithdrawal = casePaths('tests/managed-skills-withdrawal.spec.ts')
           const ownerRetirement = casePaths('tests/contracts/installed-owner-retirement.spec.ts')
           const rootReceipts = casePaths('tests/managed-root-receipts.spec.ts')
@@ -564,13 +589,13 @@ jobs:
             commit: GITHUB_SHA, tree: git('HEAD^{tree}'), runId: GITHUB_RUN_ID, attempt: Number(GITHUB_RUN_ATTEMPT),
             lane: LANE, platform: process.platform, arch: process.arch, node: process.versions.node,
             image: process.env.ImageOS, imageVersion: process.env.ImageVersion,
-            platformChecks,
-            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts,
+            platformChecks, darwinIdentity,
+            rows, registration, recovery, cleanup, statRace, peer, retirement, installation, panel, ssh, authorityContracts, authorityQueue,
             managedGuard, managedProjection, managedSessions, managedCalls, installedSessions,
             authorityProtocol, managedSsh, managedOps, windowsOps, winBindings,
             worktreeSettings, worktreeSwitch, worktreeTrace,
             reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
-            managedNeeds, managedQueue, skillsWithdrawal, ownerRetirement, rootReceipts, clientReceipts, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
+            managedNeeds, managedQueue, fullTransitions, skillsWithdrawal, ownerRetirement, rootReceipts, clientReceipts, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
             nativeJourneys,
             enhancedJourneys,
             fileDispatch, fileEdits, fileCancellation,
@@ -579,7 +604,17 @@ jobs:
             coldHandoff,
             migrationContinuity,
           }) + '\n')
+          if (LANE === 'native-macos') {
+            assert.equal(darwinIdentity?.length, 9)
+            for (const test of darwinIdentity) assert.deepEqual(test.statuses, ['passed'], test.title)
+            const identity = casePaths('tests/integration/physical-identity.spec.ts')
+            assert.deepEqual(identity.filter(t => t.status !== 'passed').map(t => [t.title, t.status]).sort(), [
+              ['pins ext4 export handles and detects directory replacement', 'skipped'],
+              ['revalidates ext4 after a remount in a private namespace and rejects a duplicate UUID', 'skipped'],
+            ])
+          }
           for (const { file, cases } of platformChecks) {
+            if (file === 'tests/integration/platform-creation.spec.ts') assert.equal(cases?.length, 6)
             if (file === 'tests/integration/authority-host-cleanup.spec.ts') assert.equal(cases?.length, 17)
             const suite = rows.find(row => row.file === file)
             assert.ok(suite && cases?.length && suite.passed === suite.total && suite.passed >= cases.length, file)
@@ -689,10 +724,14 @@ jobs:
               '642e88fe18779652cbc85ca00f833ddf319a2bd3befc88278476f50eff1b90ad', 'installed move cases changed')
             assert.equal(caseDigest(priorCalls),
               '3540ff346045549b5cc7907b723d8345f57606b956bcb28fef5ef50c738a5f5e', 'installed call cases changed')
-            assert.equal(managedSsh?.length, 133)
+            assert.equal(managedSsh?.length, 135)
             assert.equal(caseDigest(managedSsh),
+              '90c4595c29e8f64d1bd75987986edef956bd2f316c7f662fd949f309a938b3d0', 'managedSsh Host denial cases changed')
+            const sshBeforeHostCode = managedSsh.filter(test => test.title !== 'keeps a host-capability refusal distinguishable at the fixed dispatch boundary')
+            assert.equal(sshBeforeHostCode.length, 133)
+            assert.equal(caseDigest(sshBeforeHostCode),
               '68505fb495357d9687deb38f12380db943dd792d0c97094f900b367555dd8daf', 'installed SSH verification cases changed')
-            const priorSsh = managedSsh.filter(test => test.ancestorTitles.at(-1) !== 'installed remote metadata evidence')
+            const priorSsh = sshBeforeHostCode.filter(test => test.ancestorTitles.at(-1) !== 'installed remote metadata evidence')
             assert.equal(priorSsh.length, 121)
             assert.equal(caseDigest(priorSsh),
               'af03f0ee294c48fff9de57ff96b1ed512f7c64de966dac2c4aef3cec3cc0e83b', 'installed SSH verification baseline cases changed')
@@ -706,6 +745,9 @@ jobs:
               '259451af9169f980e54a162c7919cb61fbc5fb4ff3d5b297f7d28a49a6e778ba', 'installed session lifecycle cases changed')
           }
           if (LANE === 'authority') {
+            assert.equal(authorityQueue?.length, 3)
+            assert.equal(caseDigest(authorityQueue),
+              'ca2bb78f7881b5027b437b0cade698379553e9905ccfc94573433af54424bc0a', 'Authority queue cases changed')
             assert.equal(authorityContracts?.length, 109)
             assert.equal(caseDigest(authorityContracts),
               '74f17f53e48b0cd8ab89d9d65e96388b1079e60abb0099137fec64d7364de928', 'Authority contract cases changed')
@@ -716,8 +758,12 @@ jobs:
             assert.equal(priorAuthority.length, 107)
             assert.equal(caseDigest(priorAuthority),
               '638a9b942e167c64eddb1db1a75288950e2ec39638145824839304d028a1fa9e', 'Authority contract baseline cases changed')
-            assert.equal(authorityProtocol?.length, 30)
+            assert.equal(authorityProtocol?.length, 31)
             assert.equal(caseDigest(authorityProtocol),
+              'f80fcf6b3dfe751f8b1fa1c42434494f343d7764f5cd12476ed2bd5838489153', 'authorityProtocol Host denial cases changed')
+            const priorProtocol = authorityProtocol.filter(test => test.title !== 'keeps a host-capability refusal distinguishable without exposing private diagnostics')
+            assert.equal(priorProtocol.length, 30)
+            assert.equal(caseDigest(priorProtocol),
               '1dbbcbcf75098388576b42254cf54f04fcbc125320c61ac49eba8c6c46675624', 'Authority protocol cases changed')
             assert.equal(reminderPanel?.length, 28)
             assert.equal(caseDigest(reminderPanel),
@@ -754,6 +800,9 @@ jobs:
               'edec21d69bfe29bab83c41aa599dc15b7f2c903e6821a82a477520b186ab3e00', 'original managed dispatch cases changed')
             assert.equal(caseDigest(managedDispatch),
               '032257e1b8566266fff6aabc0fa683fb9296419a2e3b423ba4d7504c98765542', 'managed dispatch cases changed')
+            assert.equal(fullTransitions?.length, 3)
+            assert.equal(caseDigest(fullTransitions),
+              'acc8d8bbe71a4e4b987157b1e43f820651c7ee726c58b39ad72d04c8f3cacf6b', 'Full transition cases changed')
             assert.equal(managedQueue?.length, 14)
             assert.equal(caseDigest(managedQueue),
               '20ac64715bc7e16c8111e916e9707bba941cc4dc7647eda63d811dcc814cfa74', 'managedQueue cases changed')
@@ -778,11 +827,12 @@ jobs:
               ['tests/contracts/managed-composition-stage6.spec.ts', 86],
               ['tests/contracts/managed-session-ids-stage6.spec.ts', 36],
               ['tests/contracts/managed-call-ids-stage6.spec.ts', 78],
-              ['tests/contracts/managed-ssh-stage6.spec.ts', 133],
+              ['tests/contracts/managed-ssh-stage6.spec.ts', 135],
               ['tests/contracts/managed-ops-stage6.spec.ts', 176],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 118],
               ['tests/contracts/managed-command-queue.spec.ts', 14],
+              ['tests/contracts/managed-full-transition.spec.ts', 3],
               ['tests/contracts/installed-owner-retirement.spec.ts', 17],
               ['tests/managed-root-receipts.spec.ts', 11],
               ['tests/client-root-receipts.spec.tsx', 5],

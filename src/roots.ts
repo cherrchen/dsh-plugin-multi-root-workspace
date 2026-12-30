@@ -245,6 +245,7 @@ export type RootValidationCode =
   | 'invalid-alias-id'
   | 'not-found'
   | 'invalid-ref'
+  | 'ambiguous-target'
   | 'storage-unavailable'
   | 'registry-contended'
   | 'root-limit-reached'
@@ -548,8 +549,19 @@ export function classifyStoredRoots(
     platform: targetPlatform,
     records: records.map(record => storedRecordOf(record)),
   })
-  return classified.map((root, index) =>
-    mapClassifiedRoot(root, records[index]!, classified, index, primary, targetPlatform, protectedPaths, records))
+  // The domain pass cannot see boundaries recovered by spelling compatibility.
+  // Collect the reverse edges during that same observation, then withhold only
+  // still-available peers, independent of registration order.
+  const conflicts = new Map<number, string[]>()
+  const statuses = classified.map((root, index) =>
+    mapClassifiedRoot(root, records[index]!, classified, index, primary, targetPlatform, protectedPaths, records, conflicts))
+  for (const [index, partners] of conflicts) {
+    const status = statuses[index]!
+    if (status.state === 'available') {
+      statuses[index] = membershipConflict(records[index]!, classified[index]!.denyBoundary ?? status.path, partners)
+    }
+  }
+  return statuses
 }
 
 /** A valid workspace key for one legacy classification; the key is never persisted. */
@@ -648,9 +660,10 @@ function mapClassifiedRoot(
   platform: DomainPlatform,
   protectedPaths: readonly ProtectedPath[],
   records: readonly RegisteredRoot[],
+  conflicts: Map<number, string[]>,
 ): RootStatus {
   if (classified.state === 'invalid') {
-    const spelling = spellingCompatibleStatus(classified, record, platform, primary, protectedPaths, records, index)
+    const spelling = spellingCompatibleStatus(classified, record, platform, primary, protectedPaths, records, index, conflicts)
     if (spelling !== undefined) return spelling
     return {
       ...record,
@@ -695,14 +708,7 @@ function mapClassifiedRoot(
           partners.push(otherBoundary)
         }
       }
-      return {
-        ...record,
-        state: 'invalid',
-        invalidReason: 'membership-conflict',
-        detail: `the recorded grant "${boundary}" overlaps the recorded grant ${partners.map(other => `"${other}"`).join(', ')} — `
-          + 'neither membership is granted until one registration is removed, '
-          + 'and any recorded read-only restriction remains in force',
-      }
+      return membershipConflict(record, boundary, partners)
     }
     // Legacy records never reach this branch because the host always supplies
     // an observation for structurally sound paths; fail closed if one does.
@@ -747,6 +753,7 @@ function spellingCompatibleStatus(
   protectedPaths: readonly ProtectedPath[],
   records: readonly RegisteredRoot[],
   index: number,
+  conflicts: Map<number, string[]>,
 ): RootStatus | undefined {
   if (classified.reason !== 'not-absolute' && classified.reason !== 'invalid-path') return undefined
   if (typeof record.path !== 'string' || !isAbsolute(record.path)) return undefined
@@ -804,18 +811,12 @@ function spellingCompatibleStatus(
     const otherBoundary = canonicalRoot(otherRaw)
     if (isPathUnder(boundary, otherBoundary, platform) || isPathUnder(otherBoundary, boundary, platform)) {
       partners.push(otherBoundary)
+      const reverse = conflicts.get(other)
+      if (reverse) reverse.push(boundary)
+      else conflicts.set(other, [boundary])
     }
   }
-  if (partners.length > 0) {
-    return {
-      ...record,
-      state: 'invalid',
-      invalidReason: 'membership-conflict',
-      detail: `the recorded grant "${boundary}" overlaps the recorded grant ${partners.map(other => `"${other}"`).join(', ')} — `
-        + 'neither membership is granted until one registration is removed, '
-        + 'and any recorded read-only restriction remains in force',
-    }
-  }
+  if (partners.length > 0) return membershipConflict(record, boundary, partners)
   if (observation.status === 'missing' || observation.isDirectory === false) {
     return {
       ...record,
@@ -825,6 +826,17 @@ function spellingCompatibleStatus(
     }
   }
   return { ...record, path: observation.canonical, state: 'available' }
+}
+
+function membershipConflict(record: RegisteredRoot, boundary: string, partners: readonly string[]): RootStatus {
+  return {
+    ...record,
+    state: 'invalid',
+    invalidReason: 'membership-conflict',
+    detail: `the recorded grant "${boundary}" overlaps the recorded grant ${partners.map(other => `"${other}"`).join(', ')} — `
+      + 'neither membership is granted until one registration is removed, '
+      + 'and any recorded read-only restriction remains in force',
+  }
 }
 
 /** The historical prose for a record the domain classifier rejected structurally. */
@@ -993,7 +1005,8 @@ export function indexedStatuses(statuses: readonly RootStatus[]): IndexedRootSta
  * @param statuses - the statuses to search, in registry order.
  * @param ref - the reference to resolve.
  * @returns the matched status.
- * @throws {RootValidationError} `not-found` when nothing matches.
+ * @throws {RootValidationError} `not-found` when nothing matches, `invalid-ref`
+ *   or `ambiguous-target` when the reference is not unique.
  */
 export function resolveRootRef(statuses: readonly RootStatus[], ref: RootRef): RootStatus {
   return statuses[resolveRootIndex(statuses, ref)]!
@@ -1002,9 +1015,12 @@ export function resolveRootRef(statuses: readonly RootStatus[], ref: RootRef): R
 /**
  * Resolve one reference to its exact position.
  *
- * Id/path references are accepted only when unique. An `entry` reference also
- * verifies the row identity captured by the surface, so a concurrent reorder
- * cannot turn a click into an operation on a different record.
+ * Id/path references are accepted only when unique. A `path` spelling that
+ * hits more than one record is refused as `ambiguous-target`; an `id` or
+ * `entry` collision stays `invalid-ref`, and no match stays `not-found` —
+ * all thrown before anything can persist. An `entry` reference also verifies
+ * the row identity captured by the surface, so a concurrent reorder cannot
+ * turn a click into an operation on a different record.
  */
 export function resolveRootIndex(statuses: readonly RootStatus[], ref: RootRef): number {
   const reference = describeRef(ref)
@@ -1039,7 +1055,7 @@ export function resolveRootIndex(statuses: readonly RootStatus[], ref: RootRef):
   }
   if (indices.length > 1) {
     throw new RootValidationError(
-      'invalid-ref',
+      ref.kind === 'path' ? 'ambiguous-target' : 'invalid-ref',
       `${reference} matches more than one registered root; use its displayed number`,
       { reference },
     )
@@ -1055,9 +1071,11 @@ export function entryRootRef(status: RootStatus, ordinal: number): RootRef {
 /**
  * Remove exactly ONE record — the one the reference names — from a status list.
  *
- * Removing by id is rejected when it is ambiguous. Exact entry or ordinal
- * references address one record, so a duplicate-id pair can be cleaned up one
- * entry at a time without turning one operation into several.
+ * Removing by id is rejected when it is ambiguous (`invalid-ref`), and
+ * removing by path spelling is rejected when it hits several records
+ * (`ambiguous-target`). Exact entry or ordinal references address one record,
+ * so a duplicate-id pair can be cleaned up one entry at a time without
+ * turning one operation into several.
  * @param statuses - the statuses to remove from.
  * @param ref - which record to remove.
  * @returns a new list without that record, order preserved.

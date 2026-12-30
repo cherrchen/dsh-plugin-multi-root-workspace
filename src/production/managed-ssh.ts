@@ -29,7 +29,8 @@ const invalid = () => fail<never>('authority-unavailable', 'the SSH dispatch is 
 // Session, registration and private channel must not enter SSH business data.
 const codes = new Set([
   'admission-denied', 'authority-changed', 'authority-unavailable', 'binding-stale', 'cancelled',
-  'capability-condition-unavailable', 'capability-missing', 'capability-unsupported', 'closing-required',
+  'capability-condition-unavailable', 'capability-missing', 'capability-unsupported', 'capability-unsupported-on-host',
+  'closing-required',
   'host-disposed', 'invalid-composition', 'invalid-ref', 'lease-lost', 'outcome-unknown', 'peer-rejected',
   'profile-mismatch', 'provider-brand-mismatch', 'queue-overflow', 'registration-changed', 'registration-required',
   'replay-rejected', 'session-stale', 'stale-authorization', 'stale-composition', 'store-corrupt', 'store-mismatch',

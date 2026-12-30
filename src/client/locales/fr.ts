@@ -126,6 +126,7 @@ export const fr = {
   'error.invalid-alias': 'Un alias ne peut pas contenir de caractères de contrôle ni être trop long.',
   'error.not-found': 'Aucun enregistrement ne correspond à cette référence.',
   'error.invalid-ref': 'La requête ne contient pas l’identifiant requis.',
+  'error.ambiguous-target': 'Cette écriture de chemin correspond à plusieurs enregistrements ; utilisez son numéro affiché.',
   'error.storage-unavailable': 'Le stockage du registre des racines est indisponible ; vérifiez les fichiers sous $DSH_HOME/storages.',
   'error.registry-contended': 'Le registre des racines est occupé par un autre processus DSH ; ce processus n’accorde aucune racine supplémentaire. Fermez l’autre processus, puis réessayez.',
   'error.root-limit-reached': 'La limite de racines supplémentaires est atteinte ; supprimez-en une avant d’en ajouter une autre.',

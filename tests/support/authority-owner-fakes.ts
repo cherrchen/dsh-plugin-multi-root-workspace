@@ -48,7 +48,7 @@ import type {
   U64,
 } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, LocalReferenceTable, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
-import { canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
+import { canonicalJson, physicalAnchorDigest } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import {
   asHash,
   asId,
@@ -354,6 +354,8 @@ export class FakeAuthorityStore implements AuthorityStore {
         return aggregates.sort((left, right) => left.aggregate.membership.position - right.aggregate.membership.position)
       },
       ensureWorkspace: () => {},
+      // This fixture has no legacy workspace rows or migration backend.
+      setLegacyChecked: () => { throw new Error('legacy migration requires a migration fixture') },
       putRoot: record => {
         roots.set(record.root.ref, { ...record })
       },

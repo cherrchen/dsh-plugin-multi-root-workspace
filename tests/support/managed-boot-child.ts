@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire, registerHooks } from 'node:module'
 import { createHash, randomUUID } from 'node:crypto'
@@ -25,6 +25,7 @@ if (process.platform === 'darwin') {
   mkdirSync(process.env.TMPDIR, { mode: 0o700, recursive: true })
 }
 const dir = join(base, 'primary')
+let cwd = dir
 const packageName = 'managed-settings'
 const packageDir = join(dir, 'node_modules', packageName)
 const installAnchor = join(base, 'package.json')
@@ -64,6 +65,9 @@ if (hooks) {
   hooks.deregister()
   if (!loaded) throw new Error('packed launcher was not loaded')
 }
+type Panel = (endpoint: string, payload: unknown, signal: AbortSignal) =>
+  Promise<{ ok: true; value: unknown } | { ok: false; error: { code: string } }>
+const panels = new Map<string, Panel>()
 let active: object | undefined
 let session: ReturnType<typeof createTestSession>
 let record: ReceiptLookup | undefined
@@ -94,8 +98,16 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(Tools)
     await installToolExecutor(ctx)
-    ctx.provide('workingDirectory', { get: () => dir, ensure: async () => dir } as never)
+    ctx.provide('workingDirectory', { get: () => cwd, ensure: async () => cwd } as never)
     await ctx.plugin(Commands)
+    if (variant === 'grant-restart') {
+      // Capture the installed handler without starting a Web server.
+      ctx.provide('webServer', {} as never)
+      ctx.provide('connection', { rpc: { handle(key: string, handler: Panel) {
+        panels.set(key, handler)
+        return () => panels.delete(key)
+      } } } as never)
+    }
   },
   async start(ctx, binding, managed, originOf) {
     writeFileSync(join(base, 'entered-' + binding.mode), 'yes')
@@ -119,6 +131,56 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
         assertOutsideTempGrants(extra)
         const write = (root: string, name: string) => execute('write', { file_path: join(root, name), content: binding.mode })
         const mark = (step: string) => writeFileSync(join(base, 'grant-step'), step)
+        const { PANEL_CHANNEL, parseRootsView, parseRevealedView } = await import('../../src/contract.ts')
+        const list = (fields: object) => panels.get(PANEL_CHANNEL)!('list', fields, AbortSignal.timeout(20_000))
+        const sessionId = session.id
+        mark('list arguments')
+        for (const fields of [{ sessionId: '' }, { sessionId, primaryRoot: extra },
+          { sessionId, store: extra }, { sessionId, storePath: extra }, { sessionId, effectiveCwd: extra },
+          { sessionId, hostRun: extra }, { sessionId, origin: extra }]) {
+          const result = await list(fields)
+          if (result.ok || result.error.code !== 'invalid-arguments' || JSON.stringify(result).includes(extra)) {
+            throw new Error('unexpected list result')
+          }
+        }
+        const memberFile = join(base, 'grant-member')
+        let member = binding.mode === 'enhanced' ? readFileSync(memberFile, 'utf8') : undefined
+        const projection = async (access: 'read-write' | 'read-only' | 'empty', writable: boolean,
+          state: 'available' | 'missing' | 'redirected' = 'available') => {
+          mark('panel ' + access + ' ' + state + ' ' + writable)
+          // Exercise each entry as the first reader after a physical change.
+          const commandFirst = state === 'redirected'
+          const first = commandFirst ? await command('list') : undefined
+          const answer = await list({ sessionId })
+          if (!answer.ok || parseRevealedView(answer.value).ok) throw new Error('wrong panel response')
+          const view = parseRootsView(answer.value)
+          if (!view.ok || view.value.primaryRoot !== dir || view.value.effectiveCwd !== cwd) throw new Error('wrong primary')
+          const { count, roots } = view.value
+          mark('command ' + access + ' ' + state + ' ' + writable)
+          const cli = commandFirst ? first : await command('list')
+          if (cli?.kind !== 'success' || typeof cli.text !== 'string' || !cli.text.startsWith('Workspace root: ' + dir + '\n')) {
+            throw new Error('wrong list')
+          }
+          if (access === 'empty') {
+            if (count || roots.length || !cli.text.includes('No additional roots. Use /workspace-folders add <absolute path>.')) {
+              throw new Error('wrong empty state')
+            }
+            return
+          }
+          const row = roots[0]
+          if (count !== 1 || roots.length !== 1 || row?.ordinal !== 1 || row.path !== extra ||
+            row.state !== state || row.access !== access ||
+            row.effectiveAccess !== (writable ? 'read-write' : 'unavailable')) throw new Error('wrong panel grant')
+          if (member === undefined) {
+            member = row.id
+            writeFileSync(memberFile, member, { flag: 'wx', mode: 0o600 })
+          }
+          if (row.id !== member) throw new Error('member changed')
+          const mode = binding.mode === 'native' ? 'Native' : 'Enhanced'
+          if (!cli.text.includes(`1 ${extra} (${access}, ${state}) — ${mode} write ${writable ? 'available' : 'unavailable'};`)) {
+            throw new Error('wrong command grant')
+          }
+        }
         const refused = async (name: string, reason: string) => {
           mark(name)
           const result = await write(extra, name)
@@ -127,22 +189,45 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
           }
         }
         if (binding.mode === 'native') {
+          await projection('empty', false)
           mark('add')
           if ((await command('add "' + extra + '" --read-write'))?.kind !== 'success') throw new Error('add failed')
         } else {
+          await projection('read-write', false)
           await refused('before', 'restore-required')
           mark('cancel')
           if ((await command('restore 1'))?.kind !== 'error') throw new Error('expected cancellation')
+          await projection('read-write', false)
           await refused('cancelled', 'restore-required')
           mark('restore')
           if ((await command('restore 1'))?.kind !== 'success') throw new Error('restore failed')
         }
+        // Moving the execution base preserves the session key and stored grant,
+        // but this managed tool contract requires the original cwd for writes.
+        cwd = join(dir, 'child-' + binding.mode)
+        mkdirSync(cwd, { mode: 0o700 })
+        await projection('read-write', false)
+        await refused('moved-' + binding.mode, 'native-contract-unsupported')
+        cwd = dir
+        await projection('read-write', true)
         mark('write-' + binding.mode)
         if ((await write(extra, binding.mode)).isError) throw new Error('granted write failed')
         if (binding.mode === 'enhanced') {
           mark('downgrade')
           if ((await command('access 1 read-only'))?.kind !== 'success') throw new Error('downgrade failed')
+          await projection('read-only', false)
           await refused('withdrawn', 'admission-denied')
+          // A list is itself a refresh. Moving the original away and placing
+          // a different directory at its spelling must not rebind the row.
+          const away = extra + '-away'
+          renameSync(extra, away)
+          try {
+            await projection('read-only', false, 'missing')
+            mkdirSync(extra, { mode: 0o700 })
+            try { await projection('read-only', false, 'redirected') } finally { rmdirSync(extra) }
+          } finally { renameSync(away, extra) }
+          await projection('read-only', false)
+          await refused('restored-read-only', 'admission-denied')
           mark('control')
           if ((await write(dir, 'control')).isError) throw new Error('primary write failed')
         }

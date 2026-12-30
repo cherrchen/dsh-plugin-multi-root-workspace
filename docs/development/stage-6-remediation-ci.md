@@ -19,11 +19,13 @@ date: 2026-12-30
 
 用 `[s6r-test]` 或在 Actions 选择 develop 触发[开发检查](../../.github/workflows/s6r-dev.yml)。八个并行作业覆盖 Authority、迁移、Linux 和 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。macOS 启动独占运行器，两台 macOS 均启用原生校验。仅汇总同提交、同次尝试的八份摘要。两个面板套件的四项迟到回执及一项仅移除 SSH 登记须各通过一次。Linux 独立 ext4 卷、macOS 和 `windows-2025` 的 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)核对同代幸存域及接管后的重新登记，跳过、重复或未通过均阻断作业。
 
-三个系统的[受管启动回归](../../tests/integration/managed-boot.integration.spec.ts)逐名核对 17 项。跨模式接管用同一安装和真实工具派发，核验 Native 授权后 Enhanced 在确认恢复前及取消恢复后均拒写，确认后可写。降为只读后附加根拒写、主根仍可写。核对文件、提交序列和双方退役状态。能力证明及交互确认由夹具提供。
+三个系统的[受管启动回归](../../tests/integration/managed-boot.integration.spec.ts)逐名核对 17 项。跨模式接管用同一安装和真实工具派发，核验 Native 授权后 Enhanced 在确认恢复前及取消恢复后均拒写，确认后可写。降为只读后附加根拒写、主根仍可写。核对文件、提交序列和双方退役状态。夹具截获受管面板处理器，与命令列表核对主根、授权和写入提示。执行目录移到子目录后保留原登记并拒写，回到原目录后再验写入。移走附加目录后由面板先读，原路径换成另一目录后由命令先读，双方须分别观察到 `missing`、`redirected` 且成员标识不变。面板传输为替身，未启动 Web 服务。能力证明及交互确认由夹具提供。
 
 三端[原生激活夹具](../../tests/support/inherited-native.ts)的每次独立面板修改共用一个 20 秒信号完成提交和刷新，回执查证另限 3 秒，整例限 60 秒。`native-fixture` 的 `native-refresh` 记录仅含阶段、固定结果、耗时和检查标志。须注入一次刷新失败，回执关联唯一提交，读回只读状态，拒写且文件不变。取消或超时不能代替验证，缺记录时不能按总耗时推断原因。
 
 三个系统的 Authority 作业逐项核对[Owner 清理](../../tests/integration/owner-cleanup.spec.ts)的十一项和[装配清理](../../tests/integration/authority-host-cleanup.spec.ts)的十七项。Linux 与 macOS 核对[租约竞争](../../tests/integration/platform-lease-contention.spec.ts)四项。Windows 另核对[异常脱敏](../../tests/integration/windows-redaction.spec.ts)三项、[目录固定](../../tests/integration/windows-directory-pin.spec.ts)两项与[释放失败](../../tests/integration/ntfs-release.spec.ts)一项。macOS 的 `native-macos` 作业核对[实时 ACL 观察](../../tests/integration/darwin-acl.spec.ts)四项，须在 arm64 上执行。每项须恰好通过一次，各文件须全部通过。详情见作业回执的 `platformChecks`。模拟回执和平台实测分别记录。
+
+macOS 原生作业还要求[私有存储创建](../../tests/integration/platform-creation.spec.ts)全套通过，逐名检查六项，覆盖三种 umask、SQLite 自动创建的辅助文件和不安全旧介质拒绝。[物理身份](../../tests/integration/physical-identity.spec.ts)按 `darwinIdentity` 逐名核对九项，含 APFS 对象替换、失踪及符号链接重定向。仅两项 Linux ext4 用例应在此作业跳过，不计为平台实测。
 
 macOS 的激活作业在独占运行器的用户目录新建一个权限为 `0700` 的短路径目录。仅测试进程及其子进程通过 `DSH_AUTHORITY_FIXTURE_ROOT` 使用它，减少重复检查路径祖先的次数。原有路径校验、单 Worker、题目清单与 20 分钟上限不变。退出时先核对用户目录和夹具的身份，再移除空目录。身份变化或目录非空时保留现场并报错。作业被强制终止时不能据此推断清理成功。
 
@@ -35,7 +37,7 @@ macOS 的激活作业在独占运行器的用户目录新建一个权限为 `070
 
 两种模式的 [Skills 旅程](../../tests/support/inherited-skills.ts)还在原会话核对受管 SQLite、Provider、模型调用限制、面板、文件失效、有序交出和一次撤回。测试观察到 pre-step 返回的决定。真实客户端、Host 最终接收和模型可见性仍需独立验证。
 
-Linux 的 Authority 作业逐项核对 [109 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)和 [30 项协议测试](../../tests/contracts/authority-protocol.spec.ts)的完整标题和通过状态。其中 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。Authority 保留原 107 项摘要，新增两项检查断连和退役时的同步失效。私有 SSH 核验还检查原通道回执、登记、会话和应答复算，以及请求中途失效的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
+Linux 的 Authority 作业逐项核对 [109 项 Authority 合同测试](../../tests/contracts/authority.spec.ts)、[31 项协议测试](../../tests/contracts/authority-protocol.spec.ts)和 [3 项队列测试](../../tests/contracts/authority-queue.spec.ts)的完整标题和通过状态。协议保留原 30 项摘要，另核对 Host 能力拒绝码和诊断脱敏。队列测试使用内存传输，核对 256 项上限、溢出拒绝、排空后恢复和序号缺口后的重连。Authority 合同中有 10 项通过内存存储与 Owner、Follower 分派检查远端 Files 的四种意图、独立确认及换绑或撤销后的拒绝。Authority 保留原 107 项摘要，新增两项检查断连和退役时的同步失效。私有 SSH 核验还检查原通道回执、登记、会话和应答复算，以及请求中途失效的拒绝。真实 SSH 连接、端点能力与交付仍需单独验证。
 
 Linux、macOS 和 Windows 的受管装配作业还核对[开关来源](../../tests/managed-worktree-settings.spec.ts)、[受管加载](../../tests/integration/managed-worktree-settings.integration.spec.ts)和[诊断计数](../../tests/integration/native-worktree-trace.spec.ts)，各至少 19、17、6 项。清单中的每项须恰好通过一次，三个文件均须全部通过。受管加载包含 14 个 Native 场景、一个 Enhanced 继任场景和两项跨 Host 对照。仅含 CLI 证明的安装须拒绝 Web 启动。双 Host 夹具核验同一安装下 CLI Enhanced Owner 与 Web Native Follower 的并存、只读提示和来源失效，未操作真实浏览器界面。部署夹具使用临时 Profile，外部安装方仍须独立提供实际装配记录。
 
@@ -45,11 +47,11 @@ Windows 九回执旅程用 `DSH_WORKTREE_TRACE=time` 记录分段同步栈采样
 
 Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 
-Linux Authority 逐文件检查下表二十组。低于下限、漏跑、跳过或失败均阻断。调用与派发、受管命令队列、安装 Owner 退役、根变更与客户端回执、Skills 批内撤回、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
+Linux Authority 逐文件检查下表二十一组。低于下限、漏跑、跳过或失败均阻断。调用与派发、受管命令队列、Full 切换、安装 Owner 退役、根变更与客户端回执、Skills 批内撤回、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
 
 Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-windows` 核对受管装配的模式、套件和标题。Native、Enhanced 各 42 项，另验真实 DSH guard 拒绝及从临时 SQLite Owner 读取视图后缺受信票据的拒绝。每项须恰好通过一次，顺序不限。按提交和尝试号分存首次失败及重试。
 
-私有 SSH 核验使用模拟监督端口。三个作业同时核对原 121 项和完整 133 项的标题摘要，新增 12 项覆盖原端口替换、主根重定向与会话失证。Native 的品牌夹具只验证接口行为。未提供实际后端证明时，Windows 检查应当拒绝。这些结果不能证明 SSH 连接成功或受管部署可用。
+私有 SSH 核验使用模拟监督端口。三个作业同时核对原 121 项、133 项和完整 135 项的标题摘要，覆盖原端口替换、主根重定向、会话失证及 Host 能力拒绝。Native 的品牌夹具只验证接口行为。未提供实际后端证明时，Windows 检查应当拒绝。这些结果不能证明 SSH 连接成功或受管部署可用。
 
 以上三个作业还逐项核对已安装的会话、调用身份、私有 SSH 核验入口和 OPS 原工具守卫。macOS 另核对[两项安装集成测试](../../tests/integration/installed-session-ids-stage6.integration.spec.ts)。两端通过本机 IPC 共用 SQLite，检查独立映射及回执读取。模拟提案端口不可写时，原 Owner 必须退出并释放锁。这些测试不提供受管部署证明。
 
@@ -59,6 +61,7 @@ Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-
 | [进程准入与复用](../../tests/contracts/process-fence-stage6.spec.ts) | 4 | 模拟准入和进程句柄 |
 | [安装操作要求](../../tests/contracts/managed-operation-needs-stage6.spec.ts) | 60 | 49 条操作、缺少可选项、附加约束、旧表、无效标识、未知项与不可变快照，逐项匹配完整标题 |
 | [调用与派发](../../tests/contracts/managed-dispatch-stage6.spec.ts) | 118 | 分别核对原 103 项和全部 118 项摘要。原有调用、嵌套、参数、信号、操作要求及 OPS 复核不变。新增前台 Bash 模拟准入各模式 4 项、退役 7 项 |
+| [Full 切换](../../tests/contracts/managed-full-transition.spec.ts) | 3 | 真实会话与预设服务，核对同工作区的会话隔离、重叠保护及生产入口挂载和解除 |
 | [受管命令队列](../../tests/contracts/managed-command-queue.spec.ts) | 14 | 两种模式各七项。真实工具队列配合模拟执行端，核对顺序、取消、预算、重复调用标识、关闭和失证，不启动终端 |
 | [安装 Owner 退役](../../tests/contracts/installed-owner-retirement.spec.ts) | 17 | 真实 Authority 附着与 SQLite，模拟安装边界和退出见证，核验有序退役、拒绝和重开 |
 | [根变更回执](../../tests/managed-root-receipts.spec.ts) | 11 | 管理投影与命令使用受控端口，核对迟到列表、同键确认、提交与未知结果 |
@@ -66,7 +69,7 @@ Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-
 | [Host 与调度](../../tests/integration/lifecycle-hosts.integration.spec.ts) | 9 | Host 夹具、实际 DSH 写工具与 guard 接缝、过期投影、能力条件与混合 Provider 拒绝 |
 | [已安装的会话身份](../../tests/contracts/managed-session-ids-stage6.spec.ts) | 36 | 两种模式下的原始标识、连接内映射、提案来源和过期拒绝，使用模拟端口 |
 | [已安装的调用身份](../../tests/contracts/managed-call-ids-stage6.spec.ts) | 78 | 分别核对原 69 项与全部 78 项摘要，新增 9 项检查移动的有序双端绑定及失效拒绝。两种模式下的原始标识、重复调用、父子关系、单次消费和失效拒绝，使用模拟端口 |
-| [私有 SSH 核验](../../tests/contracts/managed-ssh-stage6.spec.ts) | 133 | 按原主机核对跨入口调用标识、父操作预算、Windows 缺证拒绝和本地执行隔离 |
+| [私有 SSH 核验](../../tests/contracts/managed-ssh-stage6.spec.ts) | 135 | 按原主机核对跨入口调用标识、父操作预算、Windows 缺证拒绝和本地执行隔离 |
 | [OPS 原工具守卫](../../tests/contracts/managed-ops-stage6.spec.ts) | 176 | 设置来源、工具准入和交付前复核，使用模拟端口 |
 | [受管装配](../../tests/contracts/managed-composition-stage6.spec.ts) | 86 | 两模式投影、登记域、连接和执行核对，以及两项缺证拒绝 |
 | [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |

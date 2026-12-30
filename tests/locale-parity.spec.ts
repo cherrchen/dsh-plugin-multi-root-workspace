@@ -110,6 +110,7 @@ describe('panel dictionaries', () => {
       'invalid-alias',
       'not-found',
       'invalid-ref',
+      'ambiguous-target',
       'storage-unavailable',
       'registry-contended',
       'reveal-unavailable',

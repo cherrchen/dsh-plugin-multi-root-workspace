@@ -1033,6 +1033,9 @@ export function evaluateSixGates(input: SixGateInput): SixGateResult {
   if (!ok && denial !== undefined) {
     denial = { ...denial, ...(firstFailure?.[1].code === undefined ? {} : { code: firstFailure[1].code }) }
   }
+  if (denial !== undefined && denial.code === 'capability-missing' && denial.scope === 'host') {
+    denial = { ...denial, code: 'capability-unsupported-on-host' }
+  }
   return {
     ok,
     gates,
@@ -1282,11 +1285,12 @@ export function gateManagedCall(input: ManagedCallInput): Result<ManagedCallDeci
     }
     const missing = [...input.need.all].filter(cap => !input.capability!.available.has(cap))
     if (missing.length > 0) {
-      return fail('capability-missing', 'the operation requires unavailable capabilities', {
-        contract: input.need.contract,
-        missing,
-        scope: input.need.denialScope,
-      })
+      return fail(input.need.denialScope === 'host' ? 'capability-unsupported-on-host' : 'capability-missing',
+        'the operation requires unavailable capabilities', {
+          contract: input.need.contract,
+          missing,
+          scope: input.need.denialScope,
+        })
     }
   }
   if (input.authorization === undefined) {

@@ -11,7 +11,7 @@
 
 import { renameSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DOMAIN_NAME, MAX_ALIAS_LENGTH } from '../src/registry.ts'
@@ -1349,6 +1349,33 @@ describe('a legacy overlapping store (membership-conflict)', () => {
       }
     })
   }
+
+  it('withholds a canonical writer beside a legacy read-only spelling without rewriting the store', async () => {
+    const first = await mount()
+    const path = canonicalPath(makeRoot('mixed'))
+    await first.registry.add(primary, { path, access: 'read-write' })
+    await disposeAll()
+    const document = JSON.parse(readFileSync(storeFile, 'utf8')) as {
+      tables: { roots: Record<string, { roots: Record<string, unknown>[] }> }
+    }
+    document.tables.roots[primaryKey(primary)]!.roots.push({
+      id: 'legacy-reader', path: path + sep + '.', readOnlyRecordedPath: path, addedAt: '2026-09-12T00:00:00.000Z',
+      aliasId: 'legacy-reader', skillsEnabled: false,
+    })
+    const original = JSON.stringify(document, null, 2) + '\n'
+    writeFileSync(storeFile, original)
+    const stack = await mount()
+    expectConflicted(stack.registry.list(primary))
+    await stack.registry.refresh(primary)
+    expectConflicted(stack.registry.list(primary))
+    expect(stack.registry.granted(primary)).toEqual([])
+    expect(stack.scope.snapshot({ mode: 'workspace-write', workspaceRoot: primary }).writableRoots).toEqual([])
+    for (const mode of ['read-only', 'workspace-write', 'danger-full-access'] as const) {
+      expect(stack.scope.snapshot({ mode, workspaceRoot: primary }).deniedRoots).toEqual([path])
+    }
+    await disposeAll()
+    expect(readFileSync(storeFile, 'utf8')).toBe(original)
+  })
 
   it('keeps the pair withheld through move, alias, refresh and a restart', async () => {
     const { cage, denied } = await seedOverlap('child-first')

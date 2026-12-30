@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { sha256Hex, canonicalJson } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import {
   AUTHORITY_OPS, awaitWithBudget, checkBudget, encodeWireReply, encodeWireRequest, isAuthorityOp,
-  narrowBudget, parsePlatformValue, parseWireReply, parseWireRequest, remainingMsForBudget,
+  narrowBudget, parsePlatformValue, parseWireReply, parseWireRequest, remainingMsForBudget, sshResult,
   validateReplyBinding, type AuthorityOp,
 } from '../../packages/authority/src/protocol.ts'
 
@@ -272,5 +272,20 @@ describe('Authority v2 typed request and reply contract', () => {
     expect(await cancelled).toMatchObject({ error: { code: 'cancelled' } })
     expect(remainingMsForBudget(budget)).toMatchObject({ error: { code: 'cancelled' } })
     expect(await awaitWithBudget(task, budget)).toMatchObject({ error: { code: 'cancelled' } })
+  })
+
+  it('keeps a host-capability refusal distinguishable without exposing private diagnostics', async () => {
+    expect(await sshResult(() => Promise.resolve(ok(3)))).toEqual(ok(3))
+    for (const code of ['capability-unsupported-on-host', 'session-stale', 'peer-rejected'] as const) {
+      expect(await sshResult(() => Promise.resolve(fail(code, 'private diagnostic')))).toMatchObject({
+        error: { code, message: 'the original SSH admission could not be verified' },
+      })
+    }
+    for (const code of ['capability-missing', 'capability-gate-failed'] as const) {
+      expect(await sshResult(() => Promise.resolve(fail(code, 'private diagnostic'))))
+        .toMatchObject({ error: { code: 'authority-unavailable' } })
+    }
+    expect(await sshResult(() => Promise.reject(new Error('private diagnostic'))))
+      .toMatchObject({ error: { code: 'authority-unavailable' } })
   })
 })

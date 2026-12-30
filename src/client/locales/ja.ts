@@ -126,6 +126,7 @@ export const ja = {
   'error.invalid-alias': '別名には制御文字を含めることはできず、長すぎることもできません。',
   'error.not-found': '一致する登録はありません。',
   'error.invalid-ref': 'リクエストに必要な識別子がありません。',
+  'error.ambiguous-target': 'そのパス表記は複数の登録に一致します。表示番号で指定してください。',
   'error.storage-unavailable': 'ルート登録のストレージを利用できません。$DSH_HOME/storages 内のファイルを確認してください。',
   'error.registry-contended': 'ルート登録は別の DSH プロセスが保持しています。このプロセスでは追加ルートを付与しません。別のプロセスを終了してから再試行してください。',
   'error.root-limit-reached': '追加ルートの上限に達しました。追加する前に1つ削除してください。',

@@ -347,6 +347,40 @@ describe('exact context and operation checks', () => {
     })
   })
 
+  it('returns capability-unsupported-on-host only when this Host lacks the capability', () => {
+    const { catalog, context, input } = gateExample()
+    // remote_bash is a Host-scoped need: absent ssh.* capabilities are
+    // attributed to this Host, not to the operation.
+    expect(requireCapabilities({ catalog, context, operation: 'remote_bash', facts: input.facts })).toMatchObject({
+      ok: false,
+      error: {
+        code: 'capability-unsupported-on-host',
+        reason: 'capability-unsupported-on-host',
+        contract: 'TGT-REMOTE',
+        scope: 'host',
+        missing: ['ssh.control', 'ssh.exec'],
+      },
+    })
+    // The same absent capability on an operation-scoped need keeps the
+    // generic code, and a missing fact keeps the condition code.
+    expect(requireCapabilities({ catalog, context, operation: 'remote_list', facts: input.facts })).toMatchObject({
+      ok: false,
+      error: { code: 'capability-missing', scope: 'operation', missing: ['ssh.control', 'remote.list'] },
+    })
+    expect(requireCapabilities({ catalog, context, operation: 'mode', facts: {} })).toMatchObject({
+      ok: false, error: { code: 'capability-condition-unavailable', scope: 'host', missing: ['host.confirm'] },
+    })
+    // The Enhanced mode remedy still wins over the Host attribution.
+    const contexts = catalog.contexts[0]
+    const modeRemedy = {
+      current: contexts, alternative: { ...contexts, mode: 'enhanced' }, certified: true, authorized: true,
+      available: new Set([...MANDATORY_CAPABILITIES, 'ssh.control', 'ssh.exec']),
+    }
+    expect(requireCapabilities({ catalog, context, operation: 'remote_bash', facts: input.facts, modeRemedy })).toMatchObject({
+      ok: false, error: { code: 'native-contract-unsupported', scope: 'host', requiredMode: 'enhanced' },
+    })
+  })
+
   it('rejects a tautology at its exact condition and denies narrowing', () => {
     const example = gateExample()
     const { catalog, context, conditional, input } = example

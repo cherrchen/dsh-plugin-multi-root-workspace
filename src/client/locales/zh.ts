@@ -125,6 +125,7 @@ export const zh = {
   'error.invalid-alias': '别名不能包含控制字符，且不能过长。',
   'error.not-found': '没有找到对应的登记项。',
   'error.invalid-ref': '请求缺少必要的标识。',
+  'error.ambiguous-target': '该路径拼写命中多条登记记录；请改用其显示序号。',
   'error.storage-unavailable': '根目录登记的存储不可用，请检查 $DSH_HOME/storages 下的文件。',
   'error.registry-contended': '根目录登记正由另一个 DSH 进程占用；本进程不会授予附加根。关闭另一个进程后点重试。',
   'error.root-limit-reached': '已达到附加目录数量上限，请先移除一个再添加。',

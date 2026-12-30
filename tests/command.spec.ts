@@ -676,6 +676,43 @@ describe('the panel channel', () => {
     expect(removed.value?.roots.map(root => root.path)).toEqual([canonicalPath(second)])
   })
 
+  it('isolates grants and refreshes across live sessions with different primary roots', async () => {
+    const other = join(fixture.base, 'other')
+    const first = join(fixture.base, 'first')
+    const second = join(fixture.base, 'second')
+    for (const path of [other, first, second]) mkdirSync(path)
+    const a = { sessionId: PANEL_SESSION }
+    const b = { sessionId: 'other-session' }
+    await mount({ withConnection: true, sessions: {
+      [a.sessionId]: primary,
+      [b.sessionId]: canonicalPath(other),
+    } })
+
+    const added = await callPanel('add', { ...a, path: first })
+    const id = added.value?.roots?.[0]?.id
+    expect(id).toBeTruthy()
+    expect((await callPanel('list', b)).value?.roots).toEqual([])
+    const peer = await callPanel('add', { ...b, path: second })
+    expect(peer.value?.roots).toHaveLength(1)
+    const peerId = peer.value?.roots?.[0]?.id
+    expect(peerId).toBeTruthy()
+    expect(peerId).not.toBe(id)
+    const refused = await callPanel('remove', { ...b, id })
+    expect(refused).toMatchObject({ ok: false, error: { code: 'not-found' } })
+
+    rmSync(first, { recursive: true })
+    const [left, right] = await Promise.all([callPanel('list', a), callPanel('list', b)])
+    expect(left.value).toMatchObject({
+      primaryRoot: primary,
+      roots: [{ id, state: 'missing' }],
+    })
+    expect(right.value).toMatchObject({
+      primaryRoot: canonicalPath(other),
+      roots: [{ id: peerId, path: canonicalPath(second), state: 'available' }],
+    })
+    expect((await callPanel('remove', { ...b, id: peerId })).value?.roots).toEqual([])
+  })
+
   it('derives the workspace root from the live session and never from a client path', async () => {
     const sessionRoot = canonicalPath(join(fixture.base, 'session-workspace'))
     mkdirSync(sessionRoot)
@@ -1359,6 +1396,43 @@ describe('the panel channel', () => {
     expect(result.kind).toBe('success')
     expect(result.text).toContain(canonicalPath(first))
     expect(result.text).not.toContain(canonicalPath(second))
+  })
+
+  it('rejects a removal whose path spelling hits two records as ambiguous-target, writing nothing', async () => {
+    const stack = await mount()
+    const first = join(fixture.base, 'first')
+    const other = join(fixture.base, 'other')
+    mkdirSync(first)
+    mkdirSync(other)
+    await stack.registry.add(primary, { path: first })
+
+    // A corrupted or legacy store can hold two memberships whose paths resolve
+    // to the same canonical root — add-time validation refuses the duplicate,
+    // so it is hand-written here. The second row's recorded grant names a
+    // different directory (no boundary conflict), which classifies it
+    // redirected while its stored path still locates the first root.
+    const storeFile = join(storeRoot, 'multi_root_workspace.json')
+    const document = JSON.parse(readFileSync(storeFile, 'utf8')) as {
+      tables: { roots: Record<string, { roots: { id: string; path: string; recordedPath: string; addedAt: string }[] }> }
+    }
+    const entry = document.tables.roots[primaryKey(primary)]!.roots[0]!
+    document.tables.roots[primaryKey(primary)]!.roots.push({
+      ...entry,
+      id: `${entry.id}-twin`,
+      path: canonicalPath(first),
+      recordedPath: canonicalPath(other),
+    })
+    writeFileSync(storeFile, JSON.stringify(document))
+    await stack.dispose()
+    stacks = stacks.filter(candidate => candidate !== stack)
+    await mount()
+
+    const persisted = readFileSync(storeFile, 'utf8')
+    const result = await run(`remove "${first}"`)
+
+    expect(result.kind).toBe('error')
+    expect(result.text).toContain('ambiguous-target')
+    expect(readFileSync(storeFile, 'utf8')).toBe(persisted)
   })
 
   it('rejects a payload that is not a request body', async () => {

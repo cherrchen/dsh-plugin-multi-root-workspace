@@ -126,6 +126,7 @@ export const en = {
   'error.invalid-alias': 'An alias may not contain control characters or be overly long.',
   'error.not-found': 'No registration matches that reference.',
   'error.invalid-ref': 'The request is missing a required identity.',
+  'error.ambiguous-target': 'That path spelling matches more than one registered root; use its displayed number.',
   'error.storage-unavailable': 'The root registry store is unavailable; check the files under $DSH_HOME/storages.',
   'error.registry-contended': 'The root registry is owned by another DSH process; this process grants no additional roots. Close the other process, then retry.',
   'error.root-limit-reached': 'The additional-root limit is reached; remove one before adding another.',

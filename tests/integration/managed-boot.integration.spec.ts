@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import { authorityStorePaths } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { createFixtureWorkspace } from '../support/temp-workspace.ts'
@@ -38,7 +39,7 @@ describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () =
       } else {
         const fixture = createFixtureWorkspace('restore')
         cleanups.push(fixture.dispose)
-        extra = fixture.workspace
+        extra = canonicalPath(fixture.workspace)
       }
     }
     const { supervisor, plan, root, dsh, version, confirm } = await supervisedBootFixture(base, variant, media, extra)
