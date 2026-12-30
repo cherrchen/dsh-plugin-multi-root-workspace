@@ -671,9 +671,13 @@ jobs:
               '642e88fe18779652cbc85ca00f833ddf319a2bd3befc88278476f50eff1b90ad', 'installed move cases changed')
             assert.equal(caseDigest(priorCalls),
               '3540ff346045549b5cc7907b723d8345f57606b956bcb28fef5ef50c738a5f5e', 'installed call cases changed')
-            assert.equal(managedSsh?.length, 121)
+            assert.equal(managedSsh?.length, 133)
             assert.equal(caseDigest(managedSsh),
-              'af03f0ee294c48fff9de57ff96b1ed512f7c64de966dac2c4aef3cec3cc0e83b', 'installed SSH verification cases changed')
+              '68505fb495357d9687deb38f12380db943dd792d0c97094f900b367555dd8daf', 'installed SSH verification cases changed')
+            const priorSsh = managedSsh.filter(test => test.ancestorTitles.at(-1) !== 'installed remote metadata evidence')
+            assert.equal(priorSsh.length, 121)
+            assert.equal(caseDigest(priorSsh),
+              'af03f0ee294c48fff9de57ff96b1ed512f7c64de966dac2c4aef3cec3cc0e83b', 'installed SSH verification baseline cases changed')
             assert.equal(managedOps?.length, 176)
             assert.equal(caseDigest(managedOps),
               '3c6cc809aedccab558bc9a8b77bcde7a3929d736e51bc8af9306c510fa21d519', 'installed OPS cases changed')
@@ -684,9 +688,16 @@ jobs:
               '259451af9169f980e54a162c7919cb61fbc5fb4ff3d5b297f7d28a49a6e778ba', 'installed session lifecycle cases changed')
           }
           if (LANE === 'authority') {
-            assert.equal(authorityContracts?.length, 107)
+            assert.equal(authorityContracts?.length, 109)
             assert.equal(caseDigest(authorityContracts),
-              '638a9b942e167c64eddb1db1a75288950e2ec39638145824839304d028a1fa9e', 'Authority contract cases changed')
+              '74f17f53e48b0cd8ab89d9d65e96388b1079e60abb0099137fec64d7364de928', 'Authority contract cases changed')
+            const priorAuthority = authorityContracts.filter(test => ![
+              'withdraws the original Owner connection synchronously on disconnect',
+              'withdraws the Owner signal before asynchronous retirement starts',
+            ].includes(test.title))
+            assert.equal(priorAuthority.length, 107)
+            assert.equal(caseDigest(priorAuthority),
+              '638a9b942e167c64eddb1db1a75288950e2ec39638145824839304d028a1fa9e', 'Authority contract baseline cases changed')
             assert.equal(authorityProtocol?.length, 30)
             assert.equal(caseDigest(authorityProtocol),
               '1dbbcbcf75098388576b42254cf54f04fcbc125320c61ac49eba8c6c46675624', 'Authority protocol cases changed')
@@ -734,7 +745,7 @@ jobs:
               ['tests/contracts/managed-composition-stage6.spec.ts', 86],
               ['tests/contracts/managed-session-ids-stage6.spec.ts', 36],
               ['tests/contracts/managed-call-ids-stage6.spec.ts', 78],
-              ['tests/contracts/managed-ssh-stage6.spec.ts', 121],
+              ['tests/contracts/managed-ssh-stage6.spec.ts', 133],
               ['tests/contracts/managed-ops-stage6.spec.ts', 176],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 118],
