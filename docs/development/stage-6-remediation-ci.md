@@ -19,7 +19,7 @@ date: 2026-12-30
 
 用 `[s6r-test]` 或在 Actions 选择 develop 触发[开发检查](../../.github/workflows/s6r-dev.yml)。八个并行作业覆盖 Authority、迁移、Linux 和 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。macOS 启动独占运行器，两台 macOS 均启用原生校验。仅汇总同提交、同次尝试的八份摘要。两个面板套件的四项迟到回执及一项仅移除 SSH 登记须各通过一次。Linux 独立 ext4 卷、macOS 和 `windows-2025` 的 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)核对同代幸存域及接管后的重新登记，跳过、重复或未通过均阻断作业。
 
-三个系统的[受管启动回归](../../tests/integration/managed-boot.integration.spec.ts)逐名核对 17 项。跨模式接管用同一安装和真实工具派发，核验 Native 授权后 Enhanced 在确认恢复前及取消恢复后均拒写，确认后可写。降为只读后附加根拒写、主根仍可写。核对文件、提交序列和双方退役状态。夹具截获受管面板处理器，与命令列表核对主根、授权和写入提示。执行目录移到子目录后保留原登记并拒写，回到原目录后再验写入。移走附加目录后由面板先读，原路径换成另一目录后由命令先读，双方须分别观察到 `missing`、`redirected` 且成员标识不变。面板传输为替身，未启动 Web 服务。能力证明及交互确认由夹具提供。
+三个系统的[受管启动回归](../../tests/integration/managed-boot.integration.spec.ts)逐名核对 17 项。跨模式接管用同一安装和真实工具派发，核验 Native 授权后 Enhanced 在确认恢复前及取消恢复后均拒写，确认后可写。降为只读后附加根拒写、主根仍可写。核对文件、提交序列和双方退役状态。夹具截获受管面板处理器，与命令列表核对主根、授权和写入提示。执行目录移到子目录后保留原登记并拒写，回到原目录后再验写入。移走附加目录后由面板先读，原路径换成另一目录后由命令先读，双方须分别观察到 `missing`、`redirected` 且成员标识不变。原目录移回后，Windows 因 [NTFS 的 USN 已变](../architecture/authority-storage.md)显示 `invalid`，Linux 和 macOS 显示 `available`。三者仍须拒绝附加根写入。面板传输为替身，未启动 Web 服务。能力证明及交互确认由夹具提供。
 
 三端[原生激活夹具](../../tests/support/inherited-native.ts)的每次独立面板修改共用一个 20 秒信号完成提交和刷新，回执查证另限 3 秒，整例限 60 秒。`native-fixture` 的 `native-refresh` 记录仅含阶段、固定结果、耗时和检查标志。须注入一次刷新失败，回执关联唯一提交，读回只读状态，拒写且文件不变。取消或超时不能代替验证，缺记录时不能按总耗时推断原因。
 

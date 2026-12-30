@@ -146,7 +146,7 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
         const memberFile = join(base, 'grant-member')
         let member = binding.mode === 'enhanced' ? readFileSync(memberFile, 'utf8') : undefined
         const projection = async (access: 'read-write' | 'read-only' | 'empty', writable: boolean,
-          state: 'available' | 'missing' | 'redirected' = 'available') => {
+          state: 'available' | 'missing' | 'redirected' | 'invalid' = 'available') => {
           mark('panel ' + access + ' ' + state + ' ' + writable)
           // Exercise each entry as the first reader after a physical change.
           const commandFirst = state === 'redirected'
@@ -168,6 +168,7 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
             return
           }
           const row = roots[0]
+          mark('panel grant ' + access + ' ' + state + ' observed ' + row?.state)
           if (count !== 1 || roots.length !== 1 || row?.ordinal !== 1 || row.path !== extra ||
             row.state !== state || row.access !== access ||
             row.effectiveAccess !== (writable ? 'read-write' : 'unavailable')) throw new Error('wrong panel grant')
@@ -175,8 +176,10 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
             member = row.id
             writeFileSync(memberFile, member, { flag: 'wx', mode: 0o600 })
           }
+          mark('member ' + access + ' ' + state)
           if (row.id !== member) throw new Error('member changed')
           const mode = binding.mode === 'native' ? 'Native' : 'Enhanced'
+          mark('command grant ' + access + ' ' + state)
           if (!cli.text.includes(`1 ${extra} (${access}, ${state}) — ${mode} write ${writable ? 'available' : 'unavailable'};`)) {
             throw new Error('wrong command grant')
           }
@@ -226,7 +229,9 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
             mkdirSync(extra, { mode: 0o700 })
             try { await projection('read-only', false, 'redirected') } finally { rmdirSync(extra) }
           } finally { renameSync(away, extra) }
-          await projection('read-only', false)
+          // NTFS rename changes the USN even for the original FileId. The
+          // managed view projects withheld identity evidence as invalid.
+          await projection('read-only', false, process.platform === 'win32' ? 'invalid' : 'available')
           await refused('restored-read-only', 'admission-denied')
           mark('control')
           if ((await write(dir, 'control')).isError) throw new Error('primary write failed')

@@ -4,7 +4,7 @@ id: dev-stage-6-remediation-engineering
 type: development
 status: current
 lang: zh
-date: 2026-12-30
+date: 2026-12-31
 ---
 
 # Stage 6-R 临时工程检查
@@ -19,7 +19,7 @@ date: 2026-12-30
 
 改动工程脚本、工程测试、客户端或两个面板套件时，可在 develop 推送消息中选择[临时工程检查](../../.github/workflows/s6r-engineering.yml)。`[s6r-baseline]` 使用开发 pin 复测资源治理、进程回收、能力六关、Skills 和八个隔离的 G0 配置。能力专项逐项要求通过，另存数量和测试标题清单的摘要。Linux 必须执行进程归属、命名空间、启动时刻、记录完整性和退出清理的指定回归。基线和 Linux 驱动作业都单独核对进程退出与状态读取同时发生时的处理，缺少独立退出事实、同号进程仍在或读取权限不明时均不得认定清理完成。`[s6r-ubuntu]` 独立复现 Ubuntu 第 1 组，使用 rc.5、Node 24.9.0 与原覆盖率和清理门禁。两项均按运行和尝试号保存摘要、计数及失败进度。配置文件和运行目录不随摘要上传。两项只提供开发验证，正式候选前撤下。
 
-使用 `[s6r-capabilities]` 在 Linux、macOS 与 `windows-2025` 三台独立运行器上检查[能力六关](../../tests/engineering/capability-gates.spec.ts)、[目录](../../tests/engineering/capability-catalog.spec.ts)与[证据输入](../../tests/engineering/capability-inputs.spec.ts)。固定开发 pin、Node 和锁文件。按文件核对所有测试的标题摘要、唯一性和逐项结果。修改测试清单时须复核对应摘要和数量，跳过、缺失或替换均阻断。基线作业同时核对六关的同一清单。
+使用 `[s6r-capabilities]` 在 Linux、macOS 与 `windows-2025` 三台独立运行器上检查[能力六关](../../tests/engineering/capability-gates.spec.ts)、[目录](../../tests/engineering/capability-catalog.spec.ts)与[证据输入](../../tests/engineering/capability-inputs.spec.ts)。固定开发 pin、Node 和锁文件。按文件核对所有测试的标题摘要、唯一性和逐项结果。修改测试清单时须复核对应摘要和数量，跳过、缺失或替换均阻断。基线作业与三平台能力作业同时核对六关的 76 项完整清单和原 75 项摘要。新增项核对本 Host 缺少能力时的拒绝码及其他拒绝的优先级。三平台另核对目录 15 项、证据输入 29 项和输入原 22 项摘要，覆盖构建标识冲突和拒绝证据一致性。
 
 每个平台只上传本次独占写入的 `capability.json`，记录提交、树、运行与尝试号、运行环境、原报告摘要和检查进度。失败时按本次作业的原始日志核对，不能将重试或其他系统的结果补入。同一轮三份记录均完整才可汇总。测试中的模拟报告不能证明部署方已提供受管实证。
 
