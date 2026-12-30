@@ -131,6 +131,8 @@ export interface RemoteFilesAuthorizationPort {
 }
 
 export type RemoteIoBase = Readonly<{
+  /** Host-local authorization response. Never accepted on the wire. */
+  source?: object
   sessionId: string
   environmentId: string
   rootId: string
@@ -280,6 +282,7 @@ export type RemoteFilesEngineDeps = Readonly<{
 }>
 
 type NormalizedGrant = Readonly<{
+  source: object
   sessionId: string
   environmentId: string
   rootId: string
@@ -293,6 +296,7 @@ type NormalizedGrant = Readonly<{
 }>
 
 type PreviewRecord = {
+  readonly origin: OriginRef
   readonly address: string
   readonly id: string
   readonly key: string
@@ -515,6 +519,7 @@ function normalizeGrant(
     binding,
   })
   return ok({
+    source: raw,
     sessionId,
     environmentId,
     rootId,
@@ -530,6 +535,7 @@ function normalizeGrant(
 
 function grantFromPreview(record: PreviewRecord): RemoteFilesAuthorizationInput {
   return {
+    origin: record.origin,
     sessionId: record.sessionId,
     environmentId: record.environmentId,
     rootId: record.rootId,
@@ -790,17 +796,28 @@ export class RemoteFilesEngine {
   private async authorize(
     input: RemoteFilesAuthorizationInput,
     budget: Budget,
+    use: 'metadata' | 'io' = 'metadata',
   ): Promise<Result<NormalizedGrant>> {
     const port = this.authorization
     if (port === undefined || typeof port.authorize !== 'function') {
       return remoteFilesFailure('provider-unavailable')
     }
-    const raw = await callIo<RemoteFilesAuthorizationGrant>(
-      () => port.authorize(input, budget),
-      'provider-unavailable',
-    )
-    if (!raw.ok) return raw as Result<never>
-    return normalizeGrant(raw.value, input)
+    // A metadata check (including the delivery check) never opens an I/O
+    // window. Only the preflight body owns a budget that outlives authorize.
+    const metadata = use === 'metadata' ? requestWindow(budget) : undefined
+    const limit = metadata?.budget ?? budget
+    try {
+      const raw = await callIo<RemoteFilesAuthorizationGrant>(
+        () => port.authorize(input, limit),
+        'provider-unavailable',
+      )
+      const stopped = cancellation(limit, this.runtime)
+      if (stopped) return stopped
+      if (!raw.ok) return raw as Result<never>
+      return normalizeGrant(raw.value, input)
+    } finally {
+      metadata?.end()
+    }
   }
 
   private expirePreview(record: PreviewRecord): void {
@@ -815,7 +832,7 @@ export class RemoteFilesEngine {
 
   private reconcilePreviewsForScope(scope: FeatureScope): void {
     for (const record of [...this.previews.values()]) {
-      if (record.sessionId !== scope.session || record.scopeIncarnation !== scope.incarnation) {
+      if (!sameOrigin(record.origin, scope.origin) || record.sessionId !== scope.session || record.scopeIncarnation !== scope.incarnation) {
         this.expirePreview(record)
       }
     }
@@ -852,6 +869,7 @@ export class RemoteFilesEngine {
     if (cancelledEarly !== undefined) return cancelledEarly
     const targets = undefined
     const request = runtime.admission(origin.value, spec.operation, input, spec.kind, targets)
+    const { budget: ioBudget, end } = requestWindow(budget)
     const pre = await runtime.gate.run(request, budget, async context => {
       runtime.updateScope(context.scope)
       const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
@@ -863,9 +881,10 @@ export class RemoteFilesEngine {
         rootId: input.rootId,
         ...(input.authorization === undefined ? {} : { authorization: input.authorization }),
         purpose: spec.purpose,
-        origin: context.origin,
+        // A cached scope may identify a session, but cannot supply the caller's original reference.
+        ...(input.origin === undefined ? {} : { origin: context.origin }),
       }
-      const grantRes = await this.authorize(authInput, budget)
+      const grantRes = await this.authorize(authInput, ioBudget, 'io')
       if (!grantRes.ok) return grantRes as Result<never>
       const grant = grantRes.value
       this.reconcilePreviewsForGrant(grant)
@@ -883,10 +902,10 @@ export class RemoteFilesEngine {
       }
       const io = this.remote
       if (io === undefined) return remoteFilesFailure('provider-unavailable')
-      const value = await spec.run(context, grant, wire.value as Req, budget, io)
+      const value = await spec.run(context, grant, wire.value as Req, ioBudget, io)
       if (!value.ok) return value
       return ok({ value: value.value, scope: context.scope, grant, metadataKey: grant.metadataKey })
-    })
+    }).finally(end)
     if (!pre.ok) return pre as Result<never>
     const post = await runtime.gate.run(request, budget, async context => {
       runtime.updateScope(context.scope)
@@ -943,6 +962,7 @@ export class RemoteFilesEngine {
           if (typeof io.list !== 'function') return remoteFilesFailure('provider-unavailable')
           const req = request as RemoteFilesListRequest
           const raw = await callIo<unknown>(() => io.list!({
+            source: grant.source,
             sessionId: req.sessionId,
             environmentId: req.environmentId,
             rootId: req.rootId,
@@ -1038,6 +1058,7 @@ export class RemoteFilesEngine {
     let ignoreWork = 0
     const decoder = new TextDecoder('utf-8', { fatal: true })
     const baseIo = {
+      source: grant.source,
       sessionId: request.sessionId,
       environmentId: request.environmentId,
       rootId: request.rootId,
@@ -1061,25 +1082,23 @@ export class RemoteFilesEngine {
       if (content.bytes.byteLength > maxBytes) return remoteFilesFailure('invalid-content')
       return ok(content.bytes)
     }
-    const readRules = async (relative: string, tier: number, base: string, depth: number, missingOk: boolean): Promise<IgnoreSource | undefined> => {
+    const readRules = async (relative: string, tier: number, base: string, depth: number, missingOk: boolean): Promise<Result<IgnoreSource | undefined>> => {
       if (ignoreAttempts >= limits.ignoreFiles || exhausted) {
         incomplete = true
-        return undefined
+        return ok(undefined)
       }
       const maxBytes = Math.min(limits.ignoreFileBytes, limits.ignoreBytes - ignoreBytesUsed)
       if (maxBytes <= 0) {
         incomplete = true
-        return undefined
+        return ok(undefined)
       }
       ignoreAttempts += 1
       const bytes = await readIgnore(relative, maxBytes)
       if (!bytes.ok) {
-        if (missingOk && SEARCH_MISSING_OK_CODES.has(bytes.error.code)) return undefined
-        if (SEARCH_DESCENDANT_CODES.has(bytes.error.code)) {
-          incomplete = true
-          return undefined
-        }
-        return undefined
+        if (missingOk && SEARCH_MISSING_OK_CODES.has(bytes.error.code)) return ok(undefined)
+        if (!SEARCH_DESCENDANT_CODES.has(bytes.error.code)) return bytes
+        incomplete = true
+        return ok(undefined)
       }
       ignoreBytesUsed += bytes.value.byteLength
       let text: string
@@ -1087,10 +1106,10 @@ export class RemoteFilesEngine {
         text = decoder.decode(bytes.value)
       } catch {
         incomplete = true
-        return undefined
+        return ok(undefined)
       }
       const rules = compileIgnoreRules(text, base, tier, depth, limits, () => { incomplete = true })
-      return { tier, depth, base, rules }
+      return ok({ tier, depth, base, rules })
     }
     const depthOf = (rel: string): number => rel === '' ? 0 : rel.split('/').length
     const ignoreDecision = (path: string, directory: boolean, sources: readonly IgnoreSource[]): 'ignored' | 'unignored' | undefined => {
@@ -1158,11 +1177,13 @@ export class RemoteFilesEngine {
           if (tier === 2 && !inRepo) continue
           if (!entries.some(entry => entry.name === name && entry.type === 'file')) continue
           const rules = await readRules(frame.rel === '' ? name : `${frame.rel}/${name}`, tier, frame.rel, depthOf(frame.rel), false)
-          if (rules !== undefined) ownSources.push(rules)
+          if (!rules.ok) return rules
+          if (rules.value !== undefined) ownSources.push(rules.value)
         }
         if (!exhausted && gitMarker?.type === 'directory') {
           const rules = await readRules(`${frame.rel === '' ? '' : `${frame.rel}/`}.git/info/exclude`, 3, frame.rel, depthOf(frame.rel), true)
-          if (rules !== undefined) ownSources.push(rules)
+          if (!rules.ok) return rules
+          if (rules.value !== undefined) ownSources.push(rules.value)
         }
       }
       const sources = [...inherited, ...ownSources].sort((left, right) => right.tier - left.tier || right.depth - left.depth)
@@ -1225,19 +1246,19 @@ export class RemoteFilesEngine {
     return ok(result)
   }
 
-  private async cancelTransfer(io: RemoteFilesIoPort, request: RemoteFilesDownloadCancelRequest, rootPath: string | undefined): Promise<void> {
+  private async cancelTransfer(io: RemoteFilesIoPort, request: RemoteFilesDownloadCancelRequest, grant: NormalizedGrant, budget: Budget): Promise<void> {
     if (typeof io.downloadCancel !== 'function') return
-    const cancelBudget = this.runtime.budgetFor({ timeoutMs: 2_000 })
     try {
       await io.downloadCancel({
+        source: grant.source,
         sessionId: request.sessionId,
         environmentId: request.environmentId,
         rootId: request.rootId,
         relativePath: request.relativePath,
         authorization: request.authorization,
         transferId: request.transferId,
-        ...(rootPath === undefined ? {} : { rootPath }),
-      }, cancelBudget)
+        ...(grant.path === undefined ? {} : { rootPath: grant.path }),
+      }, budget)
     } catch {
       // Best-effort cleanup; the transfer id is single-use and never retried.
     }
@@ -1263,6 +1284,7 @@ export class RemoteFilesEngine {
             return remoteFilesFailure('provider-unavailable')
           }
           const base = {
+            source: grant.source,
             sessionId: startRequest.sessionId,
             environmentId: startRequest.environmentId,
             rootId: startRequest.rootId,
@@ -1287,18 +1309,18 @@ export class RemoteFilesEngine {
           }
           let offset = 0
           const failDownload = async (code: RemoteFilesErrorCode): Promise<Result<never>> => {
-            await this.cancelTransfer(io, cancelRequest, grant.path)
+            await this.cancelTransfer(io, cancelRequest, grant, budget)
             return remoteFilesFailure(code)
           }
           while (offset < start.size) {
             const cancel = cancellation(budget, this.runtime)
             if (cancel !== undefined) {
-              await this.cancelTransfer(io, cancelRequest, grant.path)
+              await this.cancelTransfer(io, cancelRequest, grant, budget)
               return cancel
             }
-            const authRecheck = await this.recheckDownloadAuth(startRequest, grant, budget)
+            const authRecheck = await this.recheckDownloadAuth(context.origin, startRequest, grant, budget)
             if (!authRecheck.ok) {
-              await this.cancelTransfer(io, cancelRequest, grant.path)
+              await this.cancelTransfer(io, cancelRequest, grant, budget)
               return authRecheck
             }
             const nextWireRaw: Record<string, unknown> = {
@@ -1319,7 +1341,7 @@ export class RemoteFilesEngine {
               this.limits.download.idleMs,
             )
             if (!pull.ok) {
-              await this.cancelTransfer(io, cancelRequest, grant.path)
+              await this.cancelTransfer(io, cancelRequest, grant, budget)
               return pull
             }
             const rawChunk = pull.value
@@ -1336,7 +1358,7 @@ export class RemoteFilesEngine {
             }
             const chunkParsed = parseRemoteFilesResponse(REMOTE_FILES_ENDPOINTS.downloadNext, pull.value)
             if (!chunkParsed.ok) {
-              await this.cancelTransfer(io, cancelRequest, grant.path)
+              await this.cancelTransfer(io, cancelRequest, grant, budget)
               return chunkParsed
             }
             const chunk = chunkParsed.value as RemoteFilesDownloadChunk
@@ -1352,12 +1374,12 @@ export class RemoteFilesEngine {
           }
           const cancelCheck = cancellation(budget, this.runtime)
           if (cancelCheck !== undefined) {
-            await this.cancelTransfer(io, cancelRequest, grant.path)
+            await this.cancelTransfer(io, cancelRequest, grant, budget)
             return cancelCheck
           }
-          const authRecheck = await this.recheckDownloadAuth(startRequest, grant, budget)
+          const authRecheck = await this.recheckDownloadAuth(context.origin, startRequest, grant, budget)
           if (!authRecheck.ok) {
-            await this.cancelTransfer(io, cancelRequest, grant.path)
+            await this.cancelTransfer(io, cancelRequest, grant, budget)
             return authRecheck
           }
           const commitRaw: Record<string, unknown> = {
@@ -1377,7 +1399,7 @@ export class RemoteFilesEngine {
             this.limits.download.idleMs,
           )
           if (!commitPull.ok) {
-            await this.cancelTransfer(io, cancelRequest, grant.path)
+            await this.cancelTransfer(io, cancelRequest, grant, budget)
             return commitPull
           }
           const rawCommit = commitPull.value
@@ -1392,7 +1414,7 @@ export class RemoteFilesEngine {
           }
           const commitParsed = parseRemoteFilesResponse(REMOTE_FILES_ENDPOINTS.downloadNext, commitPull.value)
           if (!commitParsed.ok) {
-            await this.cancelTransfer(io, cancelRequest, grant.path)
+            await this.cancelTransfer(io, cancelRequest, grant, budget)
             return commitParsed
           }
           const commit = commitParsed.value as RemoteFilesDownloadChunk
@@ -1410,11 +1432,13 @@ export class RemoteFilesEngine {
   }
 
   private async recheckDownloadAuth(
+    origin: OriginRef,
     request: RemoteFilesDownloadStartRequest,
     grant: NormalizedGrant,
     budget: Budget,
   ): Promise<Result<true>> {
     const fresh = await this.authorize({
+      origin,
       sessionId: request.sessionId,
       environmentId: request.environmentId,
       rootId: request.rootId,
@@ -1473,6 +1497,7 @@ export class RemoteFilesEngine {
     const sessionId = sessionIdOf(input, origin.value)
     const budget = this.runtime.budgetFor(input, this.limits.deadlineMs)
     const request = this.runtime.admission(origin.value, 'files.remote.downloadCancel', input, 'read')
+    const { budget: ioBudget, end } = requestWindow(budget)
     const pre = await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
       const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
@@ -1484,8 +1509,8 @@ export class RemoteFilesEngine {
         rootId: input.rootId,
         ...(input.authorization === undefined ? {} : { authorization: input.authorization }),
         purpose: 'download',
-        origin: context.origin,
-      }, budget)
+        ...(input.origin === undefined ? {} : { origin: context.origin }),
+      }, ioBudget, 'io')
       if (!grantRes.ok) return grantRes as Result<never>
       const grant = grantRes.value
       this.reconcilePreviewsForGrant(grant)
@@ -1495,6 +1520,7 @@ export class RemoteFilesEngine {
       const io = this.remote
       if (io === undefined || typeof io.downloadCancel !== 'function') return remoteFilesFailure('provider-unavailable')
       const raw = await callIo<unknown>(() => io.downloadCancel!({
+        source: grant.source,
         sessionId,
         environmentId: input.environmentId,
         rootId: input.rootId,
@@ -1502,12 +1528,12 @@ export class RemoteFilesEngine {
         authorization: grant.authorization,
         transferId: input.transferId,
         ...(grant.path === undefined ? {} : { rootPath: grant.path }),
-      }, budget))
+      }, ioBudget))
       if (!raw.ok) return raw as Result<never>
       const parsed = parseRemoteFilesResponse(REMOTE_FILES_ENDPOINTS.downloadCancel, raw.value)
       if (!parsed.ok) return parsed as Result<never>
       return ok({ result: parsed.value as Readonly<{ cancelled: true }>, scope: context.scope, metadataKey: grant.metadataKey, grant })
-    })
+    }).finally(end)
     if (!pre.ok) return pre as Result<never>
     const post = await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
@@ -1570,7 +1596,7 @@ export class RemoteFilesEngine {
         rootId: input.rootId,
         ...(input.authorization === undefined ? {} : { authorization: input.authorization }),
         purpose: 'preview',
-        origin: context.origin,
+        ...(input.origin === undefined ? {} : { origin: context.origin }),
       }, budget)
       if (!grantRes.ok) return grantRes as Result<never>
       const grant = grantRes.value
@@ -1634,6 +1660,7 @@ export class RemoteFilesEngine {
         return remoteFilesFailure('invalid-content')
       }
       const record: PreviewRecord = {
+        origin: context.origin,
         address,
         id: address.slice(FILE_PREVIEW_RESOURCE_PREFIX.length),
         key,
@@ -1726,18 +1753,20 @@ export class RemoteFilesEngine {
     }
     this.active.previewRead += 1
     try {
-      const origin = await this.runtime.originFor({ ...control, sessionId: control.sessionId ?? record.sessionId })
+      const origin = await this.runtime.originFor({ ...control, origin: control.origin ?? record.origin, sessionId: control.sessionId ?? record.sessionId })
       if (!origin.ok) return origin
       const budget = this.runtime.budgetFor(control, this.limits.read.deadlineMs)
       const request = this.runtime.admission(origin.value, 'files.remote.readPreview', control, 'preview')
+      const { budget: readBudget, end } = requestWindow(budget, record.controller.signal)
       const pre = await this.runtime.gate.run(request, budget, async context => {
         this.runtime.updateScope(context.scope)
         const sessionCheck = ensureSessionMatches(context.scope, { sessionId: record.sessionId })
         if (!sessionCheck.ok) return sessionCheck
         this.reconcilePreviewsForScope(context.scope)
         if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
-        const authRes = await this.authorize(grantFromPreview(record), budget)
+        const authRes = await this.authorize(grantFromPreview(record), readBudget, 'io')
         if (!authRes.ok) {
+          if (!record.expired && retryablePreview(authRes.error.code)) return authRes as Result<never>
           this.expirePreview(record)
           return remoteFilesFailure('preview-expired')
         }
@@ -1767,11 +1796,8 @@ export class RemoteFilesEngine {
           record.relativePath,
         )
         if (!wire.ok) return wire as Result<never>
-        const readBudget: Budget = {
-          signal: AbortSignal.any([budget.signal, record.controller.signal]),
-          deadlineMonoMs: budget.deadlineMonoMs,
-        }
         const raw = await callIo<unknown>(() => io.read!({
+          source: grant.source,
           sessionId: record.sessionId,
           environmentId: record.environmentId,
           rootId: record.rootId,
@@ -1803,9 +1829,9 @@ export class RemoteFilesEngine {
           return remoteFilesFailure('file-too-large')
         }
         return ok({ data: { ...content, resource: record.address }, scope: context.scope, grant, record })
-      })
+      }).finally(end)
       if (!pre.ok) {
-        if (pre.error.code === 'cancelled' || pre.error.code === 'timeout' || pre.error.code === 'resource-budget'
+        if (retryablePreview(pre.error.code)
           || pre.error.code === 'file-too-large' || pre.error.code === 'invalid-content'
           || pre.error.code === 'permission-denied' || pre.error.code === 'file-not-found'
           || pre.error.code === 'not-regular-file' || pre.error.code === 'file-changed') {
@@ -1827,6 +1853,7 @@ export class RemoteFilesEngine {
           return remoteFilesFailure('preview-expired')
         }
         const fresh = await this.authorize(grantFromPreview(pre.value.record), budget)
+        if (!fresh.ok && retryablePreview(fresh.error.code)) return fresh as Result<never>
         if (!fresh.ok || !previewRecordMatchesGrant(pre.value.record, fresh.value)) {
           this.expirePreview(pre.value.record)
           return remoteFilesFailure('preview-expired')
@@ -1842,7 +1869,7 @@ export class RemoteFilesEngine {
         return ok(pre.value.data)
       })
       if (!post.ok) {
-        if (post.error.code !== 'cancelled' && post.error.code !== 'timeout' && post.error.code !== 'resource-budget') {
+        if (!retryablePreview(post.error.code)) {
           this.expirePreview(pre.value.record)
           return remoteFilesFailure('preview-expired')
         }
@@ -1900,7 +1927,7 @@ export class RemoteFilesEngine {
     if (!destinations.includes(destination)) return remoteFilesFailure('capability-missing')
     const record = this.previews.get(resource)
     if (record === undefined || record.expired) return remoteFilesFailure('preview-expired')
-    const origin = await this.runtime.originFor({ ...control, sessionId: control.sessionId ?? record.sessionId })
+    const origin = await this.runtime.originFor({ ...control, origin: control.origin ?? record.origin, sessionId: control.sessionId ?? record.sessionId })
     if (!origin.ok) return origin
     const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
     const request = this.runtime.admission(origin.value, 'files.remote.previewDestination', control, 'preview')
@@ -1911,6 +1938,7 @@ export class RemoteFilesEngine {
       this.reconcilePreviewsForScope(context.scope)
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
       const authRes = await this.authorize(grantFromPreview(record), budget)
+      if (!authRes.ok && retryablePreview(authRes.error.code)) return authRes as Result<never>
       if (!authRes.ok || !previewRecordMatchesGrant(record, authRes.value)
         || !remoteFilesBindingAccepts(authRes.value.binding, 'preview')) {
         this.expirePreview(record)
@@ -1927,8 +1955,7 @@ export class RemoteFilesEngine {
       return ok({ data: { resource, destination, openable, allowed: openable }, scope: context.scope })
     })
     if (!pre.ok) {
-      if (pre.error.code !== 'cancelled' && pre.error.code !== 'timeout' && pre.error.code !== 'resource-budget'
-        && pre.error.code !== 'capability-missing') {
+      if (!retryablePreview(pre.error.code) && pre.error.code !== 'capability-missing') {
         this.expirePreview(record)
         return remoteFilesFailure('preview-expired')
       }
@@ -1945,6 +1972,7 @@ export class RemoteFilesEngine {
       }
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
       const fresh = await this.authorize(grantFromPreview(record), budget)
+      if (!fresh.ok && retryablePreview(fresh.error.code)) return fresh as Result<never>
       if (!fresh.ok || !previewRecordMatchesGrant(record, fresh.value)
         || !remoteFilesBindingAccepts(fresh.value.binding, 'preview')) {
         this.expirePreview(record)
@@ -1964,7 +1992,7 @@ export class RemoteFilesEngine {
     if (record === undefined || record.expired) return remoteFilesFailure('preview-expired')
     const capabilities = deriveFilesCapabilitySurfaces({ viewerCandidates: this.viewerCandidates })
     if (!filesCapabilityAvailable(capabilities.viewer)) return remoteFilesFailure('capability-missing')
-    const origin = await this.runtime.originFor({ ...control, sessionId: control.sessionId ?? record.sessionId })
+    const origin = await this.runtime.originFor({ ...control, origin: control.origin ?? record.origin, sessionId: control.sessionId ?? record.sessionId })
     if (!origin.ok) return origin
     const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
     const request = this.runtime.admission(origin.value, 'files.remote.previewDestinations', control, 'preview')
@@ -1979,6 +2007,7 @@ export class RemoteFilesEngine {
       this.reconcilePreviewsForScope(context.scope)
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
       const authRes = await this.authorize(grantFromPreview(record), budget)
+      if (!authRes.ok && retryablePreview(authRes.error.code)) return authRes as Result<never>
       if (!authRes.ok || !previewRecordMatchesGrant(record, authRes.value)
         || !remoteFilesBindingAccepts(authRes.value.binding, 'preview')) {
         this.expirePreview(record)
@@ -1999,8 +2028,7 @@ export class RemoteFilesEngine {
       return ok({ allowed, scope: context.scope })
     })
     if (!pre.ok) {
-      if (pre.error.code !== 'cancelled' && pre.error.code !== 'timeout' && pre.error.code !== 'resource-budget'
-        && pre.error.code !== 'capability-missing') {
+      if (!retryablePreview(pre.error.code) && pre.error.code !== 'capability-missing') {
         this.expirePreview(record)
         return remoteFilesFailure('preview-expired')
       }
@@ -2017,6 +2045,7 @@ export class RemoteFilesEngine {
       }
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
       const fresh = await this.authorize(grantFromPreview(record), budget)
+      if (!fresh.ok && retryablePreview(fresh.error.code)) return fresh as Result<never>
       if (!fresh.ok || !previewRecordMatchesGrant(record, fresh.value)
         || !remoteFilesBindingAccepts(fresh.value.binding, 'preview')) {
         this.expirePreview(record)
@@ -2191,7 +2220,7 @@ export class RemoteFilesEngine {
           rootId: input.rootId,
           authorization: input.authorization,
           purpose: 'list',
-          origin: context.origin,
+          ...(input.origin === undefined ? {} : { origin: context.origin }),
         }, budget)
         if (!authRes.ok) return authRes as Result<never>
         if (!remoteFilesBindingAccepts(authRes.value.binding, 'list')) {
@@ -2237,6 +2266,7 @@ export class RemoteFilesEngine {
       }
       const authorizeFresh = async (timeoutMs: number): Promise<Result<NormalizedGrant>> => {
         return await this.authorize({
+          origin: origin.value,
           sessionId,
           environmentId: input.environmentId,
           rootId: input.rootId,
@@ -2308,6 +2338,7 @@ export class RemoteFilesEngine {
           let rawWatch: Result<RemoteFilesWatchResult> | RemoteFilesWatchResult
           if (typeof authPort.watch === 'function') {
             rawWatch = await Promise.resolve(authPort.watch({
+              origin: origin.value,
               sessionId,
               environmentId: input.environmentId,
               rootId: input.rootId,
@@ -2362,6 +2393,22 @@ export class RemoteFilesEngine {
 
 function runtimeNowMono(runtime: FilesRuntime): () => number {
   return () => runtime.nowMonoMs()
+}
+
+// The caller's signal may outlive any number of requests. End each inner
+// budget independently, including denied preflights and delivery-only reads.
+function requestWindow(parent: Budget, resource?: AbortSignal) {
+  const controller = new AbortController()
+  const signals = [parent.signal, controller.signal]
+  if (resource) signals.push(resource)
+  return {
+    budget: { signal: AbortSignal.any(signals), deadlineMonoMs: parent.deadlineMonoMs },
+    end: () => controller.abort(),
+  }
+}
+
+function retryablePreview(code: string): boolean {
+  return code === 'cancelled' || code === 'timeout' || code === 'resource-budget'
 }
 
 function cancellation(budget: Budget, runtime: FilesRuntime): Result<never> | undefined {

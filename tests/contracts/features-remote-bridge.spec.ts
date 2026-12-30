@@ -1,9 +1,10 @@
+import { setImmediate as tick } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
-import { performance } from 'node:perf_hooks'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fail, ok, type OriginRef, type Result } from '../../packages/application/src/ports.ts'
 import type { Budget, Hash } from '../../packages/application/src/ports.ts'
 import { createRemoteFilesBridge, createOpenSshTransportPort } from '../../packages/distribution/src/internal/feature-adapters.ts'
+import { SftpSession } from '../../packages/adapters/src/internal/ssh-sftp.ts'
 import { featureOrigin } from '../support/feature-fixtures.ts'
 
 const ORIGIN: OriginRef = featureOrigin()
@@ -34,14 +35,16 @@ function bytesField(value: unknown): Uint8Array {
 
 function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
   let nextHandle = 0
+  const disposeHandle = vi.fn(async () => {})
+  const disposeStream = vi.fn(async () => {})
   const remote = {
     filesAuthorization: {
-      async authorize() {
+      async authorize(input: { purpose: string; origin: OriginRef }) {
         return ok({
-          origin: ORIGIN,
+          origin: input.origin,
           environmentId: 'env-a',
           rootId: 'root-a',
-          purpose: 'download',
+          purpose: input.purpose,
           bindingId: 'binding-1' as never,
           incarnation: 'inc-1' as never,
           bindingDigest: AUTH,
@@ -63,6 +66,7 @@ function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
       async probe() {
         return ok({
           grant: {
+            digest: AUTH,
             actions: ['read'],
             optIns: {
               directoryListing: 'stable-path',
@@ -104,7 +108,7 @@ function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
     async pinHost() { return fail('connection-failed', 'not used') },
     async open() {
       nextHandle += 1
-      return ok({ handle: `h-${nextHandle}` as never, async dispose() {} })
+      return ok({ handle: `h-${nextHandle}` as never, dispose: disposeHandle })
     },
     async probe(_handle: unknown, path: string) { return ok({ kind: 'path' as const, value: path }) },
     async stat(_handle: unknown, relativePath: string) {
@@ -113,7 +117,7 @@ function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
       return ok({ kind: 'file' as const, size: String(bytes.byteLength) as never })
     },
     async list() { return ok([]) },
-    async read(_handle: unknown, relativePath: string) {
+    async read(_handle: unknown, relativePath: string, _purpose: string) {
       const bytes = files[relativePath]
       if (bytes === undefined) return fail('file-not-found', 'missing')
       return ok({
@@ -124,7 +128,7 @@ function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
         async finish(): Promise<Result<Readonly<{ size: never; sha256: Hash }>>> {
           return ok({ size: String(bytes.byteLength) as never, sha256: digestOf(bytes) })
         },
-        async dispose() {},
+        dispose: disposeStream,
       })
     },
     async stage() { return fail('connection-failed', 'not used') },
@@ -133,7 +137,7 @@ function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
     async close() {},
   }
   const bridge = createRemoteFilesBridge(remote as never, transport as never)
-  return { bridge, remote }
+  return { bridge, remote, transport, disposeHandle, disposeStream }
 }
 
 describe('protected SSH helper bridge', () => {
@@ -190,48 +194,301 @@ describe('remote Files bridge transfer identity contract', () => {
     vi.useRealTimers()
   })
 
+  const input = { sessionId: ORIGIN.session, environmentId: 'env-a', rootId: 'root-a' }
+  const bytes = new TextEncoder().encode('hello')
+  async function setup(purpose: 'download' | 'search' | 'preview' | 'list' = 'download', limit = budget()) {
+    const f = createBridgeFixture({ file: bytes, '.gitignore': bytes })
+    const result = await f.bridge.authorization.authorize({ ...input, origin: ORIGIN, purpose }, limit)
+    if (!('ok' in result) || !result.ok) throw new Error('authorization failed')
+    const base = { ...input, source: result.value, relativePath: 'file', authorization: AUTH }
+    return { ...f, base, limit, close: vi.spyOn(f.transport, 'close'), open: vi.spyOn(f.transport, 'open') }
+  }
+
+  it('rejects missing or cloned sources and never recovers an origin from the last session', async () => {
+    const f = await setup()
+    const { source, ...copy } = f.base
+    expect(await f.bridge.authorization.authorize({ ...input, purpose: 'download' }, f.limit)).toMatchObject({ ok: false })
+    expect(await f.bridge.io.downloadStart!(copy, f.limit)).toMatchObject({ ok: false })
+    expect(await f.bridge.io.downloadStart!({ ...copy, source: { ...source } }, f.limit)).toMatchObject({ ok: false })
+    expect(await f.bridge.io.read!(f.base, f.limit)).toMatchObject({ ok: false })
+    expect(f.open).not.toHaveBeenCalled()
+  })
+
+  it('aborts metadata watches on disposal and rejects late notifications', async () => {
+    const f = await setup()
+    const listener = vi.fn()
+    let complete!: () => void
+    vi.spyOn(f.remote.filesAuthorization, 'waitForAuthorizationChange').mockImplementationOnce(() =>
+      new Promise(resolve => { complete = () => resolve(ok({ changed: true })) }))
+    await f.bridge.authorization.watch!({ ...input, origin: ORIGIN, purpose: 'list' }, listener)
+    await f.bridge.dispose()
+    complete()
+    await Promise.resolve()
+    expect(listener).not.toHaveBeenCalled()
+    expect(f.open).not.toHaveBeenCalled()
+  })
+
+  it('allows bounded search ignore reads without turning search into preview or download', async () => {
+    const f = await setup('search')
+    const read = vi.spyOn(f.transport, 'read')
+    expect(await f.bridge.io.read!(f.base, f.limit)).toMatchObject({ ok: false })
+    expect(await f.bridge.io.downloadStart!(f.base, f.limit)).toMatchObject({ ok: false })
+    for (const relativePath of ['../.git/info/exclude', '/.git/info/exclude', '.git/config', 'a/.git/info/exclude.bak']) {
+      expect(await f.bridge.io.read!({ ...f.base, relativePath }, f.limit)).toMatchObject({ ok: false })
+    }
+    expect(f.open).not.toHaveBeenCalled()
+    expect(await f.bridge.io.read!({ ...f.base, relativePath: '.gitignore' }, f.limit)).toMatchObject({ ok: true })
+    expect(read).toHaveBeenCalledOnce()
+    expect(read.mock.calls[0]![2]).toBe('search')
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+  })
+
+  it('uses the checked ignore path through asynchronous endpoint lookup and read', async () => {
+    const f = await setup('search')
+    const read = vi.spyOn(f.transport, 'read')
+    const request = { ...f.base, relativePath: '.gitignore' }
+    const pending = f.bridge.io.read!(request, f.limit)
+    request.relativePath = 'file'
+    expect(await pending).toMatchObject({ ok: true })
+    expect(read.mock.calls.map(([, path]) => path)).toEqual(['.gitignore'])
+  })
+
+  it.each(['disconnect', 'changed', 'expired', 'dispose', 'cancel'] as const)('reclaims the single verified handle on %s', async fault => {
+    vi.useFakeTimers()
+    const f = await setup()
+    const probe = vi.spyOn(f.transport, 'probe')
+    const read = vi.spyOn(f.transport, 'read')
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    const transferId = stringField((started as { value: unknown }).value, 'transferId')
+    const next = { ...f.base, transferId, offset: 0 }
+    expect(f.open).toHaveBeenCalledOnce()
+    expect(probe.mock.calls[0]![0]).toBe(read.mock.calls[0]![0])
+    expect(f.close).not.toHaveBeenCalled()
+    if (fault === 'disconnect') vi.spyOn(f.remote, 'filesEndpoint').mockRejectedValueOnce(new Error('private transport error'))
+    if (fault === 'changed') {
+      const endpoint = f.remote.filesEndpoint
+      vi.spyOn(f.remote, 'filesEndpoint').mockImplementationOnce(async request => {
+        const response = await endpoint(request)
+        if (response.ok) response.value.endpoint.connectionId = 'replacement' as never
+        return response
+      })
+    }
+    if (fault === 'expired') await vi.advanceTimersByTimeAsync(60_001)
+    if (fault === 'dispose') await f.bridge.dispose()
+    if (fault === 'cancel') await f.bridge.io.downloadCancel!(next, f.limit)
+    expect(await f.bridge.io.downloadNext!(next, f.limit)).toMatchObject({ ok: false })
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+    await f.bridge.dispose()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+  })
+
+  it('rejects a late read after disposal and still releases both resources when transport close fails', async () => {
+    const f = await setup()
+    const read = f.transport.read
+    vi.spyOn(f.transport, 'read').mockImplementationOnce(async (...args) => {
+      // Disposal joins the in-flight start; awaiting it inside the read would
+      // wait on the very operation this call belongs to.
+      void f.bridge.dispose()
+      return read(...args)
+    })
+    f.close.mockRejectedValueOnce(new Error('closed'))
+    expect(await f.bridge.io.downloadStart!(f.base, f.limit)).toMatchObject({ ok: false })
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+    expect(await f.bridge.io.downloadStart!(f.base, f.limit)).toMatchObject({ ok: false })
+    expect(f.open).toHaveBeenCalledOnce()
+  })
+
+  async function downloadRequest(bridge: ReturnType<typeof createRemoteFilesBridge>, relativePath: string) {
+    const limit = budget()
+    const authorized = await bridge.authorization.authorize({ ...input, origin: ORIGIN, purpose: 'download' }, limit)
+    if (!('ok' in authorized) || !authorized.ok) throw new Error('authorization failed')
+    return { limit, base: { ...input, source: authorized.value, relativePath, authorization: AUTH } }
+  }
+
+  it.each(['cancel', 'dispose'] as const)('all concurrent disposals await the same stream release after %s', async action => {
+    const f = await setup()
+    const pause = Promise.withResolvers<void>()
+    const releasing = Promise.withResolvers<void>()
+    f.disposeStream.mockImplementationOnce(async () => { releasing.resolve(); await pause.promise })
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    const transferId = stringField((started as { value: unknown }).value, 'transferId')
+    const first = action === 'cancel'
+      ? f.bridge.io.downloadCancel!({ ...f.base, transferId }, f.limit)
+      : f.bridge.dispose()
+    await releasing.promise
+    const second = f.bridge.dispose()
+    const third = f.bridge.dispose()
+    const done = vi.fn()
+    void second.then(done)
+    await Promise.resolve()
+    expect(second).toBe(third)
+    expect(done).not.toHaveBeenCalled()
+    expect(f.close).not.toHaveBeenCalled()
+    pause.resolve()
+    await Promise.all([first, second, third])
+    expect(done).toHaveBeenCalledOnce()
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+  })
+
+  it('stops an in-flight continuation and joins release when cancelled with a live budget', async () => {
+    const f = await setup()
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    if (!isRecord(started) || !started.ok) throw new Error('download did not start')
+    const request = { ...f.base, transferId: stringField(started.value, 'transferId') }
+    const pause = Promise.withResolvers<void>()
+    f.disposeStream.mockImplementationOnce(() => pause.promise)
+    const finished = vi.fn()
+    const read = f.bridge.io.downloadNext!({ ...request, offset: 0 }, f.limit).finally(finished)
+    const cancellation = f.bridge.io.downloadCancel!(request, f.limit).finally(finished)
+    try {
+      await tick()
+      expect(f.disposeStream).toHaveBeenCalledOnce()
+      expect(finished).not.toHaveBeenCalled()
+      expect(await f.bridge.io.downloadNext!({ ...request, offset: 0 }, f.limit)).toMatchObject({ error: { code: 'invalid-transfer' } })
+    } finally {
+      pause.resolve()
+    }
+    expect(await cancellation).toEqual(ok({ cancelled: true }))
+    expect(await read).toMatchObject({ ok: false })
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+  })
+
+  it.each(['abort', 'cancel'] as const)('withholds the final frame on %s while releasing the handle', async action => {
+    const controller = new AbortController()
+    const f = await setup('download', { ...budget(), signal: controller.signal })
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    if (!isRecord(started) || !started.ok) throw new Error('download did not start')
+    const request = { ...f.base, transferId: stringField(started.value, 'transferId') }
+    expect(await f.bridge.io.downloadNext!({ ...request, offset: 0 }, f.limit)).toMatchObject({ ok: true })
+    const pause = Promise.withResolvers<void>()
+    f.disposeHandle.mockImplementationOnce(() => pause.promise)
+    const finished = vi.fn()
+    const commit = f.bridge.io.downloadNext!({ ...request, offset: 5 }, f.limit).finally(finished)
+    await tick()
+    if (action === 'abort') controller.abort()
+    const cancel = action === 'cancel' ? f.bridge.io.downloadCancel!(request, f.limit).finally(finished) : undefined
+    try {
+      await tick()
+      expect(f.disposeHandle).toHaveBeenCalledOnce()
+      expect(finished).not.toHaveBeenCalled()
+    } finally {
+      pause.resolve()
+    }
+    if (cancel) expect(await cancel).toEqual(ok({ cancelled: true }))
+    expect(await commit).toMatchObject({ ok: false, error: { code: 'cancelled' } })
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+  })
+
+  it('joins abort, duplicate cancellation and shutdown through a failing release without allowing more reads', async () => {
+    const controller = new AbortController()
+    const f = await setup('download', { ...budget(), signal: controller.signal })
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    if (!isRecord(started) || !started.ok) throw new Error('download did not start')
+    const request = { ...f.base, transferId: stringField(started.value, 'transferId') }
+    const pause = Promise.withResolvers<void>()
+    f.disposeStream.mockRejectedValueOnce(new Error('stream close failed'))
+    f.close.mockRejectedValueOnce(new Error('transport close failed'))
+    f.disposeHandle.mockImplementationOnce(async () => { await pause.promise; throw new Error('handle close failed') })
+    const finished = vi.fn()
+    controller.abort()
+    const cancel = () => f.bridge.io.downloadCancel!(request, f.limit).finally(finished)
+    const cancellations = [cancel(), cancel()]
+    const closing = [f.bridge.dispose().finally(finished), f.bridge.dispose().finally(finished)]
+    try {
+      await tick()
+      expect(f.disposeHandle).toHaveBeenCalledOnce()
+      expect(finished).not.toHaveBeenCalled()
+      expect(await f.bridge.io.downloadCancel!({ ...request, relativePath: 'other' }, f.limit)).toMatchObject({ error: { code: 'invalid-transfer' } })
+      expect(await f.bridge.io.downloadNext!({ ...request, offset: 0 }, f.limit)).toMatchObject({ error: { code: 'cancelled' } })
+    } finally {
+      pause.resolve()
+      await Promise.all(closing)
+    }
+    expect(await Promise.all(cancellations)).toEqual([ok({ cancelled: true }), ok({ cancelled: true })])
+    expect(finished).toHaveBeenCalledTimes(4)
+    expect(await cancel()).toMatchObject({ error: { code: 'invalid-transfer' } })
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+  })
+
+  it.each(['list', 'preview', 'download'] as const)('consumes one %s response before awaiting the endpoint', async purpose => {
+    const f = await setup(purpose)
+    const invoke = (b: Budget) => purpose === 'list' ? f.bridge.io.list!(f.base, b)
+      : purpose === 'preview' ? f.bridge.io.read!(f.base, b) : f.bridge.io.downloadStart!(f.base, b)
+    expect(await invoke({ ...f.limit })).toMatchObject({ ok: false })
+    expect(f.open).not.toHaveBeenCalled()
+    const first = invoke(f.limit)
+    expect(await invoke(f.limit)).toMatchObject({ ok: false })
+    expect(await first).toMatchObject({ ok: true })
+    expect(await invoke(f.limit)).toMatchObject({ ok: false })
+    expect(f.open).toHaveBeenCalledOnce()
+    await f.bridge.dispose()
+  })
+
+  it.each(['deadline', 'signal'] as const)('rejects replacement of the original %s on the same budget', async field => {
+    const f = await setup('list')
+    if (field === 'signal') f.limit.signal = budget().signal
+    else f.limit.deadlineMonoMs += 100
+    expect(await f.bridge.io.list!(f.base, f.limit)).toMatchObject({ ok: false })
+    expect(f.open).not.toHaveBeenCalled()
+  })
+
+  it('does not accept another answer or budget for an active download or a completed start', async () => {
+    const f = await setup()
+    const other = await downloadRequest(f.bridge, 'file')
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    const transferId = stringField((started as { value: unknown }).value, 'transferId')
+    const next = { ...f.base, transferId, offset: 0 }
+    expect(await f.bridge.io.downloadNext!(next, other.limit)).toMatchObject({ ok: false })
+    expect(await f.bridge.io.downloadNext!({ ...next, source: other.base.source }, other.limit)).toMatchObject({ ok: false })
+    expect(await f.bridge.io.downloadNext!(next, f.limit)).toMatchObject({ ok: true })
+    expect(await f.bridge.io.downloadNext!({ ...next, offset: 5 }, f.limit)).toMatchObject({ ok: true })
+    expect(await f.bridge.io.downloadStart!(f.base, f.limit)).toMatchObject({ ok: false })
+    expect(f.open).toHaveBeenCalledOnce()
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+  })
+
   it('isolates concurrent downloads by transferId and relative path', async () => {
     const files = {
       'a.txt': new TextEncoder().encode('alpha'),
       'b.txt': new TextEncoder().encode('bravo'),
     }
     const { bridge } = createBridgeFixture(files)
-    const authorized = await bridge.authorization.authorize({
-      sessionId: 'session-1',
-      origin: ORIGIN,
-      environmentId: 'env-a',
-      rootId: 'root-a',
-      purpose: 'download',
-      budget: budget(),
-    }, budget())
-    expect(authorized.ok).toBe(true)
-    if (!authorized.ok) return
-    const token = stringField(authorized.value, 'authorization')
-    const base = { sessionId: 'session-1', environmentId: 'env-a', rootId: 'root-a', authorization: token }
-
-    const startedA = await bridge.io.downloadStart!({ ...base, relativePath: 'a.txt' }, budget())
-    const startedB = await bridge.io.downloadStart!({ ...base, relativePath: 'b.txt' }, budget())
+    const a = await downloadRequest(bridge, 'a.txt')
+    const b = await downloadRequest(bridge, 'b.txt')
+    const startedA = await bridge.io.downloadStart!(a.base, a.limit)
+    const startedB = await bridge.io.downloadStart!(b.base, b.limit)
     expect(startedA.ok && startedB.ok).toBe(true)
     if (!startedA.ok || !startedB.ok) return
     const transferA = stringField(startedA.value, 'transferId')
     const transferB = stringField(startedB.value, 'transferId')
     expect(transferA).not.toBe(transferB)
 
-    const nextA = await bridge.io.downloadNext!({ ...base, relativePath: 'a.txt', transferId: transferA, offset: 0 }, budget())
+    const nextA = await bridge.io.downloadNext!({ ...a.base, transferId: transferA, offset: 0 }, a.limit)
     expect(nextA.ok).toBe(true)
     if (nextA.ok) expect(new TextDecoder().decode(bytesField(nextA.value))).toBe('alpha')
-    const wrongPath = await bridge.io.downloadNext!({ ...base, relativePath: 'b.txt', transferId: transferA, offset: 5 }, budget())
+    const wrongPath = await bridge.io.downloadNext!({ ...a.base, relativePath: 'b.txt', transferId: transferA, offset: 5 }, a.limit)
     expect(wrongPath).toMatchObject({ ok: false, error: { code: 'invalid-transfer' } })
 
     // Cancelling A by id must not cancel B even though both share the root and authorization.
-    expect(await bridge.io.downloadCancel!({ ...base, relativePath: 'a.txt', transferId: transferA }, budget())).toEqual({ ok: true, value: { cancelled: true } })
-    const wrongCancel = await bridge.io.downloadCancel!({ ...base, relativePath: 'b.txt', transferId: transferA }, budget())
+    expect(await bridge.io.downloadCancel!({ ...a.base, transferId: transferA }, a.limit)).toEqual({ ok: true, value: { cancelled: true } })
+    const wrongCancel = await bridge.io.downloadCancel!({ ...a.base, relativePath: 'b.txt', transferId: transferA }, a.limit)
     expect(wrongCancel).toMatchObject({ ok: false, error: { code: 'invalid-transfer' } })
 
-    const nextB = await bridge.io.downloadNext!({ ...base, relativePath: 'b.txt', transferId: transferB, offset: 0 }, budget())
+    const nextB = await bridge.io.downloadNext!({ ...b.base, transferId: transferB, offset: 0 }, b.limit)
     expect(nextB.ok).toBe(true)
     if (nextB.ok) expect(new TextDecoder().decode(bytesField(nextB.value))).toBe('bravo')
-    const commitB = await bridge.io.downloadNext!({ ...base, relativePath: 'b.txt', transferId: transferB, offset: 5 }, budget())
+    const commitB = await bridge.io.downloadNext!({ ...b.base, transferId: transferB, offset: 5 }, b.limit)
     expect(commitB.ok).toBe(true)
     if (commitB.ok) {
       expect(commitB.value).toMatchObject({ done: true, offset: 5, sha256: digestOf(files['b.txt']!) })
@@ -242,37 +499,89 @@ describe('remote Files bridge transfer identity contract', () => {
     vi.useFakeTimers()
     const files = { 'a.txt': new TextEncoder().encode('alpha') }
     const { bridge } = createBridgeFixture(files)
-    const authorized = await bridge.authorization.authorize({
-      sessionId: 'session-1',
-      origin: ORIGIN,
-      environmentId: 'env-a',
-      rootId: 'root-a',
-      purpose: 'download',
-      budget: budget(),
-    }, budget())
-    if (!authorized.ok) throw new Error('authorization failed')
-    const token = stringField(authorized.value, 'authorization')
-    const base = { sessionId: 'session-1', environmentId: 'env-a', rootId: 'root-a', authorization: token, relativePath: 'a.txt' }
-
-    const first = await bridge.io.downloadStart!({ ...base }, budget())
+    const a = await downloadRequest(bridge, 'a.txt')
+    const first = await bridge.io.downloadStart!(a.base, a.limit)
     if (!first.ok) throw new Error('first start failed')
     const firstId = stringField(first.value, 'transferId')
-    const chunk = await bridge.io.downloadNext!({ ...base, transferId: firstId, offset: 0 }, budget())
+    const chunk = await bridge.io.downloadNext!({ ...a.base, transferId: firstId, offset: 0 }, a.limit)
     expect(chunk.ok).toBe(true)
-    const commit = await bridge.io.downloadNext!({ ...base, transferId: firstId, offset: 5 }, budget())
+    const commit = await bridge.io.downloadNext!({ ...a.base, transferId: firstId, offset: 5 }, a.limit)
     expect(commit.ok).toBe(true)
 
     // The completed transfer's timer is cleared, so advancing past the TTL
     // before starting another transfer leaves no stale callback behind.
     await vi.advanceTimersByTimeAsync(60_001)
-    const second = await bridge.io.downloadStart!({ ...base }, budget())
+    const b = await downloadRequest(bridge, 'a.txt')
+    const second = await bridge.io.downloadStart!(b.base, b.limit)
     if (!second.ok) throw new Error('second start failed')
     const secondId = stringField(second.value, 'transferId')
-    const stillLive = await bridge.io.downloadNext!({ ...base, transferId: secondId, offset: 0 }, budget())
+    const stillLive = await bridge.io.downloadNext!({ ...b.base, transferId: secondId, offset: 0 }, b.limit)
     expect(stillLive.ok).toBe(true)
-    await bridge.io.downloadCancel!({ ...base, transferId: secondId }, budget())
-    const stale = await bridge.io.downloadCancel!({ ...base, transferId: secondId }, budget())
+    await bridge.io.downloadCancel!({ ...b.base, transferId: secondId }, b.limit)
+    const stale = await bridge.io.downloadCancel!({ ...b.base, transferId: secondId }, b.limit)
     expect(stale).toMatchObject({ ok: false, error: { code: 'invalid-transfer' } })
+  })
+
+  it.each(['stream', 'close', 'handle', 'all'] as const)('withholds the committed frame when %s release is not confirmed', async step => {
+    const f = await setup()
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    if (!isRecord(started) || !started.ok) throw new Error('download did not start')
+    const request = { ...f.base, transferId: stringField(started.value, 'transferId') }
+    expect(await f.bridge.io.downloadNext!({ ...request, offset: 0 }, f.limit)).toMatchObject({ ok: true })
+    if (step === 'stream' || step === 'all') f.disposeStream.mockRejectedValueOnce(new Error('stream close failed'))
+    if (step === 'close' || step === 'all') f.close.mockRejectedValueOnce(new Error('transport close failed'))
+    if (step === 'handle' || step === 'all') f.disposeHandle.mockRejectedValueOnce(new Error('handle close failed'))
+    const commit = await f.bridge.io.downloadNext!({ ...request, offset: 5 }, f.limit)
+    expect(commit).toMatchObject({ ok: false })
+    if (commit.ok) throw new Error('commit delivered bytes without a confirmed release')
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+    expect(await f.bridge.io.downloadCancel!(request, f.limit)).toMatchObject({ error: { code: 'invalid-transfer' } })
+  })
+
+  it('keeps the cancelled classification when an abort lands during a rejected release', async () => {
+    const controller = new AbortController()
+    const f = await setup('download', { ...budget(), signal: controller.signal })
+    const started = await f.bridge.io.downloadStart!(f.base, f.limit)
+    if (!isRecord(started) || !started.ok) throw new Error('download did not start')
+    const request = { ...f.base, transferId: stringField(started.value, 'transferId') }
+    expect(await f.bridge.io.downloadNext!({ ...request, offset: 0 }, f.limit)).toMatchObject({ ok: true })
+    const pause = Promise.withResolvers<void>()
+    f.close.mockImplementationOnce(async () => { await pause.promise; throw new Error('transport close failed') })
+    const commit = f.bridge.io.downloadNext!({ ...request, offset: 5 }, f.limit)
+    await tick()
+    expect(f.close).toHaveBeenCalledOnce()
+    controller.abort()
+    pause.resolve()
+    expect(await commit).toMatchObject({ error: { code: 'cancelled' } })
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
+  })
+
+  it('joins a start still acquiring its stream before reporting closed and never registers the late stream', async () => {
+    const f = await setup()
+    const entered = Promise.withResolvers<void>()
+    const pause = Promise.withResolvers<void>()
+    const read = f.transport.read
+    vi.spyOn(f.transport, 'read').mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await pause.promise
+      return read(...args)
+    })
+    const start = f.bridge.io.downloadStart!(f.base, f.limit)
+    await entered.promise
+    const done = vi.fn()
+    const disposal = f.bridge.dispose().finally(done)
+    await tick()
+    expect(done).not.toHaveBeenCalled()
+    pause.resolve()
+    await disposal
+    expect(done).toHaveBeenCalledOnce()
+    expect(await start).toMatchObject({ ok: false })
+    expect(f.disposeStream).toHaveBeenCalledOnce()
+    expect(f.close).toHaveBeenCalledOnce()
+    expect(f.disposeHandle).toHaveBeenCalledOnce()
   })
 })
 
@@ -314,4 +623,50 @@ it('routes only to the selected guest and refuses open handles and streams after
     await opened.value.dispose()
     expect(raw.dispose).toHaveBeenCalledOnce()
   } finally { await transport.dispose() }
+})
+
+describe('SFTP read stream close contract', () => {
+  const wire = Buffer.from('hello')
+  const attrs = { size: 5, permissions: 0o100644, mtime: 3, flags: 13 }
+  function session(close: ReturnType<typeof vi.fn>) {
+    return {
+      lstat: async () => attrs,
+      open: async () => Buffer.from('mock'),
+      fstat: async () => attrs,
+      read: async (_handle: unknown, start: number, count: number) =>
+        start >= wire.length ? undefined : wire.subarray(start, start + count),
+      closeHandle: close,
+    }
+  }
+  function stream(close: ReturnType<typeof vi.fn>, b: Budget) {
+    return SftpSession.prototype.openReadStream.call(session(close), 'src.txt', 1024, 0, undefined, b)
+  }
+
+  it('fails finish when the file close is rejected and repeats no close on later disposal', async () => {
+    const close = vi.fn(async () => { throw new Error('rejected close') })
+    const opened = await stream(close, budget())
+    expect(await opened.finish(budget())).toMatchObject({ ok: false })
+    await opened.dispose()
+    await opened.dispose()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('joins a slow close on repeated disposal and keeps the cancelled classification', async () => {
+    const pause = Promise.withResolvers<void>()
+    const close = vi.fn(async () => { await pause.promise; throw new Error('late close failure') })
+    const controller = new AbortController()
+    const b = { signal: controller.signal, deadlineMonoMs: performance.now() + 10_000 }
+    const opened = await stream(close, b)
+    const done = vi.fn()
+    const finished = opened.finish(b).finally(done)
+    const again = opened.dispose().finally(done)
+    await tick()
+    expect(done).not.toHaveBeenCalled()
+    controller.abort()
+    pause.resolve()
+    expect(await finished).toMatchObject({ error: { code: 'cancelled' } })
+    await again
+    expect(done).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledOnce()
+  })
 })

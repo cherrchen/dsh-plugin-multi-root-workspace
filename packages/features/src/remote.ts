@@ -299,7 +299,7 @@ export interface RemoteTransportPort {
   read(
     handle: Opaque,
     relativePath: string,
-    purpose: 'preview' | 'download' | 'copy',
+    purpose: 'preview' | 'search' | 'download' | 'copy',
     budget: Budget,
   ): Promise<Result<RemoteTransportStream>>
   stage(handle: Opaque, relativePath: string, budget: Budget): Promise<Result<RemoteTransportStage>>
@@ -527,7 +527,19 @@ export interface RemoteFilesAuthorizationPortShape {
   waitForAuthorizationChange(request: RemoteAuthorizationWaitRequest): Promise<Result<RemoteAuthorizationWaitResult>>
 }
 
+// This private association is made before the installed reader escapes.
+// A copied record, a replacement reader or an old Host has no verifier.
+type FilesCheck = (row: RemoteGrantRecord, request: RemoteFilesAuthorizeRequest, deployment: Id) => Promise<Result<true>>
+const filesChecks = new WeakMap<object, FilesCheck>()
+export function supervisedRemoteReader(read: RemoteGrantPort['read'], check: FilesCheck): RemoteGrantPort['read'] {
+  const reader: RemoteGrantPort['read'] = (origin, budget) => read(origin, budget)
+  filesChecks.set(reader, check)
+  return reader
+}
+
 export type RemoteGrantPort = Readonly<{
+  /** The original installed reader identity. Null means required but absent. */
+  supervisedReader?: object | null
   read(origin: OriginRef, budget: Budget): Promise<Result<readonly RemoteGrantRecord[]>>
   replace(origin: OriginRef, record: RemoteGrantRecord, expected: Hash | null, budget: Budget): Promise<Result<true>>
 }>
@@ -1003,6 +1015,7 @@ interface TrackedHandle {
   inFlight: number
   closeRequested: boolean
   closed: boolean
+  closing?: Promise<'done' | 'failed'>
 }
 
 interface AuthWaiter {
@@ -1252,6 +1265,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
 
   const fixedFailure = <T = never>(code: RemoteErrorCode): Result<T> => fail(code, REMOTE_ERROR_MESSAGES[code])
 
+  const supervised = options.grants?.supervisedReader
+  const verifyFiles = supervised && filesChecks.get(supervised)
   const grantSnapshots = new WeakMap<RemoteStoredState, readonly RemoteGrantRecord[]>()
 
   const readWindowsBinding = async (purpose?: 'mount'): Promise<Result<RemoteWindowsBinding | null>> => {
@@ -1328,8 +1343,11 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
   }
 
   const sshFrame = (state: RemoteStoredState, grant: RemoteAuthorizationGrant) => {
-    const row = grantSnapshots.get(state)?.find(item => item.incarnation === grant.incarnation)
-    if (!row || !manifestResult.ok) return {}
+    const rows = grantSnapshots.get(state)?.filter(item =>
+      item.environmentId === grant.environmentId && item.rootId === grant.rootId)
+    const row = rows?.[0]
+    if (!row || rows?.length !== 1 || row.incarnation !== grant.incarnation ||
+      row.state !== 'registered' || !manifestResult.ok) return {}
     return { ssh: { environment: row.environmentId, binding: row.digest, deployment: manifestResult.value.configVersion as Id } }
   }
 
@@ -1419,24 +1437,23 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     }
   }
 
-  const closeTrackedNow = async (entry: TrackedHandle): Promise<void> => {
-    if (entry.closed) return
+  const closeTrackedNow = (entry: TrackedHandle): Promise<'done' | 'failed'> => {
+    if (entry.closing) return entry.closing
     entry.closed = true
-    tracked.delete(entry)
-    try { await transport.close(entry.handle.handle) } catch { /* fixed cleanup */ }
-    try { await entry.handle.dispose() } catch { /* fixed cleanup */ }
+    entry.closing = Promise.resolve().then(async () => {
+      let failed = false
+      try { await transport.close(entry.handle.handle) } catch { failed = true }
+      try { await entry.handle.dispose() } catch { failed = true }
+      tracked.delete(entry)
+      return failed ? 'failed' as const : 'done' as const
+    })
+    return entry.closing
   }
 
   const finishTracked = async (entry: TrackedHandle): Promise<'done' | 'failed'> => {
-    if (entry.closed) return 'done'
+    if (entry.closing) return entry.closing
     entry.inFlight -= 1
-    if (entry.inFlight > 0) return 'done'
-    try {
-      await closeTrackedNow(entry)
-      return 'done'
-    } catch {
-      return 'failed'
-    }
+    return entry.inFlight > 0 ? 'done' : closeTrackedNow(entry)
   }
 
   const closeTrackedFor = async (
@@ -2295,6 +2312,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (sourceLocal && destinationLocal) {
       return ok(copyResult('denied', 'direction-unsupported', fromLabel, toLabel))
     }
+    // The installed SSH verifier represents one endpoint and carries no local
+    // rights. Two independent checks cannot establish an ordered pair.
+    if (supervised !== undefined) return fixedFailure('admission-denied')
     if (activeCopies >= copyConcurrency) {
       return ok(copyResult('denied', 'resource-budget', fromLabel, toLabel))
     }
@@ -2374,6 +2394,15 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             rule.direction === 'import' && rule.peer.environmentId === peer.environmentId && rule.peer.rootId === peer.rootId)
           if (!allowed) return denied('transfer-pair-not-allowed')
         }
+        const pair = (snapshot: RemoteStoredState) => {
+          const source = sourceValidated && sshFrame(snapshot, sourceValidated.grant).ssh
+          const destination = destinationValidated && sshFrame(snapshot, destinationValidated.grant).ssh
+          if (options.grants && ((!sourceLocal && !source) || (!destinationLocal && !destination))) return
+          return { source, destination }
+        }
+        const initial = pair(state)
+        if (!initial) return denied('admission-denied')
+        const publishTarget = initial.destination ?? initial.source
         // Capability metadata is checked before any content byte is staged.
         if (sourceValidated !== undefined) {
           let caps: Result<RemoteTransportCapabilities>
@@ -2637,9 +2666,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
                   ...(finished.value.sha256 === undefined ? {} : { sha256: finished.value.sha256 }),
                 })
               },
-              dispose: async () => {
-                try { await stream.dispose() } catch { /* fixed cleanup */ }
-              },
+              dispose: () => stream.dispose(),
             }
             void finishesRemote
           } else {
@@ -2653,9 +2680,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             sourceStream = {
               pull: (offset, limit, b) => stream.pull(offset, limit, b),
               finish: async () => ok({ size: stream.size }),
-              dispose: async () => {
-                try { await stream.dispose() } catch { /* fixed cleanup */ }
-              },
+              dispose: () => stream.dispose(),
             }
           }
           // Open the destination staging area (remote owned temp or local no-replace stage).
@@ -2685,8 +2710,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
                 return published
               },
               cleanup: async () => {
-                try { await stage.cleanup() } catch { /* fixed cleanup */ }
-                try { await stage.dispose() } catch { /* fixed cleanup */ }
+                try { await stage.cleanup() } finally { await stage.dispose() }
               },
             }
           } else {
@@ -2706,9 +2730,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
                   return failRemote(error, 'connection-failed')
                 }
               },
-              cleanup: async () => {
-                try { await stage.dispose() } catch { /* fixed cleanup */ }
-              },
+              cleanup: () => stage.dispose(),
             }
           }
           const hasher = createStreamingSha256()
@@ -2777,7 +2799,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
           const publishAdmission = await gate.run({
             origin,
             operation: 'remote_copy.publish',
-            ...sshFrame(state, (destinationValidated ?? sourceValidated)!.grant),
+            ...(publishTarget ? { ssh: publishTarget } : {}),
             kind: destinationLocal ? 'read' : 'transfer',
             tool: 'remote_copy',
             argsHash: digestValue({ from, to, digest: sourceDigest }),
@@ -2812,6 +2834,11 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             if (sourceLocal) {
               const current = checkLocalSourceRoot(publishContext.scope, from.rootId, from.relativePath)
               if (!current.ok || current.value.rootPath !== sourceLocalContext?.rootPath) return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
+            }
+            const currentPair = pair(fresh.value)
+            if (!currentPair || currentPair.source?.binding !== initial.source?.binding ||
+              currentPair.destination?.binding !== initial.destination?.binding) {
+              return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
             }
             const freshManifest = manifestResult.value
             let freshSource: ValidatedEndpoint | undefined
@@ -2879,7 +2906,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
                 return ok(copyResult('denied', 'endpoint-withheld', fromLabel, toLabel, { bytes: total, sha256: sourceDigest }))
               }
             }
-            if (!mounted || generation !== startedGeneration) return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
+            if (!mounted || generation !== startedGeneration || sourceTracked?.closed || sourceTracked?.closeRequested ||
+              destinationTracked?.closed || destinationTracked?.closeRequested) return ok(copyResult('denied', 'admission-changed', fromLabel, toLabel))
             const finalCancel = checkTimed()
             if (finalCancel !== null) {
               return ok(copyResult('denied', finalCancel, fromLabel, toLabel, { bytes: total, sha256: sourceDigest }))
@@ -2955,6 +2983,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     baseBudget?: Budget,
     extraSignal?: AbortSignal,
   ): Promise<Result<RemoteExecOutcome>> => {
+    // A Files source cannot stand in for the original tool dispatch.
+    if (supervised !== undefined) return fixedFailure('admission-denied')
     const startedGeneration = generation
     const initialBudget = makeBudget(baseBudget, extraSignal, parsed.timeoutMs, nowMono)
     const execDenied = (scope: FeatureScope) => scope.sessionMode === 'read-only'
@@ -3437,7 +3467,10 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       const code = mountedResult.value.code ?? 'remote-disabled'
       return fixedFailure(code === 'ok' ? 'remote-disabled' : code)
     }
-    const stateResult = await loadStored(origin.value, request.budget)
+    if (supervised !== undefined && !verifyFiles) return fixedFailure('admission-denied')
+    const startedGeneration = generation
+    const original = request.origin
+    const stateResult = await loadStored(original, request.budget)
     if (!stateResult.ok) return stateResult
     if (!manifestResult.ok) {
       const code = mapRemoteFailure(manifestResult.error.code)
@@ -3456,6 +3489,17 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!revalidated.ok) {
       const code = isRemoteErrorCode(revalidated.error.code) ? revalidated.error.code : 'operation-failed'
       return fixedFailure(code)
+    }
+    if (supervised !== undefined) {
+      const grant = revalidated.value.grant
+      const rows = grantSnapshots.get(stateResult.value)?.filter(row =>
+        row.environmentId === grant.environmentId && row.rootId === grant.rootId)
+      const row = rows?.[0]
+      if (!verifyFiles || !row || rows?.length !== 1 || row.incarnation !== grant.incarnation ||
+        row.state !== 'registered' || request.origin !== original || request.purpose !== purpose ||
+        !sameOrigin(request.origin, origin.value)) return fixedFailure('admission-denied')
+      const checked = await verifyFiles(row, request, manifestResult.value.configVersion as Id)
+      if (!checked.ok || disposedFlag || !mounted || generation !== startedGeneration) return fixedFailure('admission-denied')
     }
     let capabilitiesResult: Result<RemoteTransportCapabilities>
     try {
@@ -3540,7 +3584,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isValidEnvironmentId(request.environmentId) || !isValidRootId(request.rootId)) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const loaded = await loadStored(origin.value)
+    const loaded = await loadStored(request.origin)
     if (!loaded.ok) return loaded
     const grant = loaded.value.grants.find(entry =>
       entry.environmentId === request.environmentId
@@ -3743,7 +3787,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       const code = mountedResult.value.code ?? 'remote-disabled'
       return fixedFailure(code === 'ok' ? 'remote-disabled' : code)
     }
-    const stateResult = await loadStored(origin.value, request.budget)
+    const stateResult = await loadStored(request.origin, request.budget)
     if (!stateResult.ok) return stateResult
     if (!manifestResult.ok) {
       const code = mapRemoteFailure(manifestResult.error.code)

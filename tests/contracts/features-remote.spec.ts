@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { setImmediate as tick } from 'node:timers/promises'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { fixture as sshFixture } from '../support/managed-ssh-fixture.ts'
+import * as sshHost from '../../packages/distribution/src/internal/managed-ssh.ts'
+import { rootOriginOf } from '../../src/production/root-gate.ts'
+import { classifyFilesError, createFilesFeature } from '../../packages/features/src/files.ts'
+import { createRemoteFilesBridge } from '../../packages/distribution/src/internal/feature-adapters.ts'
 import {
   createWindowsInitiatorManager,
   createRemoteFeature,
@@ -38,7 +44,7 @@ import {
   type RemoteWindowsBinding,
 } from '../../packages/features/src/remote.ts'
 import { digestBytes, digestValue, type FeatureGate } from '../../packages/features/src/internal/contracts.ts'
-import { ok } from '../../packages/application/src/ports.ts'
+import { fail, ok, type RemoteGrantRecord } from '../../packages/application/src/ports.ts'
 import {
   asId,
   asU64,
@@ -271,7 +277,7 @@ type FakeTransportConfig = {
   open?: (endpoint: RemoteTransportEndpoint) => Promise<ReturnType<typeof ok<RemoteTransportHandle>>>
   probe?: (environmentId: string, rootId: string, path: string) => Promise<ReturnType<typeof ok<RemoteVerifiedTarget>>>
   stat?: (environmentId: string, path: string) => Promise<ReturnType<typeof ok<RemoteTransportStat>>>
-  read?: (environmentId: string, path: string, purpose: 'preview' | 'download' | 'copy') => Promise<ReturnType<typeof ok<RemoteTransportStream>>>
+  read?: (environmentId: string, path: string, purpose: 'preview' | 'search' | 'download' | 'copy') => Promise<ReturnType<typeof ok<RemoteTransportStream>>>
   stage?: (environmentId: string, path: string) => Promise<ReturnType<typeof ok<RemoteTransportStage>>>
   publish?: (environmentId: string, path: string, stageId: ReturnType<typeof asId>, digest: ReturnType<typeof digestValue>) => Promise<ReturnType<typeof ok<ReturnType<typeof digestValue>>>>
   spawn?: (request: RemoteSpawnRequest, environmentId: string) => Promise<ReturnType<typeof ok<RemoteSpawnHandle>>>
@@ -489,6 +495,7 @@ function immediateSpawnHandle(callId: ReturnType<typeof asId>): RemoteSpawnHandl
 
 function setup(options: {
   settings?: RemoteSettings
+  grants?: Parameters<typeof createRemoteFeature>[0]['grants']
   manifest?: unknown
   store?: FakeStore
   hostKeys?: FakeHostKeys
@@ -518,6 +525,7 @@ function setup(options: {
     hostKeys: hostKeys.port,
     gate,
     manifest: options.manifest ?? manifestRaw(),
+    ...(options.grants ? { grants: options.grants } : {}),
     ...(options.localIo === undefined ? {} : { localIo: options.localIo }),
     ...(options.copyConcurrency === undefined ? {} : { copyConcurrency: options.copyConcurrency }),
     ...(options.windowsBinding === undefined ? {} : { windowsBinding: options.windowsBinding }),
@@ -1710,6 +1718,54 @@ describe('staged no-overwrite copy', () => {
     expect(transport.calls.stage).toBe(0)
   })
 
+  it.each(['env-a', 'env-b'] as const)('recomputes the %s record before publishing a two-ended copy', async changed => {
+    const rows: RemoteGrantRecord[] = []
+    const ctx = await mountedSetup({ grants: {
+      async read() { return ok(structuredClone(rows)) },
+      async replace(_origin, row) { rows.push(row); return ok(true) },
+    } })
+    await bindA(ctx)
+    expect(await ctx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-b', rootId: 'root-b', path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    })).toMatchObject({ ok: true })
+    ctx.baseGate.state.onAdmit = request => {
+      if (request.operation !== 'remote_copy.publish') return
+      // An otherwise equivalent replacement record still has a different
+      // Authority digest. The feature projection alone cannot distinguish it.
+      const row = rows.find(r => r.environmentId === changed)!
+      row.target += ' '
+      const { digest: _previous, ...body } = row
+      row.digest = digestValue(body)
+    }
+    expect(await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'dest.txt' },
+    })).toMatchObject({ ok: true, value: { status: 'denied', code: 'admission-changed', cleanup: 'done' } })
+    expect(ctx.transport.calls.stage).toBe(1)
+    expect(ctx.transport.calls.publish).toBe(0)
+    expect(ctx.transport.disposedHandles).toBe(ctx.transport.calls.open.length)
+    await ctx.feature.dispose()
+  })
+
+  it('reports failed cleanup without losing the committed result or skipping either handle', async () => {
+    const ctx = await mountedSetup()
+    await bindA(ctx)
+    expect(await ctx.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-b', rootId: 'root-b', path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    })).toMatchObject({ ok: true })
+    vi.spyOn(ctx.transport.port, 'close').mockRejectedValueOnce(new Error('private diagnostic'))
+    const result = await ctx.feature.remoteCopy({
+      origin: ORIGIN,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'dest.txt' },
+    })
+    expect(result).toMatchObject({ ok: true, value: { status: 'committed', cleanup: 'failed' } })
+    expect(ctx.transport.disposedHandles).toBe(ctx.transport.calls.open.length)
+    expect(ctx.transport.calls.publish).toBe(1)
+    await ctx.feature.dispose()
+  })
+
   it('commits a verified remote copy and cleans up both endpoints', async () => {
     const ctx = await mountedSetup()
     await bindA(ctx)
@@ -2853,5 +2909,327 @@ describe('copy capability and chunk budgets', () => {
     expect(localB.calls.write).toBe(0)
     expect(localB.calls.publish).toBe(0)
     expect(localB.calls.cleanup).toBeGreaterThan(0)
+  })
+})
+
+async function checkCancelledDownloadSlots(
+  files: ReturnType<typeof createFilesFeature>, transport: FakeTransport, origin: typeof ORIGIN,
+) {
+  const input = { environmentId: 'env-a', rootId: 'root-a', origin }
+  const controllers = [new AbortController(), new AbortController()]
+  const pulling = Promise.withResolvers<void>()
+  const resumePull = Promise.withResolvers<void>()
+  const releaseStreams = Promise.withResolvers<void>()
+  const releaseHandles = Promise.withResolvers<void>()
+  const returned = vi.fn()
+  const streams = vi.fn()
+  const handles = vi.fn()
+  const initial = transport.calls.open.length
+  let pulls = 0
+  const { read, open } = transport.port
+  vi.spyOn(transport.port, 'read').mockImplementation(async (...args) => {
+    const result = await read(...args)
+    if (!result.ok || args[1] === 'third.txt') return result
+    const stream = result.value
+    return ok<RemoteTransportStream>({
+      ...stream,
+      async pull(...params) {
+        if (++pulls === 2) pulling.resolve()
+        await resumePull.promise
+        return stream.pull(...params)
+      },
+      async dispose() {
+        streams(args[0])
+        await releaseStreams.promise
+        await stream.dispose()
+      },
+    })
+  })
+  vi.spyOn(transport.port, 'open').mockImplementation(async (...args) => {
+    const result = await open(...args)
+    if (!result.ok || transport.calls.open.length > initial + 2) return result
+    const handle = result.value
+    return ok({
+      ...handle,
+      async dispose() {
+        handles(handle.handle)
+        await releaseHandles.promise
+        await handle.dispose()
+      },
+    })
+  })
+  const third = () => files.remoteDownload({ ...input, relativePath: 'third.txt' })
+  const expectFull = async () => {
+    expect(await third()).toMatchObject({ ok: false, error: { code: 'resource-budget' } })
+    expect(transport.calls.open).toHaveLength(initial + 2)
+    expect(returned).not.toHaveBeenCalled()
+  }
+  const firstTwo = Promise.all(controllers.map(({ signal }, i) =>
+    files.remoteDownload({ ...input, relativePath: String(i) + '.txt', signal }).finally(returned)))
+  try {
+    await Promise.race([pulling.promise, firstTwo.then(() => { throw new Error('downloads ended before both pulls') })])
+    await expectFull()
+    for (const controller of controllers) controller.abort()
+    await tick()
+    expect(streams).toHaveBeenCalledTimes(2)
+    await expectFull()
+    releaseStreams.resolve()
+    await tick()
+    expect(handles).toHaveBeenCalledTimes(2)
+    expect(transport.disposedHandles).toBe(initial)
+    await expectFull()
+    releaseHandles.resolve()
+    expect(await firstTwo).toMatchObject([{ error: { code: 'cancelled' } }, { error: { code: 'cancelled' } }])
+    expect(transport.disposedHandles).toBe(initial + 2)
+    expect(await third()).toMatchObject({ ok: true })
+  } finally {
+    releaseStreams.resolve()
+    releaseHandles.resolve()
+    resumePull.resolve()
+    await firstTwo
+    await tick()
+  }
+  expect(streams.mock.calls).toHaveLength(2)
+  expect(new Set(streams.mock.calls.flat()).size).toBe(2)
+  expect(handles.mock.calls).toHaveLength(2)
+  expect(new Set(handles.mock.calls.flat()).size).toBe(2)
+  expect(transport.calls.close).toBe(initial + 3)
+  expect(transport.disposedHandles).toBe(initial + 3)
+}
+
+describe('remote Files request lifetime through the production bridge', () => {
+  const root = { environmentId: 'env-a', rootId: 'root-a', origin: ORIGIN }
+  async function ordinary() {
+    const f = await mountedSetup()
+    await bindA(f)
+    const bridge = createRemoteFilesBridge(f.feature, f.transport.port)
+    const files = createFilesFeature({ gate: f.gate, remote: bridge.io, authorization: bridge.authorization })
+    onTestFinished(async () => {
+      vi.restoreAllMocks()
+      await files.dispose()
+      await bridge.dispose()
+      await f.feature.dispose()
+    })
+    return { ...f, bridge, files }
+  }
+
+  it('holds both cancelled download slots until streams and handles finish releasing', async () => {
+    const f = await ordinary()
+    await checkCancelledDownloadSlots(f.files, f.transport, ORIGIN)
+  })
+
+  it.each(['', 'child/'])('excludes files from %s.git/info/exclude within a single search', async prefix => {
+    const f = await ordinary()
+    const read = vi.spyOn(f.transport.port, 'read')
+    vi.spyOn(f.transport.port, 'list').mockImplementation(async (_, dir) => {
+      if (prefix && !dir) return ok([{ name: 'child', dir: true }])
+      return ok([{ name: '.git', dir: true }, { name: 'hello', dir: false }, { name: 'help', dir: false }])
+    })
+    const answer = await f.files.remoteSearch({ ...root, query: 'hel', respectGitignore: true })
+    expect(answer).toMatchObject({ ok: true, value: { matches: [{ path: prefix + 'help' }], incomplete: false } })
+    expect(read.mock.calls.map(([, path, purpose]) => [path, purpose])).toEqual([[prefix + '.git/info/exclude', 'search']])
+  })
+
+  it.each(['cancelled', 'timeout', 'binding-changed', 'permission-denied'] as const)('handles %s while reading Git excludes', async code => {
+    const f = await ordinary()
+    vi.spyOn(f.transport.port, 'list').mockResolvedValueOnce(ok([{ name: '.git', dir: true }, { name: 'help', dir: false }]))
+    vi.spyOn(f.transport.port, 'read').mockResolvedValueOnce(fail(code, 'ignore read failed'))
+    const answer = await f.files.remoteSearch({ ...root, query: 'hel', respectGitignore: true })
+    if (code === 'permission-denied') expect(answer).toMatchObject({ ok: true, value: { incomplete: true } })
+    else expect(answer).toMatchObject({ ok: false, error: { code } })
+  })
+
+  it.each(['cancelled', 'timeout'] as const)('preserves nonterminal %s after listing and during preview stat', async code => {
+    const f = await ordinary()
+    const now = performance.now()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(now)
+    const interrupt = (c: AbortController) => {
+      if (code === 'cancelled') c.abort()
+      else clock.mockReturnValue(now + 10_001)
+    }
+    const listing = new AbortController()
+    vi.spyOn(f.transport.port, 'list').mockImplementationOnce(async () => {
+      interrupt(listing)
+      return ok([])
+    })
+    const result = await f.files.remoteList({ ...root, signal: listing.signal, timeoutMs: 10_000 })
+    expect(result).toMatchObject({ ok: false, error: { code } })
+    expect(classifyFilesError(code)).toBe('nonterminal')
+    clock.mockReturnValue(now)
+    const preview = await f.files.openPreview({ ...root, relativePath: 'src.txt' })
+    if (!preview.ok) throw new Error(preview.error.code)
+    const reader = new AbortController()
+    const stat = f.transport.port.stat
+    vi.spyOn(f.transport.port, 'stat').mockImplementationOnce(async (...args) => {
+      const r = await stat(...args)
+      interrupt(reader)
+      return r
+    })
+    const { resource } = preview.value
+    const interrupted = await f.files.readPreview(resource, { origin: ORIGIN, signal: reader.signal, timeoutMs: 10_000 })
+    expect(interrupted).toMatchObject({ ok: false, error: { code } })
+    clock.mockReturnValue(now)
+    expect(await f.files.readPreview(resource, { origin: ORIGIN })).toMatchObject({ ok: true, value: { size: 5 } })
+    expect(f.transport.disposedHandles).toBe(f.transport.calls.open.length)
+  })
+
+  it.each(['before', 'after'] as const)('keeps a preview on cancellation %s the byte read during authorization', async when => {
+    const f = await ordinary()
+    const preview = await f.files.openPreview({ ...root, relativePath: 'src.txt' })
+    if (!preview.ok) throw new Error(preview.error.code)
+    const { resource } = preview.value
+    const c = new AbortController()
+    let count = 0
+    const authorize = f.feature.filesAuthorization.authorize
+    vi.spyOn(f.feature.filesAuthorization, 'authorize').mockImplementation(async request => {
+      const result = await authorize(request)
+      if (++count === (when === 'before' ? 1 : 2)) c.abort()
+      return result
+    })
+    expect(await f.files.readPreview(resource, { origin: ORIGIN, signal: c.signal })).toMatchObject({ error: { code: 'cancelled' } })
+    expect(await f.files.readPreview(resource, { origin: ORIGIN })).toMatchObject({ ok: true })
+  })
+
+  it('expires search I/O and metadata answers on return even if the caller budget is still live', async () => {
+    const f = await ordinary()
+    const spy = vi.spyOn(f.bridge.authorization, 'authorize')
+    const budget = featureBudget()
+    expect(await f.files.remoteSearch({ ...root, query: 'hel', budget })).toMatchObject({ ok: true })
+    expect(budget.signal.aborted).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(2)
+    const opens = f.transport.calls.open.length
+    for (const [index, [, limit]] of spy.mock.calls.entries()) {
+      const raw = await spy.mock.results[index]!.value
+      if (!('ok' in raw) || !raw.ok) throw new Error('missing search answer')
+      expect(limit.signal.aborted).toBe(true)
+      const input = { ...root, sessionId: ORIGIN.session, relativePath: '', authorization: raw.value.authorization!, source: raw.value }
+      expect(await f.bridge.io.list!(input, limit)).toMatchObject({ ok: false })
+      expect(await f.bridge.io.list!(input, budget)).toMatchObject({ ok: false })
+    }
+    expect(f.transport.calls.open).toHaveLength(opens)
+  })
+})
+
+describe('installed SSH Files business check with simulated installation and in-memory grants', () => {
+  async function business(flags: { old?: boolean; missing?: boolean } = {}) {
+    const f = await sshFixture('enhanced', flags)
+    onTestFinished(() => { vi.restoreAllMocks() })
+    Object.assign(f.startup, { management: { host: f.host } })
+    const catalog = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
+    vi.spyOn(sshHost, 'sshHostPlatform').mockReturnValue('linux')
+    vi.spyOn(sshHost, 'supervisedSshSource').mockImplementation((ticket, host) => {
+      if (ticket as object !== f.reference || host !== f.host) throw new Error('foreign fixture')
+      return ok({ requirements: catalog.defaultRequirements(), precheck: (() => ok({})) as typeof host.precheck })
+    })
+    const ref = rootOriginOf(f.ctx, f.session.id)
+    if (!ref.ok) throw new Error(ref.error.code)
+    const origin = ref.value
+    const primary = f.session.header.cwd
+    const manifest = manifestRaw({ bindings: [bindingA({ primary }), bindingB({ primary })] })
+    const scope = featureScope({ origin, key: { store: f.identity.store, primarySpelling: primary }, primaryRoot: primary })
+    const metadata = await mountedSetup({
+      scope, manifest, grants: {
+        async read() { return ok(f.rows) },
+        async replace(_origin, row) { f.rows.push(row); return ok(true) },
+      },
+    })
+    await bindA(metadata, { origin })
+    await metadata.feature.dispose()
+    const reader = f.control.readRemoteGrants!
+    const context = await mountedSetup({
+      scope, manifest, grants: {
+        read: reader, supervisedReader: reader,
+        async replace() { throw new Error('unexpected update') },
+      },
+    })
+    const bridge = createRemoteFilesBridge(context.feature, context.transport.port)
+    onTestFinished(async () => { await bridge.dispose(); await context.feature.dispose() })
+    const input = { sessionId: origin.session, origin, environmentId: 'env-a', rootId: 'root-a', purpose: 'list' as const }
+    return { ...f, ...context, channelPort: f.transport, bridge, input }
+  }
+
+  it.each(['list', 'search', 'preview', 'download'] as const)('checks the original row and %s intent on each turn', async purpose => {
+    const f = await business()
+    for (let i = 0; i < 2; i++) {
+      const actual = await f.bridge.authorization.authorize({ ...f.input, purpose }, featureBudget())
+      expect(actual).toMatchObject({ ok: true })
+    }
+    expect(f.channelPort.admitSsh).toHaveBeenCalledTimes(2)
+    const calls = f.channelPort.admitSsh.mock.calls.map(([call]) => call)
+    expect(calls[0]).toMatchObject({
+      env: { kind: 'ssh', binding: f.rows[0]!.digest, environment: 'env-a', deployment: 'cfg-1' },
+      kind: purpose === 'download' ? 'read' : purpose, tool: 'remote_' + purpose, targets: [],
+    })
+    expect(calls[0]!.call).not.toBe(calls[1]!.call)
+    expect(calls[0]!.origin.session).not.toBe(f.input.sessionId)
+    expect(f.channelPort.admit).not.toHaveBeenCalled()
+    expect(f.channelPort.admitExecution).not.toHaveBeenCalled()
+  })
+
+  it('holds both simulated supervised download slots until cancelled transfers finish releasing', async () => {
+    const f = await business()
+    const files = createFilesFeature({ gate: f.gate, remote: f.bridge.io, authorization: f.bridge.authorization })
+    onTestFinished(() => files.dispose())
+    await checkCancelledDownloadSlots(files, f.transport, f.input.origin)
+    expect(f.channelPort.admitSsh).toHaveBeenCalled()
+    expect(f.channelPort.admitExecution).not.toHaveBeenCalled()
+  })
+
+  it('refuses both a fresh budget for a cancelled answer and an omitted origin after a valid list', async () => {
+    const f = await business()
+    const controller = new AbortController()
+    const budget = { ...featureBudget(), signal: controller.signal }
+    const answer = await f.bridge.authorization.authorize(f.input, budget)
+    if (!('ok' in answer) || !answer.ok) throw new Error('missing list grant')
+    controller.abort()
+    const { sessionId, environmentId, rootId, origin } = f.input
+    const root = { sessionId, environmentId, rootId, relativePath: '' }
+    const io = { ...root, authorization: answer.value.authorization!, source: answer.value }
+    expect(await f.bridge.io.list!(io, featureBudget())).toMatchObject({ ok: false })
+    expect(await f.bridge.io.list!(io, budget)).toMatchObject({ error: { code: 'cancelled' } })
+    expect(f.transport.calls.open).toHaveLength(0)
+    expect(f.channelPort.admitSsh).toHaveBeenCalledOnce()
+    const files = createFilesFeature({ gate: f.gate, remote: f.bridge.io, authorization: f.bridge.authorization })
+    onTestFinished(() => files.dispose())
+    expect(await files.remoteList({ ...root, origin })).toMatchObject({ ok: true })
+    expect(await files.remoteList(root)).toMatchObject({ ok: false })
+    expect(f.channelPort.admitSsh).toHaveBeenCalledTimes(3)
+    expect(f.transport.calls.open).toHaveLength(1)
+  })
+
+  it('drops a grant withdrawn after private admission and before the transport probe', async () => {
+    const f = await business()
+    f.channelPort.readRemoteGrants.mockResolvedValueOnce(ok(f.rows)).mockResolvedValueOnce(ok([]))
+    expect(await f.bridge.authorization.authorize(f.input, featureBudget())).toMatchObject({ ok: false })
+    expect(f.channelPort.admitSsh).toHaveBeenCalledOnce()
+    expect(f.transport.calls.capabilities).toBe(0)
+  })
+
+  it('rejects copy before staging when only single-endpoint supervision is present', async () => {
+    const f = await business()
+    expect(await f.feature.remoteCopy({
+      origin: f.input.origin,
+      from: { environmentId: 'env-a', rootId: 'root-a', relativePath: 'src.txt' },
+      to: { environmentId: 'env-b', rootId: 'root-b', relativePath: 'dest.txt' },
+    })).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+    expect(f.transport.calls.open).toHaveLength(0)
+    expect(f.transport.calls.stage).toBe(0)
+    expect(f.channelPort.admitSsh).not.toHaveBeenCalled()
+    expect(f.baseGate.state.admissions).toHaveLength(0)
+  })
+
+  it.each(['old', 'missing', 'clone', 'disconnected', 'drift'] as const)('rejects %s before transport use', async fault => {
+    const f = await business({ old: fault === 'old', missing: fault === 'missing' })
+    const caps = vi.spyOn(f.transport.port, 'capabilities')
+    if (fault === 'disconnected') f.channel.connection++
+    if (fault === 'drift') f.channelPort.readRemoteGrants.mockImplementationOnce(async () => {
+      f.channel.connection++
+      return ok(f.rows)
+    })
+    const origin = fault === 'clone' ? { ...f.input.origin } : f.input.origin
+    expect(await f.bridge.authorization.authorize({ ...f.input, origin }, featureBudget())).toMatchObject({ ok: false })
+    expect(caps).not.toHaveBeenCalled()
+    expect(f.channelPort.admit).not.toHaveBeenCalled()
+    expect(f.channelPort.admitExecution).not.toHaveBeenCalled()
   })
 })

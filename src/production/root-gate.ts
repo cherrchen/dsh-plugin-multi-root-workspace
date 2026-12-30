@@ -21,6 +21,7 @@ import { performance } from 'node:perf_hooks'
 import { symbols, type Context } from '@deepseek-ai/cordis'
 import { captureLiveAuthority, requireSupervisedSsh, reserveSupervisedSshCall, type ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { isMultiRootProvider } from '../providers.ts'
+import { supervisedRemoteReader } from '@dsh-plugin-multi-root-workspace/features/remote'
 import { sshDispatcher, type SshAdapter, type SshOrder } from './managed-ssh.ts'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
@@ -53,6 +54,7 @@ import {
   type Origin,
   type OriginRef,
   type Relative,
+  type RemoteGrantRecord,
   type Result,
   type Stamp,
   type U64,
@@ -1081,6 +1083,88 @@ function prepareInstalledSsh(
   if (!ticket || !supervisedEntry || !admit) return
   const connected = peer.captureConnection()
   const used = new WeakSet<object>()
+  const read = facade.readRemoteGrants
+  if (read) {
+    // A grant read binds metadata to the actual Session, not to its spelling.
+    // Only the original record and budget can enter Files verification once.
+    type Pending = { origin: OriginRef; budget: Budget; wire: Origin; record: RemoteGrantRecord; current(): boolean }
+    const records = new WeakMap<RemoteGrantRecord, Pending>()
+    type Source = { invocation: Invocation; budget: Budget; pending: Pending; current(): boolean }
+    const active = new WeakSet<Source>()
+    const adapter: SshAdapter<Source, true> = {
+      resolve: source => active.has(source) && source.current() ? ok(source) : sshChanged(),
+      async execute(source) {
+        if (!active.has(source) || !source.current()) return sshChanged()
+        const { record, wire } = source.pending
+        // A read can veto a superseded admission, never supply a missing one.
+        const fresh = await read.call(facade, structuredClone(wire), source.budget)
+        if (!fresh.ok || !source.current()) return sshChanged()
+        const matches = fresh.value.filter(item => item.environmentId === record.environmentId && item.rootId === record.rootId)
+        return matches.length === 1 && isDeepStrictEqual(matches[0], record) ? ok(true) : sshChanged()
+      },
+    }
+    let dispatch: ((source: Source) => Promise<Result<true>>) | undefined
+    const reader: NonNullable<AuthorityControlFacade['readRemoteGrants']> = supervisedRemoteReader(async (origin, budget) => {
+      const controller = managed.management
+      if (!controller || controller.host.authority !== control || !isSessionSource(peer, origin)) return sshUnavailable()
+      const host = controller.host
+      const binding = host.binding
+      const registration = managed.currentRegistration
+      const { deadlineMonoMs, signal } = budget
+      const live = resolveRootLiveSession(root, origin)
+      if (!live.ok) return sshChanged()
+      const wire = managedSessionOrigin(root, live.value)
+      const within = capture(budget)
+      const current = () => {
+        if (!connected() || !within().ok || managed.management !== controller || controller.host !== host ||
+          host.authority !== control || host.binding !== binding || managed.currentRegistration !== registration ||
+          budget.deadlineMonoMs !== deadlineMonoMs || budget.signal !== signal || !guard.check().ok ||
+          managed.launch.ticket !== ticket || !managed.launch.supervisedEntry || facade.admitSsh !== admit ||
+          control.readRemoteGrants !== reader || facade.readRemoteGrants !== read || !peer.businessReady) return false
+        const fresh = recheckLiveSession(root, live.value)
+        const ref = sessionProposalRef(peer, origin, true)
+        return fresh.ok && ref.ok && ref.value.session === wire.session &&
+          isDeepStrictEqual(managedSessionOrigin(root, fresh.value), wire)
+      }
+      if (!current()) return sshChanged()
+      const bound = await facade.bindOrigin(structuredClone(wire), budget)
+      if (!bound.ok || !current()) return sshChanged()
+      const rows = await read.call(facade, structuredClone(wire), budget)
+      if (!rows.ok || !current()) return sshChanged()
+      const result = structuredClone(rows.value)
+      for (const row of result) {
+        if (!isDeepStrictEqual(row.key, wire.key)) return sshChanged()
+        records.set(row, { origin, budget, wire, record: structuredClone(row), current })
+      }
+      return ok(result)
+    }, async (row, request, deployment) => {
+      const pending = records.get(row)
+      records.delete(row)
+      const host = managed.management?.host
+      if (!host || !pending || !pending.current() || request.origin !== pending.origin || request.budget !== pending.budget ||
+        row.environmentId !== request.environmentId || row.rootId !== request.rootId ||
+        !isDeepStrictEqual(row, pending.record)) return sshChanged()
+      if (!dispatch) {
+        const bound = bindInstalledSsh(ticket, host, adapter)
+        if (!bound.ok) return bound
+        dispatch = bound.value
+      }
+      const { origin, budget, purpose } = request
+      const kind = purpose === 'download' ? 'read' : purpose
+      const invocation: Invocation = {
+        origin, call: randomUUID() as Id, targets: [], kind, tool: 'remote_' + purpose,
+        env: { kind: 'ssh', environment: row.environmentId, binding: row.digest, deployment },
+        args: sha256Hex(canonicalJson({ purpose, root: row.rootId, incarnation: row.incarnation })),
+        policy: pending.wire.policy, limits: sha256Hex(canonicalJson({ deadline: budget.deadlineMonoMs })),
+      }
+      const source = { invocation, budget, pending, current: () => pending.current() && isDeepStrictEqual(row, pending.record) &&
+        request.origin === origin && request.purpose === purpose && request.budget === budget &&
+        request.environmentId === row.environmentId && request.rootId === row.rootId }
+      active.add(source)
+      try { return await dispatch(source) } finally { active.delete(source) }
+    })
+    Object.defineProperty(control, 'readRemoteGrants', { value: reader, enumerable: true, writable: false, configurable: false })
+  }
   sshPorts.set(control, {
     ticket,
     attach(host) {

@@ -818,6 +818,8 @@ export interface SftpReadStream {
 
 export class SftpReadStreamImpl implements SftpReadStream {
   private closed = false
+  private closing: Promise<void> | undefined
+  private closeError: unknown
   private readonly session: SftpReader
   private readonly handle: Buffer
   private readonly maxBytes: number
@@ -941,6 +943,12 @@ export class SftpReadStreamImpl implements SftpReadStream {
       }
       const digest = hash.digest('hex')
       await this.dispose()
+      const afterClose = this.budgetFailure(budget)
+      if (afterClose !== undefined) return afterClose
+      if (this.closeError !== undefined) {
+        if (this.closeError instanceof SftpFailure) return fail(this.closeError.code, this.closeError.message)
+        return fail('connection-failed', 'the SFTP read stream could not confirm its close')
+      }
       return ok({ size: String(offset) as U64, sha256: digest as Hash })
     } catch (error) {
       await this.dispose()
@@ -950,9 +958,13 @@ export class SftpReadStreamImpl implements SftpReadStream {
   }
 
   async dispose(): Promise<void> {
-    if (this.closed) return
-    this.closed = true
-    await this.session.closeHandle(this.handle).catch(() => {})
+    if (this.closing === undefined) {
+      this.closed = true
+      this.closing = Promise.resolve()
+        .then(() => this.session.closeHandle(this.handle))
+        .then(() => undefined, (error: unknown) => { this.closeError = error })
+    }
+    await this.closing
   }
 }
 

@@ -723,6 +723,7 @@ export async function createFeatureComposition(
     store: remoteStore,
     liveSettings: () => remoteSettingsFrom(currentSettings, remoteOptions.environment),
     grants: {
+      ...(featureAdmissionRequired(options.host) ? { supervisedReader: options.host.authority?.readRemoteGrants ?? null } : {}),
       async read(origin, budget) {
         const authority = options.host.authority
         if (!authority?.readRemoteGrants) return fail('authority-unavailable', 'remote grants require a live Authority')

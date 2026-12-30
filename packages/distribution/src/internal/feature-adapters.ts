@@ -65,6 +65,7 @@ import {
   REMOTE_FILE_PREVIEW_TRANSPORT,
   REMOTE_FILES_LIMITS,
   REMOTE_FILES_SEARCH_TRANSPORT,
+  validRemoteRelativePath,
 } from '@dsh-plugin-multi-root-workspace/features/files'
 import type {
   RemoteConnectionRecord,
@@ -79,6 +80,7 @@ import type {
   RemoteSpawnHandle,
   RemoteStoredState,
   RemoteTransportEndpoint,
+  RemoteTransportHandle,
   WindowsInitiatorState,
   WindowsInitiatorStore,
   RemoteTransportPort,
@@ -596,7 +598,9 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
     async read(handle, relativePath, purpose, budget) {
       const raw = await lookup(handle)
       if (raw === undefined) return fail('connection-lost', 'the SSH handle is not open')
-      const result = await ssh.read(raw.handle, relativePath, purpose, budget)
+      const result = purpose === 'search'
+        ? await ssh.readStream(raw.handle, relativePath, REMOTE_FILES_LIMITS.search.ignoreFileBytes, 0, undefined, budget)
+        : await ssh.read(raw.handle, relativePath, purpose, budget)
       if (!result.ok) return result
       const stream = result.value as SftpReadStream
       const wrapped: RemoteTransportStream = {
@@ -889,17 +893,30 @@ function bindingFromRemote(
   }
 }
 
+type RemoteSource = {
+  response: object
+  origin: OriginRef
+  endpoint: RemoteFilesEndpoint
+  purpose: 'list' | 'preview' | 'search' | 'download'
+  budget: Budget
+  signal: AbortSignal
+  deadline: number
+  busy: boolean
+}
+
 type RemoteTransfer = {
+  source: RemoteSource
+  stop: () => void
   transferId: string
   sessionId: string
   environmentId: string
   rootId: string
   authorization: string
   relativePath: string
-  endpointPath: string
-  targetKind: string
-  targetValue: string
-  handle: Opaque
+  handle: RemoteTransportHandle
+  reading: boolean
+  cancelled?: boolean
+  closing?: Promise<Result<void>>
   stream: RemoteTransportStream
   size: number
   hasher: ReturnType<typeof createHash>
@@ -1116,17 +1133,37 @@ export function createRemoteFilesBridge(
   transport: RemoteTransportPort,
 ): RemoteFilesBridge {
   const transfers = new Map<string, RemoteTransfer>()
-  const endpoints = new Map<string, { origin: import('@dsh-plugin-multi-root-workspace/application/ports').OriginRef; environmentId: string; rootId: string }>()
-  const originsBySession = new Map<string, import('@dsh-plugin-multi-root-workspace/application/ports').OriginRef>()
-  const cacheKey = (sessionId: string, environmentId: string, rootId: string, authorization: string): string =>
-    `${sessionId}\u0000${environmentId}\u0000${rootId}\u0000${authorization}`
+  const watches = new Set<() => void>()
+  // Only an actual response from this bridge can identify an I/O source.
+  // Equal Session strings, grant digests and copied responses are insufficient.
+  const sources = new WeakMap<object, RemoteSource>()
+  let disposed = false
+  let disposal: Promise<void> | undefined
+  const interrupted = (budget: Budget, signal = budget.signal, deadline = budget.deadlineMonoMs): Result<never> | undefined => {
+    if (signal.aborted) return filesFailure('cancelled')
+    if (!(performance.now() < deadline)) return filesFailure('timeout')
+    if (disposed || signal !== budget.signal || deadline !== budget.deadlineMonoMs) return filesFailure('binding-changed')
+    return undefined
+  }
+  // Every step is attempted even after a failure; the caller decides whether
+  // an unconfirmed release may still commit.
+  const release = async (handle: RemoteTransportHandle, stream?: RemoteTransportStream): Promise<Result<void>> => {
+    let confirmed = true
+    try { await stream?.dispose() } catch { confirmed = false }
+    try { await transport.close(handle.handle) } catch { confirmed = false }
+    try { await handle.dispose() } catch { confirmed = false }
+    return confirmed ? ok(undefined) : filesFailure('connection-failed')
+  }
 
   const authorization: RemoteFilesAuthorizationPort = {
     async authorize(input, budget) {
-      const origin = input.origin ?? originsBySession.get(input.sessionId)
-      if (origin === undefined) return filesFailure('invalid-request')
-      originsBySession.set(input.sessionId, origin)
-      const mappedPurpose = input.purpose === 'read' ? 'preview' : input.purpose ?? 'list'
+      const { origin, purpose: mappedPurpose } = input
+      const { signal, deadlineMonoMs: deadline } = budget
+      const stopped = () => interrupted(budget, signal, deadline)
+      const early = stopped()
+      if (early) return early
+      if (!origin || origin.session !== input.sessionId ||
+        !mappedPurpose || mappedPurpose === 'read') return filesFailure('invalid-request')
       const authorized = await remote.filesAuthorization.authorize({
         origin,
         environmentId: input.environmentId,
@@ -1134,13 +1171,20 @@ export function createRemoteFilesBridge(
         purpose: mappedPurpose,
         budget,
       })
+      const afterAuthorization = stopped()
+      if (afterAuthorization) return afterAuthorization
       if (!authorized.ok) return filesFailure(mapRemoteAuthFailure(authorized.error.code))
       const grant = authorized.value
+      if (!isDeepStrictEqual(grant.origin, origin) || grant.purpose !== mappedPurpose ||
+        grant.environmentId !== input.environmentId || grant.rootId !== input.rootId ||
+        (input.authorization !== undefined && input.authorization !== grant.grantDigest)) return filesFailure('binding-changed')
       const probe = await remote.filesAuthorization.probe({
         origin,
         environmentId: input.environmentId,
         rootId: input.rootId,
       })
+      const afterProbe = stopped()
+      if (afterProbe) return afterProbe
       if (!probe.ok) return filesFailure(mapRemoteAuthFailure(probe.error.code))
       const endpoint = await remote.filesEndpoint({
         origin,
@@ -1149,15 +1193,16 @@ export function createRemoteFilesBridge(
         authorization: grant.grantDigest,
         budget,
       })
+      const afterEndpoint = stopped()
+      if (afterEndpoint) return afterEndpoint
       if (!endpoint.ok) return filesFailure(mapRemoteAuthFailure(endpoint.error.code))
       const token = grant.grantDigest
-      endpoints.set(cacheKey(input.sessionId, input.environmentId, input.rootId, token), {
-        origin,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
-      })
+      if (endpoint.value.grantDigest !== token || probe.value.grant.digest !== token ||
+        !isDeepStrictEqual(endpoint.value.endpoint.origin, origin) || endpoint.value.endpoint.environmentId !== input.environmentId ||
+        endpoint.value.endpoint.rootId !== input.rootId || endpoint.value.endpoint.path !== grant.path ||
+        !isDeepStrictEqual(endpoint.value.target, grant.verifiedTarget)) return filesFailure('binding-changed')
       const binding = bindingFromRemote(probe.value.grant, grant.capabilities)
-      return ok({
+      const response = {
         sessionId: input.sessionId,
         environmentId: input.environmentId,
         rootId: input.rootId,
@@ -1169,15 +1214,25 @@ export function createRemoteFilesBridge(
         bindingDigest: grant.bindingDigest,
         environmentDigest: probe.value.digest,
         binding,
+      }
+      sources.set(response, {
+        response, origin, endpoint: structuredClone(endpoint.value), purpose: mappedPurpose, budget, signal, deadline, busy: false,
       })
+      return ok(response)
     },
     async watch(input, listener) {
-      const origin = input.origin ?? originsBySession.get(input.sessionId)
-      if (origin === undefined) return ok(() => undefined)
+      const { origin } = input
+      if (disposed || !origin || origin.session !== input.sessionId) return filesFailure('invalid-request')
       const controller = new AbortController()
       const deadline = performance.now() + 60_000
-      const timer = setTimeout(() => controller.abort(), 60_000)
+      const stop = () => {
+        watches.delete(stop)
+        clearTimeout(timer)
+        controller.abort()
+      }
+      const timer = setTimeout(stop, 60_000)
       timer.unref?.()
+      watches.add(stop)
       void remote.filesAuthorization.waitForAuthorizationChange({
         origin,
         environmentId: input.environmentId,
@@ -1186,11 +1241,8 @@ export function createRemoteFilesBridge(
         leaseMs: 60_000,
       }).then(result => {
         if (!controller.signal.aborted && result.ok && result.value.changed) listener()
-      }, () => undefined).finally(() => clearTimeout(timer))
-      return ok(async () => {
-        controller.abort()
-        clearTimeout(timer)
-      })
+      }).catch(() => undefined).finally(stop)
+      return ok(stop)
     },
     async listRemotes(input) {
       if (input.origin === undefined) return ok({ endpoints: [] })
@@ -1218,45 +1270,84 @@ export function createRemoteFilesBridge(
     },
   }
 
-  const withVerifiedHandle = async <T>(
-    input: Readonly<{ sessionId: string; environmentId: string; rootId: string; authorization: string }>,
-    budget: Budget,
-    body: (handle: Opaque, endpoint: RemoteTransportEndpoint, entry: RemoteFilesEndpoint) => Promise<Result<T>>,
+  type Input = { source?: object; sessionId: string; environmentId: string; rootId: string; authorization: string }
+  const sourceOf = (input: Input) => {
+    const source = input.source && sources.get(input.source)
+    if (!source) return
+    const { endpoint, grantDigest } = source.endpoint
+    if (endpoint.origin.session === input.sessionId && endpoint.environmentId === input.environmentId &&
+      endpoint.rootId === input.rootId && grantDigest === input.authorization) return source
+  }
+  // Operations still acquiring their handle hold no registered transfer; the
+  // bridge shutdown joins this set before reporting closed.
+  const inflight = new Set<Promise<unknown>>()
+  const withVerifiedHandle = <T>(
+    input: Input, budget: Budget, action: 'list' | 'preview' | 'download',
+    body: (handle: Opaque, source: RemoteSource, retain: () => RemoteTransportHandle, stopped: () => Result<never> | undefined) => Promise<Result<T>>,
   ): Promise<Result<T>> => {
-    const context = endpoints.get(cacheKey(input.sessionId, input.environmentId, input.rootId, input.authorization))
-    if (context === undefined) return filesFailure('binding-changed')
-    const validated = await remote.filesEndpoint({
-      origin: context.origin,
-      environmentId: input.environmentId,
-      rootId: input.rootId,
-      authorization: input.authorization,
-      budget,
-    })
-    if (!validated.ok) return filesFailure(mapRemoteAuthFailure(validated.error.code))
-    const opened = await transport.open(validated.value.endpoint, budget)
-    if (!opened.ok) return filesFailure(opened.error.code)
-    try {
-      const probe = await transport.probe(opened.value.handle, validated.value.endpoint.path, budget)
-      if (!probe.ok) return filesFailure(probe.error.code)
-      if (probe.value.kind !== validated.value.target.kind || probe.value.value !== validated.value.target.value) {
-        return filesFailure('root-identity-changed')
+    const source = sourceOf(input)
+    if (!source || source.busy || source.budget !== budget || (source.purpose !== action &&
+      !(source.purpose === 'search' && action !== 'download'))) return Promise.resolve(filesFailure('binding-changed'))
+    // One list, preview read or download start consumes its response before
+    // yielding. DFS uses the same response serially until its request ends.
+    source.busy = true
+    if (source.purpose !== 'search') sources.delete(source.response)
+    const stopped = () => interrupted(budget, source.signal, source.deadline)
+    let handle: RemoteTransportHandle | undefined
+    let retained = false
+    const operation = (async (): Promise<Result<T>> => {
+      try {
+        const early = stopped()
+        if (early) return early
+        const validated = await remote.filesEndpoint({
+          origin: source.origin,
+          environmentId: input.environmentId,
+          rootId: input.rootId,
+          authorization: input.authorization,
+          budget,
+        })
+        const afterEndpoint = stopped()
+        if (afterEndpoint) return afterEndpoint
+        if (!validated.ok) return filesFailure(mapRemoteAuthFailure(validated.error.code))
+        if (!isDeepStrictEqual(validated.value, source.endpoint)) return filesFailure('binding-changed')
+        const opened = await transport.open(validated.value.endpoint, budget)
+        if (!opened.ok) return stopped() ?? filesFailure(opened.error.code)
+        handle = opened.value
+        const afterOpen = stopped()
+        if (afterOpen) return afterOpen
+        const probe = await transport.probe(handle.handle, source.endpoint.endpoint.path, budget)
+        const afterProbe = stopped()
+        if (afterProbe) return afterProbe
+        if (!probe.ok) return filesFailure(probe.error.code)
+        if (!isDeepStrictEqual(probe.value, source.endpoint.target)) return filesFailure('root-identity-changed')
+        const result = await body(handle.handle, source, () => {
+          retained = true
+          return opened.value
+        }, stopped)
+        return retained ? result : stopped() ?? result
+      } catch {
+        return stopped() ?? filesFailure('connection-failed')
+      } finally {
+        if (handle && !retained) await release(handle)
+        source.busy = false
       }
-      return await body(opened.value.handle, validated.value.endpoint, validated.value)
-    } finally {
-      try { await transport.close(opened.value.handle) } catch { /* fixed cleanup */ }
-      try { await opened.value.dispose() } catch { /* fixed cleanup */ }
-    }
+    })()
+    inflight.add(operation)
+    void operation.finally(() => { inflight.delete(operation) })
+    return operation
   }
 
   const readAllBytes = async (
     stream: RemoteTransportStream,
     maxBytes: number,
     budget: Budget,
+    stopped: () => Result<never> | undefined,
   ): Promise<Result<Readonly<{ bytes: Uint8Array; size: number; sha256: Hash }>>> => {
     const chunks: Uint8Array[] = []
     let total = 0
     while (total < maxBytes) {
-      if (budget.signal.aborted) return filesFailure('cancelled')
+      const beforePull = stopped()
+      if (beforePull) return beforePull
       const limit = Math.min(128 * 1024, maxBytes - total)
       const pulled = await stream.pull(String(total) as U64, limit, budget)
       if (!pulled.ok) return filesFailure(pulled.error.code)
@@ -1265,6 +1356,8 @@ export function createRemoteFilesBridge(
       if (total > maxBytes) return filesFailure('file-too-large')
       chunks.push(pulled.value)
     }
+    const beforeFinish = stopped()
+    if (beforeFinish) return beforeFinish
     const finished = await stream.finish(budget)
     if (!finished.ok) return filesFailure(finished.error.code)
     if (Number(finished.value.size) > maxBytes) return filesFailure('file-too-large')
@@ -1282,7 +1375,7 @@ export function createRemoteFilesBridge(
 
   const io: RemoteFilesIoPort = {
     async list(input, budget) {
-      return await withVerifiedHandle(input, budget, async (handle, _endpoint) => {
+      return await withVerifiedHandle(input, budget, 'list', async handle => {
         const listed = await transport.list(handle, input.relativePath, budget)
         if (!listed.ok) return filesFailure(listed.error.code)
         return ok({
@@ -1292,17 +1385,24 @@ export function createRemoteFilesBridge(
       })
     },
     async read(input, budget) {
-      return await withVerifiedHandle(input, budget, async (handle, _endpoint) => {
-        const maxBytes = Math.min(input.maxBytes ?? REMOTE_FILES_LIMITS.previewBytes, REMOTE_FILES_LIMITS.previewBytes)
-        const stats = await transport.stat(handle, input.relativePath, budget)
+      const { relativePath, maxBytes: requestedLimit } = input
+      const search = sourceOf(input)?.purpose === 'search'
+      if (search && (!validRemoteRelativePath(relativePath) ||
+        !/(?:^|\/)\.(?:gitignore|rgignore|ignore|git\/info\/exclude)$/u.test(relativePath))) return filesFailure('search-not-authorized')
+      return await withVerifiedHandle(input, budget, 'preview', async (handle, _source, _retain, stopped) => {
+        const limit = search ? REMOTE_FILES_LIMITS.search.ignoreFileBytes : REMOTE_FILES_LIMITS.previewBytes
+        const maxBytes = Math.min(requestedLimit ?? limit, limit)
+        const stats = await transport.stat(handle, relativePath, budget)
         if (!stats.ok) return filesFailure(stats.error.code)
         if (stats.value.kind === 'absent') return filesFailure('file-not-found')
         if (stats.value.kind !== 'file') return filesFailure('not-regular-file')
         if (Number(stats.value.size) > maxBytes) return filesFailure('file-too-large')
-        const opened = await transport.read(handle, input.relativePath, 'preview', budget)
+        const afterStat = stopped()
+        if (afterStat) return afterStat
+        const opened = await transport.read(handle, relativePath, search ? 'search' : 'preview', budget)
         if (!opened.ok) return filesFailure(opened.error.code)
         try {
-          const read = await readAllBytes(opened.value, maxBytes, budget)
+          const read = await readAllBytes(opened.value, maxBytes, budget, stopped)
           if (!read.ok) return read
           return ok({ kind: 'file', size: read.value.size, complete: true, bytes: read.value.bytes })
         } finally {
@@ -1311,7 +1411,7 @@ export function createRemoteFilesBridge(
       })
     },
     async downloadStart(input, budget) {
-      return await withVerifiedHandle(input, budget, async (handle, _endpoint, entry) => {
+      return await withVerifiedHandle(input, budget, 'download', async (handle, source, retain, stopped) => {
         const stats = await transport.stat(handle, input.relativePath, budget)
         if (!stats.ok) return filesFailure(stats.error.code)
         if (stats.value.kind === 'absent') return filesFailure('file-not-found')
@@ -1321,120 +1421,140 @@ export function createRemoteFilesBridge(
         if (sizeNumber > REMOTE_FILES_LIMITS.downloadBytes) return filesFailure('file-too-large')
         const transferId = randomUUID()
         const hasher = createHash('sha256')
-        // Keep the outer handle open by opening our own reference: withVerifiedHandle closes at
-        // return, so the transfer owns a fresh handle opened for the transfer lifetime.
-        const transferOpened = await transport.open({ ...entry.endpoint }, budget)
-        if (!transferOpened.ok) return filesFailure(transferOpened.error.code)
-        const streamRead = await transport.read(transferOpened.value.handle, input.relativePath, 'download', budget)
-        if (!streamRead.ok) {
-          try { await transport.close(transferOpened.value.handle) } catch { /* fixed cleanup */ }
-          try { await transferOpened.value.dispose() } catch { /* fixed cleanup */ }
-          return filesFailure(streamRead.error.code)
+        const afterStat = stopped()
+        if (afterStat) return afterStat
+        const streamRead = await transport.read(handle, input.relativePath, 'download', budget)
+        if (!streamRead.ok) return filesFailure(streamRead.error.code)
+        const afterRead = stopped()
+        if (afterRead || transfers.has(transferId)) {
+          await streamRead.value.dispose()
+          return afterRead ?? filesFailure('invalid-transfer')
         }
         const transfer: RemoteTransfer = {
+          source,
+          stop: () => { void cleanupTransfer(transfer) },
           transferId,
           sessionId: input.sessionId,
           environmentId: input.environmentId,
           rootId: input.rootId,
           authorization: input.authorization,
           relativePath: input.relativePath,
-          endpointPath: entry.endpoint.path,
-          targetKind: entry.target.kind,
-          targetValue: entry.target.value,
-          handle: transferOpened.value.handle,
+          handle: retain(),
+          reading: false,
           stream: streamRead.value,
           size: sizeNumber,
           hasher,
           offset: 0,
         }
         transfers.set(transferId, transfer)
-        const timer = setTimeout(() => {
-          if (transfers.get(transferId) === transfer) void cleanupTransferByKey(transferId, transfer)
-        }, 60_000)
+        source.signal.addEventListener('abort', transfer.stop, { once: true })
+        const timer = setTimeout(transfer.stop, Math.min(60_000, source.deadline - performance.now()))
         timer.unref?.()
         transfer.timer = timer
         return ok({ transferId, size: sizeNumber })
       })
     },
     async downloadNext(input, budget) {
-      const existing = findTransfer(input)
-      if (existing === undefined) return filesFailure('invalid-transfer')
-      const context = endpoints.get(cacheKey(input.sessionId, input.environmentId, input.rootId, input.authorization))
-      if (context === undefined) {
-        await cleanupTransferByKey(existing.transferId, existing)
-        return filesFailure('binding-changed')
-      }
-      const fresh = await remote.filesEndpoint({
-        origin: context.origin,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
-        authorization: input.authorization,
-        budget,
-      })
-      if (!fresh.ok) {
-        await cleanupTransferByKey(existing.transferId, existing)
-        return filesFailure(mapRemoteAuthFailure(fresh.error.code))
-      }
-      if (fresh.value.endpoint.path !== existing.endpointPath
-        || fresh.value.target.kind !== existing.targetKind
-        || fresh.value.target.value !== existing.targetValue) {
-        await cleanupTransferByKey(existing.transferId, existing)
-        return filesFailure('binding-changed')
-      }
-      if (input.offset < 0 || input.offset > existing.size) return filesFailure('download-offset-mismatch')
-      if (input.offset === existing.size) {
-        const verified = await existing.stream.finish(budget)
-        if (!verified.ok) {
-          await cleanupTransferByKey(existing.transferId, existing)
-          return filesFailure(verified.error.code)
+      const existing = findTransfer(input, budget)
+      if (existing === undefined) return interrupted(budget) ?? filesFailure('invalid-transfer')
+      if (existing.reading) return filesFailure('invalid-transfer')
+      existing.reading = true
+      const interruption = () => interrupted(budget, existing.source.signal, existing.source.deadline)
+        ?? (existing.cancelled ? filesFailure('cancelled') : undefined)
+      const stopped = () => interruption() ?? (existing.closing ? filesFailure('binding-changed') : undefined)
+      try {
+        const early = stopped()
+        if (early) return early
+        const fresh = await remote.filesEndpoint({
+          origin: existing.source.origin,
+          environmentId: input.environmentId,
+          rootId: input.rootId,
+          authorization: input.authorization,
+          budget,
+        })
+        const afterEndpoint = stopped()
+        if (afterEndpoint) return afterEndpoint
+        if (!fresh.ok) {
+          await cleanupTransfer(existing)
+          return filesFailure(mapRemoteAuthFailure(fresh.error.code))
         }
-        if (Number(verified.value.size) !== existing.size) {
-          await cleanupTransferByKey(existing.transferId, existing)
-          return filesFailure('download-length-mismatch')
+        if (!isDeepStrictEqual(fresh.value, existing.source.endpoint)) {
+          await cleanupTransfer(existing)
+          return filesFailure('binding-changed')
         }
-        if (existing.offset !== existing.size) {
-          await cleanupTransferByKey(existing.transferId, existing)
-          return filesFailure('download-length-mismatch')
+        if (input.offset < 0 || input.offset > existing.size) return filesFailure('download-offset-mismatch')
+        if (input.offset === existing.size) {
+          const verified = await existing.stream.finish(budget)
+          const afterFinish = stopped()
+          if (afterFinish) return afterFinish
+          if (!verified.ok) {
+            await cleanupTransfer(existing)
+            return filesFailure(verified.error.code)
+          }
+          if (Number(verified.value.size) !== existing.size) {
+            await cleanupTransfer(existing)
+            return filesFailure('download-length-mismatch')
+          }
+          if (existing.offset !== existing.size) {
+            await cleanupTransfer(existing)
+            return filesFailure('download-length-mismatch')
+          }
+          const digest = existing.hasher.digest('hex') as Hash
+          if (digest !== verified.value.sha256) {
+            await cleanupTransfer(existing)
+            return filesFailure('download-sha256-mismatch')
+          }
+          const released = await cleanupTransfer(existing)
+          const withheld = interruption()
+          if (withheld) return withheld
+          if (!released.ok) return released
+          return ok({ offset: existing.size, done: true, bytes: new Uint8Array(0), sha256: digest })
         }
-        const digest = existing.hasher.digest('hex') as Hash
-        if (digest !== verified.value.sha256) {
-          await cleanupTransferByKey(existing.transferId, existing)
-          return filesFailure('download-sha256-mismatch')
+        if (input.offset !== existing.offset) return filesFailure('download-offset-mismatch')
+        const remaining = existing.size - input.offset
+        const limit = Math.min(REMOTE_FILES_LIMITS.download.blockBytes, remaining)
+        const chunks: Uint8Array[] = []
+        let length = 0
+        while (length < limit) {
+          const part = Math.min(128 * 1024, limit - length)
+          const pulled = await existing.stream.pull(String(existing.offset + length) as U64, part, budget)
+          const afterPull = stopped()
+          if (afterPull) return afterPull
+          if (!pulled.ok) {
+            await cleanupTransfer(existing)
+            return filesFailure(pulled.error.code)
+          }
+          if (pulled.value.byteLength === 0 || pulled.value.byteLength > part) {
+            await cleanupTransfer(existing)
+            return filesFailure('download-length-mismatch')
+          }
+          chunks.push(pulled.value)
+          length += pulled.value.byteLength
         }
-        await cleanupTransferByKey(existing.transferId, existing)
-        return ok({ offset: existing.size, done: true, bytes: new Uint8Array(0), sha256: digest })
+        if (length === 0) return filesFailure('download-length-mismatch')
+        const bytes = new Uint8Array(length)
+        let cursor = 0
+        for (const chunk of chunks) {
+          bytes.set(chunk, cursor)
+          cursor += chunk.byteLength
+        }
+        existing.hasher.update(bytes)
+        existing.offset = input.offset + length
+        return ok({ offset: input.offset, done: false, bytes })
+      } catch {
+        const failure = stopped() ?? filesFailure('connection-failed')
+        await cleanupTransfer(existing)
+        return failure
+      } finally {
+        existing.reading = false
+        if (stopped()) await cleanupTransfer(existing)
       }
-      if (input.offset !== existing.offset) return filesFailure('download-offset-mismatch')
-      const remaining = existing.size - input.offset
-      const limit = Math.min(REMOTE_FILES_LIMITS.download.blockBytes, remaining)
-      const chunks: Uint8Array[] = []
-      let length = 0
-      while (length < limit) {
-        const part = Math.min(128 * 1024, limit - length)
-        const pulled = await existing.stream.pull(String(existing.offset + length) as U64, part, budget)
-        if (!pulled.ok) {
-          await cleanupTransferByKey(existing.transferId, existing)
-          return filesFailure(pulled.error.code)
-        }
-        if (pulled.value.byteLength === 0) break
-        chunks.push(pulled.value)
-        length += pulled.value.byteLength
-      }
-      if (length === 0) return filesFailure('download-length-mismatch')
-      const bytes = new Uint8Array(length)
-      let cursor = 0
-      for (const chunk of chunks) {
-        bytes.set(chunk, cursor)
-        cursor += chunk.byteLength
-      }
-      existing.hasher.update(bytes)
-      existing.offset = input.offset + length
-      return ok({ offset: input.offset, done: false, bytes })
     },
-    async downloadCancel(input) {
-      const existing = findTransfer(input)
+    async downloadCancel(input, budget) {
+      const existing = findTransfer(input, budget, true)
       if (existing === undefined) return filesFailure('invalid-transfer')
-      await cleanupTransferByKey(existing.transferId, existing)
+      existing.cancelled = true
+      await cleanupTransfer(existing)
       return ok({ cancelled: true })
     },
     async remotesList(input, budget) {
@@ -1443,16 +1563,23 @@ export function createRemoteFilesBridge(
     },
   }
 
-  const findTransfer = (input: Readonly<{
+  const findTransfer = (input: Input & Readonly<{
     transferId: string
     sessionId: string
     environmentId: string
     rootId: string
     authorization: string
     relativePath: string
-  }>): RemoteTransfer | undefined => {
+  }>, budget: Budget, cancel = false): RemoteTransfer | undefined => {
     const transfer = transfers.get(input.transferId)
-    if (transfer === undefined) return undefined
+    if (!transfer || (transfer.closing && !cancel)) return undefined
+    if (transfer.source.response !== input.source || transfer.source.budget !== budget) {
+      // A separately authorized cancel may release this exact transfer only.
+      const fresh = cancel && sourceOf(input)
+      if (!fresh || fresh.purpose !== 'download' || fresh.budget !== budget ||
+        interrupted(budget, fresh.signal, fresh.deadline) || !isDeepStrictEqual(transfer.source.endpoint, fresh.endpoint)) return undefined
+      sources.delete(fresh.response)
+    }
     if (transfer.sessionId !== input.sessionId
       || transfer.environmentId !== input.environmentId
       || transfer.rootId !== input.rootId
@@ -1461,23 +1588,33 @@ export function createRemoteFilesBridge(
     return transfer
   }
 
-  const cleanupTransferByKey = async (transferId: string, expected?: RemoteTransfer): Promise<void> => {
-    const transfer = transfers.get(transferId)
-    if (transfer === undefined) return
-    if (expected !== undefined && transfer !== expected) return
-    transfers.delete(transferId)
+  // Abort can start release before the Files engine calls downloadCancel.
+  // Keep the transfer addressable for cleanup only until the handle is gone.
+  const cleanupTransfer = (transfer: RemoteTransfer): Promise<Result<void>> => {
+    if (transfer.closing) return transfer.closing
+    transfer.source.signal.removeEventListener('abort', transfer.stop)
     if (transfer.timer !== undefined) clearTimeout(transfer.timer)
-    try { await transport.close(transfer.handle) } catch { /* fixed cleanup */ }
-    try { await transfer.stream.dispose() } catch { /* fixed cleanup */ }
+    transfer.closing = Promise.resolve()
+      .then(() => release(transfer.handle, transfer.stream))
+      .finally(() => { transfers.delete(transfer.transferId) })
+    return transfer.closing
   }
 
   return {
     authorization,
     io,
-    async dispose(): Promise<void> {
-      for (const transferId of [...transfers.keys()]) await cleanupTransferByKey(transferId)
-      endpoints.clear()
-      originsBySession.clear()
+    dispose(): Promise<void> {
+      if (disposal) return disposal
+      disposed = true
+      for (const stop of watches) stop()
+      const drain = (async () => {
+        // Starts still acquiring their stream register no transfer; joining
+        // them lets their release finish instead of leaking the handle.
+        while (inflight.size !== 0) await Promise.all([...inflight])
+        await Promise.all([...transfers.values()].map(cleanupTransfer))
+      })()
+      disposal = drain.then(() => undefined)
+      return disposal
     },
   }
 }

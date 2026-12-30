@@ -2,12 +2,11 @@
  * installer observations and Authority transport are fixtures. No deployment
  * credentials or remote I/O. The Host facade itself is the production code. */
 import { randomUUID } from 'node:crypto'
-import { Context } from '@deepseek-ai/cordis'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { fail, ok, type Budget, type ExecutionProjection, type Invocation, type Origin, type Result, type SshAdmission } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fixture } from '../support/managed-ssh-fixture.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fail, ok, type Budget, type Invocation, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import * as bootstrap from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import * as installed from '../../src/production/installed-authority.ts'
-import { productionIdentity } from '../../src/production/identity.ts'
 import * as root from '../../src/production/root-gate.ts'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import { isValidUuid } from '@dsh-plugin-multi-root-workspace/domain'
@@ -15,11 +14,8 @@ import { dispatchHandlers } from '../../packages/distribution/src/internal/manag
 import * as sshHost from '../../packages/distribution/src/internal/managed-ssh.ts'
 import { fileBoundary } from '../../packages/distribution/src/internal/managed-call-ids.ts'
 import { activeOperationFrame, createEnforcement } from '@dsh-plugin-multi-root-workspace/execution/runtime'
-import { brandMultiRootProvider } from '../../src/providers.ts'
-import { MultiRootScopeService } from '../../src/scope.ts'
-import { asHash, asId, createTestAuthority, testBudget, testInvocation } from '../support/execution-fixtures.ts'
+import { asHash, asId, testBudget, testInvocation } from '../support/execution-fixtures.ts'
 import { asU64 } from '../support/application-memory.ts'
-import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 
 const catalog = await import(new URL('../../scripts/lib/capability-catalog.mjs', import.meta.url).href)
 const unavailable = { ok: false, error: { code: 'authority-unavailable' } }
@@ -29,93 +25,11 @@ function must<T>(result: Result<T>): T {
   return result.value
 }
 
-type Request = { invocation: Invocation; budget: Budget; parent?: Request }
 type Mode = 'native' | 'enhanced'
 const intents = [
   ['remote_list', 'list'], ['remote_search', 'search'], ['remote_preview', 'preview'], ['remote_download', 'read'],
   ['remote_bash', 'execute'], ['remote_copy', 'transfer'], ['remote_copy', 'read'],
 ] as const
-
-async function fixture(mode: Mode, flags: { plain?: boolean; old?: boolean; missing?: boolean } = {}) {
-  const work = createFixtureWorkspace('ssh-private')
-  const ctx = new Context()
-  onTestFinished(async () => {
-    try { await ctx.fiber.dispose() } finally { work.dispose() }
-  })
-  const session = { id: 'session/原始', header: { cwd: work.workspace } }
-  const policy = { mode: 'workspace-write', workspaceRoot: work.workspace }
-  ctx.provide('sessions', { get: (id: string) => id === session.id ? session : undefined } as never)
-  ctx.provide('sandboxPolicy', { resolve: () => policy } as never)
-  await ctx.plugin(MultiRootScopeService, {})
-  const identity = productionIdentity(ctx)
-  const memory = createTestAuthority()
-  const bound = vi.fn(async (_origin: Origin, _budget: Budget) => ok(asU64('1')))
-  const capabilities = asHash('verified')
-  const transport = {
-    generation: identity.generation,
-    bindOrigin: bound,
-    admitExecution: vi.fn(async (_invocation: Invocation, _budget: Budget): Promise<Result<ExecutionProjection>> =>
-      fail('admission-denied', 'unexpected local request')),
-    admit: vi.fn(memory.authority.admit),
-    admitSsh: vi.fn(async function(this: unknown, invocation: Invocation, budget: Budget): Promise<Result<SshAdmission>> {
-      if (this !== transport) return fail('peer-rejected', 'receiver changed')
-      const result = await memory.authority.admit(invocation, budget)
-      if (!result.ok) return result
-      return ok({ admission: result.value, mode, capabilities })
-    }),
-  }
-  const channel = {
-    profile: identity.profile, generation: identity.generation, facade: transport, connected: true, businessReady: true,
-    connection: 1, role: 'follower',
-    captureConnection() {
-      const original = this.connection
-      return () => this.connection === original
-    },
-  }
-  const providers = { fs: {}, sandbox: {} }
-  if (!flags.plain) {
-    brandMultiRootProvider(providers.fs, 'fs')
-    brandMultiRootProvider(providers.sandbox, 'sandbox')
-  }
-  ctx.provide('fs', providers.fs as never)
-  ctx.provide('sandbox', providers.sandbox as never)
-  ctx.provide('multiRootProviders', {} as never)
-  if (flags.old) Reflect.deleteProperty(transport, 'admitSsh')
-  // An inert reference for simulated wiring, rejected by the real bootstrap.
-  const reference = Object.freeze({ marker: 'fixture' })
-  const registration = vi.fn(() => true)
-  const startup = {
-    host: channel, identity, policyCurrent: () => true, currentRegistration: registration,
-    launch: { enhanced: mode === 'enhanced' ? {} : undefined, supervisedEntry: true, ticket: flags.missing ? undefined : reference },
-  }
-  vi.spyOn(installed, 'installedAuthority').mockImplementation(current => current === ctx ? startup as never : undefined)
-  const lifecycle = {
-    hold: vi.fn(async () => ok(asU64('1'))),
-    check: vi.fn((evidence?: SshAdmission): Result<true> => evidence && (evidence.mode !== mode || evidence.capabilities !== capabilities)
-      ? fail('stale-composition', 'unrelated host') : ok(true)),
-  }
-  const control = root.createRootAuthorityFacade(ctx, lifecycle)
-  const claimed = { authority: control, providers, binding: { role: 'follower', hostRun: identity.hostRun } }
-  const host = claimed as unknown as bootstrap.ManagedHost
-  const known = new WeakSet<Request>()
-  const adapter = {
-    resolve: vi.fn((source: Request) => known.has(source) ? ok(source) : fail<Request>('invalid-ref', 'unrecognized operation')),
-    execute: vi.fn(async (_source: Request) => ok('completed')),
-  }
-  function request(): Request {
-    const origin = must(root.rootOriginOf(ctx, session.id))
-    const invocation: Invocation = {
-      ...testInvocation({ origin, tool: 'remote_preview', kind: 'preview' }),
-      env: { kind: 'ssh', environment: asId(randomUUID()), deployment: asId(randomUUID()), binding: asHash('remote') },
-    }
-    const source = { invocation, budget: testBudget(30_000) }
-    known.add(source)
-    return source
-  }
-  const attach = () => root.bindInstalledSsh(reference, host, adapter)
-  return { ctx, session, policy, identity, memory, transport, channel, startup, lifecycle, control, request,
-    attach, adapter, reference, host, claimed, registration }
-}
 
 // Substitute the installation only. The real capability selection and Host
 // allocator run against this simulated registration, never a production ticket.
