@@ -36,7 +36,8 @@ const base = process.argv[2]!
 const variant = process.argv[3] ?? 'wset-native'
 const restarted = variant === 'wset-native' && existsSync(join(base, 'wset-released-native'))
 const paired = variant === 'wset-enhanced'
-const reopened = paired && existsSync(join(base, 'wset-world-enhanced'))
+const webFollower = paired && process.argv[4] === 'web'
+const reopened = paired && (existsSync(join(base, 'wset-world-enhanced')) || webFollower)
 const label = (mode: string) => restarted ? 'successor' : mode
 const primary = join(base, 'primary')
 const linked = existsSync(join(base, 'linked')) ? realpathSync(join(base, 'linked')) : ''
@@ -435,6 +436,33 @@ if (reopened) {
       try {
         assert.equal(binding.mode, 'native')
         assert.equal(installedAuthority(ctx)?.host?.role, 'follower')
+        if (webFollower) {
+          // A Web Native Follower only reads: fresh and manual offers return the
+          // same linked path while reminder writes stay with the CLI Owner.
+          assert.ok(await offer(sessionId, true))
+          await offer(sessionId, false)
+          marker('read-only-offer')
+          void (async () => {
+            while (!existsSync(join(base, 'withdraw'))) {
+              await new Promise<void>(resolve => { setTimeout(resolve, 25).unref() })
+            }
+            const loader = ctx.get('loader')
+            assert.ok(loader)
+            const include = loader.resolve('include')
+            const config = include.options.config
+            const saved = config.patches
+            config.patches = []
+            try {
+              await assert.rejects(client.prompt(sessionId, { fresh: true }), (error: { code?: unknown }) => {
+                marker('loss-code', String(error.code))
+                return error.code === 'worktree/not-enabled'
+              })
+              await assert.rejects(client.prompt(sessionId, { fresh: false }), { code: 'worktree/not-enabled' })
+            } finally { config.patches = saved }
+            marker('loss-checked')
+          })().catch(() => marker('loss-failed'))
+          return
+        }
         // The Enhanced Owner's seen claim must not hide this Host's offer.
         const id = await offer(sessionId, true)
         const result = await client.resolve(sessionId, [id], 'dismiss', { dontRemind: true })

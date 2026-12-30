@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { FsVersion } from '@deepseek-ai/dsh-fs'
@@ -18,6 +18,7 @@ function version(path: string) {
 
 type Response = {
   isError?: boolean
+  error?: { message?: string; info?: { code?: string } }
   value?: { operations: { status: string; code?: string; changes?: { path: string; after: string }[] }[]; affectedPaths: string[] }
 }
 
@@ -179,6 +180,146 @@ export async function checkManagedFileDispatch(ctx: Context, session: ReturnType
     assert.equal(recovered.isError, false)
     assert.equal(read(cwRec), 'alive')
     writeFileSync(join(base, 'cancel-' + mode + '.json'), JSON.stringify(seen, null, 1))
+    mark('complete')
+    return
+  }
+  if (variant === 'file-edit' || variant === 'file-concurrent') {
+    const clean = (dir = root) => !readdirSync(dir).some(isStagingPath)
+    const edit = (file_path: string, old_string: string, new_string: string, replace_all?: boolean) =>
+      execute('edit', { file_path, old_string, new_string, ...(replace_all === undefined ? {} : { replace_all }) })
+    mark('edit plugin')
+    await ctx.plugin(await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-tool-fs')).href) as never, {
+      write: true, read: false, readImage: false, edit: true, applyPatch: true,
+    } as never)
+    mkdirSync(root, { mode: 0o700 })
+    assert.equal((await command('add "' + root + '" --read-write'))?.kind, 'success')
+
+    if (variant === 'file-concurrent') {
+      const pinned = new Map<string, ReturnType<typeof version>>()
+      const off = ctx.on('fs/edit-intent', async (target, _actor, next) => {
+        const observed = pinned.get(basename(target.displayPath))
+        return observed === undefined ? next() : { version: observed }
+      })
+      try {
+        mark('concurrent independent edits')
+        const files = ['A', 'B'].map(label => {
+          const path = join(root, 'cc-' + label.toLowerCase())
+          writeFileSync(path, label + '0\n')
+          pinned.set(basename(path), version(path))
+          return { path, label }
+        })
+        const results = await Promise.all(files.map(({ path, label }) => edit(path, label + '0', label + '1')))
+        for (const [index, { path, label }] of files.entries()) {
+          assert.equal(results[index]?.isError, false)
+          assert.equal(read(path), label + '1\n')
+        }
+        assert.equal(clean(), true)
+
+        // Both contenders use the same observed version, regardless of scheduling.
+        mark('concurrent same-target stale')
+        const shared = join(root, 'cc-shared')
+        writeFileSync(shared, 's0\n')
+        pinned.set(basename(shared), version(shared))
+        const edits = ['W1', 'W2']
+        const race = await Promise.all(edits.map(value => edit(shared, 's0', value)))
+        const winner = race.findIndex(result => result.isError === false)
+        assert.notEqual(winner, -1)
+        const loser = race[1 - winner]
+        assert.equal(loser?.isError, true)
+        assert.equal(loser.error?.info?.code, 'FS_STALE_VERSION')
+        assert.equal(read(shared), edits[winner] + '\n')
+        assert.equal(clean(), true)
+
+        mark('concurrent recovery')
+        pinned.set(basename(shared), version(shared))
+        assert.equal((await edit(shared, read(shared).trim(), 'recovered')).isError, false)
+        assert.equal(read(shared), 'recovered\n')
+        assert.equal(clean(), true)
+      } finally { off() }
+      mark('complete')
+      return
+    }
+
+    mark('edit literal')
+    const literal = join(root, 'ed-literal')
+    writeFileSync(literal, 'alpha beta gamma\n')
+    const replaced = await edit(literal, 'beta', 'BETA')
+    assert.equal(replaced.isError, false)
+    assert.equal(read(literal), 'alpha BETA gamma\n')
+    assert.equal(clean(), true)
+    mark('edit absent match')
+    const absent = await edit(literal, 'zzz', 'q')
+    assert.equal(absent.isError, true)
+    assert.equal(absent.error?.info?.code, 'FS_EDIT_NOT_FOUND')
+    assert.equal(read(literal), 'alpha BETA gamma\n')
+    assert.equal(clean(), true)
+    mark('edit ambiguous')
+    const ambig = join(root, 'ed-ambig')
+    writeFileSync(ambig, 'x y x\n')
+    const ambiguous = await edit(ambig, 'x', 'z')
+    assert.equal(ambiguous.isError, true)
+    assert.equal(ambiguous.error?.info?.code, 'FS_AMBIGUOUS_EDIT')
+    assert.equal(read(ambig), 'x y x\n')
+    const replacedAll = await edit(ambig, 'x', 'z', true)
+    assert.equal(replacedAll.isError, false)
+    assert.equal(read(ambig), 'z y z\n')
+    assert.equal(clean(), true)
+    mark('edit stale version')
+    const guarded = join(root, 'ed-guarded')
+    writeFileSync(guarded, 'v1\n')
+    const stale = version(guarded)
+    writeFileSync(guarded, 'v1\nv2\n')
+    const offStale = ctx.on('fs/edit-intent', async () => ({ version: stale }))
+    try {
+      const denied = await edit(guarded, 'v1', 'V1')
+      assert.equal(denied.isError, true)
+      assert.equal(denied.error?.info?.code, 'FS_STALE_VERSION')
+      assert.equal(read(guarded), 'v1\nv2\n')
+    } finally { offStale() }
+    const current = version(guarded)
+    const offFresh = ctx.on('fs/edit-intent', async () => ({ version: current }))
+    try {
+      const allowed = await edit(guarded, 'v1', 'V1')
+      assert.equal(allowed.isError, false)
+      assert.equal(read(guarded), 'V1\nv2\n')
+    } finally { offFresh() }
+    assert.equal(clean(), true)
+    if (process.platform !== 'win32') {
+      mark('edit preserves mode')
+      const priv = join(root, 'ed-mode')
+      writeFileSync(priv, 'keep\n')
+      chmodSync(priv, 0o640)
+      assert.equal(statSync(priv).mode & 0o777, 0o640)
+      const edited = await edit(priv, 'keep', 'kept')
+      assert.equal(edited.isError, false)
+      assert.equal(read(priv), 'kept\n')
+      assert.equal(statSync(priv).mode & 0o777, 0o640)
+      assert.equal(clean(), true)
+    }
+    mark('edit crlf')
+    const crlf = join(root, 'ed-crlf')
+    writeFileSync(crlf, 'a\r\nb\r\n')
+    const crlfEdited = await edit(crlf, 'b', 'B')
+    assert.equal(crlfEdited.isError, false)
+    assert.equal(read(crlf), 'a\r\nB\r\n')
+    assert.equal(clean(), true)
+    mark('edit outside roots')
+    const escaped = join(base, 'escaped-' + mode)
+    writeFileSync(escaped, 'x\n')
+    const deniedOutside = await edit(escaped, 'x', 'y')
+    assert.equal(deniedOutside.isError, true)
+    assert.equal(deniedOutside.error?.message, 'admission-denied')
+    assert.equal(read(escaped), 'x\n')
+    assert.equal(clean(), true)
+    mark('nested parents')
+    const nested = join(root, 'deep', 'nested')
+    const leaf = join(nested, 'leaf')
+    const created = await write('deep\n', leaf)
+    assert.equal(created.isError, false)
+    assert.equal(read(leaf), 'deep\n')
+    assert.equal(statSync(nested).isDirectory(), true)
+    assert.equal(clean(), true)
+    assert.equal(clean(nested), true)
     mark('complete')
     return
   }

@@ -277,6 +277,10 @@ jobs:
           }
           const fileDispatch = observe('tests/integration/managed-file-dispatch.integration.spec.ts',
             ['file-effects', 'file-no-move'].map(name => 'binds the built Host to real file tools in both modes (' + name + ')'))
+          const fileEdits = observe('tests/integration/managed-file-dispatch.integration.spec.ts', [
+            'preserves managed edit effects and rejects invalid edits in both modes',
+            'serializes conflicting managed edits and recovers on a fresh version in both modes',
+          ])
           const fileCancellation = observe('tests/integration/managed-file-dispatch.integration.spec.ts', [
             'cancels in-flight managed file writes and moves deterministically (file-cancel)',
           ])
@@ -487,6 +491,8 @@ jobs:
             'serves the real managed Native switch contract (wset-native-missing)',
             'serves the real managed Native switch contract (wset-native-nocap)',
             'serves the same persisted lifecycle in a managed Enhanced successor',
+            'keeps a Web Native Follower read-only beside the CLI Enhanced Owner (cli-only)',
+            'keeps a Web Native Follower read-only beside the CLI Enhanced Owner (shared)',
           ])
           const worktreeTrace = observe('tests/integration/native-worktree-trace.spec.ts', [
             'reports only fixed site labels and source positions for nested timing samples',
@@ -557,7 +563,7 @@ jobs:
             managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
             nativeJourneys,
             enhancedJourneys,
-            fileDispatch, fileCancellation,
+            fileDispatch, fileEdits, fileCancellation,
             retirementContinuity,
             installerContinuity,
             coldHandoff,
@@ -577,7 +583,7 @@ jobs:
           if (['authority', 'native-macos', 'authority-windows'].includes(LANE)) {
             for (const [file, cases, minimum] of [
               ['tests/managed-worktree-settings.spec.ts', worktreeSettings, 19],
-              ['tests/integration/managed-worktree-settings.integration.spec.ts', worktreeSwitch, 15],
+              ['tests/integration/managed-worktree-settings.integration.spec.ts', worktreeSwitch, 17],
               ['tests/integration/native-worktree-trace.spec.ts', worktreeTrace, 6],
             ]) {
               assert.equal(cases?.length, minimum, file)
@@ -610,6 +616,8 @@ jobs:
             assert.equal(boot?.length, 16)
             for (const test of boot) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(fileDispatch?.length, 2)
+            assert.equal(fileEdits?.length, 2)
+            for (const test of fileEdits) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(fileCancellation?.length, 1)
             assert.deepEqual(fileCancellation[0].statuses, ['passed'], fileCancellation[0].title)
             for (const test of fileDispatch) assert.deepEqual(test.statuses, ['passed'], test.title)

@@ -201,7 +201,12 @@ describe('WSET managed worktree switch lifecycle', () => {
       } finally { await supervisor.close() }
     }, 60_000)
 
-  it('serves the same persisted lifecycle in a managed Enhanced successor', async () => {
+  it('serves the same persisted lifecycle in a managed Enhanced successor', () => checkSuccessor('cli'), 120_000)
+
+  it.each(['cli-only', 'shared'] as const)(
+    'keeps a Web Native Follower read-only beside the CLI Enhanced Owner (%s)', checkSuccessor, 120_000)
+
+  async function checkSuccessor(variant: 'cli' | 'cli-only' | 'shared') {
     const installed = await installCli()
     const { plan, root } = installed
     const dsh = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')!
@@ -224,6 +229,12 @@ describe('WSET managed worktree switch lifecycle', () => {
       caps, scope: 'native', cases: [randomUUID()], negative: [randomUUID()], result: 'pass' }
     const catalog = { schema: 1, contexts: [context], evidence: [proof], requirements, definitions,
       rules: caps.map(cap => ({ id: randomUUID(), cap, contexts: [context.id], verdict: { status: 'SUPPORTED', evidence: [proof.id] } })) }
+    const web = { ...context, id: randomUUID(), host: 'web', runtime: sha256Hex('web-flags') }
+    if (variant === 'shared') {
+      catalog.contexts.push(web)
+      proof.contexts.push(web.id)
+      for (const rule of catalog.rules) rule.contexts.push(web.id)
+    }
     const overlay = { ...context, id: randomUUID(), mode: 'enhanced', provider: sha256Hex('overlay') }
     catalog.contexts.push(overlay)
     proof.contexts.push(overlay.id)
@@ -279,28 +290,68 @@ describe('WSET managed worktree switch lifecycle', () => {
         expect(existsSync(join(base, `wset-${name}-enhanced`)), name).toBe(true)
       }
       expect(reminders()).toMatchObject({ revision: 2, ignored: [], snoozes: [], worktreeRoots: [] })
-      const next = supervisor.start()
-      const joined = await next.ready
-      const diagnostic = join(base, 'wset-ready-failure-reopened')
-      expect(joined, existsSync(diagnostic) ? readFileSync(diagnostic, 'utf8') : 'concurrent Native Follower').toBe(true)
-      expect(existsSync(join(base, 'wset-shared-ignore'))).toBe(true)
-      const ignored = reminders()
-      expect(ignored).toMatchObject({ revision: 3, ignored: [{ key: 'worktree\0' + linked, path: linked }], worktreeRoots: [] })
-      // Reading back a document normalizes an empty snoozes list to absence.
-      expect(ignored.snoozes).toBeUndefined()
-      expect(await next.stop()).toBe(true)
-      expect(await successor.stop()).toBe(true)
-      for (const mode of ['native', 'enhanced']) expect(existsSync(join(base, 'wset-released-' + mode))).toBe(true)
-      const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
-      try {
-        const run = db.prepare('SELECT phase FROM host_run WHERE run=?')
-        expect(run.get(child.run)?.phase).toBe('retired')
-        expect(run.get(successor.run)?.phase).toBe('retired')
-        expect(run.get(next.run)?.phase).toBe('retired')
-        for (const table of ['commits', 'member', 'receipt']) {
-          expect(db.prepare('SELECT count(*) AS n FROM ' + table).get()?.n).toBe(0)
+      let peer = supervisor
+      if (variant !== 'cli') {
+        const args = [...launch.args, 'web']
+        const peerProgram = sha256Hex(canonicalJson({ entry: launch.entry, args, execArgv: launch.execArgv,
+          content: createHash('sha256').update(readFileSync(launch.entry)).digest('hex'), executable: process.execPath }))
+        const webPin = { packageName: web.packageName, version: web.version, dsh,
+          provider: web.provider, runtime: web.runtime, adapter: web.adapter,
+          catalog: sha256Hex(bytes), certification: sha256Hex(canonicalJson(web)) }
+        const peerOptions = { ...cold, host: 'web' as const, args,
+          inspect: () => ({ ...installed.options.inspect(), program: peerProgram, evidencePin: webPin }) }
+        if (variant === 'cli-only') {
+          await expect(openInstalledSupervisor(peerOptions)).rejects.toThrow('capability-evidence-invalid')
+          expect(await successor.stop()).toBe(true)
+          return
         }
-      } finally { db.close() }
+        peer = await openInstalledSupervisor(peerOptions)
+      }
+      try {
+        const next = peer.start()
+        const joined = await next.ready
+        const diagnostic = join(base, 'wset-ready-failure-reopened')
+        expect(joined, existsSync(diagnostic) ? readFileSync(diagnostic, 'utf8') : 'concurrent Native Follower').toBe(true)
+        if (variant === 'cli') {
+          expect(existsSync(join(base, 'wset-shared-ignore'))).toBe(true)
+          const ignored = reminders()
+          expect(ignored).toMatchObject({ revision: 3, ignored: [{ key: 'worktree\0' + linked, path: linked }], worktreeRoots: [] })
+          // Reading back a document normalizes an empty snoozes list to absence.
+          expect(ignored.snoozes).toBeUndefined()
+        } else {
+          expect(existsSync(join(base, 'read-only-offer'))).toBe(true)
+          expect(reminders()).toMatchObject({ revision: 2, ignored: [], snoozes: [], worktreeRoots: [] })
+          const live = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+          try {
+            for (const run of [successor.run, next.run]) {
+              expect(live.prepare('SELECT phase FROM host_run WHERE run=?').get(run)?.phase).toBe('admitted')
+            }
+          } finally { live.close() }
+          mkdirSync(join(base, 'withdraw'))
+          await expect.poll(() => {
+            if (existsSync(join(base, 'loss-failed'))) return 'failed'
+            return existsSync(join(base, 'loss-checked')) ? 'checked' : 'pending'
+          }, { timeout: 5000 }).not.toBe('pending')
+          expect(existsSync(join(base, 'loss-checked'))).toBe(true)
+          expect(readFileSync(join(base, 'loss-code'), 'utf8')).toBe('worktree/not-enabled')
+          expect(reminders().revision).toBe(2)
+        }
+        expect(await next.stop()).toBe(true)
+        expect(await successor.stop()).toBe(true)
+        for (const mode of ['native', 'enhanced']) expect(existsSync(join(base, 'wset-released-' + mode))).toBe(true)
+        const db = new DatabaseSync(authorityStorePaths(root, plan.profile.store).database, { readOnly: true })
+        try {
+          const run = db.prepare('SELECT phase FROM host_run WHERE run=?')
+          expect(run.get(child.run)?.phase).toBe('retired')
+          expect(run.get(successor.run)?.phase).toBe('retired')
+          expect(run.get(next.run)?.phase).toBe('retired')
+          for (const table of ['commits', 'member', 'receipt']) {
+            expect(db.prepare('SELECT count(*) AS n FROM ' + table).get()?.n).toBe(0)
+          }
+        } finally { db.close() }
+      } finally {
+        if (peer !== supervisor) await peer.close()
+      }
     } finally { await supervisor.close() }
-  }, 120_000)
+  }
 })
