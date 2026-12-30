@@ -21,6 +21,7 @@ import { installProductionIdentity, profileDirectory, retireProductionIdentity, 
 import { productionRootContext } from './root-context.ts'
 import type { FeatureGate } from './root-gate.ts'
 import { installSessionProposals } from './managed-session-ids.ts'
+import { takeRemoteDeployment, type RemoteLease } from './managed-remote-deployment.ts'
 
 type LockedLegacy = Awaited<ReturnType<typeof lockLegacySource>>
 type MigrationDecision = Readonly<{
@@ -85,6 +86,41 @@ type Startup = {
 }
 
 const starts = new WeakMap<Context, Startup>()
+const remote = new WeakMap<Startup, RemoteLease>()
+
+export function bindInstalledRemote(ctx: Context, world: object) {
+  const startup = installedAuthority(ctx)
+  const bind = takeRemoteDeployment(world)
+  if (!bind || !startup || startup.consumed || startup.retired || remote.has(startup)) return
+  const { launch } = startup
+  if (!launch.supervisedEntry || !launch.enhanced || !launch.ticket) return
+  let peer: AuthorityHost | undefined
+  let connected: (() => boolean) | undefined
+  try {
+    const lease = bind(launch, () => {
+      if (!startup.host || !startup.identity || startup.identity.profile !== launch.profile ||
+        startup.identity.install !== launch.install || startup.launch !== launch ||
+        installedAuthority(ctx) !== startup || startup.retired || !startup.policyCurrent?.() ||
+        !launch.ticket?.supervised()) return false
+      peer ??= startup.host
+      connected ??= peer.captureConnection()
+      return startup.host === peer && peer.connected && connected() && !startup.retired
+    })
+    if (lease) remote.set(startup, lease)
+  } catch { /* optional input stays unavailable */ }
+}
+
+export function revokeInstalledRemote(ctx: Context) {
+  const startup = installedAuthority(ctx)
+  if (startup) remote.get(startup)?.revoke()
+}
+
+export function installedRemoteDeployment(ctx: Context) {
+  const startup = installedAuthority(ctx)
+  const lease = startup && remote.get(startup)
+  return lease?.current() ? lease : undefined
+}
+
 type ReadColdExit = NonNullable<NonNullable<Parameters<typeof attachInstalledAuthority>[4]>['coldOwnerExit']>
 type ColdExit = NonNullable<ReturnType<ReadColdExit>>
 const exits = new WeakMap<Startup, ReadColdExit>()
@@ -298,6 +334,8 @@ async function publish(ctx: Context, startup: Startup, dir: string, host: Author
   if (legacy) startup.legacy = legacy
   if (freshLease) startup.freshLease = freshLease
   startup.host = host
+  // Pin the original connection before runtime construction.
+  remote.get(startup)?.current()
   return undefined
 }
 
@@ -305,6 +343,7 @@ export async function disposeInstalledAuthority(ctx: Context): Promise<void> {
   const startup = installedAuthority(ctx)
   if (!startup) return
   startup.retired = true
+  remote.get(startup)?.revoke()
   delete startup.currentFeatures
   delete startup.currentRegistration
   if (!startup.host) return

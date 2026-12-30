@@ -1,3 +1,10 @@
+import { createEnhancedProviders } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
+import { createInitialSettings } from '@dsh-plugin-multi-root-workspace/hosts/settings'
+import { createFeatureComposition } from '../../packages/distribution/src/internal/feature-composition.ts'
+import { requireFeatureAdmission } from '../../packages/distribution/src/internal/feature-gate.ts'
+import { managedFiles } from '../../packages/distribution/src/internal/managed-files.ts'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { privateRemoteReads } from '../../packages/distribution/src/internal/managed-remote-files.ts'
 import { setImmediate as tick } from 'node:timers/promises'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { fixture as sshFixture } from '../support/managed-ssh-fixture.ts'
@@ -537,7 +544,7 @@ async function mountedSetup(options: Parameters<typeof setup>[0] = {}) {
   const context = setup(options)
   const refreshed = await context.feature.refresh()
   if (!refreshed.ok) throw new Error(`refresh failed: ${refreshed.error.code}`)
-  expect(refreshed.value.mounted).toBe(true)
+  expect(refreshed.value.mounted).toBe(!options.grants?.filesOnlyCurrent)
   return { ...context, decision: refreshed.value }
 }
 
@@ -3115,6 +3122,7 @@ describe('installed SSH Files business check with simulated installation and in-
   async function business(flags: {
     old?: boolean
     missing?: boolean
+    filesOnlyCurrent?: () => boolean
     replace?: GrantReplace
     contextManifest?: (primary: string) => unknown
   } = {}) {
@@ -3145,14 +3153,133 @@ describe('installed SSH Files business check with simulated installation and in-
     const context = await mountedSetup({
       scope, manifest: flags.contextManifest?.(primary) ?? manifest, grants: {
         read: reader, supervisedReader: reader,
+        ...(flags.filesOnlyCurrent ? { filesOnlyCurrent: flags.filesOnlyCurrent } : {}),
         replace: flags.replace ?? (async () => { throw new Error('unexpected update') }),
       },
     })
-    const bridge = createRemoteFilesBridge(context.feature, context.transport.port)
+    const bridge = createRemoteFilesBridge(context.feature, context.transport.port, flags.filesOnlyCurrent)
     onTestFinished(async () => { await bridge.dispose(); await context.feature.dispose() })
     const input = { sessionId: origin.session, origin, environmentId: 'env-a', rootId: 'root-a', purpose: 'list' as const }
     return { ...f, ...context, channelPort: f.transport, bridge, input }
   }
+
+  it('keeps supervised composition tied to the Enhanced pair and installation consent', async () => {
+    const f = await business()
+    const { origin, sessionId, environmentId, rootId } = f.input
+    const pair = createEnhancedProviders({
+      file: { enforcement: f.host.enforcement, resolveInvocation: () => fail('invalid-ref', 'unused') },
+      sandbox: { base: argv => ({ argv }) },
+    })
+    if (!pair.ok) throw new Error(pair.error.code)
+    const original = f.ctx.get.bind(f.ctx)
+    vi.spyOn(f.ctx, 'get').mockImplementation((key => key === 'fs' ? pair.value.fs
+      : key === 'sandbox' ? pair.value.sandbox : original(key)) as typeof f.ctx.get)
+    const host = Object.assign(f.host, {
+      profile: f.identity.profile, enhanced: pair.value, providers: { fs: pair.value.fs, sandbox: pair.value.sandbox },
+      bindOpsGuard: () => () => {}, ownDispatch: () => {},
+    })
+    requireFeatureAdmission(host)
+    const settings = createInitialSettings({ values: { remoteEnvironments: true, remoteRiskConfirmed: true } })
+    let enabled = false
+    let consent = false
+    let version = 'cfg-1'
+    const load = vi.fn(() => f.store.load())
+    const register = vi.fn()
+    const created = await createFeatureComposition({
+      host, sessions: () => [{ id: origin.session, epoch: origin.epoch, header: f.session.header }],
+      rootsView: async () => fail('invalid-ref', 'unused'), settings: () => settings, applyInitialSettings: false,
+      remote: { transport: f.transport.port, toolRegistry: { register, unregister: vi.fn() } },
+      supervisedRemoteFiles: {
+        store: { load }, signal: new AbortController().signal, environment: fullSettings(),
+        manifest: manifestRaw({ bindings: [bindingA({ primary: f.session.header.cwd }), bindingB({ primary: f.session.header.cwd })] }),
+        enabled: () => enabled, riskConfirmed: () => consent,
+        current: (profile, deployment) => profile === f.identity.profile && deployment === version,
+      },
+    })
+    if (!created.ok) throw new Error(created.error.code)
+    const composition = created.value
+    onTestFinished(() => composition.dispose())
+    const reads = managedFiles(host, composition, { requirements: [] } as never, () => true,
+      () => ok({ current: () => true } as never), () => fail('invalid-ref', 'unused')).remote!
+    const list = () => reads.list(origin, { sessionId, environmentId, rootId }, featureBudget())
+    expect(await list()).toMatchObject({ ok: false })
+    enabled = true
+    expect(await list()).toMatchObject({ ok: false })
+    expect(load).not.toHaveBeenCalled()
+    consent = true
+    expect(await list()).toMatchObject({ ok: true })
+    expect(await composition.applySettings(createInitialSettings())).toMatchObject({ ok: false })
+    expect(register).not.toHaveBeenCalled()
+    expect(f.store.updates).toBe(0)
+    const open = f.transport.port.open
+    const probes = f.transport.calls.probe
+    vi.spyOn(f.transport.port, 'open').mockImplementationOnce(async (endpoint, budget) => {
+      const handle = await open(endpoint, budget)
+      consent = false
+      return handle
+    })
+    expect(await list()).toMatchObject({ ok: false })
+    expect(f.transport.calls.probe).toBe(probes)
+    expect(await list()).toMatchObject({ ok: false })
+    consent = true
+    version = 'cfg-2'
+    expect(await list()).toMatchObject({ ok: false })
+    version = 'cfg-1'
+    Object.assign(host.providers, { sandbox: {} })
+    expect(await list()).toMatchObject({ ok: false })
+    expect(f.transport.calls.open).toHaveLength(2)
+  })
+
+  async function restrictedBusiness() {
+    const activeRead = new AsyncLocalStorage<() => boolean>()
+    const generation = new AbortController()
+    const current = () => !generation.signal.aborted
+    const f = await business({ filesOnlyCurrent: () => current() && activeRead.getStore()?.() === true })
+    const privateReads = privateRemoteReads(f.bridge.authorization, { activeRead, signal: generation.signal })
+    const files = createFilesFeature({ gate: f.gate, remote: f.bridge.io, authorization: privateReads.authorization })
+    onTestFinished(() => files.dispose())
+    const reads = privateReads.bind(files)(current, () => current)
+    const { origin, sessionId, environmentId, rootId } = f.input
+    const root = { sessionId, environmentId, rootId, relativePath: '' }
+    return { ...f, reads, generation, origin, root }
+  }
+
+  it('admits only private list and search without a tool mount or mutation', async () => {
+    const f = await restrictedBusiness()
+    expect(await f.reads.list(f.origin, f.root, featureBudget())).toMatchObject({ ok: true })
+    expect(await f.reads.search(f.origin, { ...f.root, query: 'hel' }, featureBudget())).toMatchObject({ ok: true })
+    expect(f.feature.mountDecision()).toMatchObject({ mounted: false, tools: [] })
+    expect(f.feature.registeredTools()).toEqual([])
+    const count = f.channelPort.admitSsh.mock.calls.length
+    for (const purpose of ['preview', 'download'] as const) {
+      expect(await f.bridge.authorization.authorize({ ...f.input, purpose }, featureBudget())).toMatchObject({ ok: false })
+    }
+    for (const operation of [f.feature.bindRoot, f.feature.revokeBinding, f.feature.saveHostKey,
+      f.feature.scanHostKeys, f.feature.saveConnection, f.feature.removeConnection, f.feature.remoteCopy,
+      f.feature.remoteBash, f.feature.manage, f.feature.invokeTool]) {
+      expect(await (operation as () => Promise<unknown>)()).toMatchObject({ error: { code: 'remote-disabled' } })
+    }
+    expect(f.channelPort.admitSsh).toHaveBeenCalledTimes(count)
+  })
+
+  it('retires the generation during open before probe and rejects the next read', async () => {
+    const f = await restrictedBusiness()
+    const open = f.transport.port.open
+    let observed: AbortSignal | undefined
+    vi.spyOn(f.transport.port, 'open').mockImplementation(async (endpoint, budget) => {
+      observed = budget.signal
+      const result = await open(endpoint, budget)
+      f.generation.abort()
+      return result
+    })
+    expect(await f.reads.list(f.origin, f.root, featureBudget())).toMatchObject({ ok: false })
+    expect(f.transport.calls.open).toHaveLength(1)
+    expect(observed?.aborted).toBe(true)
+    expect(f.transport.calls.probe).toBe(0)
+    expect(f.transport.disposedHandles).toBe(1)
+    expect(await f.reads.list(f.origin, f.root, featureBudget())).toMatchObject({ ok: false })
+    expect(f.transport.calls.open).toHaveLength(1)
+  })
 
   it.each(['timeout', 'cancelled'] as const)('keeps the bridge probe budget during the Owner read (%s)', async code => {
     const f = await business()

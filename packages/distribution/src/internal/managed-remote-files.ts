@@ -14,7 +14,10 @@ export type BindRemoteReads = (current: Current, resolve: (origin: OriginRef) =>
 
 // Only the engine sees this wrapper. Neither the public bridge nor the
 // caller's request can acquire or populate the per-composition table.
-export function privateRemoteReads(port: RemoteFilesAuthorizationPort) {
+export function privateRemoteReads(port: RemoteFilesAuthorizationPort, restriction?: {
+  activeRead: import('node:async_hooks').AsyncLocalStorage<() => boolean>
+  signal: AbortSignal
+}) {
   const supervisedRemoteReads = new WeakMap<object, Current>()
   const authorization = Object.freeze({ ...port, supervisedRemoteReads })
   const bind = (files: FilesFeature): BindRemoteReads => {
@@ -42,11 +45,16 @@ export function privateRemoteReads(port: RemoteFilesAuthorizationPort) {
             Number.isFinite(deadlineMonoMs) && performance.now() < deadlineMonoMs && !signal.aborted && live()
           if (!valid()) return stale()
           const owned = Object.freeze({ ...input, origin })
+          let running = true
           supervisedRemoteReads.set(owned, valid)
           try {
-            const result = await method.call(files, owned, budget)
+            const result = restriction
+              ? await restriction.activeRead.run(() => running && valid(),
+                () => method.call(files, owned, { signal: AbortSignal.any([signal, restriction.signal]), deadlineMonoMs }))
+              : await method.call(files, owned, budget)
             return valid() ? result : stale()
           } finally {
+            running = false
             supervisedRemoteReads.delete(owned)
           }
         } catch {

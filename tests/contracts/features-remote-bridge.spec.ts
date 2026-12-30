@@ -141,6 +141,59 @@ function createBridgeFixture(files: Readonly<Record<string, Uint8Array>>) {
 }
 
 describe('protected SSH helper bridge', () => {
+  it.each([
+    ['abort', 'cancelled'], ['expired', 'timeout'], ['stale', 'endpoint-withheld'],
+    ['throw', 'endpoint-withheld'], ['cleanup', 'endpoint-withheld'], ['during', 'cancelled'],
+    ['success', undefined], ['ordinary', undefined], ['helper failure', 'connection-failed'],
+  ] as const)('guards the supervised helper handoff on %s', async (scenario, code) => {
+    const controller = new AbortController()
+    const b = { ...budget(), signal: controller.signal }
+    const dispose = vi.fn(async () => {
+      if (scenario === 'cleanup') throw new Error('offline cleanup')
+    })
+    const closeHelper = vi.fn(async () => {})
+    let live = true
+    const ssh = {
+      async open() {
+        if (scenario === 'abort' || scenario === 'ordinary') controller.abort()
+        if (scenario === 'expired') b.deadlineMonoMs = performance.now()
+        if (scenario === 'stale' || scenario === 'cleanup') live = false
+        return ok({ handle: 'opaque', dispose })
+      },
+      async dispose() {},
+    }
+    const filesOnlyCurrent = vi.fn(() => {
+      if (scenario === 'throw') throw new Error('offline source')
+      if (scenario === 'during') controller.abort()
+      return live
+    })
+    const openHelper = vi.fn(async () => {
+      if (scenario === 'helper failure') throw new Error('offline helper')
+      return ok({
+        generation: 'one', digest: AUTH, protocol: 1, currentGeneration: () => 'one',
+        confine: vi.fn(), probe: vi.fn(), spawn: vi.fn(), dispose: closeHelper,
+      })
+    })
+    const transport = createOpenSshTransportPort({
+      ssh: ssh as never, openHelper, current: async () => live,
+      ...(scenario === 'ordinary' ? {} : { filesOnlyCurrent }),
+    })
+    const result = await transport.open({ helper: { sha256: AUTH, protocol: 1 } } as never, b)
+    if (code) {
+      expect(result).toMatchObject({ ok: false, error: { code } })
+      expect(dispose).toHaveBeenCalledTimes(1)
+    } else {
+      if (!result.ok) throw new Error(result.error.code)
+      expect(dispose).not.toHaveBeenCalled()
+      await result.value.dispose()
+      await result.value.dispose()
+    }
+    await transport.dispose()
+    expect(openHelper).toHaveBeenCalledTimes(!code || scenario === 'helper failure' ? 1 : 0)
+    expect(closeHelper).toHaveBeenCalledTimes(code ? 0 : 1)
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
   it('uses only the bound helper, rechecks generation and cancellation after confinement, and refuses partial enforcement', async () => {
     const endpoint = { origin: ORIGIN, environmentId: 'env', rootId: 'root', connectionId: 'conn' as never,
       host: 'example.invalid', port: 22, path: '/srv', hostKey: 'pinned', configVersion: 'v1',

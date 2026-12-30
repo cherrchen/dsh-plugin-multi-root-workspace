@@ -674,6 +674,8 @@ export function enhancedBinding(ctx: Context, release: string) {
       return ok(frame.mutation)
     },
   }
+  const originalTools = unwrap(ctx.tools)
+  let verifyRemote: (() => boolean) | undefined
   async function mount(host: ManagedHost) {
     assertIdleOverlay(ctx, release)
     if (!host.enhanced || host.nativePlanA) return unavailable()
@@ -892,9 +894,11 @@ export function enhancedBinding(ctx: Context, release: string) {
     ctx.provide('fs', fs as never)
     ctx.provide('sandbox', sandbox as never)
     await ctx.plugin(MultiRootProviders, 'multiRootProviders')
-    return dispatch(host, current)
+    const mounted = dispatch(host, current)
+    if (mounted.ok) verifyRemote = () => current().tools === originalTools
+    return mounted
   }
-  return { options, mount }
+  return { options, mount, remoteCurrent: () => verifyRemote?.() === true }
 }
 
 /** Private supervised local Files port shape. Declared from exported surface

@@ -330,6 +330,7 @@ export type BoundHelper = Readonly<{
 }>
 
 export type OpenSshTransportOptions = Readonly<{
+  filesOnlyCurrent?: () => boolean
   current?: (endpoint: RemoteTransportEndpoint) => Promise<boolean>
   openGuest?: (endpoint: RemoteTransportEndpoint, connection: RemoteConnectionRecord, budget: Budget) => Promise<Result<GuestConnection>>
   openHelper?: (endpoint: RemoteTransportEndpoint, budget: Budget) => Promise<Result<BoundHelper>>
@@ -531,6 +532,23 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       if (!opened.ok) return opened
       const raw = opened.value
       if (endpoint.helper && endpoint.initiator?.backend !== 'wsl-bridge') {
+        if (options.filesOnlyCurrent) {
+          const interrupted = () => budget.signal.aborted
+            ? fail('cancelled', 'the SSH open was cancelled')
+            : !(performance.now() < budget.deadlineMonoMs)
+              ? fail('timeout', 'the SSH open deadline elapsed')
+              : undefined
+          let denied = interrupted()
+          if (!denied) {
+            let current = false
+            try { current = options.filesOnlyCurrent() === true } catch { /* withhold on missing evidence */ }
+            denied = interrupted() ?? (current ? undefined : fail('endpoint-withheld', 'the SSH source changed'))
+          }
+          if (denied) {
+            try { await raw.dispose() } catch { /* preserve the handoff failure */ }
+            return denied
+          }
+        }
         try {
           const result = await options.openHelper!(endpoint, budget)
           if (!result.ok || result.value.digest !== endpoint.helper.sha256 || result.value.protocol !== endpoint.helper.protocol
@@ -1131,6 +1149,7 @@ export function createNodeRemoteLocalIo(): RemoteLocalIoPort {
 export function createRemoteFilesBridge(
   remote: Pick<RemoteFeature, 'filesAuthorization' | 'filesEndpoint'>,
   transport: RemoteTransportPort,
+  filesOnlyCurrent?: () => boolean,
 ): RemoteFilesBridge {
   const transfers = new Map<string, RemoteTransfer>()
   const watches = new Set<() => void>()
@@ -1142,6 +1161,7 @@ export function createRemoteFilesBridge(
   const interrupted = (budget: Budget, signal = budget.signal, deadline = budget.deadlineMonoMs): Result<never> | undefined => {
     if (signal.aborted) return filesFailure('cancelled')
     if (!(performance.now() < deadline)) return filesFailure('timeout')
+    if (filesOnlyCurrent && !filesOnlyCurrent()) return filesFailure('binding-changed')
     if (disposed || signal !== budget.signal || deadline !== budget.deadlineMonoMs) return filesFailure('binding-changed')
     return undefined
   }
@@ -1226,7 +1246,7 @@ export function createRemoteFilesBridge(
     },
     async watch(input, listener) {
       const { origin } = input
-      if (disposed || !origin || origin.session !== input.sessionId) return filesFailure('invalid-request')
+      if (filesOnlyCurrent || disposed || !origin || origin.session !== input.sessionId) return filesFailure('invalid-request')
       const controller = new AbortController()
       const deadline = performance.now() + 60_000
       const stop = () => {

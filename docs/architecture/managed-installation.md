@@ -31,6 +31,8 @@ date: 2026-12-30
 
 受管启动对[操作要求](../../packages/distribution/src/internal/operation-needs.ts)逐行核验。`write` 及其六项已固定的可选文件效果沿用原摘要。其他已登记操作如有配置，必须匹配合同和拒绝范围，保留全部常规要求和每个条件下的能力下限。同一条件可拆成多行，单个能力数组内的标识须有效、唯一、已定义且未退役。启动时冻结包含附加约束的独立副本。缺少可选行不会阻止其他操作启动，未知行不能创建执行入口。每次实际调用仍须独立核验当前事实和准入。
 
+仅 Enhanced 从[原部署](../../src/production/managed-boot.ts)自有的 `inspectRemoteFiles(binding, profile)` 取得[冻结原件](../../src/production/managed-remote-deployment.ts)。管理方独立核验隔离只读连接库、控制面和清单，将开启与风险确认绑定安装、Profile 和清单版本，换代或撤回前中止原信号。私有 `installedRemoteDeployment(ctx)` 只读连接和主机密钥，不承接授权。缺证关闭，失配、异常或退役永久拒绝迟交付。[运行时](../../src/production/managed-remote-runtime.ts)只将有效输入交给[受管列举与搜索](./file-browsing-providers.md)，不启用远端工具。见[离线测试](../../tests/contracts/managed-remote-deployment.spec.ts)。
+
 ## 数据流与生命周期
 
 1. `verifyInstalledDistribution` 先检查管理方批准的归档 SHA-256，再用[发行包检查器](../../scripts/lib/packed-lifecycle.mjs)逐项核对独立安装目录的成员、权限、字节及包身份。加载前后核对目录和文件身份。依赖由受控宿主独立提供，包目录不得包含归档之外的文件，如嵌套依赖。

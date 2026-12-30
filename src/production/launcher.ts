@@ -11,7 +11,7 @@ import { managedBoot } from './managed-boot.ts'
 import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { bindManagedReminders, takeInheritedAuthority } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
-import { installedAuthority, stageAuthorityLaunch } from './installed-authority.ts'
+import { bindInstalledRemote, installedAuthority, revokeInstalledRemote, stageAuthorityLaunch } from './installed-authority.ts'
 import { installManagedSkillsProvider } from './managed-skills-provider.ts'
 import { createManagedRemotePanel } from './managed-remote-panel.ts'
 import { createManagedSkillsPanel } from './managed-skills-panel.ts'
@@ -43,13 +43,14 @@ export const confirmInstalledMigration: typeof import('./migration.ts').confirmI
   }
 
 /** Private supervised bootstrap, called by serveManagedChild before loader rows. */
-async function openInheritedHost(ctx: Context, legacyRoot: string) {
+async function openInheritedHost(ctx: Context, legacyRoot: string, world: object) {
   const launch = takeInheritedAuthority()
   if (!launch?.ticket) throw new Error('private-launch-required')
   stageAuthorityLaunch(ctx, {
     ...launch, supervisedEntry: true,
     budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
   })
+  bindInstalledRemote(ctx, world)
   const { openSupervised } = await import('./native.ts')
   return await openSupervised(ctx, legacyRoot)
 }
@@ -91,8 +92,9 @@ export async function serveInheritedHost(load: LoadWorld) {
     try {
       worktreeSettings = switches.prepare(world.ctx)
       legacyRoot = world.legacyRoot
-      instance = await openInheritedHost(world.ctx, legacyRoot)
+      instance = await openInheritedHost(world.ctx, legacyRoot, world)
     } catch (error) {
+      revokeInstalledRemote(world.ctx)
       try { worktreeSettings?.release() } finally { await world.release() }
       throw error
     }
@@ -140,6 +142,7 @@ export async function serveInheritedHost(load: LoadWorld) {
         await world.start(instance.host, instance.originOf, instance.files, instance.skills)
       },
       async release() {
+        revokeInstalledRemote(world.ctx)
         try { worktreeSettings.release() } finally {
           try { await releaseSkills?.() } finally {
             try { await instance.release() } finally { await world.release() }

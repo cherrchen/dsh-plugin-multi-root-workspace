@@ -540,6 +540,8 @@ export function supervisedRemoteReader(read: RemoteGrantPort['read'], check: Fil
 export type RemoteGrantPort = Readonly<{
   /** The original installed reader identity. Null means required but absent. */
   supervisedReader?: object | null
+  /** Additional restriction only. Never supplies reader identity or authorization. */
+  filesOnlyCurrent?: () => boolean
   read(origin: OriginRef, budget: Budget): Promise<Result<readonly RemoteGrantRecord[]>>
   replace(origin: OriginRef, record: RemoteGrantRecord, expected: Hash | null, budget: Budget): Promise<Result<true>>
 }>
@@ -1267,6 +1269,11 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
 
   const supervised = options.grants?.supervisedReader
   const verifyFiles = supervised && filesChecks.get(supervised)
+  const filesOnly = options.grants?.filesOnlyCurrent
+  const available = (): boolean => {
+    if (filesOnly === undefined) return true
+    try { return !disposedFlag && !!verifyFiles && filesOnly() === true } catch { return false }
+  }
   const grantSnapshots = new WeakMap<RemoteStoredState, readonly RemoteGrantRecord[]>()
 
   const readWindowsBinding = async (purpose?: 'mount'): Promise<Result<RemoteWindowsBinding | null>> => {
@@ -1294,7 +1301,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     origin?: OriginRef, budget?: Budget, checkProbe?: () => RemoteErrorCode | null,
   ): Promise<Result<RemoteStoredState>> => {
     try {
+      if (!available()) return fixedFailure('remote-disabled')
       const loaded = await store.load()
+      if (!available()) return fixedFailure('remote-disabled')
       const afterLoad = checkProbe?.()
       if (afterLoad) return fixedFailure(afterLoad)
       if (!loaded.ok) return fixedFailure('storage-failed')
@@ -1317,9 +1326,11 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
        if (!metadata.ok || !origin) return metadata
        const windows = await readWindowsBinding()
        if (!windows.ok) return windows
+       if (!available()) return fixedFailure('remote-disabled')
        const beforeRead = checkProbe?.()
        if (beforeRead) return fixedFailure(beforeRead)
        const records = await options.grants.read(origin, budget ?? { signal: AbortSignal.timeout(15000), deadlineMonoMs: nowMono() + 15000 })
+      if (!available()) return fixedFailure('remote-disabled')
       if (!records.ok) return fixedFailure('admission-denied')
       const grants: RemoteAuthorizationGrant[] = []
       for (const row of records.value) {
@@ -1523,7 +1534,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       actions,
       ...(optIns === undefined ? {} : { optIns }),
     })
-    if (!revalidated.ok && revalidated.error.code === 'endpoint-withheld') {
+    if (!filesOnly && !revalidated.ok && revalidated.error.code === 'endpoint-withheld') {
       await markGrantWithheld(origin, environmentId, rootId, 'endpoint-withheld')
     }
     return revalidated
@@ -1763,6 +1774,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         return ok(decision)
       }
     }
+    // Only the private Files path consumes this eligibility result.
+    if (filesOnly) return available() ? ok(next) : fixedFailure('remote-disabled')
     applyDecision(next)
     const fingerprint = authFingerprintOf(loaded.value)
     if (lastAuthFingerprint !== undefined && lastAuthFingerprint !== fingerprint) {
@@ -3463,6 +3476,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
     const purpose = request.purpose
+    if (filesOnly && purpose !== 'list' && purpose !== 'search') return fixedFailure('remote-disabled')
     if (purpose !== 'list' && purpose !== 'preview' && purpose !== 'search' && purpose !== 'download') {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
@@ -3506,8 +3520,9 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       if (!verifyFiles || !row || rows?.length !== 1 || row.incarnation !== grant.incarnation ||
         row.state !== 'registered' || request.origin !== original || request.purpose !== purpose ||
         !sameOrigin(request.origin, origin.value)) return fixedFailure('admission-denied')
+      if (!available()) return fixedFailure('remote-disabled')
       const checked = await verifyFiles(row, request, manifestResult.value.configVersion as Id)
-      if (!checked.ok || disposedFlag || !mounted || generation !== startedGeneration) return fixedFailure('admission-denied')
+      if (!checked.ok || disposedFlag || (filesOnly ? !available() : !mounted) || generation !== startedGeneration) return fixedFailure('admission-denied')
     }
     let capabilitiesResult: Result<RemoteTransportCapabilities>
     try {
@@ -3519,6 +3534,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     } catch (error) {
       return failRemote(error, 'connection-failed')
     }
+    if (!available()) return fixedFailure('remote-disabled')
     if (!capabilitiesResult.ok) return failRemote(capabilitiesResult.error, 'connection-failed')
     const capabilities = sanitizeCapabilities(capabilitiesResult.value)
     if (purpose === 'search' && capabilities['sftp-search-v1'] !== true) return fixedFailure('capability-missing')
@@ -3846,11 +3862,12 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     })
   }
 
+  const denied = async (): Promise<Result<never>> => fixedFailure('remote-disabled')
   const filesAuthorization: RemoteFilesAuthorizationPortShape = {
     authorize: authorizeFiles,
-    listBindings: listFilesBindings,
+    listBindings: filesOnly ? denied : listFilesBindings,
     probe: probeFilesBinding,
-    waitForAuthorizationChange: waitForAuthorizationChangeInternal,
+    waitForAuthorizationChange: filesOnly ? denied : waitForAuthorizationChangeInternal,
   }
 
   const disposeInternal = async (): Promise<void> => {
@@ -3884,23 +3901,23 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     get disposed() { return disposedFlag },
     mountDecision: () => decision,
     registeredTools: () => [...registered],
-    refresh: refreshInternal,
-    invokeTool: invokeToolInternal,
-    remoteCopy: directRemoteCopy,
-    remoteBash: directRemoteBash,
-     bindRoot: runBindRoot,
+    refresh: filesOnly ? async () => ok(decision) : refreshInternal,
+    invokeTool: filesOnly ? denied : invokeToolInternal,
+    remoteCopy: filesOnly ? denied : directRemoteCopy,
+    remoteBash: filesOnly ? denied : directRemoteBash,
+     bindRoot: filesOnly ? denied : runBindRoot,
      async invalidateInitiator(): Promise<void> {
        await closeTrackedFor(() => true, true)
        notifyWaiters()
      },
-     revokeBinding: revokeBindingInternal,
-    listGrants: listFilesBindings,
-    scanHostKeys: scanHostKeysInternal,
-    saveHostKey: saveHostKeyInternal,
-    saveConnection: saveConnectionInternal,
-    removeConnection: removeConnectionInternal,
-    manage: manageInternal,
-    waitForAuthorizationChange: waitForAuthorizationChangeInternal,
+     revokeBinding: filesOnly ? denied : revokeBindingInternal,
+    listGrants: filesOnly ? denied : listFilesBindings,
+    scanHostKeys: filesOnly ? denied : scanHostKeysInternal,
+    saveHostKey: filesOnly ? denied : saveHostKeyInternal,
+    saveConnection: filesOnly ? denied : saveConnectionInternal,
+    removeConnection: filesOnly ? denied : removeConnectionInternal,
+    manage: filesOnly ? denied : manageInternal,
+    waitForAuthorizationChange: filesOnly ? denied : waitForAuthorizationChangeInternal,
     dispose: disposeInternal,
   }
   return feature

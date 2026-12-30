@@ -74,7 +74,7 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 
 **受监督来源映射。** [native](../../src/production/native.ts) 从同一次 `supervisedFiles` 返回值分离可选的 `remote`，交给[私有适配器](../../src/production/managed-remote-source.ts)。[launcher](../../src/production/launcher.ts) 仅在有该来源时挂载受管远端面板，交给安装方的 Files 仍限本地。缺槽时不挂载，来源失效或 `current()` 抛错时以 `provider-unavailable` 拒绝，复核不重读来源以改判首因，已记录的在途中断优先；普通 Files、客户端与旧 Registry 均不补位。原会话引用与预算单独传入，严格解码后的会话必须与原引用一致。浏览授权摘要原样传递，不能替代业务授权与部署证明。见[离线适配与拒绝测试](../../tests/contracts/managed-remote-source.spec.ts)。
 
-可选槽已接线，但[生产运行时](../../src/production/runtime.ts) 尚未向组合提供远端元数据存储或存储目录，挂载面板本身不能使生产读取可用。受管搜索在每次列举目录和读取忽略文件前复核私有来源，失效即终止遍历。
+[生产运行时](../../src/production/runtime.ts)默认关闭受管远端读取。仅 Enhanced 可从[安装管理方](./managed-installation.md)取得绑定当前 Profile 和部署版本的显式开启、风险确认、清单及隔离只读连接库。[运行期复核](../../src/production/managed-remote-runtime.ts)检查原文件与沙箱实例、工具守卫和启动时的 SSH 依赖，失配即撤销该代输入。安装方撤回或换代时中止在途操作，迟到结果不得交付。仅允许单端列举和搜索，不迁移个人数据，不注册远端工具。受管搜索在每次列举目录和读取忽略文件前复核私有来源，失效即终止遍历。
 
 | 冻结端点 | 受管适配与限制 |
 | --- | --- |

@@ -6,12 +6,13 @@ import type { serveInheritedHost } from './launcher.ts'
 import * as Compat from '../compat.ts'
 import Scope from '../scope.ts'
 import { worktreeSettingsInstalled } from '../compat/worktree-settings.ts'
+import { captureRemoteSource, offerRemoteDeployment, type RemoteSource } from './managed-remote-deployment.ts'
 
 type Load = Parameters<typeof serveInheritedHost>[0]
 type World = Awaited<ReturnType<Load>>
 type Boot = Parameters<Parameters<Load>[1]['boot']>
 type Binding = Readonly<{ mode: Parameters<Load>[0]; epoch: object }>
-type Deployment = Pick<World, 'confirmRoots' | 'lookupApproved'> & {
+type Deployment = RemoteSource<Binding, Boot[1]> & Pick<World, 'confirmRoots' | 'lookupApproved'> & {
   host: Boot[0]
   settings: typeof import('@deepseek-ai/dsh-settings').default
   editor: object
@@ -33,6 +34,7 @@ export function managedBoot(source: Deployment): Load {
   if ((confirmRoots !== undefined && typeof confirmRoots !== 'function') ||
     (lookupApproved !== undefined && typeof lookupApproved !== 'function')) throw new Error('private-launch-required')
   const { boot, loadProfileDirectory, readProfilePatches } = host
+  const remote = captureRemoteSource(source)
   let used = false
   return async (mode, descriptor) => {
     if (used) throw new Error('invalid-composition')
@@ -52,6 +54,10 @@ export function managedBoot(source: Deployment): Load {
     check()
     if (!approved || approved.dir !== profile.dir || approved.installAnchor !== profile.installAnchor ||
       !approved.packageName || !approved.packageDir || !approved.patchPath || !legacyRoot) throw new Error('invalid-composition')
+    const { dir, installAnchor } = profile
+    const bindRemote = (() => {
+      try { return mode === 'enhanced' ? remote?.(binding, profile) : undefined } catch { return }
+    })()
     const insert = [
       { id: 'config-editor', name: 'cordis:editor' },
       { id: 'settings', name: 'cordis:settings' },
@@ -110,7 +116,7 @@ export function managedBoot(source: Deployment): Load {
     try {
       verify()
       if (worktreeSettingsInstalled(ctx)) throw new Error('invalid-composition')
-      return {
+      const world: World = {
         ctx, legacyRoot, release, managementCurrent,
         ...(confirmRoots && {
           confirmRoots: (review, signal) => guarded(signal, () => confirmRoots.call(source, review, signal)),
@@ -129,6 +135,14 @@ export function managedBoot(source: Deployment): Load {
           ready()
         },
       }
+      if (bindRemote) offerRemoteDeployment(world, (installation, live) => bindRemote(installation, () => {
+        verify()
+        const active = ctx.get('profileContext')
+        return !lost && !released && world.ctx === ctx && approval.profile === profile &&
+          profile.dir === dir && profile.installAnchor === installAnchor && !!active &&
+          (Reflect.get(active, symbols.original) ?? active) === (Reflect.get(profile, symbols.original) ?? profile) && live()
+      }))
+      return world
     } catch (error) {
       await release()
       throw error

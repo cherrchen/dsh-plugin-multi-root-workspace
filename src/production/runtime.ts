@@ -10,7 +10,8 @@
 
 import { isDeepStrictEqual } from 'node:util'
 import { createSessionRegistration } from './registration.ts'
-import { disposeInstalledAuthority, installedAuthority, observeColdOwner } from './installed-authority.ts'
+import { supervisedRemoteInput } from './managed-remote-runtime.ts'
+import { disposeInstalledAuthority, installedAuthority, installedRemoteDeployment, observeColdOwner } from './installed-authority.ts'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { Id, OriginRef, StoreId } from '@dsh-plugin-multi-root-workspace/domain'
 import type { Budget, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -446,7 +447,14 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
       return await hook.verify(input)
     },
   }
+  const remoteLease = enhanced && ticket ? installedRemoteDeployment(root) : undefined
+  const supervisedRemoteFiles = remoteLease && enhanced && ticket
+    ? supervisedRemoteInput(root, identity.profile, ticket.release, remoteLease, () => {
+      const state = managedHost.currentState()
+      return active() && authorityConnectedNow() && state.ready && state.effective === 'enhanced' && enhanced.remoteCurrent()
+    }) : undefined
   const compositionResult = await createFeatureComposition({
+    ...(supervisedRemoteFiles && { supervisedRemoteFiles }),
     host: managedHost,
     sessions,
     rootsView,
@@ -461,6 +469,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     applyInitialSettings: false,
   })
   if (!compositionResult.ok) {
+    remoteLease?.revoke()
     try { await managedHost.dispose() } catch { /* fixed cleanup */ }
     return compositionResult
   }
@@ -474,6 +483,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
       return token === sharedOps.feature.captureToken() && (!token || !!root.get('settings'))
     }, (frame, limit) => takeInstalledOps(managedHost, frame, limit))
     if (!attachedOps.ok) {
+      remoteLease?.revoke()
       try { await composition.dispose() } finally { await managedHost.dispose() }
       return attachedOps
     }
@@ -562,6 +572,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
           else runtimes.delete(root)
         }
         retireProductionIdentity(root, identity)
+        remoteLease?.revoke()
         controller.abort()
         let closed = true
         for (const unsubscribe of unsubscribers.splice(0).reverse()) {

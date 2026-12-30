@@ -9,6 +9,7 @@
  * and route a strict panel endpoint to this composition.
  */
 
+import { validateEnhancedPair } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import { privateRemoteReads } from './managed-remote-files.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
@@ -246,6 +247,16 @@ export type FeatureCompositionOptions = Readonly<{
   review?: FeatureReviewOptions
   ops?: FeatureOpsOptions
   remote?: FeatureRemoteOptions
+  /** Installation-owned, single-generation input. May only restrict supervised Files. */
+  supervisedRemoteFiles?: Readonly<{
+    store: Pick<RemoteSettingsStore, 'load'>
+    manifest: unknown
+    environment: RemoteSettings
+    signal: AbortSignal
+    current(profile: ManagedHost['profile'], version: string): boolean
+    enabled(): boolean
+    riskConfirmed(): boolean
+  }>
   /** Optional adapter override for LspRouter queries. */
   lsp?: Readonly<{ query?: LspQueryPort; hasProvider?: () => boolean | Promise<boolean>; configAvailable?: boolean; hasConfig?: () => boolean | Promise<boolean> }>
   featureRequestTimeoutMs?: number
@@ -590,7 +601,33 @@ export async function createFeatureComposition(
   })
 
   /* Remote feature and its transport/store adapters. */
-  const remoteOptions = options.remote ?? {}
+  const restricted = options.supervisedRemoteFiles
+  const hostPair = restricted && options.host.enhanced
+  const profile = restricted && options.host.profile
+  const protectedStore = restricted?.store
+  const generationManifest = restricted?.manifest
+  const version = plainRecord(generationManifest) ? generationManifest.configVersion : undefined
+  const remoteOptions: FeatureRemoteOptions = restricted ? {
+    ...options.remote, environment: restricted.environment, manifest: generationManifest,
+  } : options.remote ?? {}
+  const activeRead = new AsyncLocalStorage<() => boolean>()
+  const generationSignal = restricted?.signal
+  const installationCurrent = (): boolean => {
+    if (!restricted) return true
+    try {
+      return !disposed && featureAdmissionRequired(options.host) && !!hostPair && !options.host.nativePlanA &&
+        options.host.enhanced === hostPair && options.host.providers.fs === hostPair.fs &&
+        options.host.providers.sandbox === hostPair.sandbox && validateEnhancedPair(hostPair.fs, hostPair.sandbox).ok &&
+        !!profile && options.host.profile === profile && !!protectedStore && restricted.store === protectedStore &&
+        restricted.manifest === generationManifest && plainRecord(generationManifest) &&
+        typeof version === 'string' && generationManifest.configVersion === version &&
+        restricted.environment === remoteOptions.environment &&
+        generationSignal?.aborted === false && restricted.signal === generationSignal &&
+        restricted.current(profile, version) === true &&
+        restricted.enabled() === true && restricted.riskConfirmed() === true
+    } catch { return false }
+  }
+  const readCurrent = () => installationCurrent() && activeRead.getStore()?.() === true
   const windowsArtifacts = remoteOptions.windows?.artifacts ?? {}
   const systemRoot = windowsArtifacts.systemRoot ?? process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows'
   const openSshOptions: OpenSshPortOptions = platform === 'win32'
@@ -616,13 +653,20 @@ export async function createFeatureComposition(
       }
     : remoteOptions.openSshOptions ?? {}
   const openSsh = remoteOptions.openSsh ?? createOpenSshPort(openSshOptions)
-  const remoteStoreAvailable = remoteOptions.store !== undefined || remoteOptions.storeDirectory !== undefined
-    || (dataDirectory !== undefined && dataDirectory.length > 0)
-  const remoteStore: RemoteSettingsStore = remoteOptions.store
+  const remoteStoreAvailable = !restricted && (remoteOptions.store !== undefined || remoteOptions.storeDirectory !== undefined
+    || (dataDirectory !== undefined && dataDirectory.length > 0))
+  const remoteStore: RemoteSettingsStore = restricted ? {
+    async load() {
+      if (!protectedStore || !readCurrent()) return fail('remote-disabled', 'remote Files unavailable')
+      const result = await protectedStore.load()
+      return readCurrent() ? result : fail('remote-disabled', 'remote Files unavailable')
+    },
+    async update() { return fail('remote-disabled', 'read-only remote metadata') },
+  } : remoteOptions.store
     ?? (remoteOptions.storeDirectory ?? (dataDirectory === undefined ? undefined : join(dataDirectory, 'remote'))) !== undefined
       ? (remoteOptions.store ?? createFileRemoteStore(remoteOptions.storeDirectory ?? join(dataDirectory!, 'remote')))
       : createUnavailableRemoteStore()
-  const resolveRemoteConnection = remoteOptions.resolveConnection ?? (async (environmentId: string) => {
+  const resolveRemoteConnection = (restricted ? undefined : remoteOptions.resolveConnection) ?? (async (environmentId: string) => {
     const metadata = await remoteStore.load()
     if (!metadata.ok) return undefined
     return metadata.value.connections.find(connection => connection.environmentId === environmentId)
@@ -654,9 +698,11 @@ export async function createFeatureComposition(
   })
   const remoteTransport: RemoteTransportPort = remoteOptions.transport ?? createOpenSshTransportPort({
     ssh: openSsh,
+    ...(restricted ? { filesOnlyCurrent: readCurrent } : {}),
     openHelper: remoteOptions.openHelper ?? defaultOpenHelper,
     resolveConnection: resolveRemoteConnection,
     async current(endpoint) {
+      if (restricted && !readCurrent()) return false
       if (platform !== 'win32') return endpoint.initiator === undefined
       const active = await activeWindows()
       return !!active && endpoint.initiator?.backend === active.backend && endpoint.initiator.generation === active.generation
@@ -755,8 +801,12 @@ export async function createFeatureComposition(
 
   const remoteFeature = createRemoteFeature({
     store: remoteStore,
-    liveSettings: () => remoteSettingsFrom(currentSettings, remoteOptions.environment),
+    liveSettings: restricted ? () => ({
+      ...restricted.environment, mode: 'personal', enabled: readCurrent(), riskConfirmed: readCurrent(),
+      expectedProviderBrand: undefined,
+    }) : () => remoteSettingsFrom(currentSettings, remoteOptions.environment),
     grants: {
+      ...(restricted ? { filesOnlyCurrent: readCurrent } : {}),
       ...(featureAdmissionRequired(options.host) ? { supervisedReader: options.host.authority?.readRemoteGrants ?? null } : {}),
       async read(origin, budget) {
         const authority = options.host.authority
@@ -764,6 +814,7 @@ export async function createFeatureComposition(
         return authority.readRemoteGrants(origin, budget)
       },
       async replace(origin, record, expected, budget) {
+        if (restricted) return fail('remote-disabled', 'read-only remote binding')
         const authority = options.host.authority
         if (!authority?.readRemoteGrants) return fail('authority-unavailable', 'remote grants require a live Authority')
         if (!originStillLive(origin)) return fail('admission-changed', 'the remote binding origin session is no longer live')
@@ -875,15 +926,15 @@ export async function createFeatureComposition(
   })
 
   /* Files feature. */
-  const filesBridge = createRemoteFilesBridge(remoteFeature, remoteTransport)
+  const filesBridge = createRemoteFilesBridge(remoteFeature, remoteTransport, restricted ? readCurrent : undefined)
   const filesLocal = options.files?.local ?? adapters.localFiles
-  const filesRemoteIo = options.files?.remote ?? filesBridge.io
-  const filesAuthorization = options.files?.authorization ?? filesBridge.authorization
+  const filesRemoteIo = restricted ? filesBridge.io : options.files?.remote ?? filesBridge.io
+  const filesAuthorization = restricted ? filesBridge.authorization : options.files?.authorization ?? filesBridge.authorization
   const authority = options.host.authority
   const reader = authority?.readRemoteGrants
   const privateReads = featureAdmissionRequired(options.host) && reader &&
     filesRemoteIo === filesBridge.io && filesAuthorization === filesBridge.authorization
-    ? privateRemoteReads(filesAuthorization) : undefined
+    ? privateRemoteReads(filesAuthorization, restricted ? { activeRead, signal: restricted.signal } : undefined) : undefined
   const files = createFilesFeature({
     // Only the installed composition narrows its Files gate to the private
     // supervised slot; every other path keeps the ordinary gate identity.
@@ -1031,12 +1082,16 @@ export async function createFeatureComposition(
     if (disposed) return fail('host-disposed', 'the feature composition is disposed')
     const previousSettings = currentSettings
     const changedKeys = changedSettingsKeys(previousSettings, state)
+    if (restricted && [...changedKeys, ...explicitKeys].some(key =>
+      key === 'remoteEnvironments' || key === 'remoteMode' || key === 'remoteRiskConfirmed')) {
+      return fail('remote-disabled', 'remote settings are installation-owned')
+    }
     const liveKeys = new Set(previousSettings.liveKeys ?? [])
     const internalChangedKeys = changedKeys.filter(key => !liveKeys.has(key))
     const externalChangedKeys = changedKeys.filter(key => settingsWriteUnavailable.has(key))
     const externalExplicitKeys = explicitKeys.filter(key => settingsWriteUnavailable.has(key))
     const externalKeys = [...new Set([...externalChangedKeys, ...externalExplicitKeys])]
-    if (state.values.remoteEnvironments === true && !remoteStoreAvailable) {
+    if (!restricted && state.values.remoteEnvironments === true && !remoteStoreAvailable) {
       return fail('storage-failed', 'remote environments are enabled but no protected remote metadata store is configured')
     }
     if (!ownsOpsFeature && state.values.opsCompatibility !== currentSettings.values.opsCompatibility) return missingOpsWriter()
@@ -1665,6 +1720,9 @@ export async function createFeatureComposition(
 
   const featureRequest = async (input: HostFeatureRequest): Promise<Result<unknown>> => {
     if (disposed) return fail('host-disposed', 'the feature composition is disposed')
+    if (restricted && (input.feature === 'remote' || (typeof input.endpoint === 'string' && input.endpoint.startsWith('files.remote.')))) {
+      return fail('remote-disabled', 'remote Files require supervised dispatch')
+    }
     if (!FEATURE_NAMES.includes(input.feature)) return fail('invalid-request', 'unknown feature name')
     const route = routeContext(input.context)
     if (!route.ok) return route
@@ -1706,6 +1764,7 @@ export async function createFeatureComposition(
       if (!saved.ok) return saved
       return ok({ requiresRestart: applied.value.requiresRestart, view: createSettingsView(saved.value) })
     }
+    if (restricted && input.op.startsWith('remote.')) return fail('remote-disabled', 'remote management unavailable')
     if (input.op === 'remote.manage') {
       if (!plainRecord(input.body) || !hasOnlyBodyKeys(input.body, ['op', 'request'])) {
         return fail('invalid-arguments', 'remote.manage requires only op and request')
@@ -1907,7 +1966,7 @@ export async function createFeatureComposition(
     review,
     ops: opsFeature,
     remote: remoteFeature,
-    ...(windowsInitiator === undefined ? {} : { windowsInitiator }),
+    ...(restricted || windowsInitiator === undefined ? {} : { windowsInitiator }),
     filesRemoteBridge: filesBridge,
     get disposed() { return disposed },
     settings: () => currentSettings,
@@ -1934,7 +1993,7 @@ export async function createFeatureComposition(
     const verify = authorizer.authorize
     const probe = authorizer.probe
     registerRemoteReads(composition, (current, resolve) => bind(
-      () => !disposed && current() && composition.files === files && composition.remote === remoteFeature &&
+      () => !disposed && installationCurrent() && current() && composition.files === files && composition.remote === remoteFeature &&
         composition.filesRemoteBridge === filesBridge && options.host.authority === authority &&
         authority?.readRemoteGrants === reader && filesBridge.authorization === filesAuthorization &&
         filesAuthorization.authorize === authorize && filesBridge.io === filesRemoteIo &&
