@@ -194,6 +194,125 @@ describe('protected SSH helper bridge', () => {
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    ['denied', 'endpoint-withheld'], ['mismatch', 'endpoint-withheld'],
+    ['throw', 'connection-failed'], ['generation throws', 'connection-failed'],
+  ] as const)('preserves supervised helper failure despite cleanup errors: %s', async (mode, code) => {
+    const dispose = vi.fn(async () => { throw new Error('raw cleanup') })
+    const cleanup = vi.fn(async () => { throw new Error('helper cleanup') })
+    const transport = createOpenSshTransportPort({
+      filesOnlyCurrent: () => true,
+      ssh: { open: async () => ok({ handle: 'h', dispose }), dispose: vi.fn() } as never,
+      openHelper: async () => {
+        if (mode === 'denied') return fail('connection-failed', 'offline')
+        if (mode === 'throw') throw new Error('offline')
+        return ok({
+          digest: AUTH, protocol: 1, generation: 'one', dispose: cleanup,
+          currentGeneration() {
+            if (mode === 'generation throws') throw new Error('offline')
+            return 'two'
+          },
+          confine: vi.fn(), probe: vi.fn(), spawn: vi.fn(),
+        })
+      },
+    })
+    await expect(transport.open({ helper: { sha256: AUTH, protocol: 1 } } as never, budget()))
+      .resolves.toMatchObject({ ok: false, error: { code } })
+    await transport.dispose()
+    expect(cleanup).toHaveBeenCalledTimes(mode === 'denied' || mode === 'throw' ? 0 : 1)
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['raw', 'shutdown'], ['helper', 'shutdown'], ['raw', 'revoke'], ['helper', 'revoke'],
+  ] as const)('withholds a late %s after %s and drains the opening', async (stage, reason) => {
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const cleanup = Promise.withResolvers<void>()
+    const pause = async () => { entered.resolve(); await resume.promise }
+    const dispose = vi.fn(() => cleanup.promise)
+    const shutdown = vi.fn(async () => {})
+    const helper = vi.fn(async () => {})
+    let live = true
+    const open = vi.fn(async () => {
+      if (stage === 'raw') await pause()
+      return ok({ handle: 'h', dispose })
+    })
+    const openHelper = vi.fn(async () => {
+      await pause()
+      return ok({
+        digest: AUTH, protocol: 1, generation: 'one', currentGeneration: () => 'one',
+        confine: vi.fn(), probe: vi.fn(), spawn: vi.fn(), dispose: helper,
+      })
+    })
+    const transport = createOpenSshTransportPort({
+      filesOnlyCurrent: () => live, ssh: { open, dispose: shutdown } as never, openHelper,
+    })
+    const request = () => transport.open({ helper: { sha256: AUTH, protocol: 1 } } as never, budget())
+    const opening = request()
+    await entered.promise
+    const done = vi.fn()
+    if (reason === 'revoke') live = false
+    const closing = reason === 'shutdown' ? transport.dispose().then(done) : undefined
+    if (closing) await expect(request()).resolves.toMatchObject({ ok: false })
+    await tick()
+    expect(done).not.toHaveBeenCalled()
+    resume.resolve()
+    await tick()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(shutdown).not.toHaveBeenCalled()
+    expect(done).not.toHaveBeenCalled()
+    cleanup.resolve()
+    await expect(opening).resolves.toMatchObject({ error: { code: 'endpoint-withheld' } })
+    await closing
+    await transport.dispose()
+    await expect(request()).resolves.toMatchObject({ ok: false })
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(openHelper).toHaveBeenCalledTimes(stage === 'helper' ? 1 : 0)
+    expect(helper).toHaveBeenCalledTimes(stage === 'helper' ? 1 : 0)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(shutdown).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['transport', 'close', 'handle'])('joins supervised cleanup started by %s', async first => {
+    const raw = Promise.withResolvers<void>()
+    const port = Promise.withResolvers<void>()
+    const dispose = vi.fn(() => raw.promise)
+    const shutdown = vi.fn(() => port.promise)
+    const cleanup = vi.fn(async () => {})
+    const transport = createOpenSshTransportPort({
+      filesOnlyCurrent: () => true,
+      ssh: { open: async () => ok({ handle: 'h', dispose }), dispose: shutdown } as never,
+      openHelper: async () => ok({
+        digest: AUTH, protocol: 1, generation: 'one', currentGeneration: () => 'one',
+        confine: vi.fn(), probe: vi.fn(), spawn: vi.fn(), dispose: cleanup,
+      }),
+    })
+    const opened = await transport.open({ helper: { sha256: AUTH, protocol: 1 } } as never, budget())
+    if (!opened.ok) throw new Error(opened.error.code)
+    const close = () => transport.close(opened.value.handle)
+    const handle = () => opened.value.dispose()
+    const stop = () => transport.dispose()
+    const finished = vi.fn()
+    const start = first === 'transport' ? stop : first === 'close' ? close : handle
+    const initial = start().then(finished)
+    await tick()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    const joins = [stop, stop, close, handle].map(run => run().then(finished))
+    await tick()
+    expect(finished).not.toHaveBeenCalled()
+    expect(shutdown).not.toHaveBeenCalled()
+    raw.resolve()
+    await tick()
+    expect(finished).toHaveBeenCalledTimes(first === 'transport' ? 2 : 3)
+    expect(shutdown).toHaveBeenCalledTimes(1)
+    port.resolve()
+    await Promise.all([initial, ...joins])
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(shutdown).toHaveBeenCalledTimes(1)
+  })
+
   it('uses only the bound helper, rechecks generation and cancellation after confinement, and refuses partial enforcement', async () => {
     const endpoint = { origin: ORIGIN, environmentId: 'env', rootId: 'root', connectionId: 'conn' as never,
       host: 'example.invalid', port: 22, path: '/srv', hostKey: 'pinned', configVersion: 'v1',

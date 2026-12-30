@@ -516,6 +516,24 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
     return relativePath.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..')
   }
 
+  const releases = new Map<Opaque, Promise<void>>()
+  const openings = new Set<Promise<void>>()
+  let shutdown: Promise<void> | undefined
+  const drainStages = async (raw?: OpenSshHandle): Promise<void> => {
+    const closing: PendingStage[] = []
+    for (const [key, pending] of [...stages]) {
+      if (raw && !key.startsWith(`${raw.handle}\u0000`)) continue
+      stages.delete(key)
+      pending.controller.abort()
+      pending.ended = true
+      if (pending.failure === undefined) pending.failure = new Error('cancelled')
+      for (const resolveWait of pending.waiters.splice(0)) resolveWait()
+      for (const resolveWait of pending.drainWaiters.splice(0)) resolveWait()
+      closing.push(pending)
+    }
+    await Promise.all(closing.map(async pending => { await pending.done.catch(() => undefined) }))
+  }
+
   const transport: RemoteTransportPort & { dispose(): Promise<void> } = {
     async capabilities() {
       const raw = await ssh.capabilities()
@@ -527,54 +545,81 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
       return result.ok ? ok(result.value.map(hostKeyCandidate)) : result
     },
     async open(endpoint, budget) {
-      if (endpoint.helper && endpoint.initiator?.backend !== 'wsl-bridge' && !options.openHelper) return fail('capability-missing', 'the protected SSH helper is unavailable')
-      const opened = await mapOpen(endpoint, budget)
-      if (!opened.ok) return opened
-      const raw = opened.value
-      if (endpoint.helper && endpoint.initiator?.backend !== 'wsl-bridge') {
-        if (options.filesOnlyCurrent) {
+      if (shutdown) return fail('endpoint-withheld', 'the SSH transport is closing')
+      const opening = options.filesOnlyCurrent ? Promise.withResolvers<void>() : undefined
+      if (opening) openings.add(opening.promise)
+      try {
+        if (endpoint.helper && endpoint.initiator?.backend !== 'wsl-bridge' && !options.openHelper) return fail('capability-missing', 'the protected SSH helper is unavailable')
+        const opened = await mapOpen(endpoint, budget)
+        if (!opened.ok) return opened
+        const raw = opened.value
+        const checkSource = () => {
+          if (!options.filesOnlyCurrent) return undefined
           const interrupted = () => budget.signal.aborted
             ? fail('cancelled', 'the SSH open was cancelled')
             : !(performance.now() < budget.deadlineMonoMs)
               ? fail('timeout', 'the SSH open deadline elapsed')
-              : undefined
-          let denied = interrupted()
-          if (!denied) {
-            let current = false
-            try { current = options.filesOnlyCurrent() === true } catch { /* withhold on missing evidence */ }
-            denied = interrupted() ?? (current ? undefined : fail('endpoint-withheld', 'the SSH source changed'))
+              : shutdown ? fail('endpoint-withheld', 'the SSH transport is closing') : undefined
+          const denied = interrupted()
+          if (denied) return denied
+          let current = false
+          try { current = options.filesOnlyCurrent() === true } catch { /* withhold on missing evidence */ }
+          return interrupted() ?? (current ? undefined : fail('endpoint-withheld', 'the SSH source changed'))
+        }
+        const denied = checkSource()
+        if (denied) {
+          try { await release(raw) } catch { /* preserve the handoff failure */ }
+          return denied
+        }
+        if (endpoint.helper && endpoint.initiator?.backend !== 'wsl-bridge') {
+          let candidate: BoundHelper | undefined
+          const discard = async () => {
+            try { await candidate?.dispose() } catch { /* preserve the opening failure */ }
+            try { await raw.dispose() } catch { /* preserve the opening failure */ }
           }
-          if (denied) {
-            try { await raw.dispose() } catch { /* preserve the handoff failure */ }
-            return denied
+          try {
+            const result = await options.openHelper!(endpoint, budget)
+            if (result.ok) candidate = result.value
+            if (!result.ok || result.value.digest !== endpoint.helper.sha256 || result.value.protocol !== endpoint.helper.protocol
+              || !result.value.generation || result.value.generation !== result.value.currentGeneration()) {
+              if (options.filesOnlyCurrent) await discard()
+              else {
+                if (result.ok) await result.value.dispose()
+                await raw.dispose()
+              }
+              return fail('endpoint-withheld', 'the SSH helper identity is unavailable')
+            }
+            const stale = checkSource()
+            if (stale) {
+              await discard()
+              return stale
+            }
+            helpers.set(raw.handle, { session: result.value, endpoint })
+          } catch {
+            if (options.filesOnlyCurrent) await discard()
+            else await raw.dispose()
+            return fail('connection-failed', 'the SSH helper could not be opened')
           }
         }
-        try {
-          const result = await options.openHelper!(endpoint, budget)
-          if (!result.ok || result.value.digest !== endpoint.helper.sha256 || result.value.protocol !== endpoint.helper.protocol
-            || !result.value.generation || result.value.generation !== result.value.currentGeneration()) {
-            if (result.ok) await result.value.dispose()
-            await raw.dispose()
-            return fail('endpoint-withheld', 'the SSH helper identity is unavailable')
-          }
-          helpers.set(raw.handle, { session: result.value, endpoint })
-        } catch {
-          await raw.dispose()
-          return fail('connection-failed', 'the SSH helper could not be opened')
+        endpoints.set(raw.handle, endpoint)
+        handles.set(raw.handle, raw)
+        return ok({
+          handle: raw.handle,
+          canPublishNew: raw.canPublishNew === true,
+          async dispose(): Promise<void> {
+            if (options.filesOnlyCurrent) return transport.close(raw.handle)
+            const current = handles.get(raw.handle)
+            if (current === undefined) return
+            handles.delete(raw.handle)
+            await release(current)
+          },
+        })
+      } finally {
+        if (opening) {
+          openings.delete(opening.promise)
+          opening.resolve()
         }
       }
-      endpoints.set(raw.handle, endpoint)
-      handles.set(raw.handle, raw)
-      return ok({
-        handle: raw.handle,
-        canPublishNew: raw.canPublishNew === true,
-        async dispose(): Promise<void> {
-          const current = handles.get(raw.handle)
-          if (current === undefined) return
-          handles.delete(raw.handle)
-          await release(current)
-        },
-      })
     },
     async probe(handle, path, budget) {
       const raw = await lookup(handle)
@@ -809,34 +854,31 @@ export function createOpenSshTransportPort(options: OpenSshTransportOptions): Re
     },
     async close(handle) {
       const raw = handles.get(handle)
-      if (raw === undefined) return
+      if (!raw) return releases.get(handle)
       handles.delete(handle)
-      const closing: PendingStage[] = []
-      for (const [key, pending] of [...stages]) {
-        if (!key.startsWith(`${raw.handle}\u0000`)) continue
-        stages.delete(key)
-        pending.controller.abort()
-        pending.ended = true
-        if (pending.failure === undefined) pending.failure = new Error('cancelled')
-        for (const resolveWait of pending.waiters.splice(0)) resolveWait()
-        for (const resolveWait of pending.drainWaiters.splice(0)) resolveWait()
-        closing.push(pending)
+      if (options.filesOnlyCurrent) {
+        // Publish before aborting stages or invoking any cleanup callback.
+        const pending = Promise.resolve().then(async () => {
+          await drainStages(raw)
+          await release(raw)
+        }).finally(() => releases.delete(handle))
+        releases.set(handle, pending)
+        return pending
       }
-      await Promise.all(closing.map(async pending => { await pending.done.catch(() => undefined) }))
+      await drainStages(raw)
       await release(raw)
     },
     async dispose(): Promise<void> {
-      const closing: PendingStage[] = []
-      for (const [key, pending] of [...stages]) {
-        stages.delete(key)
-        pending.controller.abort()
-        pending.ended = true
-        if (pending.failure === undefined) pending.failure = new Error('cancelled')
-        for (const resolveWait of pending.waiters.splice(0)) resolveWait()
-        for (const resolveWait of pending.drainWaiters.splice(0)) resolveWait()
-        closing.push(pending)
+      if (options.filesOnlyCurrent) {
+        shutdown ??= Promise.resolve().then(async () => {
+          const pending = [...releases.values(), ...Array.from(handles.keys(), handle => transport.close(handle))]
+          await Promise.allSettled([...pending, ...openings])
+          await drainStages()
+          await ssh.dispose()
+        })
+        return shutdown
       }
-      await Promise.all(closing.map(async pending => { await pending.done.catch(() => undefined) }))
+      await drainStages()
       for (const raw of [...handles.values()]) {
         try { await release(raw) } catch { /* fixed cleanup */ }
       }
