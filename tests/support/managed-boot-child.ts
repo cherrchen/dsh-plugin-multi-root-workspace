@@ -45,8 +45,7 @@ writeFileSync(join(dir, 'cordis.yml'), '[]')
 const fromBoot = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-app-boot/package.json'))
 const fromHost = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'))
 const editor = (await import(pathToFileURL(fromBoot.resolve('@deepseek-ai/dsh-config-editor')).href)).default
-const packed = process.argv[4]
-const expected = process.argv[5]
+const [packed, expected] = process.argv.slice(variant === 'grant-restart' ? 5 : 4)
 const entry = packed ? new URL(packed) : new URL('../../lib/authority-launcher.js', import.meta.url)
 let loaded: string | undefined
 const hooks = packed && registerHooks({
@@ -103,15 +102,54 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
     if (variant === 'start-failure') throw new Error('start failed')
     const execute = async (name: string, args: unknown) => await executeTool(ctx, {
       callId: randomUUID(), name, args, agent: { session } as never, signal: AbortSignal.timeout(20_000),
-    }) as { isError?: boolean }
+    }) as { isError?: boolean; error?: { message?: string } }
     if (variant?.startsWith('file-')) {
       const { checkManagedFileDispatch } = await import('./managed-file-dispatch.ts')
       await checkManagedFileDispatch(ctx, session, base, binding.mode, variant, execute)
     }
-    if (variant === 'revoked' || variant === 'success') {
+    if (variant === 'revoked' || variant === 'success' || variant === 'grant-restart') {
       await ctx.plugin(await import(pathToFileURL(fromHost.resolve('@deepseek-ai/dsh-tool-fs')).href) as never, {
         write: true, read: false, readImage: false, edit: false, applyPatch: false,
       } as never)
+      if (variant === 'grant-restart') {
+        const command = async (input: string) => (await ctx.commands.execute({ session } as never,
+          '/workspace-folders ' + input, [], AbortSignal.timeout(20_000)))?.result
+        const extra = process.argv[4]!
+        const { assertOutsideTempGrants } = await import('./temp-workspace.ts')
+        assertOutsideTempGrants(extra)
+        const write = (root: string, name: string) => execute('write', { file_path: join(root, name), content: binding.mode })
+        const mark = (step: string) => writeFileSync(join(base, 'grant-step'), step)
+        const refused = async (name: string, reason: string) => {
+          mark(name)
+          const result = await write(extra, name)
+          if (!result.isError || result.error?.message !== reason || existsSync(join(extra, name))) {
+            throw new Error('unexpected write result')
+          }
+        }
+        if (binding.mode === 'native') {
+          mark('add')
+          if ((await command('add "' + extra + '" --read-write'))?.kind !== 'success') throw new Error('add failed')
+        } else {
+          await refused('before', 'restore-required')
+          mark('cancel')
+          if ((await command('restore 1'))?.kind !== 'error') throw new Error('expected cancellation')
+          await refused('cancelled', 'restore-required')
+          mark('restore')
+          if ((await command('restore 1'))?.kind !== 'success') throw new Error('restore failed')
+        }
+        mark('write-' + binding.mode)
+        if ((await write(extra, binding.mode)).isError) throw new Error('granted write failed')
+        if (binding.mode === 'enhanced') {
+          mark('downgrade')
+          if ((await command('access 1 read-only'))?.kind !== 'success') throw new Error('downgrade failed')
+          await refused('withdrawn', 'admission-denied')
+          mark('control')
+          if ((await write(dir, 'control')).isError) throw new Error('primary write failed')
+        }
+        mark('done-' + binding.mode)
+      }
+    }
+    if (variant === 'revoked' || variant === 'success') {
       const target = join(dir, 'write-' + binding.mode)
       const result = await execute('write', { file_path: target, content: binding.mode })
       if (result.isError || readFileSync(target, 'utf8') !== binding.mode) throw new Error('write control failed')
@@ -237,6 +275,17 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
     await ctx.settings.mutate('multi-root-worktrees', [{ op: 'set', path: ['enabled'], value: true }])
     writeFileSync(join(base, 'started-' + binding.mode), 'yes', { flag: 'wx' })
   },
+}
+if (variant === 'grant-restart') {
+  let cancelled = false
+  deployment.confirmRoots = async ({ intent, plan, request }) => {
+    if (intent.kind === 'restore' && !cancelled) {
+      cancelled = true
+      writeFileSync(join(base, 'cancelled-restore'), 'yes', { flag: 'wx' })
+      return null
+    }
+    return { id: plan.id, digest: plan.digest, request }
+  }
 }
 if (variant?.startsWith('file-')) {
   deployment.confirmRoots = async ({ plan, request }) => ({ id: plan.id, digest: plan.digest, request })

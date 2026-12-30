@@ -37,7 +37,7 @@ export async function installCli(base: string, artifact: ReturnType<typeof asHas
   return { options, plan, root, legacy, endpointDirectory }
 }
 
-export async function supervisedBootFixture(base: string, variant: string, media?: Awaited<ReturnType<typeof bootMedia>>) {
+export async function supervisedBootFixture(base: string, variant: string, media?: Awaited<ReturnType<typeof bootMedia>>, extra?: string) {
   const artifact = media ? asHash(media.sha256) : sha256Hex('cli')
   const installed = await installCli(base, artifact)
   const { plan, root } = installed
@@ -75,7 +75,7 @@ export async function supervisedBootFixture(base: string, variant: string, media
   let confirmed = false
   const launch = {
     entry: fileURLToPath(new URL('../support/managed-boot-child.ts', import.meta.url)),
-    args: [base, variant, ...(media ? [media.url, media.expected] : [])],
+    args: [base, variant, ...(extra ? [extra] : []), ...(media ? [media.url, media.expected] : [])],
     execArgv: [...NODE_CHILD_WARNING_ARGS, '--import', 'tsx/esm', '--import', pathToFileURL(SOURCE_LOADER_PATH).href],
     confirm: async () => true,
     readVerifiedCatalog: () => bytes,

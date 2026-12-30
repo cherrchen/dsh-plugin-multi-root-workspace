@@ -19,6 +19,8 @@ date: 2026-12-30
 
 用 `[s6r-test]` 或在 Actions 选择 develop 触发[开发检查](../../.github/workflows/s6r-dev.yml)。八个并行作业覆盖 Authority、迁移、Linux 和 macOS 受管启动、Windows 原生 Authority 与受管启动、管理界面和驱动。macOS 启动独占运行器，两台 macOS 均启用原生校验。仅汇总同提交、同次尝试的八份摘要。两个面板套件的四项迟到回执及一项仅移除 SSH 登记须各通过一次。Linux 独立 ext4 卷、macOS 和 `windows-2025` 的 [Owner 登记回归](../../tests/integration/authority-owner.spec.ts)核对同代幸存域及接管后的重新登记，跳过、重复或未通过均阻断作业。
 
+三个系统的[受管启动回归](../../tests/integration/managed-boot.integration.spec.ts)逐名核对 17 项。跨模式接管用同一安装和真实工具派发，核验 Native 授权后 Enhanced 在确认恢复前及取消恢复后均拒写，确认后可写。降为只读后附加根拒写、主根仍可写。核对文件、提交序列和双方退役状态。能力证明及交互确认由夹具提供。
+
 三端[原生激活夹具](../../tests/support/inherited-native.ts)的每次独立面板修改共用一个 20 秒信号完成提交和刷新，回执查证另限 3 秒，整例限 60 秒。`native-fixture` 的 `native-refresh` 记录仅含阶段、固定结果、耗时和检查标志。须注入一次刷新失败，回执关联唯一提交，读回只读状态，拒写且文件不变。取消或超时不能代替验证，缺记录时不能按总耗时推断原因。
 
 三个系统的 Authority 作业逐项核对[Owner 清理](../../tests/integration/owner-cleanup.spec.ts)的十一项和[装配清理](../../tests/integration/authority-host-cleanup.spec.ts)的十七项。Linux 与 macOS 核对[租约竞争](../../tests/integration/platform-lease-contention.spec.ts)四项。Windows 另核对[异常脱敏](../../tests/integration/windows-redaction.spec.ts)三项、[目录固定](../../tests/integration/windows-directory-pin.spec.ts)两项与[释放失败](../../tests/integration/ntfs-release.spec.ts)一项。macOS 的 `native-macos` 作业核对[实时 ACL 观察](../../tests/integration/darwin-acl.spec.ts)四项，须在 arm64 上执行。每项须恰好通过一次，各文件须全部通过。详情见作业回执的 `platformChecks`。模拟回执和平台实测分别记录。
@@ -43,7 +45,7 @@ Windows 九回执旅程用 `DSH_WORKTREE_TRACE=time` 记录分段同步栈采样
 
 Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 
-Linux Authority 逐文件检查下表十七组。低于下限、漏跑、跳过或失败均阻断。调用与派发、受管命令队列、Skills 批内撤回、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
+Linux Authority 逐文件检查下表二十组。低于下限、漏跑、跳过或失败均阻断。调用与派发、受管命令队列、安装 Owner 退役、根变更与客户端回执、Skills 批内撤回、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
 
 Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-windows` 核对受管装配的模式、套件和标题。Native、Enhanced 各 42 项，另验真实 DSH guard 拒绝及从临时 SQLite Owner 读取视图后缺受信票据的拒绝。每项须恰好通过一次，顺序不限。按提交和尝试号分存首次失败及重试。
 
@@ -58,6 +60,9 @@ Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-
 | [安装操作要求](../../tests/contracts/managed-operation-needs-stage6.spec.ts) | 60 | 49 条操作、缺少可选项、附加约束、旧表、无效标识、未知项与不可变快照，逐项匹配完整标题 |
 | [调用与派发](../../tests/contracts/managed-dispatch-stage6.spec.ts) | 118 | 分别核对原 103 项和全部 118 项摘要。原有调用、嵌套、参数、信号、操作要求及 OPS 复核不变。新增前台 Bash 模拟准入各模式 4 项、退役 7 项 |
 | [受管命令队列](../../tests/contracts/managed-command-queue.spec.ts) | 14 | 两种模式各七项。真实工具队列配合模拟执行端，核对顺序、取消、预算、重复调用标识、关闭和失证，不启动终端 |
+| [安装 Owner 退役](../../tests/contracts/installed-owner-retirement.spec.ts) | 17 | 真实 Authority 附着与 SQLite，模拟安装边界和退出见证，核验有序退役、拒绝和重开 |
+| [根变更回执](../../tests/managed-root-receipts.spec.ts) | 11 | 管理投影与命令使用受控端口，核对迟到列表、同键确认、提交与未知结果 |
+| [客户端回执](../../tests/client-root-receipts.spec.tsx) | 5 | 同会话双对话框共用模拟面板客户端，在 jsdom 核对回执先后和待查期间拒绝修改 |
 | [Host 与调度](../../tests/integration/lifecycle-hosts.integration.spec.ts) | 9 | Host 夹具、实际 DSH 写工具与 guard 接缝、过期投影、能力条件与混合 Provider 拒绝 |
 | [已安装的会话身份](../../tests/contracts/managed-session-ids-stage6.spec.ts) | 36 | 两种模式下的原始标识、连接内映射、提案来源和过期拒绝，使用模拟端口 |
 | [已安装的调用身份](../../tests/contracts/managed-call-ids-stage6.spec.ts) | 78 | 分别核对原 69 项与全部 78 项摘要，新增 9 项检查移动的有序双端绑定及失效拒绝。两种模式下的原始标识、重复调用、父子关系、单次消费和失效拒绝，使用模拟端口 |
@@ -97,7 +102,7 @@ Linux 迁移作业还检查以下两组。
 
 改制品工作流、清单、分片复算、产品对账、受管启动管理、Windows 介质或 SQLite 身份检查时，用 `[s6r-media]` 触发[双包检查](../../.github/workflows/s6r-media.yml)。Linux 按开发 pin 干净构建一次。三端复核同一对归档、来源、环境、隔离、声明和安装消费。逐次留存构建与分步结果，缺失或失败不计通过，不登记认证。
 
-三端以本机 DSH 和[夹具](../../tests/support/managed-boot-media.ts)按 `DSH_TEST_BOOT_MEDIA` 选择 `scoped` 或 `alias`，核对检出、安装目录与子入口字节。每包逐名查 16 项。十项端口经 `manageInstalledProfile` 启动同包父子进程，六项用源码监督器。重启确认、批准、回执索引和旧写入方排除均为模拟。
+三端以本机 DSH 和[夹具](../../tests/support/managed-boot-media.ts)按 `DSH_TEST_BOOT_MEDIA` 选择 `scoped` 或 `alias`，核对检出、安装目录与子入口字节。每包逐名查 17 项。十项端口经 `manageInstalledProfile` 启动同包父子进程，七项用源码监督器。重启确认、批准、回执索引和旧写入方排除均为模拟。
 
 ### 工程门禁和环境清单
 

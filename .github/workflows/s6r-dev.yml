@@ -41,6 +41,9 @@ jobs:
               tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/managed-dispatch-stage6.spec.ts
               tests/contracts/managed-command-queue.spec.ts
+              tests/contracts/installed-owner-retirement.spec.ts
+              tests/managed-root-receipts.spec.ts
+              tests/client-root-receipts.spec.tsx
               tests/integration/lifecycle-hosts.integration.spec.ts
               tests/contracts/files-context-stage6.spec.ts
               tests/contracts/files-service-scope-stage6.spec.ts
@@ -519,6 +522,9 @@ jobs:
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
           const managedQueue = casePaths('tests/contracts/managed-command-queue.spec.ts')
           const skillsWithdrawal = casePaths('tests/managed-skills-withdrawal.spec.ts')
+          const ownerRetirement = casePaths('tests/contracts/installed-owner-retirement.spec.ts')
+          const rootReceipts = casePaths('tests/managed-root-receipts.spec.ts')
+          const clientReceipts = casePaths('tests/client-root-receipts.spec.tsx')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
           const cliCases = casePaths('tests/engineering/certification-cli-cases.spec.ts')
           const cliPlan = casePaths('tests/engineering/certification-cli-plan.spec.ts')
@@ -564,7 +570,7 @@ jobs:
             authorityProtocol, managedSsh, managedOps, windowsOps, winBindings,
             worktreeSettings, worktreeSwitch, worktreeTrace,
             reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
-            managedNeeds, managedQueue, skillsWithdrawal, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
+            managedNeeds, managedQueue, skillsWithdrawal, ownerRetirement, rootReceipts, clientReceipts, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
             nativeJourneys,
             enhancedJourneys,
             fileDispatch, fileEdits, fileCancellation,
@@ -616,8 +622,8 @@ jobs:
             const boot = observe('tests/integration/managed-boot.integration.spec.ts',
               ['missing', 'swapped', 'foreign', 'start-failure', 'revoked', 'success',
                 'port-absent', 'port-cancel', 'port-swap', 'port-lost', 'port-mismatch', 'port-error',
-                'port-approved', 'port-late', 'port-lookup-late', 'port-revision'].map(name => 'supervises ' + name))
-            assert.equal(boot?.length, 16)
+                'port-approved', 'port-late', 'port-lookup-late', 'port-revision', 'grant-restart'].map(name => 'supervises ' + name))
+            assert.equal(boot?.length, 17)
             for (const test of boot) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(fileDispatch?.length, 2)
             assert.equal(fileEdits?.length, 2)
@@ -754,6 +760,15 @@ jobs:
             assert.equal(skillsWithdrawal?.length, 2)
             assert.equal(caseDigest(skillsWithdrawal),
               'cf1571044ddbe3beb3c67b904e7139ae91365ba0756ba9320b31de39725df953', 'skillsWithdrawal cases changed')
+            assert.equal(ownerRetirement?.length, 17)
+            assert.equal(caseDigest(ownerRetirement),
+              '33dc4dbb8999ecf1387dee2e268e72ce8cf8dbbea1b45d54dc44e04991417bdb', 'ownerRetirement cases changed')
+            assert.equal(rootReceipts?.length, 11)
+            assert.equal(caseDigest(rootReceipts),
+              '5c06f65b6f88d249adcc4a6a2867e216b6be4908b0cd9e346c82eb86e7198116', 'rootReceipts cases changed')
+            assert.equal(clientReceipts?.length, 5)
+            assert.equal(caseDigest(clientReceipts),
+              'eeddcfc3276a8a2fc160d15cc088be0896586af7757a41696e97efde22467277', 'clientReceipts cases changed')
             assert.equal(hostDispatch?.length, 9)
             assert.equal(caseDigest(hostDispatch),
               '15e24f394979bfbf184e6a0d0ef644889f7fa588afc67ec102272518d6219b94', 'host dispatch cases changed')
@@ -768,6 +783,9 @@ jobs:
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 118],
               ['tests/contracts/managed-command-queue.spec.ts', 14],
+              ['tests/contracts/installed-owner-retirement.spec.ts', 17],
+              ['tests/managed-root-receipts.spec.ts', 11],
+              ['tests/client-root-receipts.spec.tsx', 5],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
               ['tests/contracts/files-service-scope-stage6.spec.ts', 10],
