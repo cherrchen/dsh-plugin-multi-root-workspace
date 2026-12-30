@@ -13,7 +13,9 @@ for (const packed of ['0','1']) {
   const home = mkdtempSync(join(tmpdir(), 'dsh-review-'))
   let output = ''
   const result = await runCommand(process.execPath, [fileURLToPath(new URL('./smoke-auto-review.mjs', import.meta.url))], {
-    stdio: ['inherit', 'pipe', 'pipe'],
+    // No interactive input belongs to this fixture. A TTY makes headless
+    // startup require a positional task even with the runner disabled.
+    stdio: ['ignore', 'pipe', 'pipe'],
     timeoutMs: resolveResourcePolicy().timeoutMs,
     env: { ...process.env, DSH_AUTO_REVIEW_PACKED: packed, DSH_SMOKE_HOME: home, DSH_SMOKE_DEFER_HOME_CLEANUP: '1' },
     onSpawn(child) {

@@ -4,7 +4,7 @@ id: dev-build-test-release
 type: development
 status: current
 lang: zh
-date: 2026-12-29
+date: 2026-12-30
 ---
 
 # 构建、测试与发版门禁
@@ -71,6 +71,8 @@ pnpm verify:all -- --fresh # 同一入口的独立干净构建路径
 ```
 
 `verify:all` 故意不含 `compat:check`：升级车道需要在 allowlist 外的候选版本上跑完整矩阵，静态门禁会拒绝该树。CI 主车道在安装后先跑 `compat:check`。它包含 `auto-review:fork`（重放两代 Auto Review 基线差异并钉住上游哈希）与 `smoke:auto-review`（当前车道的 source/link、web/headless 顺序、默认零挂载、真实请求与重启）。
+
+[Auto Review 冒烟入口](../../scripts/verify-auto-review.mjs)隔离子进程的标准输入，避免交互终端触发 headless 的任务参数检查。夹具继续禁用 `headless-runner`，保留启动服务、权限预设和审核请求的实际验证。
 
 `verify:all` 由 `scripts/verify-all.mjs` 驱动，已登记阶段直接执行 Node script/local bin，减少嵌套 pnpm；每个阶段仍是独立进程。私有包仅为 `packages/` 下的空边界脚手架，不进入根包依赖或公开发布面；冻结目标树的 `packages/<group>/<pkg>/` 中组名与包名相同，因此实际目录为 `packages/<group>/`，不增加第三层目录。`workspace:check` 直接读取八个 manifest 与 tsconfig 并验证入口和依赖方向，`workspace:build` 通过 `runCommand` 独立调用各包 TypeScript 项目生成声明与 JavaScript，输入摘要包含 `packages/` 源码与配置而不包含生成物。同一次运行只构建一次根制品、打包一次，`pack:check`、`smoke:packed` 与 Auto Review packed lane 复用 `.engineering/artifacts/<key>/artifact.tgz`。资源策略、测试分组、覆盖率合并与制品摘要的唯一事实见[工程资源治理](../reference/engineering-resource-governance.md)，测量口径见[资源测量指南](./resource-measurement.md)。
 
