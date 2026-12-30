@@ -58,7 +58,7 @@ const liveSession = (id: string): Session =>
   })
 
 async function mountStack(
-  mode: SandboxPolicy['mode'] = 'danger-full-access',
+  mode: SandboxPolicy['mode'] | 'danger-full-access' = 'danger-full-access',
   ptcRuntime?: { run(spec: unknown): Promise<unknown>; release?(owner: unknown): Promise<unknown> },
 ) {
   const ctx = new Context()
@@ -152,10 +152,14 @@ describe('production process fence delegation', () => {
     }
     const { ctx } = await mountStack('danger-full-access', ptcRuntime)
     const externalOwner = { id: 'external-owner' }
-    await ctx.ptcRuntime.run({
+    const opening = ctx.ptcRuntime.run({
       stateOwner: externalOwner,
       sandboxPolicy: { mode: 'danger-full-access', workspaceRoot: fixture.workspace },
     } as never)
+    const early = ctx.ptcRuntime.release(externalOwner as never)
+    await opening
+    await expect(early).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+    expect(releases).toEqual([])
     expect(runs).toHaveLength(1)
     const first = runs[0]
     if (typeof first !== 'object' || first === null || !('stateOwner' in first)) {

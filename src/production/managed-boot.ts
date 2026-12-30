@@ -93,11 +93,23 @@ export function managedBoot(source: Deployment): Load {
     }
     // A lost deployment cannot become the source of an earlier decision again.
     let lost = false
+    let checking = false
+    const deploymentCurrent = () => {
+      if (checking) lost = true
+      if (lost || released) return false
+      checking = true
+      try {
+        verify()
+        return !lost && !released
+      } catch {
+        lost = true
+        return false
+      } finally { checking = false }
+    }
     const managementCurrent = () => {
       if (lost || released) return false
       try {
-        verify()
-        if (worktreeSettingsInstalled(ctx) && !released) return true
+        if (deploymentCurrent() && worktreeSettingsInstalled(ctx) && !lost && !released) return true
       } catch { /* do not propagate deployment errors */ }
       lost = true
       return false
@@ -117,7 +129,7 @@ export function managedBoot(source: Deployment): Load {
       verify()
       if (worktreeSettingsInstalled(ctx)) throw new Error('invalid-composition')
       const world: World = {
-        ctx, legacyRoot, release, managementCurrent,
+        ctx, legacyRoot, release, deploymentCurrent, managementCurrent,
         ...(confirmRoots && {
           confirmRoots: (review, signal) => guarded(signal, () => confirmRoots.call(source, review, signal)),
         }),
@@ -126,9 +138,9 @@ export function managedBoot(source: Deployment): Load {
         }),
         async start(...ports) {
           const ready = () => {
-            verify()
+            if (!managementCurrent()) throw new Error('invalid-composition')
             const state = ports[0].currentState()
-            if (!state.ready || state.effective !== mode || !worktreeSettingsInstalled(ctx)) throw new Error('invalid-composition')
+            if (!state.ready || state.effective !== mode) throw new Error('invalid-composition')
           }
           ready()
           await start.call(source, ctx, binding, ...ports)
@@ -136,7 +148,7 @@ export function managedBoot(source: Deployment): Load {
         },
       }
       if (bindRemote) offerRemoteDeployment(world, (installation, live) => bindRemote(installation, () => {
-        verify()
+        if (!deploymentCurrent()) return false
         const active = ctx.get('profileContext')
         return !lost && !released && world.ctx === ctx && approval.profile === profile &&
           profile.dir === dir && profile.installAnchor === installAnchor && !!active &&

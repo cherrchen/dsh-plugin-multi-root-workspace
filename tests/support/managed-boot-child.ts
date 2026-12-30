@@ -200,7 +200,15 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
       }
     }
     if (variant === 'revoked') {
+      if (!managed.currentState().ready) throw new Error('missing deployment control')
       active = undefined
+      if (managed.currentState().ready) throw new Error('deployment withdrawal ignored')
+      active = binding
+      if (managed.currentState().ready) throw new Error('retired deployment revived')
+      const target = join(dir, 'after-withdrawal')
+      const denied = await execute('write', { file_path: target, content: 'unexpected' })
+      if (!denied.isError || existsSync(target)) throw new Error('retired deployment dispatched')
+      writeFileSync(join(base, 'withdrawn'), 'yes', { flag: 'wx' })
       return
     }
     if (!originOf('live-session').ok) throw new Error('missing session')

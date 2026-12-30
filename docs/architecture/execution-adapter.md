@@ -58,6 +58,14 @@ Native 和 Enhanced 文件调用同时服从调用方与预算的取消信号，
 
 **Agent PTY 与 PTC。** `spawnTerminalWithFence` 对无 `DSH_PTY_SESSION_ID` 的用户终端原样直通；带标记的 Agent 终端按 `DSH_SESSION_ID` 解析活 Session 并核对标记，启动时准入并重新生成受限 profile，登记终端 ID、session、启动快照与句柄。句柄的 `done` 成功或失败均按记录身份解除关联。后续 `pty.send` 校验会话归属与存活对象，拒绝跨 Session、失效会话或已退出终端，不自动 kill。PTC 每次 `run` 独立准入；持久运行的 `stateOwner` 在真实 runtime 上绑定一个私有内部 owner 与启动上界（来源、环境、授权版本、策略、工具上限、工作区与根集合），仅在上界不变且无在途/未知状态时复用。要求显式私有 owner 隔离能力和 release 接缝，真实 runtime 的 `stateOwner` 使用私有对象；`release` 拒绝在途释放、调用真实 release 并向原 owner 传达一次 state-lost。
 
+### 共享进程生命周期
+
+[共享围栏](../../packages/execution/src/runtime.ts)安装失败时逆序撤销已装的包装。撤销只恢复仍由该层占有的方法，跳过已退役的内层，保留外部替换。退役引用拒绝新调用。无 Agent 标记的用户终端仍直接交给原服务。
+
+Agent PTY 在异步限制返回后复核原 Session、标记和预算，关闭时先移除句柄双向关联，再等待传输关闭。旧退出通知不能删除复用编号的新终端。持久 PTC 从首次准入前到调用结束占用原 owner，等待期间不得重提或释放。启动前复核预算与原接收者，取消不创建缓存。释放失败保留不确定状态，成功后等待原 owner 的状态丢失通知结束才允许重绑。
+
+[部署入口](../../src/production/managed-boot.ts)将原部署核验固定到本次启动。[业务就绪检查](../../src/production/runtime.ts)在部署方启动回调尚未返回时也核验原绑定。失效、替换、异常或递归核验后，本次启动持续拒绝业务，保留退役清理路径。
+
 ### 受管前台执行
 
 [受管适配器](../../src/production/managed-bash.ts)仅在 macOS、DSH `0.2.3-alpha.4` 和 workspace-write 主工作区启用前台 Bash。部署方须提供原管理控制器的持续核验，并在监督启动后装配同版本的本地 subprocess、shell-env、沙箱 Bash 执行器及关闭后台功能的官方 Bash 工具，另须提供对应能力证明。工具参数仅接受命令与描述。未绑定的定义、服务替换、额外根、工具上限、后台、提权、远程、PowerShell、Agent PTY 和持久 PTC 均不通过此入口。普通终端不变。

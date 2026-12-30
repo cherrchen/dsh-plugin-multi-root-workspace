@@ -269,6 +269,9 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
   const authorityConnectedNow = (): boolean => {
     if (registrationFailed) return false
     if (!installed) return root.get('multiRootRegistry')?.available === true && rootScopeAuthorityAvailable(root)
+    // The deployment can be withdrawn while start() is awaiting a Host call.
+    // Keep this check on the business path so retirement can still drain.
+    if (installed.launch.deploymentCurrent && !installed.launch.deploymentCurrent()) return false
     const host = installed.host
     return !installed.retired && installed.identity === identity && host !== undefined && host === attached &&
       connectedAtStartup?.() === true && host.facade === transport &&

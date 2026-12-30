@@ -272,8 +272,12 @@ it.runIf((darwinSeatbelt || linuxBwrap) && (ptcVersion === '0.2.2-rc.5' || ptcVe
         program, stateOwner, cwd: paths.primary, bindings: [], sandboxPolicy: policy, timeoutMs: 6000,
       }))
       try {
-        expect(await run('const retained = 41; retained')).toMatchObject({ value: 41 })
-        expect(await run('retained + 1')).toMatchObject({ value: 42 })
+        const first = run('const retained = 41; retained')
+        await expect(runtime.release(stateOwner)).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+        expect(await first).toMatchObject({ value: 41 })
+        const next = run('retained + 1')
+        await expect(runtime.release(stateOwner)).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+        expect(await next).toMatchObject({ value: 42 })
         const cancelled = runtime.resolve({ program: 'retained', stateOwner, cwd: paths.primary, bindings: [], sandboxPolicy: policy, signal: AbortSignal.abort() })
         await expect(runtime.run(cancelled)).rejects.toMatchObject({ code: 'cancelled' })
         authority.state.revoked = true

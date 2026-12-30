@@ -48,6 +48,7 @@ describe(mediaLabel ? 'packed DSH boot ' + mediaLabel : 'private DSH boot', () =
       }
       if (variant !== 'success') {
         expect(await child.ready).toBe(false)
+        if (variant === 'revoked') expect(existsSync(join(base, 'withdrawn'))).toBe(true)
         expect(existsSync(join(base, 'started-native'))).toBe(false)
         expect(existsSync(join(base, 'released-native'))).toBe(variant !== 'missing')
         expect(existsSync(join(base, 'entered-native'))).toBe(variant === 'start-failure' || variant === 'revoked')

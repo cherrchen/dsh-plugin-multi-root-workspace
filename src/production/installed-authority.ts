@@ -45,6 +45,7 @@ type Launch = InstalledAuthority & {
   journalDigest?: Hash
   maxAdditionalRoots?: number
   supervisedEntry?: true
+  deploymentCurrent?: () => boolean
   enhanced?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').takeInheritedAuthority>>['enhanced']
   ticket?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').takeInheritedAuthority>>['ticket']
   installation?: Installation

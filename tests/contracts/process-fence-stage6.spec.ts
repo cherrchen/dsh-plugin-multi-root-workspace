@@ -29,6 +29,110 @@ function fixture() {
 }
 
 describe('CD-A09 process continuations and new admissions', () => {
+  it('rolls back all earlier layers when the last subprocess method cannot be installed', () => {
+    const { options } = fixture()
+    const execute = vi.fn()
+    const spawn = vi.fn()
+    const spawnTerminal = vi.fn()
+    const host = { shell: { execute }, subprocess: { spawn, spawnTerminal } }
+    Object.defineProperty(host.subprocess, 'spawnTerminal', { configurable: false, writable: false })
+    expect(() => installProcessFence(host, options)).toThrow()
+    expect(host.shell.execute).toBe(execute)
+    expect(host.subprocess.spawn).toBe(spawn)
+    expect(host.subprocess.spawnTerminal).toBe(spawnTerminal)
+  })
+
+  it('reports failed deletion on a sealed service but still restores the remaining methods', () => {
+    const original = vi.fn()
+    const execute = vi.fn()
+    const shell = { execute }
+    const subprocess = Object.create({ spawn: original })
+    const installed = installProcessFence({ subprocess, shell }, fixture().options)
+    Object.seal(subprocess)
+    expect(installed.restore).toThrow(/restoration failed/)
+    expect(shell.execute).toBe(execute)
+    expect(() => subprocess.spawn({})).toThrow(/retired/)
+  })
+
+  it('passes a user terminal through surviving layers without reviving a retired reference', async () => {
+    const handle = {}
+    const spawnTerminal = vi.fn(async (_spec: ProcessSpec) => handle)
+    const subprocess = { spawn: vi.fn(), spawnTerminal }
+    const inner = installProcessFence({ subprocess }, fixture().options)
+    const retired = subprocess.spawnTerminal
+    const outer = installProcessFence({ subprocess }, fixture().options)
+    inner.restore()
+    try {
+      expect(() => retired({})).toThrow(/retired/)
+      const spec = { argv: ['user'] }
+      expect(await subprocess.spawnTerminal(spec)).toBe(handle)
+      expect(spawnTerminal).toHaveBeenCalledExactlyOnceWith(spec)
+    } finally { outer.restore() }
+    expect(subprocess.spawnTerminal).toBe(spawnTerminal)
+  })
+
+  it('does not restore over a replacement or revive a retired process fence', () => {
+    const { options } = fixture()
+    const original = vi.fn()
+    const subprocess = { spawn: original }
+    const fence = createProcessFence(options)
+    const inner = fence.wrapSubprocess(subprocess)
+    const stale = subprocess.spawn
+    const outer = fence.wrapSubprocess(subprocess)
+    inner()
+    outer()
+    expect(subprocess.spawn).toBe(original)
+    expect(() => stale({})).toThrow(/retired/)
+    const close = fence.wrapSubprocess(subprocess)
+    const replacement = vi.fn()
+    subprocess.spawn = replacement
+    close()
+    close()
+    expect(subprocess.spawn).toBe(replacement)
+    expect(original).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancelled', 'session-stale'])('stops an Agent PTY before spawn after asynchronous confinement becomes %s', async code => {
+    const { options, origin, sandbox } = fixture()
+    const controller = new AbortController()
+    let session = { id: origin.session }
+    const env = { DSH_SESSION_ID: session.id, DSH_PTY_SESSION_ID: session.id }
+    const launch = vi.fn(() => ({ id: 'unexpected' }))
+    const fence = createProcessFence({
+      ...options, resolveSession: () => session,
+      sandbox: {
+        ...sandbox,
+        async restrictedArgvPrefix(...args) {
+          if (code === 'cancelled') controller.abort()
+          else session = { id: origin.session }
+          return sandbox.restrictedArgvPrefix(...args)
+        },
+      },
+    })
+    await expect(fence.spawnTerminalWithFence(launch, { argv: ['agent'], env, signal: controller.signal }))
+      .rejects.toMatchObject({ code })
+    expect(launch).not.toHaveBeenCalled()
+    expect(fence.pty.list()).toEqual([])
+  })
+
+  it('does not start a shell whose budget expired while waiting for the Full restriction', async () => {
+    const { options, sandbox } = fixture()
+    const launch = vi.fn()
+    const shell = { async execute(_spec: ProcessSpec) { launch() } }
+    let now = performance.now()
+    const { restore } = installProcessFence({ shell }, {
+      ...options, nowMonoMs: () => now,
+      sandbox: { ...sandbox, async restrictedArgvPrefix(...args) {
+        now += 60_000
+        return sandbox.restrictedArgvPrefix(...args)
+      } },
+    })
+    try {
+      await expect(shell.execute({ argv: ['late'] })).rejects.toMatchObject({ code: 'timeout' })
+      expect(launch).not.toHaveBeenCalled()
+    } finally { restore() }
+  })
+
   it('finishes the admitted launch across revocation but denies an independent call after the job settles', async () => {
     const { state, options, sandbox } = fixture()
     const preparing = Promise.withResolvers<void>()
@@ -109,6 +213,7 @@ describe('CD-A09 process continuations and new admissions', () => {
       session = { id: origin.session }
       await expect(input()).rejects.toMatchObject({ code: 'pty-gone' })
       expect(fence.pty.list()).toEqual([])
+      expect(fence.pty.idFor(terminal)).toBeUndefined()
       expect(send).toHaveBeenCalledTimes(1)
       expect(close).not.toHaveBeenCalled()
       const user = { id: 'user' }
@@ -120,6 +225,30 @@ describe('CD-A09 process continuations and new admissions', () => {
       await completed.promise
     }
     expect(fence.pty.idFor(terminal)).toBeUndefined()
+  })
+
+  it('drops both directions before awaiting close and ignores a late exit for a reused terminal ID', async () => {
+    const { options, origin } = fixture()
+    const session = { id: origin.session }
+    const env = { DSH_SESSION_ID: session.id, DSH_PTY_SESSION_ID: session.id }
+    const closing = Promise.withResolvers<void>()
+    const done = Promise.withResolvers<void>()
+    const close = vi.fn(() => closing.promise)
+    const fence = createProcessFence({
+      ...options, resolveSession: () => session, ptyTransport: { send: vi.fn(), close },
+    })
+    const old = await fence.spawnTerminalWithFence(() => ({ id: 'same', done: done.promise }), { env })
+    const closed = fence.pty.close('same')
+    expect(fence.pty.idFor(old)).toBeUndefined()
+    expect(fence.pty.list()).toEqual([])
+    const next = await fence.spawnTerminalWithFence(() => ({ id: 'same' }), { env })
+    done.resolve()
+    closing.reject(new Error('close uncertain'))
+    await expect(closed).rejects.toThrow('close uncertain')
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(fence.pty.idFor(next)).toBe('same')
+    fence.pty.markExited('same')
+    expect(fence.pty.idFor(next)).toBeUndefined()
   })
 })
 
@@ -140,6 +269,103 @@ function ptcFixture() {
 }
 
 describe('persistent PTC owner lifecycle', () => {
+  it('retires a pending PTC launch without creating a binding', async () => {
+    const { runtime, run, state, ptc, restore } = ptcFixture()
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const authority = createTestAuthority()
+    state.admitOverride = async (invocation, budget) => {
+      entered.resolve()
+      await resume.promise
+      return authority.authority.admit(invocation, budget)
+    }
+    const pending = runtime.run({ stateOwner: {} })
+    await entered.promise
+    restore()
+    resume.resolve()
+    await expect(pending).rejects.toMatchObject({ code: 'stale-authorization' })
+    expect(run).not.toHaveBeenCalled()
+    expect(ptc.list()).toEqual([])
+  })
+
+  it('drops the admission reservation when cancellation wins before PTC launch', async () => {
+    const { runtime, run, state, ptc, restore } = ptcFixture()
+    const owner = {}
+    const controller = new AbortController()
+    const authority = createTestAuthority()
+    state.admitOverride = async (invocation, budget) => {
+      const result = await authority.authority.admit(invocation, budget)
+      controller.abort()
+      return result
+    }
+    try {
+      await expect(runtime.run({ stateOwner: owner, signal: controller.signal })).rejects.toMatchObject({ code: 'cancelled' })
+      expect(run).not.toHaveBeenCalled()
+      expect(ptc.binding(owner)).toBeUndefined()
+      await runtime.run({ stateOwner: owner })
+      expect(run).toHaveBeenCalledTimes(1)
+      await runtime.release(owner)
+    } finally { restore() }
+  })
+
+  it('waits for the original state-lost notification before allowing a new owner binding', async () => {
+    const { runtime, release, lost, restore, ptc } = ptcFixture()
+    const owner = {}
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    lost.mockImplementationOnce(async () => { entered.resolve(); await resume.promise })
+    try {
+      await runtime.run({ stateOwner: owner })
+      await expect(runtime.release.call({}, owner)).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+      const closing = runtime.release(owner)
+      await entered.promise
+      await expect(runtime.run({ stateOwner: owner })).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+      await expect(runtime.release(owner)).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(lost).toHaveBeenCalledTimes(1)
+      resume.resolve()
+      await closing
+      expect(ptc.list()).toEqual([])
+    } finally {
+      resume.resolve()
+      restore()
+    }
+  })
+
+  it('holds the original owner through admission and never releases it under a pending resubmission', async () => {
+    const { runtime, run, state, ptc, restore, release, lost } = ptcFixture()
+    const owner = {}
+    const waiting = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    try {
+      await runtime.run({ stateOwner: owner })
+      const internal = run.mock.calls[0]![0].stateOwner
+      const authority = createTestAuthority()
+      state.admitOverride = async (invocation, budget) => {
+        waiting.resolve()
+        await resume.promise
+        return authority.authority.admit(invocation, budget)
+      }
+      const input = { stateOwner: owner }
+      const next = runtime.run(input)
+      await waiting.promise
+      input.stateOwner = {}
+      await expect(runtime.release(owner)).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+      expect(release).not.toHaveBeenCalled()
+      expect(lost).not.toHaveBeenCalled()
+      resume.resolve()
+      await expect(next).rejects.toMatchObject({ code: 'ptc-rebind-required' })
+      expect(run).toHaveBeenCalledTimes(1)
+      expect(ptc.list()).toHaveLength(1)
+      await runtime.release(owner)
+      expect(release.mock.calls[0]![0]).toBe(internal)
+      expect(lost.mock.calls[0]![0]).toBe(owner)
+    } finally {
+      resume.resolve()
+      restore()
+    }
+  })
+
   it('separates equal owner objects and requires fresh admission for per-call and retained programs', async () => {
     const { runtime, run, state, ptc, restore, tighten, release, lost } = ptcFixture()
     const a = { id: 'same' }

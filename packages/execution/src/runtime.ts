@@ -391,6 +391,23 @@ function isAsyncFunction(value: unknown): boolean {
   return typeof value === 'function' && value.constructor.name === 'AsyncFunction'
 }
 
+type WrappedMethod = (...args: unknown[]) => unknown
+const wrappers = new WeakMap<object, {
+  target: object
+  key: PropertyKey
+  active: boolean
+  original: WrappedMethod
+  own?: PropertyDescriptor
+}>()
+
+function unwind(restores: Array<() => void>) {
+  let failed = false
+  while (restores.length) {
+    try { restores.pop()!() } catch { failed = true }
+  }
+  if (failed) throw new ExecutionError('process-failed', 'process fence restoration failed')
+}
+
 /** Wrap one method preserving `this` and returning a restore callback. */
 export function wrapMethod<T extends object, K extends keyof T>(
   target: T,
@@ -400,15 +417,41 @@ export function wrapMethod<T extends object, K extends keyof T>(
   const own = Object.getOwnPropertyDescriptor(target, key)
   const original = target[key]
   if (typeof original !== 'function') throw new Error(`cannot wrap missing function ${String(key)}`)
-  const wrapped = wrap(original as unknown as (...args: unknown[]) => unknown)
+  const layer = { target, key, active: true, original: original as unknown as WrappedMethod, ...(own && { own }) }
+  // Only delegation from a live layer may skip retired predecessors on this method.
+  const method = wrap(wrappers.has(original) ? function (this: unknown, ...args) {
+    let next = layer.original
+    for (;;) {
+      const inner = wrappers.get(next)
+      if (!inner || inner.active || inner.target !== target || inner.key !== key) return Reflect.apply(next, this, args)
+      next = inner.original
+    }
+  } : layer.original)
+  const wrapped = new Proxy(method, {
+    apply(fn, receiver, args) {
+      if (!layer.active) throw new ExecutionError('stale-authorization', 'the process wrapper was retired')
+      return Reflect.apply(fn, receiver, args)
+    },
+  })
+  wrappers.set(wrapped, layer)
   const descriptor: PropertyDescriptor = {
     ...(own === undefined ? { configurable: true, enumerable: false, writable: true } : own),
     value: wrapped,
   }
   Object.defineProperty(target, key, descriptor)
   return () => {
-    if (own === undefined) Reflect.deleteProperty(target, key)
-    else Object.defineProperty(target, key, own)
+    if (!layer.active) return
+    layer.active = false
+    if (Object.getOwnPropertyDescriptor(target, key)?.value !== wrapped) return
+    // An outer fence can outlive an inner one. Never reinstall a retired layer.
+    let prior = own
+    while (typeof prior?.value === 'function') {
+      const inner = wrappers.get(prior.value)
+      if (!inner || inner.active || inner.target !== target || inner.key !== key) break
+      prior = inner.own
+    }
+    if (prior !== undefined) Object.defineProperty(target, key, prior)
+    else if (!Reflect.deleteProperty(target, key)) throw new ExecutionError('process-failed', 'cannot remove process wrapper')
   }
 }
 
@@ -507,11 +550,19 @@ function createPtyFence(options: ProcessFenceOptions): { fence: PtyFence; open: 
   const records = new Map<string, PtyRecord>()
   const resultIds = new WeakMap<object, string>()
 
+  const detach = (record: PtyRecord) => {
+    if (records.get(record.id) !== record) return
+    record.exited = true
+    records.delete(record.id)
+    const handle = record.handle
+    if (handle !== null && typeof handle === 'object' && resultIds.get(handle) === record.id) resultIds.delete(handle)
+  }
+
   const ensureRecord = (id: string): PtyRecord => {
     const record = records.get(id)
     if (record === undefined) throw new ExecutionError('pty-gone', `no live terminal matches ${id}`)
     if (record.exited) {
-      records.delete(id)
+      detach(record)
       throw new ExecutionError('pty-gone', `terminal ${id} has exited`)
     }
     return record
@@ -562,14 +613,8 @@ function createPtyFence(options: ProcessFenceOptions): { fence: PtyFence; open: 
       resultIds.set(handle, input.id)
       const done = (handle as { done?: Promise<unknown> }).done
       if (done !== undefined && typeof done.then === 'function') {
-        const detach = () => {
-          if (records.get(input.id) === record) {
-            record.exited = true
-            records.delete(input.id)
-          }
-          if (resultIds.get(handle) === input.id) resultIds.delete(handle)
-        }
-        void done.then(detach, detach)
+        const exited = () => detach(record)
+        void done.then(exited, exited)
       }
     }
   }
@@ -578,8 +623,7 @@ function createPtyFence(options: ProcessFenceOptions): { fence: PtyFence; open: 
     async send(id, data, sendOptions = {}) {
       const record = ensureRecord(id)
       if (!sessionStillLive(record)) {
-        record.exited = true
-        records.delete(id)
+        detach(record)
         throw new ExecutionError('pty-gone', `terminal ${id} lost its owning Session`)
       }
       if (sendOptions.sessionId !== undefined && sendOptions.sessionId !== record.sessionId) {
@@ -600,18 +644,16 @@ function createPtyFence(options: ProcessFenceOptions): { fence: PtyFence; open: 
         throw new ExecutionError('pty-send-failed', errorMessage(error))
       }
     },
-    close(id) {
+    async close(id) {
       const record = records.get(id)
       if (record === undefined) return
-      record.exited = true
-      records.delete(id)
-      void options.ptyTransport?.close?.(record.handle)
+      detach(record)
+      await options.ptyTransport?.close?.(record.handle)
     },
     markExited(id) {
       const record = records.get(id)
       if (record === undefined) return
-      record.exited = true
-      records.delete(id)
+      detach(record)
     },
     get: id => records.get(id),
     list: () => [...records.values()],
@@ -642,19 +684,34 @@ function launchBound(scope: ExecutionScope, invocation: Invocation, admission: A
   })
 }
 
-function buildPtcFence(options: PtcFenceOptions): PtcFence {
-  const bindings = new WeakMap<object, Map<object, PtcRecord>>()
-  const all = new Set<PtcRecord>()
+interface InternalPtcFence extends PtcFence {
+  run(spec: PtcRunSpec, run?: PtcHost['run'], current?: () => boolean): Promise<Result<unknown>>
+}
+
+function buildPtcFence(options: PtcFenceOptions): InternalPtcFence {
+  const host = options.host
+  const runtime = host.runtime
+  const bindings = new Map<object, PtcRecord>()
+  // Reserve before resolution/admission, including the first run, when there
+  // is no launch bound yet. A denied admission must leave no cached worker.
+  const admitting = new Set<object>()
+  const binding = (externalOwner: object): PtcBinding | undefined => {
+    const record = bindings.get(externalOwner)
+    if (admitting.has(externalOwner)) return { externalOwner, pending: 1, uncertain: record?.uncertain ?? false }
+    return record && bindingView(record)
+  }
   const now = options.nowMonoMs ?? (() => performance.now())
 
   const runWithin = async (
     view: OperationView,
     spec: PtcRunSpec,
-    persistent: boolean,
+    externalOwner: object | undefined,
     runImpl: PtcHost['run'],
   ): Promise<Result<unknown>> => {
-    const host = options.host
-    if (!persistent) {
+    if (host.runtime !== runtime || spec.stateOwner !== externalOwner) {
+      return fail('ptc-rebind-required', 'PTC runtime or owner changed during admission')
+    }
+    if (externalOwner === undefined) {
       const result = await runImpl(spec, undefined, {
         invocation: view.invocation,
         admission: view.admission,
@@ -663,24 +720,15 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
       })
       return ok(result)
     }
-    const externalOwner = spec.stateOwner as object
     if (view.invocation.approval !== undefined || view.scope.escalation !== undefined) {
       return fail('ptc-rebind-required', 'a persistent PTC environment cannot be launched under a one-shot approval')
     }
     if (host.supportsPrivateOwnerIsolation !== true || typeof host.release !== 'function') {
       return fail('variant-unsupported', 'persistent PTC requires a runtime that accepts a private internal owner object')
     }
-    let map = bindings.get(host.runtime)
-    if (map === undefined) {
-      map = new Map()
-      bindings.set(host.runtime, map)
-    }
-    const existing = map.get(externalOwner)
+    const existing = bindings.get(externalOwner)
     const bound = launchBound(view.scope, view.invocation, view.admission)
     if (existing !== undefined) {
-      if (existing.pending > 0) {
-        return fail('ptc-rebind-required', 'persistent PTC environment has an unfinished run; wait for it or release it explicitly')
-      }
       if (existing.uncertain) {
         return fail('ptc-rebind-required', 'persistent PTC environment has unknown cached state; release and rebuild it explicitly')
       }
@@ -713,8 +761,7 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
       uncertain: false,
       stateLostSent: false,
     }
-    map.set(externalOwner, record)
-    all.add(record)
+    bindings.set(externalOwner, record)
     try {
       const result = await runImpl({ ...spec, stateOwner: internalOwner }, internalOwner, {
         invocation: view.invocation,
@@ -732,23 +779,38 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
   }
 
   return {
-    async run(spec, runOverride) {
-      const tool = typeof spec.tool === 'string' && spec.tool.length > 0 ? spec.tool : 'run_code'
-      const prepared = options.resolveInvocation({ spec, tool })
-      if (!prepared.ok) return prepared
-      const budget: Budget = spec.budget ?? {
-        signal: spec.signal ?? new AbortController().signal,
-        deadlineMonoMs: now() + (spec.timeoutMs ?? 300_000),
+    async run(spec, runOverride, current) {
+      const owner = spec.stateOwner
+      if (owner !== undefined) {
+        if (!owner || typeof owner !== 'object' || binding(owner)?.pending) {
+          return fail('ptc-rebind-required', 'persistent PTC requires an idle state owner')
+        }
+        admitting.add(owner)
       }
-      return await options.enforcement.withOperation(prepared.value, budget, async context => {
-        const view = options.enforcement.assertActive(context)
-        return await runWithin(view, spec, spec.stateOwner !== undefined, runOverride ?? options.host.run)
-      })
+      try {
+        const tool = typeof spec.tool === 'string' && spec.tool.length > 0 ? spec.tool : 'run_code'
+        const prepared = options.resolveInvocation({ spec, tool })
+        if (!prepared.ok) return prepared
+        const budget: Budget = spec.budget ?? {
+          signal: spec.signal ?? new AbortController().signal,
+          deadlineMonoMs: now() + (spec.timeoutMs ?? 300_000),
+        }
+        return await options.enforcement.withOperation(prepared.value, budget, async context => {
+          const view = options.enforcement.assertActive(context)
+          const stopped = budgetFailure(budget, now)
+          if (stopped) return fail(stopped.code, stopped.message)
+          if (current && !current()) return fail('stale-authorization', 'the PTC wrapper was retired')
+          return await runWithin(view, spec, owner, runOverride ?? host.run)
+        })
+      } finally {
+        if (owner !== undefined) admitting.delete(owner)
+      }
     },
     async release(externalOwner) {
-      const host = options.host
-      const map = bindings.get(host.runtime)
-      const record = map?.get(externalOwner)
+      if (host.runtime !== runtime || admitting.has(externalOwner)) {
+        return fail('ptc-rebind-required', 'PTC runtime changed or a run is in flight')
+      }
+      const record = bindings.get(externalOwner)
       if (record === undefined) return fail('ptc-owner-mismatch', 'no persistent PTC environment is bound to this stateOwner')
       if (record.pending > 0) {
         return fail('ptc-rebind-required', 'cannot release a persistent PTC environment while a run is still in flight')
@@ -759,30 +821,26 @@ function buildPtcFence(options: PtcFenceOptions): PtcFence {
         await host.release(record.internalOwner)
       } catch (error) {
         record.uncertain = true
-        return fail('ptc-release-failed', errorMessage(error))
-      } finally {
         record.pending -= 1
+        return fail('ptc-release-failed', errorMessage(error))
       }
-      map?.delete(externalOwner)
-      all.delete(record)
-      if (!record.stateLostSent && host.stateLost !== undefined) {
-        record.stateLostSent = true
-        try {
-          await host.stateLost(externalOwner)
-          return ok({ released: true, stateLost: true })
-        } catch {
-          return ok({ released: true, stateLost: false })
+      try {
+        if (!record.stateLostSent && host.stateLost !== undefined) {
+          record.stateLostSent = true
+          try {
+            await host.stateLost(externalOwner)
+            return ok({ released: true, stateLost: true })
+          } catch {
+            return ok({ released: true, stateLost: false })
+          }
         }
+        return ok({ released: true })
+      } finally {
+        bindings.delete(externalOwner)
       }
-      return ok({ released: true })
     },
-    binding(externalOwner) {
-      for (const record of all) {
-        if (record.externalOwner === externalOwner && record.runtime === options.host.runtime) return bindingView(record)
-      }
-      return undefined
-    },
-    list: () => [...all].map(bindingView),
+    binding,
+    list: () => [...new Set([...bindings.keys(), ...admitting])].map(owner => binding(owner)!),
   }
 }
 
@@ -790,7 +848,7 @@ export function createPtcFence(options: PtcFenceOptions): PtcFence {
   return buildPtcFence(options)
 }
 
-function frozenPtcPlaceholder(): PtcFence {
+function frozenPtcPlaceholder(): InternalPtcFence {
   return {
     async run() { return fail('invalid-composition', 'PTC host is not attached') },
     async release() { return fail('ptc-owner-mismatch', 'PTC host is not attached') },
@@ -801,11 +859,12 @@ function frozenPtcPlaceholder(): PtcFence {
 
 export function createProcessFence(options: ProcessFenceOptions): ProcessFence {
   const marker = options.agentPtyMarker ?? 'DSH_PTY_SESSION_ID'
+  const now = clockOf(options)
   const requireAdmission = options.requireAdmission !== false
   const { fence: pty, open: openPty } = createPtyFence(options)
   const ptc = options.ptcHost === undefined
     ? frozenPtcPlaceholder()
-    : createPtcFence({
+    : buildPtcFence({
         enforcement: options.enforcement,
         host: options.ptcHost,
         resolveInvocation: options.resolvePtcInvocation ?? (input => options.resolveInvocation({
@@ -891,6 +950,12 @@ export function createProcessFence(options: ProcessFenceOptions): ProcessFence {
         if (requireAdmission) rememberProfile(nextArgv, false)
       }
       try {
+        if (!sessionId || options.resolveSession?.(sessionId) !== session || spec.env?.DSH_SESSION_ID !== sessionId ||
+          spec.env?.[marker] !== ptySessionId || !verify(ptySessionId, session)) {
+          return fail('session-stale', 'agent terminal ownership changed before launch')
+        }
+        const stopped = budgetFailure(budget, now)
+        if (stopped) return fail(stopped.code, stopped.message)
         const opened = await original({ ...spec, argv: nextArgv })
         const id = ptyIdOf(opened) ?? randomUUID()
         openPty({
@@ -934,6 +999,8 @@ export function createProcessFence(options: ProcessFenceOptions): ProcessFence {
             if (frame === undefined) return fail('not-admitted', 'missing operation frame')
             const prefix = await prepareFullAccessPrefix(options, frame, policy, spec.signal)
             if (prefix !== undefined) setDenyPrefix(prefix)
+            const stopped = budgetFailure(budget, now)
+            if (stopped) return fail(stopped.code, stopped.message)
             const value = await originalFn.apply(this, args)
             return ok(value)
           } catch (error) {
@@ -960,41 +1027,52 @@ export function createProcessFence(options: ProcessFenceOptions): ProcessFence {
 
   const wrapSubprocess = (target: NonNullable<HostServiceBag['subprocess']>): () => void => {
     const undo: Array<() => void> = []
-    undo.push(wrapMethod(target, 'spawn', originalFn => function (this: unknown, ...args: unknown[]) {
-      const spec = (args[0] ?? {}) as ProcessSpec
-      return spawnWithFence(next => originalFn.call(this, next), spec)
-    }))
-    if (typeof target.spawnTerminal === 'function') {
-      undo.push(wrapMethod(target, 'spawnTerminal', originalFn => async function (this: unknown, ...args: unknown[]) {
+    try {
+      undo.push(wrapMethod(target, 'spawn', originalFn => function (this: unknown, ...args: unknown[]) {
         const spec = (args[0] ?? {}) as ProcessSpec
-        return await spawnTerminalWithFence(next => originalFn.call(this, next), spec)
+        return spawnWithFence(next => originalFn.call(this, next), spec)
       }))
+      if (typeof target.spawnTerminal === 'function') {
+        undo.push(wrapMethod(target, 'spawnTerminal', originalFn => async function (this: unknown, ...args: unknown[]) {
+          const spec = (args[0] ?? {}) as ProcessSpec
+          return await spawnTerminalWithFence(next => originalFn.call(this, next), spec)
+        }))
+      }
+    } catch (error) {
+      unwind(undo)
+      throw error
     }
-    return () => { for (const restore of undo.reverse()) restore() }
+    return () => { unwind(undo) }
   }
 
   const wrapPtcRuntime = (target: Record<string, unknown>, key: string): () => void => {
     if (typeof target[key] !== 'function') return () => undefined
-    const restoreRun = wrapMethod(target, key, originalFn => async function (this: unknown, ...args: unknown[]) {
+    let active = true
+    const undoRun = wrapMethod(target, key, originalFn => async function (this: unknown, ...args: unknown[]) {
       const spec = (args[0] ?? {}) as PtcRunSpec
       if (spec.stateOwner !== undefined && (target !== options.ptcHost?.runtime || this !== target)) {
         throw new ExecutionError('ptc-rebind-required', 'persistent PTC runtime identity changed')
       }
-      const result = await ptc.run(spec, async runSpec => await originalFn.call(this, runSpec, ...args.slice(1)))
+      const result = await ptc.run(spec, async runSpec => await originalFn.call(this, runSpec, ...args.slice(1)), () => active)
       if (!result.ok) throwDenial(result.error)
       return result.value
     })
-    if (target !== options.ptcHost?.runtime || typeof target.release !== 'function') return restoreRun
+    const restoreRun = () => {
+      active = false
+      undoRun()
+    }
     try {
+      if (target !== options.ptcHost?.runtime || typeof target.release !== 'function') return restoreRun
       const restoreRelease = wrapMethod(target, 'release', original => async function (this: unknown, ...args: unknown[]) {
         const owner = args[0]
-        if (this !== target || !owner || typeof owner !== 'object' || ptc.binding(owner) === undefined) {
+        if (!owner || typeof owner !== 'object' || ptc.binding(owner) === undefined) {
           return await original.apply(this, args)
         }
+        if (this !== target) throw new ExecutionError('ptc-rebind-required', 'persistent PTC runtime identity changed')
         const result = await ptc.release(owner)
         if (!result.ok) throwDenial(result.error)
       })
-      return () => { restoreRelease(); restoreRun() }
+      return () => { try { restoreRelease() } finally { restoreRun() } }
     } catch (error) {
       restoreRun()
       throw error
@@ -1037,19 +1115,24 @@ export type InstalledProcessFence = {
 export function installProcessFence(host: HostServiceBag, options: ProcessFenceOptions): InstalledProcessFence {
   const fence = createProcessFence(options)
   const restores: Array<() => void> = []
-  if (host.shell !== undefined) {
-    for (const key of ['execute', 'run', 'start']) {
-      if (typeof host.shell[key] === 'function') restores.push(fence.wrapShell(host.shell, key))
+  try {
+    if (host.shell !== undefined) {
+      for (const key of ['execute', 'run', 'start']) {
+        if (typeof host.shell[key] === 'function') restores.push(fence.wrapShell(host.shell, key))
+      }
     }
+    if (host.ptcRuntime !== undefined && typeof host.ptcRuntime.run === 'function') {
+      restores.push(fence.wrapPtcRuntime(host.ptcRuntime, 'run'))
+    }
+    if (host.subprocess !== undefined) restores.push(fence.wrapSubprocess(host.subprocess))
+  } catch (error) {
+    unwind(restores)
+    throw error
   }
-  if (host.ptcRuntime !== undefined && typeof host.ptcRuntime.run === 'function') {
-    restores.push(fence.wrapPtcRuntime(host.ptcRuntime, 'run'))
-  }
-  if (host.subprocess !== undefined) restores.push(fence.wrapSubprocess(host.subprocess))
   return {
     fence,
     restore() {
-      for (const undo of restores.reverse()) undo()
+      unwind(restores)
     },
   }
 }

@@ -43,11 +43,12 @@ export const confirmInstalledMigration: typeof import('./migration.ts').confirmI
   }
 
 /** Private supervised bootstrap, called by serveManagedChild before loader rows. */
-async function openInheritedHost(ctx: Context, legacyRoot: string, world: object) {
+async function openInheritedHost(ctx: Context, legacyRoot: string, world: { deploymentCurrent?: () => boolean }) {
   const launch = takeInheritedAuthority()
   if (!launch?.ticket) throw new Error('private-launch-required')
   stageAuthorityLaunch(ctx, {
     ...launch, supervisedEntry: true,
+    ...(world.deploymentCurrent && { deploymentCurrent: world.deploymentCurrent }),
     budget: { signal: AbortSignal.timeout(30_000), deadlineMonoMs: performance.now() + 30_000 },
   })
   bindInstalledRemote(ctx, world)
@@ -69,6 +70,7 @@ type LoadWorld = (
 ) => Promise<{
   ctx: Context
   legacyRoot: string
+  deploymentCurrent?: () => boolean
   managementCurrent?: () => boolean
   confirmRoots?: import('./managed-change.ts').ConfirmRoots
   lookupApproved?: import('./managed-change.ts').LookupApproved
