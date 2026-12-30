@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -37,6 +37,68 @@ function descendantFixture() {
 }
 
 describe('owned process lifecycle', () => {
+  it.skipIf(process.platform === 'win32')('removes private tracking on synchronous spawn and observer failures', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'launch-'))
+    const onCleanup = vi.fn()
+    vi.stubEnv('TMPDIR', directory)
+    try {
+      await expect(runCommand(process.execPath, ['bad\0arg'], { cleanup: true, onCleanup }))
+        .rejects.toMatchObject({ code: 'ERR_INVALID_ARG_VALUE' })
+      expect(onCleanup).not.toHaveBeenCalled()
+      expect(readdirSync(directory)).toEqual([])
+      let pid = 0
+      const failure = new Error('observer failed')
+      await expect(runCommand(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+        cleanup: true, onSpawn(child: { pid: number }) { pid = child.pid; throw failure },
+        onCleanup() { onCleanup(readdirSync(directory)) },
+      })).rejects.toBe(failure)
+      expect(pid).toBeGreaterThan(0)
+      expect(alive(pid)).toBe(false)
+      expect(onCleanup).toHaveBeenCalledWith([])
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps cancellation and removal failures separate and withholds cleanup confirmation', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'teardown-'))
+    const removal = new Error('tracking removal failed')
+    const controller = new AbortController()
+    const onCleanup = vi.fn()
+    vi.stubEnv('TMPDIR', directory)
+    vi.resetModules()
+    vi.doMock('node:fs', async importOriginal => {
+      const fs = await importOriginal<typeof import('node:fs')>()
+      return {
+        ...fs,
+        rmSync(path: Parameters<typeof rmSync>[0], options?: Parameters<typeof rmSync>[1]) {
+          if (String(path).startsWith(join(directory, 'dsh-process-'))) throw removal
+          fs.rmSync(path, options)
+        },
+      }
+    })
+    try {
+      const { runCommand: run } = await import('../../scripts/lib/spawn-child.mjs')
+      await expect(run(process.execPath, ['-e', 'process.exit(0)'], { cleanup: true, onCleanup })).rejects.toBe(removal)
+      expect(onCleanup).not.toHaveBeenCalled()
+      const task = run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+        cleanup: true, signal: controller.signal, onSpawn: () => controller.abort(), onCleanup,
+      })
+      await expect(task).rejects.toMatchObject({
+        cause: expect.objectContaining({ cause: controller.signal.reason }),
+        errors: [expect.objectContaining({ message: expect.stringContaining('interrupted by cancelled') }), removal],
+      })
+      expect(onCleanup).not.toHaveBeenCalled()
+      expect(readdirSync(directory)).toHaveLength(2)
+    } finally {
+      vi.doUnmock('node:fs')
+      vi.resetModules()
+      vi.unstubAllEnvs()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('reaps nested descendants after normal parent exit', { timeout: 10_000 }, async () => {
     const fixture = descendantFixture()
     try {

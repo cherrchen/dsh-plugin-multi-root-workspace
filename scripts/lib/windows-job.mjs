@@ -37,6 +37,8 @@ export async function runWindowsJob(command, args, options = {}) {
   if (Array.isArray(options.stdio) && options.stdio[1] === 'pipe') child.stdout?.on('data', chunk => appendChunk(stdoutChunks, chunk))
   if (Array.isArray(options.stdio) && options.stdio[2] === 'pipe') child.stderr?.on('data', chunk => appendChunk(stderrChunks, chunk))
   let interrupted
+  let runnerResult
+  let removalError
   // Keep the supervisor alive across CreateProcess -> Assign -> Resume. Killing
   // it here could strand a suspended process outside the Job.
   let cancelError
@@ -55,23 +57,41 @@ export async function runWindowsJob(command, args, options = {}) {
   process.once('SIGTERM', onSigterm)
   let spawnError
   child.once('error', error => { spawnError = error })
+  let outcome
+  let outcomeError
   try {
     const [code, signal] = await once(child, 'close')
-    if (spawnError !== undefined) throw spawnError
-    let runnerResult = {}
+    if (spawnError !== undefined) {
+      spawnError.interrupted = interrupted
+      throw spawnError
+    }
+    runnerResult = {}
     try { runnerResult = JSON.parse(readFileSync(resultPath, 'utf8')) } catch { /* A missing structured result is a failed start below. */ }
-    if (cancelError) throw cancelError
-    if (interrupted && runnerResult.cleanupVerified === true) throw new Error(command + ' interrupted by ' + interrupted)
+    if (cancelError) {
+      cancelError.interrupted = interrupted
+      throw cancelError
+    }
+    if (interrupted && runnerResult.cleanupVerified === true) {
+      const error = new Error(command + ' interrupted by ' + interrupted)
+      error.interrupted = interrupted
+      error.cleanupVerified = true
+      throw error
+    }
     if (runnerResult.started !== true || !Number.isInteger(runnerResult.ownedPid) || runnerResult.ownedPid <= 0) {
       const error = new Error(runnerResult.startError ?? 'Windows child did not start')
       error.startFailure = true
+      error.interrupted = interrupted
+      error.timedOut = runnerResult.timedOut === true
       throw error
     }
     if (runnerResult.cleanupVerified !== true) {
-      throw new Error(runnerResult.startError ?? 'Windows Job cleanup was not verified')
+      const error = new Error(runnerResult.startError ?? 'Windows Job cleanup was not verified')
+      error.interrupted = interrupted
+      error.timedOut = runnerResult.timedOut === true
+      throw error
     }
     options.onOwnedPid?.(runnerResult.ownedPid)
-    return {
+    outcome = {
       code: code ?? (signal === null ? 0 : 1),
       signal,
       interrupted,
@@ -81,10 +101,27 @@ export async function runWindowsJob(command, args, options = {}) {
       ...(stdoutChunks.length === 0 ? {} : { stdout: Buffer.concat(stdoutChunks).toString('utf8') }),
       ...(stderrChunks.length === 0 ? {} : { stderr: Buffer.concat(stderrChunks).toString('utf8') }),
     }
+  } catch (error) {
+    outcomeError = error
   } finally {
     process.removeListener('SIGINT', onSigint)
     process.removeListener('SIGTERM', onSigterm)
     options.signal?.removeEventListener('abort', onAbort)
-    rmSync(directory, { recursive: true, force: true })
+    try {
+      rmSync(directory, { recursive: true, force: true })
+    } catch (error) {
+      // The removal failure must not erase the first interruption or the
+      // Job's timeout evidence already established above.
+      if (error !== null && typeof error === 'object') {
+        error.interrupted = interrupted
+        error.timedOut = runnerResult?.timedOut === true
+        error.cleanupVerified = false
+      }
+      removalError = error
+    }
   }
+  // As before, a removal failure replaces the result in flight.
+  const failure = removalError ?? outcomeError
+  if (failure !== undefined) throw failure
+  return outcome
 }

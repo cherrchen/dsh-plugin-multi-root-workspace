@@ -73,7 +73,7 @@ Artifact Store 流式 SHA-256 并复用当前验证流程的 input snapshot；�
 
 Tar Reader 以轻量 member index + 按需 `read` / `extractTo` 替代全量 gzip Buffer Map。保留 ustar/GNU longname/pax 兼容，拒绝路径逃逸、符号链接、重复成员、截断、单成员与总解压超限。Packed Types 验证后清理临时 consumer；只有显式 `DSH_ENGINEERING_KEEP=1` 保留。
 
-Supervisor 与 Measurement Wrapper 共享唯一 `process-tracking-hook.cjs`。每个受管命令使用独立的私有记录及进程树观察补充进程组。异步派生记录包含启动时间与父进程，Linux 另核 PID 命名空间与内核启动时刻。进程表的秒级时间不得覆盖已有的精确记录。受管命令的根进程以原 ChildProcess 和父进程固定，Linux 同时锁定启动时刻。根退出后仅复核原进程组和已证明归属的后代，发现根被替换则拒绝接管。同步派生返回时原进程已经结束。跟踪文件按读取预算处理，采样时保留未写完行，最终截断或损坏则失败。所有权采样默认 500 ms，发信号前复核当前存在、所属组或匹配的进程树身份及非僵尸状态。回收使用当前快照，禁止按历史 PID 终止进程。嵌套测量不重复安装采样器。
+Supervisor 与 Measurement Wrapper 共享唯一 `process-tracking-hook.cjs`。每个受管命令使用独立的私有记录及进程树观察补充进程组。异步派生记录包含启动时间与父进程，Linux 另核 PID 命名空间与内核启动时刻。进程表的秒级时间不得覆盖已有的精确记录。受管命令的根进程以原 ChildProcess 和父进程固定，Linux 同时锁定启动时刻。根退出后仅复核原进程组和已证明归属的后代，发现根被替换则拒绝接管。同步派生返回时原进程已经结束。跟踪文件按读取预算处理，采样时保留未写完行，最终截断或损坏则失败。所有权采样默认 500 ms，发信号前复核当前存在、所属组或匹配的进程树身份及非僵尸状态。回收使用当前快照，禁止按历史 PID 终止进程。被终止的受管代可能在退出期间再派生已证后代：根退出后的回收在 4×cleanupGraceMs（下限 2 s）的有界窗口内逐轮重读私有记录并复跑终止，仅对稳定记录完成的空闲一轮确认收敛；窗口耗尽、记录截断或任一轮清理失败均不确认并保留首因。回收以结构化回执（ok、converged、observed、cleaned、survivors、pending、residual、reason；仅 PID 与计数、无路径）上报 `onCleanup`、`stop()` 与 `runBounded` 结果，供 CLI 消费。嵌套测量不重复安装采样器。
 
 进程树回归使用 `runMeasured` 的内部 `onSample` 回调。采样器确认当次进程表含根 PID 并完成统计后，向回调提供本次进程树 PID 列表的冻结副本。夹具在同一份样本中观察到命令及其子进程后才允许正常退出。回执不参与清理授权或指标计算。回调失败时仍由 Supervisor 完成清理，随后报告错误。
 

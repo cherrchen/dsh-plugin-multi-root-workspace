@@ -75,8 +75,18 @@ export async function runCommand(command, args, options = {}) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`[process] invalid timeout ${timeoutMs}`)
   if (IS_WINDOWS && (shell || cleanup)) {
     const result = await runWindowsJob(command, args, { cwd, env, stdio, timeoutMs, graceMs, onSpawn, signal, shell })
-    if (result.timedOut && !result.interrupted) throw new Error(`${command} timed out after ${timeoutMs} ms`)
-    if (result.interrupted !== undefined) throw new Error(`${command} interrupted by ${result.interrupted}`)
+    if (result.timedOut && !result.interrupted) {
+      const failure = new Error(`${command} timed out after ${timeoutMs} ms`)
+      failure.interrupted = 'timeout'
+      failure.cleanupVerified = result.cleanupVerified === true
+      throw failure
+    }
+    if (result.interrupted !== undefined) {
+      const failure = new Error(`${command} interrupted by ${result.interrupted}`)
+      failure.interrupted = result.interrupted
+      failure.cleanupVerified = result.cleanupVerified === true
+      throw failure
+    }
     return result
   }
   const inheritedTracking = env.DSH_PROCESS_TRACKING_FILE
@@ -84,18 +94,9 @@ export async function runCommand(command, args, options = {}) {
   // hook stream (which may also contain sibling commands) as our own.
   const trackingDirectory = cleanup && !IS_WINDOWS ? mkdtempSync(join(tmpdir(), 'dsh-process-')) : undefined
   const trackingFile = trackingDirectory === undefined ? undefined : join(trackingDirectory, 'children')
-  const effectiveTracking = trackingFile ?? inheritedTracking
-  const trackingHook = effectiveTracking === undefined ? undefined : TRACKING_HOOK
   const startedAt = Date.now()
-  const child = spawn(command, args, {
-    cwd,
-    env: effectiveTracking === undefined ? env : { ...env, DSH_PROCESS_TRACKING_FILE: effectiveTracking, NODE_OPTIONS: nodeOptionsWith(env, trackingHook) },
-    stdio,
-    detached: !IS_WINDOWS,
-    windowsHide: true,
-    shell,
-  })
-  onSpawn?.(child)
+  let child
+  let sampleTimer
   let timer
   let interrupted
   const observed = new Map()
@@ -103,16 +104,26 @@ export async function runCommand(command, args, options = {}) {
   let sampling
   let tracking
   let samplingError
-  let cleanupPromise
-  if (!IS_WINDOWS && child.pid !== undefined) {
-    try { rememberRoot(observed, child, startedAt) } catch (error) { samplingError = error }
-  }
-  const cleanupObserved = () => {
-    cleanupPromise ??= terminateGroup(child.pid, graceMs, [...observed.values()], startedAt).then(result => {
+  let cancellation
+  let exitCleanup
+  let cleanupError
+  let reclamation
+  let seenByLastPass = 0
+  // A quiet pass only proves the currently proven set. Newly proven
+  // generations each get a fresh pass inside this bounded window; a closed
+  // window is failure, never a quiet success.
+  const settleMs = Math.max(4 * graceMs, 2000)
+  const cleanupObserved = async () => {
+    seenByLastPass = observed.size
+    try {
+      const result = await terminateGroup(child.pid, graceMs, [...observed.values()], startedAt)
       for (const pid of result.cleaned ?? []) cleaned.add(pid)
       return result
-    })
-    return cleanupPromise
+    } catch (error) {
+      // Later passes may still reap newly proven descendants. They cannot
+      // retroactively verify an earlier failure.
+      cleanupError ??= error
+    }
   }
   const recordDescendants = (final = false) => {
     if (!cleanup || child.pid === undefined) return Promise.resolve()
@@ -136,65 +147,158 @@ export async function runCommand(command, args, options = {}) {
     }
     return sampling
   }
+  const reapOnExit = async () => {
+    // A TERM handler can spawn the next proven generation while it exits.
+    // The hook records a spawn before its spawner can die, so re-reading the
+    // private record after each bounded pass reveals every new generation
+    // until a pass ends over a stable record. Only that quiet pass converges.
+    await cancellation
+    const deadline = Date.now() + settleMs
+    for (;;) {
+      await recordDescendants()
+      const proven = observed.size
+      const pass = await cleanupObserved()
+      await recordDescendants()
+      if (pass !== undefined && observed.size === proven) break
+      if (samplingError !== undefined || Date.now() >= deadline) break
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
+  // First interruption wins. An abort reason may carry its own structured
+  // kind; a bare AbortError means the caller cancelled.
+  const interruptionOf = reason => reason?.interrupted ?? (reason?.name === 'AbortError' ? 'cancelled' : 'SIGTERM')
   const forward = value => {
-    interrupted = value instanceof Event ? (value.target?.reason?.name === 'AbortError' ? 'cancelled' : 'SIGTERM') : value
+    interrupted ??= value instanceof Event ? interruptionOf(value.target?.reason) : value
     if (child.pid !== undefined) {
-      void cleanupObserved().catch(() => {})
+      if (!exitCleanup) cancellation ??= cleanupObserved()
       void recordDescendants()
     }
   }
   const onSigint = () => forward('SIGINT')
   const onSigterm = () => forward('SIGTERM')
-  process.once('SIGINT', onSigint)
-  process.once('SIGTERM', onSigterm)
-  const sampleTimer = cleanup ? setInterval(() => { void recordDescendants() }, 500) : undefined
-  let finishing
-  const finish = () => {
-    finishing ??= (async () => {
+  const finish = async () => {
     clearTimeout(timer)
     if (sampleTimer !== undefined) clearInterval(sampleTimer)
-    await tracking
     signal?.removeEventListener('abort', forward)
     process.removeListener('SIGINT', onSigint)
     process.removeListener('SIGTERM', onSigterm)
-    try {
-      if (cleanup && child.pid !== undefined) {
-        await recordDescendants()
-        await cleanupObserved()
-        await recordDescendants(true)
-        cleanupPromise = undefined
-        const verified = await cleanupObserved()
-        if (samplingError !== undefined) throw samplingError
-        onCleanup?.({ observed: [...observed.keys()], cleaned: [...cleaned], residual: verified.survivors.length })
-      }
-    } finally {
-      if (trackingDirectory !== undefined) rmSync(trackingDirectory, { recursive: true, force: true })
+    if (!cleanup || child?.pid === undefined) return
+    await tracking
+    await (exitCleanup ??= reapOnExit())
+    // Every hook writer is dead once converged; a torn tail can only be
+    // corruption now, so both final reads are strict. Rows the strict read
+    // reveals get their own bounded pass; rows the last pass spawned count
+    // as pending and are never a quiet success.
+    await recordDescendants(true)
+    const verified = await cleanupObserved()
+    await recordDescendants(true)
+    const pending = Math.max(0, observed.size - seenByLastPass)
+    const survivors = verified?.survivors ?? []
+    const settled = verified !== undefined && pending === 0
+    const ok = settled && cleanupError === undefined && samplingError === undefined
+    reclamation = {
+      ok,
+      converged: settled,
+      observed: [...observed.keys()],
+      cleaned: [...cleaned],
+      survivors,
+      pending,
+      residual: ok ? 0 : Math.max(1, survivors.length + pending),
+      ...(!ok && { reason: samplingError !== undefined ? 'tracking-record-unconfirmed' : cleanupError !== undefined ? 'cleanup-failed' : 'reclamation-unconfirmed' }),
     }
-    })()
-    return finishing
+    if (cleanupError !== undefined) {
+      cleanupError.reclamation ??= reclamation
+      throw cleanupError
+    }
+    if (samplingError !== undefined) {
+      samplingError.reclamation ??= reclamation
+      throw samplingError
+    }
+    if (!settled) {
+      const failure = new Error(`[process] reclamation for pid ${child.pid} did not converge`)
+      failure.reclamation = reclamation
+      throw failure
+    }
+    return reclamation
   }
+  const failures = []
+  let outcome
   try {
-    if (signal?.aborted) forward(signal.reason?.name === 'AbortError' ? 'cancelled' : 'SIGTERM')
-    tracking = recordDescendants()
+    const effectiveTracking = trackingFile ?? inheritedTracking
+    const trackingHook = effectiveTracking === undefined ? undefined : TRACKING_HOOK
+    child = spawn(command, args, {
+      cwd,
+      env: effectiveTracking === undefined ? env : { ...env, DSH_PROCESS_TRACKING_FILE: effectiveTracking, NODE_OPTIONS: nodeOptionsWith(env, trackingHook) },
+      stdio,
+      detached: !IS_WINDOWS,
+      windowsHide: true,
+      shell,
+    })
+    if (!IS_WINDOWS && child.pid !== undefined) {
+      try { rememberRoot(observed, child, startedAt) } catch (error) { samplingError = error }
+    }
+    process.once('SIGINT', onSigint)
+    process.once('SIGTERM', onSigterm)
+    if (cleanup) sampleTimer = setInterval(() => { void recordDescendants() }, 500)
     const result = await new Promise((resolve, reject) => {
       child.once('error', reject)
       child.once('close', (code, exitSignal) => resolve({ code, signal: exitSignal }))
       child.once('exit', () => {
-        // The root is exiting now: start cleanup from the ownership snapshot
-        // before reparenting hides its descendants from later process tables.
-        if (cleanup && child.pid !== undefined) void recordDescendants().then(() => cleanupObserved()).catch(() => {})
+        if (cleanup && child.pid !== undefined) exitCleanup ??= reapOnExit()
       })
+      onSpawn?.(child)
+      if (signal?.aborted) forward(interruptionOf(signal.reason))
+      tracking = recordDescendants()
       timer = setTimeout(() => forward('timeout'), timeoutMs)
       signal?.addEventListener('abort', forward, { once: true })
     })
-    if (interrupted === 'timeout') throw new Error(`${command} ${args.join(' ')} timed out after ${timeoutMs} ms`)
-    if (interrupted !== undefined) throw new Error(`${command} ${args.join(' ')} interrupted by ${interrupted}`)
-    const outcome = { code: result.code ?? (result.signal === null ? 0 : 1), signal: result.signal }
-    await finish()
-    return outcome
-  } finally {
-    await finish()
+    if (interrupted === 'timeout') {
+      const failure = new Error(`${command} ${args.join(' ')} timed out after ${timeoutMs} ms`)
+      failure.interrupted = 'timeout'
+      throw failure
+    }
+    if (interrupted !== undefined) {
+      const failure = new Error(`${command} ${args.join(' ')} interrupted by ${interrupted}`,
+        interrupted === 'cancelled' ? { cause: signal.reason } : undefined)
+      failure.interrupted = interrupted
+      throw failure
+    }
+    outcome = { code: result.code ?? (result.signal === null ? 0 : 1), signal: result.signal }
+  } catch (error) {
+    failures.push(error)
   }
+  // Both cleanup steps must run, even after a synchronous launch failure.
+  // Preserve the first failure without turning a partial cleanup into a receipt.
+  let report
+  try { report = await finish() } catch (error) { failures.push(error) }
+  let teardownVerified = false
+  try {
+    if (trackingDirectory !== undefined) rmSync(trackingDirectory, { recursive: true, force: true })
+    if (report) onCleanup?.(report)
+    teardownVerified = report !== undefined && report.ok === true
+  } catch (error) {
+    // A withheld receipt is still evidence: keep it on the removal or
+    // callback failure so consumers can distinguish "no receipt" from
+    // "receipt computed but teardown unfinished".
+    if (error !== null && typeof error === 'object') error.reclamation ??= report
+    failures.push(error)
+  }
+  if (failures.length > 1) {
+    const composite = new AggregateError(failures, 'Command cleanup failed after: ' + failures[0]?.message, { cause: failures[0] })
+    composite.interrupted = failures.map(item => item?.interrupted).find(item => item !== undefined)
+    composite.reclamation = failures.map(item => item?.reclamation).find(item => item !== undefined) ?? report
+    composite.cleanupVerified = false
+    throw composite
+  }
+  if (failures.length) {
+    const failure = failures[0]
+    if (failure !== null && typeof failure === 'object') {
+      failure.reclamation ??= report
+      if (failure.interrupted !== undefined) failure.cleanupVerified = teardownVerified
+    }
+    throw failure
+  }
+  return outcome
 }
 
 /**

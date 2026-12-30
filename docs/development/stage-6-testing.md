@@ -75,7 +75,9 @@ CLI 与 Web 驱动读取 `dsh --version` 时，只采信正常退出且标准输
 
 [CLI 驱动](../../scripts/lib/certification-drivers/cli.mjs)在普通安装后解析 `headless --dump-config` 的 YAML 行，按[冷启动组合](../architecture/local-workspace.md#组件与依赖)核对双原生 Provider、当前制品的行序、裸包锚点与禁用的 Auto Review。历史 Registry、混装或重复行均拒绝。这一步只证明普通安装，不为受管命令、迁移、激活或执行准入提供运行证据。
 
-HOST-019 与 HOST-025 用 `runBounded` 执行有限时长的普通配置读取，按[资源合同](../contracts/engineering-resource-governance.md)回收所属进程树。中断、超时、输出溢出或回收异常后仍比较工作区、隔离 DSH 目录（含安装树）、原包与暂存包。快照按相对路径和文件摘要比对，符号链接只比较链接本身。只允许首次生成精确路径 `profiles/headless/cordis.yml` 且内容符合两版 DSH 的空 `PROFILE_ROOT_CONFIG`。超出遍历或读取预算、读取不完整、回收未确认时均不得声称未变。已观测到的写入和普通配置失败保留，单独的基础设施故障不计产品失败。普通 `runCase` 缺少私有部署交接时返回 blocked，不从参数、环境或封存后的索引推断确认和授权。
+HOST-019 与 HOST-025 用 `runBounded` 执行有限时长的普通配置读取，按[资源合同](../contracts/engineering-resource-governance.md)回收所属进程树。中断、超时、输出溢出或回收异常后仍比较工作区、隔离 DSH 目录（含安装树）、原包与暂存包。快照按相对路径和文件摘要比对，符号链接只比较链接本身。只允许首次生成精确路径 `profiles/headless/cordis.yml` 且内容符合两版 DSH 的空 `PROFILE_ROOT_CONFIG`。超出遍历或读取预算、读取不完整、回收未确认时均不得声称未变。
+
+监督器以 `interrupted`、`timedOut`、`cleanupVerified`、`reclamation` 字段交付首次中断与回收回执；诊断文本不参与停止确认，路径关键字不能改写退出码或首因。[清理回归](../../tests/engineering/certification-cli-cleanup.spec.ts)与[回执分类回归](../../tests/engineering/certification-cli-receipt.spec.ts)核对首因与清理错误分列；仅凭关闭事件或诊断全串相等不能确认停止，未确认时 `cleanup.ok` 与 `processStopped` 为 false、未见写入记 `not-run`，`cleanup.errors` 与观察用固定分类，不带私有路径。普通 `runCase` 缺私有部署交接即 blocked。
 
 HOST-019 在 rc.5 和 alpha.4 各自的专用空 Store、隔离主根与空候选目录运行。受管 POSIX 子进程在 [serveInstalledHost](../../src/production/launcher.ts) 捕获部署方法前绑定[取消探针](../../scripts/lib/certification-drivers/cli-plan.mjs)的 `confirmRoots`，保留部署方的 `lookupApproved`。在 `start` 内用同一会话调用 `run`。探针只发起一次 `/add-dirs`，核对挂起的计划、请求与初始视图，再通过 `planPending` 通知隔离终端发送 Ctrl-C。未到挂起就退出时通知为 false。子进程收到 SIGINT 后用同一命令服务取消原计划。核对确认信号中止、取消应答、原命令错误码、目录戳及其直接条目和前后视图。用独立时限查原请求回执，迟答无效，丢失答复且查不到回执时仍为未知，禁止重交。后读失败须保留已见提交、矛盾应答或目录变更。管理进程确认退役后用 `inspectRetiredCliStore` 只读检查修订、提交、回执、消费、授权与成员。独立复核仍需实际终端中断、退出码和副作用原件。Windows 控制台另验。
 

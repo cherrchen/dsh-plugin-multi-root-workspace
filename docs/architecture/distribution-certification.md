@@ -50,6 +50,12 @@ date: 2026-12-30
 
 **车道与状态。** `scripts/run-certification.mjs` 的 `artifact` 模式只运行双制品静态/一致性检查；`status` 输出当前覆盖与阻塞；`lanes` 先校验冻结 19 条车道结构，再按 profile 选择目标运行并汇总。缺少真实前置条件的车道返回 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，无替代品；TUI 记录默认 `SOURCE_MAPPING_UNVERIFIED`，只有在 CI 通过 [`scripts/lib/tui-provenance.mjs`](../../scripts/lib/tui-provenance.mjs) 验证精确 tarball 的 npm provenance 后才记录 `verified`，否则永不生成认证能力证据。
 
+**认证子进程回收。** CLI、Web、回环 SFTP 的 `startSupervisedProcess` 与有限命令 `runBounded` 共用[工程监督器](../reference/engineering-resource-governance.md)。收到 `exited` 仍须检查 `await stop()`。并发停止共享结果，超时后仅显式重试可等待原任务确认，不按旧 PID 接管。取消与清理同时失败时保留首因和清理错误。
+
+POSIX 在根退出时重读私有记录，接续停止、溢出或超时引发的回收。终止中再派生的已证后代在有界窗口内[逐轮重读记录并复跑](../../tests/engineering/supervisor-exit.spec.ts)，仅稳定记录的空闲一轮收敛；耗尽、截断或失败均不确认，回执无路径。删除跟踪目录才确认成功；同步启动失败也清理目录。
+
+Windows 直接句柄属于 PowerShell。关闭时仅凭[本次 Job 回执](../../scripts/lib/windows-job-runner.ps1)确认已启动、所属 PID 有效且清理通过后才提供该 PID。停止成功还须包装器完成收尾并删除私有目录。启动前取消、回执缺失或损坏均不确认。模拟不能替代实机复验。
+
 **CLI 失败分类。** 普通安装与取消无法证明受管能力。缺少独立观察或必要的允许、拒绝与零副作用证明时，执行器阻断通过。单独的清理失败、启动异常或无效事件不能封存为产品失败。已有实测失败时保留该结果，另记清理错误。无 PID 的启动错误在后续关闭通知到达时仍保留首因。
 
 **驱动诊断。** 仅当内置驱动路径与观察者匹配时，Desktop 和 TUI 的 `preflight`、`artifact`、`isolation` 三类 `blocked` 事件及 Desktop 的 `sandbox` 事件（`observed`）按 `not-run` 记录。该映射保留诊断原因，不能作为受管观察。执行器校验事件元数据并对输出脱敏，拒绝不合规的证明事件。

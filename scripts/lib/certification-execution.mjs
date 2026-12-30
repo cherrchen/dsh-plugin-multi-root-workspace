@@ -12,7 +12,6 @@
  * @module scripts/lib/certification-execution
  */
 
-import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -31,8 +30,9 @@ import {
   readTargets,
 } from './certification.mjs'
 import { buildCertificationRequirements } from './certification-requirements.mjs'
+import { readBounded } from './bounded-read.mjs'
 import { resolveResourcePolicy } from './resource-policy.mjs'
-import { runCommand, terminateGroup } from './spawn-child.mjs'
+import { runCommand } from './spawn-child.mjs'
 import { openTarGz } from './tar.mjs'
 
 export const CERTIFICATION_EXECUTION_SCHEMA = 1
@@ -188,6 +188,19 @@ export function certifyUsage() {
 
 /** Run a finite child command with bounded output and supervised teardown. */
 export async function runBounded(command, args, options = {}) {
+  // First structured interruption on a thrown supervisor error, in original
+  // failure order. Composite failures keep it on the earliest member.
+  const firstInterruption = error => {
+    if (error === undefined || error === null) return undefined
+    if (typeof error.interrupted === 'string') return error.interrupted
+    if (error instanceof AggregateError && Array.isArray(error.errors)) {
+      for (const item of error.errors) {
+        const kind = firstInterruption(item)
+        if (kind !== undefined) return kind
+      }
+    }
+    return undefined
+  }
   const policy = resolveResourcePolicy(options.env)
   const maxBytes = options.maxBytes ?? policy.maxLogBytes
   const started = Date.now()
@@ -197,6 +210,7 @@ export async function runBounded(command, args, options = {}) {
   let bytes = 0
   let overflow = false
   let result
+  let reclamation
   try {
     result = await runCommand(command, args, {
       cwd: options.cwd,
@@ -205,6 +219,10 @@ export async function runBounded(command, args, options = {}) {
       timeoutMs: options.timeoutMs ?? policy.timeoutMs,
       cleanup: options.cleanup ?? true,
       signal: controller.signal,
+      onCleanup(report) {
+        reclamation = report
+        options.onCleanup?.(report)
+      },
       onSpawn(child) {
         for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
           if (stream === null) continue
@@ -213,7 +231,9 @@ export async function runBounded(command, args, options = {}) {
             bytes += Buffer.byteLength(chunk)
             if (bytes > maxBytes) {
               overflow = true
-              controller.abort(new Error('bounded output exceeded'))
+              const reason = new Error('bounded output exceeded')
+              reason.interrupted = 'overflow'
+              controller.abort(reason)
               return
             }
             if (key === 'stdout') stdout += chunk
@@ -224,6 +244,8 @@ export async function runBounded(command, args, options = {}) {
       },
     })
   } catch (error) {
+    reclamation = error?.reclamation ?? (error instanceof AggregateError
+      ? error.errors?.find(item => item?.reclamation)?.reclamation : undefined)
     result = { code: 1, signal: null, error }
   }
   const seconds = Math.round((Date.now() - started) / 100) / 10
@@ -231,11 +253,23 @@ export async function runBounded(command, args, options = {}) {
     stdout = stdout.slice(0, 65536)
     stderr = stderr.slice(0, 65536)
   }
+  // The first interruption is a structured field delivered by the supervisor,
+  // never a guess from diagnostic text that may embed private paths. The only
+  // 'cancelled' source here is this controller's overflow abort, so a
+  // cancelled-with-overflow result records the bound overflow as first cause.
+  const interrupted = firstInterruption(result.error)
+  const timedOut = result.timedOut === true || interrupted === 'timeout' || result.error?.timedOut === true
   return {
     command: [command, ...args].join(' '),
     code: overflow ? 1 : result.code,
     signal: result.signal ?? null,
-    timedOut: /timed out/iu.test(String(result.error?.message ?? '')),
+    timedOut,
+    interrupted: overflow && interrupted === 'cancelled' ? 'overflow' : interrupted ?? (timedOut ? 'timeout' : undefined),
+    // An independent teardown receipt: true only when the supervisor or Job
+    // attested full cleanup, never inferred from the error text.
+    cleanupVerified: result.error === undefined
+      ? result.cleanupVerified === true || reclamation?.ok === true
+      : result.error.cleanupVerified === true,
     overflow,
     error: result.error instanceof Error ? result.error.message : result.error === undefined ? undefined : String(result.error),
     seconds,
@@ -247,87 +281,146 @@ export async function runBounded(command, args, options = {}) {
     stderrSha256: sha256Text(stderr),
     stdoutTail: stdout.slice(-4000),
     stderrTail: stderr.slice(-4000),
+    // Structured reclamation receipt for callers that cannot parse the
+    // flattened error: pids and counts only, never paths.
+    reclamation,
   }
 }
 
 /**
- * Start one long-lived Host process under bounded output capture and a
- * supervised process group. The caller must await `stop()` in a finally block.
+ * Start one long-lived Host process under bounded output capture. The caller
+ * must await stop() even after exited: closing the pipes is not tree cleanup.
  */
 export function startSupervisedProcess(command, args, options = {}) {
   const policy = resolveResourcePolicy(options.env)
   const maxBytes = options.maxBytes ?? Math.min(policy.maxLogBytes, 16 * 1024 * 1024)
+  const windows = process.platform === 'win32'
+  const controller = new AbortController()
   let stdout = ''
   let stderr = ''
   let bytes = 0
   let overflow = false
   let exitInfo
   let launchFailure
-  const child = spawn(command, args, {
+  let launchError
+  let child
+  let launched = false
+  let ownedPid
+  let verified = false
+  let reclamation
+  const { promise: exited, resolve: resolveExit } = Promise.withResolvers()
+  const running = runCommand(command, args, {
     cwd: options.cwd,
     env: options.env ?? { ...process.env },
-    stdio: [options.stdin === 'pipe' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-  })
-  for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
-    if (stream === null || stream === undefined) continue
-    stream.setEncoding('utf8')
-    stream.on('data', chunk => {
-      bytes += Buffer.byteLength(chunk)
-      if (bytes > maxBytes) {
-        overflow = true
-        try { child.kill('SIGTERM') } catch { /* best effort */ }
-        return
+    // String mode streams the Windows Job pipes without a second, unbounded
+    // copy in the finite-command collector.
+    stdio: windows ? 'pipe' : [options.stdin === 'pipe' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    cleanup: true,
+    shell: false,
+    signal: controller.signal,
+    onCleanup(result) {
+      reclamation = result
+      if (!windows) verified = result.residual === 0
+    },
+    onSpawn(handle) {
+      child = handle
+      launched = child.pid !== undefined
+      const jobResult = windows && launched ? windowsJobResultPath(child) : undefined
+      if (!windows) ownedPid = child.pid
+      else if (options.stdin !== 'pipe') child.stdin?.end()
+      for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
+        if (stream === null || stream === undefined) continue
+        stream.setEncoding('utf8')
+        stream.on('data', chunk => {
+          bytes += Buffer.byteLength(chunk)
+          if (bytes > maxBytes) {
+            overflow = true
+            controller.abort()
+            return
+          }
+          if (key === 'stdout') stdout += chunk
+          else stderr += chunk
+          options.onOutput?.(key, chunk)
+        })
       }
-      if (key === 'stdout') stdout += chunk
-      else stderr += chunk
-      options.onOutput?.(key, chunk)
-    })
-  }
-  const exited = new Promise(resolveExit => {
-    child.once('error', error => {
-      const failure = { code: 1, signal: null, error: error instanceof Error ? error.message : String(error) }
-      if (child.pid === undefined && exitInfo === undefined) launchFailure = failure
-      exitInfo ??= failure
+      child.once('error', error => {
+        const failure = { code: 1, signal: null, error: error instanceof Error ? error.message : String(error) }
+        if (!launched && exitInfo === undefined) {
+          launchFailure = failure
+          launchError = error
+        }
+        exitInfo ??= failure
+        resolveExit(exitInfo)
+      })
+      child.once('close', (code, signal) => {
+        exitInfo = { code: code ?? 1, signal }
+        // On Windows the handle belongs to PowerShell. Cancellation rejects
+        // runCommand even on success, and may precede actual Host launch.
+        // Read the Job receipt before the runner removes its private directory.
+        if (windows && launched) {
+          ownedPid = verifiedWindowsJobPid(jobResult)
+          verified = ownedPid !== undefined
+          if (!verified) exitInfo.error = 'Windows Job start or cleanup unconfirmed'
+        }
+        resolveExit(exitInfo)
+      })
+    },
+  })
+  // A Job receipt precedes removal of the runner's directory. Accept only
+  // this request's cancellation, never a later failure merely because we aborted.
+  const finished = running.then(() => true, error => {
+    reclamation ??= error?.reclamation ?? (error instanceof AggregateError
+      ? error.errors?.find(item => item?.reclamation)?.reclamation : undefined)
+    if (child === undefined) {
+      launchFailure = { code: 1, signal: null, error: 'supervisor launch failed' }
+      exitInfo = launchFailure
       resolveExit(exitInfo)
-    })
-    child.once('close', (code, signal) => {
-      exitInfo = { code: code ?? 1, signal }
-      resolveExit(exitInfo)
-    })
+      return false
+    }
+    // With no PID, close can confirm a failed launch only if teardown did
+    // not introduce another error. The first stop still reports launchFailure.
+    if (!launched) return launchError !== undefined && error === launchError
+    return controller.signal.aborted && (windows
+      ? error?.message === command + ' interrupted by cancelled'
+      : error?.cause === controller.signal.reason)
   })
   let pendingStop
   let lastStop
-  async function stopOnce() {
-    if (child.pid !== undefined && (exitInfo === undefined || exitInfo.error !== undefined)) {
-      if (process.platform === 'win32') {
-        try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { try { child.kill() } catch { /* best effort */ } }
-      } else {
-        try {
-          await terminateGroup(child.pid, policy.cleanupGraceMs)
-        } catch {
-          try { child.kill('SIGKILL') } catch { /* best effort */ }
-        }
-      }
+  async function waitForCleanup() {
+    const result = exitInfo ?? await exited
+    const complete = await finished
+    if ((!complete || (launched && !verified)) && result.error === undefined) {
+      return { ...result, error: 'process cleanup unconfirmed' }
     }
-    // close confirms cleanup, but cannot erase the first failed launch.
+    return result
+  }
+  async function stopOnce() {
+    if (launched && (exitInfo === undefined || exitInfo.error !== undefined)) controller.abort()
     if (lastStop === undefined && launchFailure !== undefined) return { ok: false, ...launchFailure }
-    const result = exitInfo ?? await Promise.race([
-      exited,
-      new Promise(resolveSleep => setTimeout(() => resolveSleep({ code: 1, signal: null, timeout: true }),
-        child.pid === undefined ? 1000 : 5000)),
-    ])
-    return { ok: !result.timeout && result.error === undefined, ...result }
+    let timer
+    try {
+      const result = await Promise.race([
+        waitForCleanup(),
+        new Promise(resolveSleep => {
+          timer = setTimeout(() => resolveSleep({ code: 1, signal: null, timeout: true }),
+            launched ? 5000 : 1000)
+        }),
+      ])
+      if (lastStop === undefined && launchFailure !== undefined) return { ok: false, ...launchFailure }
+      return { ok: !result.timeout && result.error === undefined, ...result, ...(reclamation === undefined ? {} : { reclamation }) }
+    } finally {
+      clearTimeout(timer)
+    }
   }
   return {
     child,
-    pid: child.pid,
-    stdin: child.stdin,
+    get pid() { return ownedPid },
+    stdin: options.stdin === 'pipe' ? child?.stdin : null,
     stdout: () => stdout,
     stderr: () => stderr,
     overflow: () => overflow,
     exitInfo: () => exitInfo,
+    reclamation: () => reclamation,
     exited,
     async stop({ retry = false } = {}) {
       if (pendingStop !== undefined) return pendingStop
@@ -341,6 +434,23 @@ export function startSupervisedProcess(command, args, options = {}) {
       }
     },
   }
+}
+
+function windowsJobResultPath(child) {
+  const request = child.spawnargs?.at(-1)
+  const runner = fileURLToPath(new URL('./windows-job-runner.ps1', import.meta.url))
+  if (typeof request !== 'string' || child.spawnargs.at(-2) !== runner) return
+  const directory = dirname(request)
+  if (request === join(directory, 'request.json')) return join(directory, 'result.json')
+}
+
+function verifiedWindowsJobPid(path) {
+  if (path === undefined) return
+  try {
+    const receipt = JSON.parse(readBounded(path, 64 * 1024).toString('utf8'))
+    if (receipt.started === true && receipt.cleanupVerified === true && !receipt.startError &&
+        Number.isSafeInteger(receipt.ownedPid) && receipt.ownedPid > 0) return receipt.ownedPid
+  } catch { /* no Job evidence */ }
 }
 
 /** Read the packed package identity from a tarball's package.json. */

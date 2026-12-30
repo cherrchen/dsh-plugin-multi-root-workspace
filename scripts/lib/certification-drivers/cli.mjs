@@ -2115,15 +2115,35 @@ async function supervisedDump(args, options, cleanup) {
       child.once('close', (code, signal) => { exit = { code, signal } })
     },
   }).catch(error => ({ error: errorText(error), stdout: '', stdoutTail: '', stderrTail: '' }))
-  const interrupted = / (?:timed out after \d+ ms|interrupted by (?:SIGINT|SIGTERM|cancelled))$/u.test(dump.error ?? '')
-  cleanup.processStopped = !!exit && (!dump.error || interrupted)
+  // The supervisor delivers the first interruption and teardown verdict as
+  // structured fields, so neither is inferred from diagnostic text. A bare
+  // interruption-shaped message can still name the reason, but it can only
+  // attest a stop when an independent receipt already confirmed teardown.
+  const suffix = / (?:timed out after \d+ ms|interrupted by (?:SIGINT|SIGTERM|cancelled|overflow))$/u.exec(dump.error ?? '')?.[0]
+  const textKind = suffix === undefined ? undefined : suffix.startsWith(' timed out') ? 'timeout' : suffix.endsWith('overflow') ? 'overflow' : 'interrupted'
+  const kind = dump.timedOut === true || dump.interrupted === 'timeout' ? 'timeout'
+    : dump.interrupted === 'overflow' ? 'overflow'
+    : dump.interrupted !== undefined ? 'interrupted'
+    : dump.cleanupVerified === true ? textKind
+    : undefined
+  const closed = Number.isInteger(exit?.code) || !!exit?.signal
+  const completed = Number.isInteger(dump.code) && dump.error === undefined && !dump.timedOut && !dump.overflow
+  cleanup.processStopped = closed && (completed || (kind !== undefined && dump.cleanupVerified === true))
   if (!cleanup.processStopped) {
     cleanup.ok = false
-    cleanup.errors.push(redactText(dump.error || 'process exit unconfirmed', options.env))
+    // Fixed categories only: raw diagnostics embed private executable and
+    // fixture paths that must not reach errors, observation or sealing.
+    if (dump.error === undefined) cleanup.errors.push('process exit unconfirmed')
+    else if (dump.error.startsWith('Command cleanup failed after: ')) cleanup.errors.push('CLI configuration cleanup failed')
+    else if (kind !== undefined || textKind !== undefined) cleanup.errors.push('CLI configuration cleanup unconfirmed')
+    else cleanup.errors.push('CLI configuration cleanup failed')
   }
-  if (dump.overflow || dump.timedOut || interrupted || dump.signal || exit?.signal) {
-    dump.interruption = dump.overflow ? 'output limit exceeded' : dump.timedOut ? 'timeout' : 'CLI configuration read interrupted'
-  } else if (dump.error || !exit) {
+  // The first recorded cause keeps its classification; a later overflow or
+  // signal cannot rewrite it.
+  if (kind === 'timeout') dump.interruption = 'timeout'
+  else if (kind === 'overflow' || (kind === undefined && dump.overflow)) dump.interruption = 'output limit exceeded'
+  else if (kind === 'interrupted' || dump.signal || exit?.signal) dump.interruption = 'CLI configuration read interrupted'
+  else if (!cleanup.processStopped) {
     if (process.platform !== 'win32' && Number.isInteger(exit?.code) && (exit.code > 0 || dump.code !== undefined)) dump.code = exit.code
     else dump.interruption = 'CLI configuration read unconfirmed'
   }

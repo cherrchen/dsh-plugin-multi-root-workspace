@@ -2,11 +2,13 @@ import * as desktopDriver from '../../scripts/lib/certification-drivers/desktop.
 import * as tuiDriver from '../../scripts/lib/certification-drivers/tui.mjs'
 import { EventEmitter } from 'node:events'
 import * as spawnLib from '../../scripts/lib/spawn-child.mjs'
-import { spawn, spawnSync, execFileSync } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { archiveFixture, installFixtureToolchain, stageFixture } from '../support/certification-artifact.ts'
 import { persistCertificationRecord } from '../../scripts/lib/certification.mjs'
@@ -34,19 +36,44 @@ import { main as certifyHostMain } from '../../scripts/certify-host.mjs'
 
 vi.mock('node:child_process', async original => {
   const real = await original<typeof import('node:child_process')>()
-  return { ...real, spawn: vi.fn(real.spawn), spawnSync: vi.fn(real.spawnSync) }
+  return { ...real, spawn: vi.fn(real.spawn) }
 })
 
-it.each([123456, undefined])('shares pending stops and caches unconfirmed exit for pid %s', async pid => {
-  const child = Object.assign(new EventEmitter(), { pid, stdout: null, stderr: null })
-  vi.mocked(spawn).mockReturnValueOnce(child as ReturnType<typeof spawn>)
-  const terminate = vi.spyOn(spawnLib, 'terminateGroup').mockResolvedValue(undefined)
-  if (process.platform === 'win32' && pid !== undefined) {
-    vi.mocked(spawnSync).mockReturnValue({ status: 0 } as ReturnType<typeof spawnSync>)
+type CommandHooks = {
+  onSpawn(child: EventEmitter): void
+  onCleanup(result: { residual: number }): void
+  signal: AbortSignal
+  cleanup: boolean
+}
+
+function simulatedSupervisor(platform: 'win32' | 'linux', pid?: number) {
+  const dir = scratch()
+  const runner = fileURLToPath(new URL('../../scripts/lib/windows-job-runner.ps1', import.meta.url))
+  const stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn() })
+  const child = Object.assign(new EventEmitter(), { pid, stdout, spawnargs: [runner, join(dir, 'request.json')] })
+  const finished = Promise.withResolvers<{ code: number, signal: null }>()
+  const cancel = vi.fn()
+  let hooks!: CommandHooks
+  const run = vi.spyOn(spawnLib, 'runCommand').mockImplementationOnce((_command, _args, options) => {
+    hooks = options as CommandHooks
+    hooks.signal.addEventListener('abort', cancel)
+    hooks.onSpawn(child)
+    return finished.promise
+  })
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }))
+  try {
+    const proc = startSupervisedProcess('fixture', [], { maxBytes: 4 })
+    expect(hooks.cleanup).toBe(true)
+    return { proc, child, run, cancel, hooks, finished, receipt: join(dir, 'result.json') }
+  } finally {
+    vi.unstubAllGlobals()
   }
+}
+
+it.each([123456, undefined])('shares pending stops and caches unconfirmed exit for pid %s', async pid => {
   vi.useFakeTimers()
   try {
-    const proc = startSupervisedProcess('fixture', [])
+    const { child, proc, hooks, finished, cancel, run } = simulatedSupervisor('linux', pid)
     const pending = [proc.stop(), proc.stop(), proc.stop({ retry: true })]
     await vi.advanceTimersByTimeAsync(5001)
     for (const stop of pending) expect(await stop).toMatchObject({ ok: false, timeout: true })
@@ -54,13 +81,163 @@ it.each([123456, undefined])('shares pending stops and caches unconfirmed exit f
     expect(proc.exitInfo()).toBeUndefined()
     const retry = proc.stop({ retry: true })
     child.emit('close', 1, null)
+    if (pid !== undefined) {
+      hooks.onCleanup({ residual: 0 })
+      finished.reject(new Error('interrupted', { cause: hooks.signal.reason }))
+    } else finished.resolve({ code: 1, signal: null })
     expect(await retry).toMatchObject({ ok: true, code: 1 })
     expect(await proc.stop()).toEqual(await retry)
-    if (process.platform !== 'win32') expect(terminate).toHaveBeenCalledTimes(pid === undefined ? 0 : 2)
+    // The retry waits on the original supervisor. No new lookup by stale PID.
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(cancel).toHaveBeenCalledTimes(pid === undefined ? 0 : 1)
   } finally {
     vi.useRealTimers()
-    vi.mocked(spawnSync).mockReset()
   }
+})
+
+it.each([
+  ['linux', 'stop'], ['linux', 'overflow'], ['win32', 'stop'], ['win32', 'overflow'],
+] as const)('rejects teardown failure despite a clean receipt on %s after %s', async (platform, mode) => {
+  const { child, proc, hooks, finished, receipt } = simulatedSupervisor(platform, 123456)
+  if (mode === 'overflow') {
+    child.stdout.emit('data', 'overflow')
+    expect(proc.overflow()).toBe(true)
+    expect(hooks.signal.aborted).toBe(true)
+  }
+  const stop = proc.stop()
+  expect(hooks.signal.aborted).toBe(true)
+  if (platform === 'win32') writeFileSync(receipt, JSON.stringify({ started: true, ownedPid: 42, cleanupVerified: true }))
+  else hooks.onCleanup({ residual: 0 })
+  child.emit('close', 7, null)
+  finished.reject(new Error('failed to remove tracking directory'))
+  expect(await proc.exited).toEqual({ code: 7, signal: null })
+  expect(await stop).toEqual({
+    ok: false, code: 7, signal: null, error: 'process cleanup unconfirmed',
+    ...(platform === 'win32' ? {} : { reclamation: { residual: 0 } }),
+  })
+  expect(await proc.stop()).toEqual(await stop)
+  expect(await proc.stop({ retry: true })).toEqual(await stop)
+})
+
+it('retains a no-PID launch error and refuses a retry when teardown also failed', async () => {
+  const { child, proc, finished } = simulatedSupervisor('linux')
+  const error = new Error('spawn failed')
+  child.emit('error', error)
+  child.emit('close', -2, null)
+  finished.reject(new AggregateError([error, new Error('cleanup failed')]))
+  expect(await proc.stop()).toMatchObject({ ok: false, error: 'spawn failed' })
+  expect(await proc.exited).toMatchObject({ error: 'spawn failed' })
+  expect(await proc.stop({ retry: true })).toMatchObject({ ok: false, code: -2, error: 'process cleanup unconfirmed' })
+})
+
+it.each([undefined, 1])('rejects close without verified cleanup (residual %s), including on retry', async residual => {
+  const { child, proc, hooks, finished, cancel } = simulatedSupervisor('linux', 123456)
+  child.emit('close', 0, null)
+  expect(await proc.exited).toEqual({ code: 0, signal: null })
+  const stop = proc.stop()
+  if (residual !== undefined) hooks.onCleanup({ residual })
+  finished.reject(new Error('cleanup failed'))
+  expect(await stop).toMatchObject({ ok: false, code: 0, error: 'process cleanup unconfirmed' })
+  expect(await proc.stop({ retry: true })).toEqual(await stop)
+  expect(cancel).not.toHaveBeenCalled()
+})
+
+it('waits for cleanup after close and accepts a late proof only on explicit retry', async () => {
+  vi.useFakeTimers()
+  try {
+    const { child, proc, hooks, finished } = simulatedSupervisor('linux', 123456)
+    child.emit('close', 7, null)
+    const stop = proc.stop()
+    await vi.advanceTimersByTimeAsync(5001)
+    expect(await stop).toMatchObject({ ok: false, timeout: true })
+    hooks.onCleanup({ residual: 0 })
+    finished.resolve({ code: 7, signal: null })
+    expect(await proc.stop()).toEqual(await stop)
+    expect(await proc.stop({ retry: true })).toEqual({ ok: true, code: 7, signal: null, reclamation: { residual: 0 } })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  ['missing', undefined, false],
+  ['truncated', '{', false],
+  ['cancelled before launch', { started: false, cleanupVerified: true }, false],
+  ['no owned PID', { started: true, cleanupVerified: true }, false],
+  ['survivors', { started: true, ownedPid: 42, cleanupVerified: false }, false],
+  ['confirmed', { started: true, ownedPid: 42, cleanupVerified: true }, true],
+] as const)('requires the Windows Job receipt on cancellation (%s)', async (_name, value, ok) => {
+  const { child, proc, cancel, receipt, finished } = simulatedSupervisor('win32', 123456)
+  expect(proc.pid).toBeUndefined()
+  const stop = proc.stop()
+  expect(cancel).toHaveBeenCalledOnce()
+  if (value !== undefined) writeFileSync(receipt, typeof value === 'string' ? value : JSON.stringify(value))
+  child.emit('close', 124, null)
+  rmSync(receipt, { force: true })
+  finished.reject(new Error('fixture interrupted by cancelled'))
+  expect(await stop).toMatchObject({ ok, code: 124 })
+  expect(proc.pid).toBe(ok ? 42 : undefined)
+  expect(await proc.stop({ retry: true })).toEqual(await stop)
+})
+
+it.each([
+  [0, 'ignore'],
+  [7, 'inherit'],
+] as const)('reaps a live descendant after exit %i with %s stdio', async (code, stdio) => {
+  const cwd = scratch()
+  const writer = "const fs = require('node:fs'); fs.writeFileSync('ready', '1'); setTimeout(() => fs.writeFileSync('late', '1'), 900)"
+  const source = `
+    const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(writer)}], { stdio: '${stdio}' })
+    child.unref()
+    setInterval(() => {
+      if (require('node:fs').existsSync('ready')) process.exit(${code})
+    }, 10)
+    setTimeout(() => process.exit(99), 5000)
+  `
+  const proc = startSupervisedProcess(process.execPath, ['-e', source], { cwd, env: { PATH: process.env.PATH, HOME: cwd } })
+  const exit = await proc.exited
+  const stopped = await proc.stop()
+  expect(exit).toEqual({ code, signal: null })
+  expect(stopped).toMatchObject({ ok: true, code, signal: null })
+  expect(stopped.reclamation).toMatchObject({ ok: true, converged: true, residual: 0, survivors: [], pending: 0 })
+  expect(existsSync(join(cwd, 'ready'))).toBe(true)
+  await delay(1100)
+  expect(existsSync(join(cwd, 'late'))).toBe(false)
+})
+
+it.skipIf(process.platform === 'win32')('keeps an incomplete private tracking record unconfirmed after real close', async () => {
+  const cwd = scratch()
+  const source = "require('node:fs').appendFileSync(process.env.DSH_PROCESS_TRACKING_FILE, '27')"
+  const proc = startSupervisedProcess(process.execPath, ['-e', source], { cwd, env: { PATH: process.env.PATH, HOME: cwd } })
+  expect(await proc.exited).toEqual({ code: 0, signal: null })
+  expect(await proc.stop()).toMatchObject({ ok: false, code: 0, error: 'process cleanup unconfirmed' })
+  expect(await proc.stop({ retry: true })).toMatchObject({ ok: false })
+})
+
+it('stops a waiting Host with bounded output and a live stdin pipe', async () => {
+  const cwd = scratch()
+  const proc = startSupervisedProcess(process.execPath, ['-e', "process.stdin.on('data', () => console.log('ready'))"], {
+    cwd, env: { PATH: process.env.PATH, HOME: cwd }, stdin: 'pipe',
+  })
+  try {
+    proc.stdin.write('go\n')
+    await vi.waitFor(() => expect(proc.stdout()).toContain('ready'), { timeout: 10_000 })
+    expect(proc.exitInfo()).toBeUndefined()
+  } finally {
+    expect(await proc.stop()).toMatchObject({ ok: true })
+  }
+})
+
+it('reaps on overflow without waiting for another stop request', async () => {
+  const cwd = scratch()
+  const proc = startSupervisedProcess(process.execPath, ['-e', "console.log('overflow'); setTimeout(() => process.exit(99), 5000)"], {
+    cwd, env: { PATH: process.env.PATH, HOME: cwd }, maxBytes: 2,
+  })
+  const exit = await proc.exited
+  expect(await proc.stop()).toMatchObject({ ok: true })
+  expect(exit.code).not.toBe(99)
+  expect(proc.overflow()).toBe(true)
+  expect(proc.stdout()).toBe('')
 })
 
 it.each(['after', 'pending', 'between'])('keeps the first no-PID launch failure when stop is %s', async order => {
@@ -753,6 +930,7 @@ describe('certification execution', () => {
       expect(`${bounded.stdout}${bounded.stderr}`).not.toContain('parent-secret-should-not-leak')
       const supervised = startSupervisedProcess(process.execPath, ['-e', script], { env: childEnv })
       const exited = await supervised.exited
+      expect(await supervised.stop()).toMatchObject({ ok: true })
       expect(exited.code).toBe(0)
       expect(supervised.stdout()).toBe('absent-honest')
       expect(`${supervised.stdout()}${supervised.stderr()}`).not.toContain('parent-secret-should-not-leak')

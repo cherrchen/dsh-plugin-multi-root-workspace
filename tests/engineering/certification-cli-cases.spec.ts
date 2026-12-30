@@ -493,7 +493,7 @@ describe('CLI command output evaluator', () => {
       })
       if (variant === 'thrown') throw new Error('cleanup threw')
       // Windows process.kill would terminate the target without a signal exit.
-      if (process.platform === 'win32' && variant === 'signal') return { ...dump, code: 1, error: 'Job interrupted by SIGTERM' }
+      if (process.platform === 'win32' && variant === 'signal') return { ...dump, code: 1, error: command + ' interrupted by SIGTERM' }
       return variant === 'cleanup' ? { ...dump, code: 1, error: 'group cleanup failed' } : dump
     })
     const result = await runCase({
@@ -512,10 +512,10 @@ describe('CLI command output evaluator', () => {
       expect('infrastructureFailure' in result && !!result.infrastructureFailure).toBe(!write)
       expect(result.cleanup).toEqual({
         ok: !cleanupFailed, processStopped: !cleanupFailed,
-        errors: cleanupFailed ? [variant === 'cleanup' ? 'group cleanup failed' : variant === 'thrown' ? 'cleanup threw' : 'process exit unconfirmed'] : [],
+        errors: cleanupFailed ? [variant === 'missing-close' ? 'process exit unconfirmed' : 'CLI configuration cleanup failed'] : [],
       })
       expect(effects?.result).toBe(write ? 'fail' : cleanupFailed || variant === 'incomplete' ? 'not-run' : 'pass')
-      expect(result.observation).toContain(({ cleanup: 'group cleanup failed', thrown: 'cleanup threw', 'missing-close': 'process exit unconfirmed',
+      expect(result.observation).toContain(({ cleanup: 'cleanup failed', thrown: 'cleanup failed', 'missing-close': 'process exit unconfirmed',
         signal: 'interrupted', timeout: 'timeout', overflow: 'output limit exceeded', incomplete: 'incomplete' } as Record<string, string>)[variant])
       return
     }
