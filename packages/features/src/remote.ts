@@ -1780,7 +1780,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isRecord(request)) return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     const allowed = ['origin', 'environmentId', 'rootId', 'path', 'actions', 'optIns', 'bindingId', 'budget']
     if (!hasOnlyKeys(request, allowed)) return fail('invalid-arguments', 'bindRoot request contains unknown fields')
-    const origin = parseOrigin(request.origin)
+    const original = request.origin
+    const origin = parseOrigin(original)
     if (!origin.ok) return origin
     if (!isValidEnvironmentId(request.environmentId)) return fail('invalid-arguments', 'environmentId is invalid')
     if (!isValidRootId(request.rootId)) return fail('invalid-arguments', 'rootId is invalid')
@@ -1850,7 +1851,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
             return fail('capability-missing', REMOTE_ERROR_MESSAGES['capability-missing'])
           }
         }
-        const loaded = await loadStored(origin.value, budgetHandle.budget)
+        const loaded = await loadStored(verifyFiles ? original : origin.value, budgetHandle.budget)
         if (!loaded.ok) return loaded
         const state = loaded.value
         if (disposedFlag || !evaluateRemoteMount(state.settings, options.manifest).mounted) return fixedFailure('remote-disabled')
@@ -1946,7 +1947,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         const incarnation = newId()
         const grant = makeGrant({
           key: context.scope.key,
-          origin: origin.value,
+          origin: verifyFiles ? original : origin.value,
           environmentId: request.environmentId,
           rootId: request.rootId,
           bindingId,
@@ -1982,7 +1983,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isRecord(request) || !hasOnlyKeys(request, ['origin', 'environmentId', 'rootId'])) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const origin = parseOrigin(request.origin)
+    const original = request.origin
+    const origin = parseOrigin(original)
     if (!origin.ok) return origin
     if (!isValidEnvironmentId(request.environmentId) || !isValidRootId(request.rootId)) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
@@ -1998,7 +2000,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (context.scope.authority !== 'available') {
           return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
         }
-        const loaded = await loadStored(origin.value, budgetHandle.budget)
+        const loaded = await loadStored(verifyFiles ? original : origin.value, budgetHandle.budget)
         if (!loaded.ok) return loaded
         const existing = loaded.value.grants.find(entry =>
           entry.environmentId === request.environmentId && entry.rootId === request.rootId && sameOrigin(entry.origin, origin.value))
@@ -3448,7 +3450,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isRecord(request) || !hasOnlyKeys(request, ['origin', 'environmentId', 'rootId', 'purpose', 'budget'])) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const origin = parseOrigin(request.origin)
+    const original = request.origin
+    const origin = parseOrigin(original)
     if (!origin.ok) return origin
     if (!isValidEnvironmentId(request.environmentId) || !isValidRootId(request.rootId)) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
@@ -3469,7 +3472,6 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     }
     if (supervised !== undefined && !verifyFiles) return fixedFailure('admission-denied')
     const startedGeneration = generation
-    const original = request.origin
     const stateResult = await loadStored(original, request.budget)
     if (!stateResult.ok) return stateResult
     if (!manifestResult.ok) {
@@ -3480,7 +3482,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     const revalidated = await revalidateOrMark(
       stateResult.value,
       manifestResult.value,
-      origin.value,
+      verifyFiles ? original : origin.value,
       request.environmentId,
       request.rootId,
       ['read'],
@@ -3546,12 +3548,13 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (request !== undefined && (!isRecord(request) || !hasOnlyKeys(request, ['origin']))) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    if (request?.origin === undefined) {
+    const original = request?.origin
+    if (original === undefined) {
       const loaded = await loadStored()
       if (!loaded.ok) return loaded
       return ok(loaded.value.grants)
     }
-    const origin = parseOrigin(request.origin)
+    const origin = parseOrigin(original)
     if (!origin.ok) return origin
     const budgetHandle = makeBudget(undefined, undefined, 15_000, nowMono)
     try {
@@ -3563,7 +3566,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
         if (context.scope.authority !== 'available') {
           return fail('admission-denied', REMOTE_ERROR_MESSAGES['admission-denied'])
         }
-        const loaded = await loadStored(origin.value, budgetHandle.budget)
+        const loaded = await loadStored(verifyFiles ? original : origin.value, budgetHandle.budget)
         if (!loaded.ok) return loaded
         return ok(loaded.value.grants.filter(entry => sameOrigin(entry.origin, origin.value)))
       })
@@ -3579,12 +3582,13 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isRecord(request) || !hasOnlyKeys(request, ['origin', 'environmentId', 'rootId'])) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const origin = parseOrigin(request.origin)
+    const original = request.origin
+    const origin = parseOrigin(original)
     if (!origin.ok) return origin
     if (!isValidEnvironmentId(request.environmentId) || !isValidRootId(request.rootId)) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const loaded = await loadStored(request.origin)
+    const loaded = await loadStored(original)
     if (!loaded.ok) return loaded
     const grant = loaded.value.grants.find(entry =>
       entry.environmentId === request.environmentId
@@ -3769,7 +3773,8 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
     if (!isRecord(request) || !hasOnlyKeys(request, ['origin', 'environmentId', 'rootId', 'authorization', 'budget'])) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
     }
-    const origin = parseOrigin(request.origin)
+    const original = request.origin
+    const origin = parseOrigin(original)
     if (!origin.ok) return origin
     if (!isValidEnvironmentId(request.environmentId) || !isValidRootId(request.rootId)) {
       return fail('invalid-arguments', REMOTE_ERROR_MESSAGES['invalid-arguments'])
@@ -3787,7 +3792,7 @@ export function createRemoteFeature(options: RemoteFeatureOptions): RemoteFeatur
       const code = mountedResult.value.code ?? 'remote-disabled'
       return fixedFailure(code === 'ok' ? 'remote-disabled' : code)
     }
-    const stateResult = await loadStored(request.origin, request.budget)
+    const stateResult = await loadStored(original, request.budget)
     if (!stateResult.ok) return stateResult
     if (!manifestResult.ok) {
       const code = mapRemoteFailure(manifestResult.error.code)

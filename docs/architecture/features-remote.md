@@ -75,7 +75,7 @@ Host panel feature request (feature, endpoint, sessionId, body)
 
 ## 失败与安全边界
 
-- 会话替换、Host 销毁、Provider 撤换、Registry 撤权或换根、远端 grant 撤销或租约变更、OPS 代次或成员身份变化时，迟到结果丢弃或资源过期。正文前的拒绝阻止业务副作用。交付复验失败时拒绝仍待交付的结果，已执行的正文不重放，已完成的效果不保证回滚。本地原子写入和无覆盖写入在取消或错误后关闭句柄并清理临时或部分文件。Worktree 与 Review 在迟到回调交付前复核当前范围。Remote 授权列表、撤销与 Windows 选择确认均要求活 origin 准入。
+- 会话替换、Host 销毁、Provider 撤换、Registry 撤权或换根、远端 grant 撤销或租约变更、OPS 代次或成员身份变化时，迟到结果丢弃或资源过期。正文前的拒绝阻止业务副作用。交付复验失败时拒绝仍待交付的结果，已执行的正文不重放，已完成的效果不保证回滚。本地原子写入和无覆盖写入在取消或错误后关闭句柄并清理临时或部分文件。Worktree 与 Review 在迟到回调交付前复核当前范围。Remote 授权列表、撤销与 Windows 选择确认均要求活 origin 准入。Remote 绑定、撤销、授权列表、Files 暂扣标记与 Files 授权/端点/探测入口在首个等待前一次捕获并固定调用方出示的 `origin` 引用，等待期间不从可变 `request` 重新选取。Files 授权、端点与探测沿用基线语义把该引用直传 `grants.read`；绑定、撤销、授权列表与暂扣标记仅当 `grants.supervisedReader` 是 `supervisedRemoteReader` 私有 WeakMap 登记过的受管读取器时才把原引用传给 `grants.read`/`grants.replace`，其余组合（无 grants 端口、端口无 `supervisedReader`）仍按 `parseOrigin` 克隆的快照语义转发。`supervisedReader` 为 `null` 或未登记时在 Files 授权处保持缺证拒绝，不凭 grants 端口存在或任意对象推断受管性。`parseOrigin` 校验字段并生成快照，供 gate 帧、transport 端点描述与字段比较使用。受管读取器拒绝字段相等的副本。
 - 所有外部错误映射到固定词表，不泄漏原始 SSH stderr、凭据、路径凭据或内部诊断；错误分类区分权限/撤销终止类与连接/超时/取消等非终止类。
 - Windows 专有端口在 POSIX 覆盖率车道外由条件原生测试/Windows CI 覆盖；未运行的 Windows B/C 部署、真实远端凭据、完整 DSH Host 制品和跨版本组合不得由本地/共享逻辑结果外推。S6-5 本地阶段退出结果与正式验收分开记录，保持 `certification: false`；后续映射见 [S6-6 关闭复核](../reports/2026-12-25-stage-6-distribution-certification-closure.md)。
 

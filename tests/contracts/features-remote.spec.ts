@@ -3111,7 +3111,13 @@ describe('remote Files request lifetime through the production bridge', () => {
 })
 
 describe('installed SSH Files business check with simulated installation and in-memory grants', () => {
-  async function business(flags: { old?: boolean; missing?: boolean } = {}) {
+  type GrantReplace = NonNullable<Parameters<typeof createRemoteFeature>[0]['grants']>['replace']
+  async function business(flags: {
+    old?: boolean
+    missing?: boolean
+    replace?: GrantReplace
+    contextManifest?: (primary: string) => unknown
+  } = {}) {
     const f = await sshFixture('enhanced', flags)
     onTestFinished(() => { vi.restoreAllMocks() })
     Object.assign(f.startup, { management: { host: f.host } })
@@ -3137,9 +3143,9 @@ describe('installed SSH Files business check with simulated installation and in-
     await metadata.feature.dispose()
     const reader = f.control.readRemoteGrants!
     const context = await mountedSetup({
-      scope, manifest, grants: {
+      scope, manifest: flags.contextManifest?.(primary) ?? manifest, grants: {
         read: reader, supervisedReader: reader,
-        async replace() { throw new Error('unexpected update') },
+        replace: flags.replace ?? (async () => { throw new Error('unexpected update') }),
       },
     })
     const bridge = createRemoteFilesBridge(context.feature, context.transport.port)
@@ -3231,5 +3237,401 @@ describe('installed SSH Files business check with simulated installation and in-
     expect(caps).not.toHaveBeenCalled()
     expect(f.channelPort.admit).not.toHaveBeenCalled()
     expect(f.channelPort.admitExecution).not.toHaveBeenCalled()
+  })
+
+  it('forwards the presented original by reference to the supervised read and replace', async () => {
+    const replaced: unknown[] = []
+    const f = await business({
+      replace: async origin => { replaced.push(origin); return ok(true) },
+    })
+    const bound = await f.feature.bindRoot({
+      origin: f.input.origin, environmentId: 'env-b', rootId: 'root-b',
+      path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    })
+    expect(bound).toMatchObject({ ok: true, value: { state: 'registered' } })
+    if (bound.ok) expect(bound.value.origin).toBe(f.input.origin)
+    expect(f.channelPort.readRemoteGrants).toHaveBeenCalledTimes(1)
+    expect(replaced).toHaveLength(1)
+    expect(replaced[0]).toBe(f.input.origin)
+    const admission = f.baseGate.state.admissions.find(item => item.operation === 'remote.bindRoot')
+    expect(admission?.origin).toEqual({
+      session: f.input.origin.session, epoch: f.input.origin.epoch, hostRun: f.input.origin.hostRun,
+    })
+    expect(admission?.origin).not.toBe(f.input.origin)
+  })
+
+  it('lists supervised grants carrying the reference-identical original', async () => {
+    const f = await business()
+    let reads = 0
+    const listed = await f.feature.listGrants({
+      get origin() {
+        reads++
+        return f.input.origin
+      },
+    })
+    expect(reads).toBe(1)
+    expect(listed).toMatchObject({ ok: true })
+    if (listed.ok) {
+      expect(listed.value).toHaveLength(1)
+      expect(listed.value[0]!.origin).toBe(f.input.origin)
+    }
+    expect(f.channelPort.readRemoteGrants).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['list', 'revoke', 'bind'] as const)('rejects a field-equal clone on supervised %s', async kind => {
+    const f = await business()
+    const clone = { ...f.input.origin }
+    const actual = kind === 'list'
+      ? await f.feature.listGrants({ origin: clone })
+      : kind === 'revoke'
+        ? await f.feature.revokeBinding({ origin: clone, environmentId: 'env-a', rootId: 'root-a' })
+        : await f.feature.bindRoot({
+            origin: clone, environmentId: 'env-b', rootId: 'root-b',
+            path: '/srv/b', actions: ['read', 'write'], optIns: {},
+          })
+    expect(actual).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+    expect(f.channelPort.readRemoteGrants).not.toHaveBeenCalled()
+  })
+
+  it('persists a supervised revoke through the original and notifies the lease', async () => {
+    const replaced: Array<{ origin: unknown; expected: unknown }> = []
+    const f = await business({
+      replace: async (origin, _record, expected) => { replaced.push({ origin, expected }); return ok(true) },
+    })
+    const waiting = f.feature.waitForAuthorizationChange({
+      origin: f.input.origin, environmentId: 'env-a', rootId: 'root-a',
+      budget: featureBudget(10_000), leaseMs: 30_000,
+    })
+    const revoked = await f.feature.revokeBinding({
+      origin: f.input.origin, environmentId: 'env-a', rootId: 'root-a',
+    })
+    expect(revoked).toMatchObject({ ok: true, value: { state: 'revoked' } })
+    if (revoked.ok) expect(revoked.value.origin).toBe(f.input.origin)
+    expect(await waiting).toMatchObject({ ok: true, value: { changed: true } })
+    expect(replaced).toHaveLength(1)
+    expect(replaced[0]!.origin).toBe(f.input.origin)
+    expect(replaced[0]!.expected).toBe(f.rows[0]!.digest)
+  })
+
+  it('marks a withheld grant on the supervised port with the original origin', async () => {
+    const replaced: Array<{ origin: unknown; state: unknown }> = []
+    const f = await business({
+      contextManifest: primary => manifestRaw({
+        bindings: [bindingA({ primary, actions: ['read'] }), bindingB({ primary })],
+      }),
+      replace: async (origin, record) => { replaced.push({ origin, state: record.state }); return ok(true) },
+    })
+    const actual = await f.feature.filesAuthorization.authorize({
+      origin: f.input.origin, environmentId: 'env-a', rootId: 'root-a', purpose: 'list', budget: featureBudget(),
+    })
+    expect(actual).toMatchObject({ ok: false, error: { code: 'endpoint-withheld' } })
+    expect(replaced).toHaveLength(1)
+    expect(replaced[0]!.origin).toBe(f.input.origin)
+    expect(replaced[0]!.state).toBe('withheld')
+    expect(f.channelPort.admitSsh).not.toHaveBeenCalled()
+  })
+
+  it('keeps the captured original when request.origin is swapped while the supervised read is in flight', async () => {
+    const replaced: unknown[] = []
+    const f = await business({
+      replace: async origin => { replaced.push(origin); return ok(true) },
+    })
+    const request: {
+      origin: unknown
+      environmentId: string
+      rootId: string
+      path: string
+      actions: readonly string[]
+      optIns: Record<string, never>
+    } = {
+      origin: f.input.origin, environmentId: 'env-b', rootId: 'root-b',
+      path: '/srv/b', actions: ['read', 'write'], optIns: {},
+    }
+    f.channelPort.readRemoteGrants.mockImplementationOnce(async () => {
+      request.origin = { ...f.input.origin }
+      return ok(f.rows)
+    })
+    const bound = await f.feature.bindRoot(request as never)
+    expect(bound).toMatchObject({ ok: true, value: { state: 'registered' } })
+    if (bound.ok) expect(bound.value.origin).toBe(f.input.origin)
+    expect(f.channelPort.readRemoteGrants).toHaveBeenCalledTimes(1)
+    expect(replaced).toHaveLength(1)
+    expect(replaced[0]).toBe(f.input.origin)
+  })
+
+  it('still denies authorize when request.origin is swapped while the supervised read is in flight', async () => {
+    const f = await business()
+    const request: {
+      origin: unknown
+      environmentId: string
+      rootId: string
+      purpose: 'list'
+      budget: ReturnType<typeof featureBudget>
+    } = {
+      origin: f.input.origin, environmentId: 'env-a', rootId: 'root-a',
+      purpose: 'list', budget: featureBudget(),
+    }
+    f.channelPort.readRemoteGrants.mockImplementationOnce(async () => {
+      request.origin = { ...f.input.origin }
+      return ok(f.rows)
+    })
+    const actual = await f.feature.filesAuthorization.authorize(request as never)
+    expect(actual).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+    expect(f.channelPort.readRemoteGrants).toHaveBeenCalledTimes(1)
+    expect(f.channelPort.admitSsh).not.toHaveBeenCalled()
+  })
+
+  it('pins the entry-time original on filesEndpoint through the mount refresh', async () => {
+    const f = await business()
+    let release!: () => void
+    const hold = new Promise<void>(resolve => { release = resolve })
+    const load = f.store.load.bind(f.store)
+    const spy = vi.spyOn(f.store, 'load').mockImplementationOnce(async () => { await hold; return load() })
+    const request: {
+      origin: unknown
+      environmentId: string
+      rootId: string
+      budget: ReturnType<typeof featureBudget>
+    } = {
+      origin: f.input.origin, environmentId: 'env-a', rootId: 'root-a', budget: featureBudget(),
+    }
+    const pending = f.feature.filesEndpoint(request as never)
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    request.origin = { ...f.input.origin }
+    release()
+    const actual = await pending
+    expect(actual).toMatchObject({ ok: true })
+    if (actual.ok) {
+      expect(actual.value.endpoint.origin).toEqual({
+        session: f.input.origin.session, epoch: f.input.origin.epoch, hostRun: f.input.origin.hostRun,
+      })
+      expect(actual.value.endpoint.origin).not.toBe(request.origin)
+    }
+    expect(f.channelPort.readRemoteGrants).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ordinary remote entries keep origin snapshot semantics', () => {
+  it('stores and returns fresh clones, never the presented origin reference', async () => {
+    const context = await mountedSetup()
+    const bound = await bindA(context)
+    expect(bound.origin).toEqual(ORIGIN)
+    expect(bound.origin).not.toBe(ORIGIN)
+    const listed = await context.feature.listGrants({ origin: ORIGIN })
+    expect(listed).toMatchObject({ ok: true })
+    if (listed.ok) {
+      expect(listed.value).toHaveLength(1)
+      expect(listed.value[0]!.origin).toEqual(ORIGIN)
+      expect(listed.value[0]!.origin).not.toBe(ORIGIN)
+    }
+    const admission = context.baseGate.state.admissions.find(item => item.operation === 'remote.bindRoot')
+    expect(admission?.origin).toEqual(ORIGIN)
+    expect(admission?.origin).not.toBe(ORIGIN)
+    expect(context.transport.calls.open[0]?.origin).toEqual(ORIGIN)
+    expect(context.transport.calls.open[0]?.origin).not.toBe(ORIGIN)
+    await context.feature.dispose()
+  })
+
+  it('accepts a field-equal clone on ordinary bind and list and stores a fresh copy', async () => {
+    const context = await mountedSetup()
+    const presented = { ...ORIGIN }
+    const bound = await context.feature.bindRoot({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path', filePreview: 'stable-path',
+        fileSearch: 'stable-path', fileDownload: 'stable-path',
+      },
+    } as never)
+    expect(bound).toMatchObject({ ok: true, value: { state: 'registered' } })
+    if (bound.ok) {
+      expect(bound.value.origin).toEqual(ORIGIN)
+      expect(bound.value.origin).not.toBe(presented)
+    }
+    const listed = await context.feature.listGrants({ origin: presented })
+    expect(listed).toMatchObject({ ok: true })
+    if (listed.ok) expect(listed.value).toHaveLength(1)
+    await context.feature.dispose()
+  })
+})
+
+describe('grants port without supervisedReader keeps clone snapshot semantics', () => {
+  // The ordinary composition entry supplies a grants port with no
+  // supervisedReader. Only a WeakMap-registered managed reader may receive the
+  // entry-captured original; this combination sees parseOrigin clones only.
+  function unsupervisedGrants() {
+    const rows: RemoteGrantRecord[] = []
+    const calls = {
+      readOrigins: [] as unknown[],
+      replaceCalls: [] as { origin: unknown; record: RemoteGrantRecord; expected: unknown }[],
+    }
+    const grants: NonNullable<Parameters<typeof createRemoteFeature>[0]['grants']> = {
+      async read(origin) {
+        calls.readOrigins.push(origin)
+        return ok(structuredClone(rows))
+      },
+      async replace(origin, record, expected) {
+        calls.replaceCalls.push({ origin, record, expected })
+        rows.push(structuredClone(record))
+        return ok(true)
+      },
+    }
+    return { grants, calls }
+  }
+
+  it('bindRoot reads and replaces through clones and returns a fresh origin copy', async () => {
+    const { grants, calls } = unsupervisedGrants()
+    const context = await mountedSetup({ grants })
+    const presented = { ...ORIGIN }
+    const bound = await context.feature.bindRoot({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path', filePreview: 'stable-path',
+        fileSearch: 'stable-path', fileDownload: 'stable-path',
+      },
+    } as never)
+    expect(bound).toMatchObject({ ok: true, value: { state: 'registered' } })
+    if (!bound.ok) return
+    expect(bound.value.origin).toEqual(ORIGIN)
+    expect(bound.value.origin).not.toBe(presented)
+    expect(calls.readOrigins).toHaveLength(1)
+    expect(calls.readOrigins[0]).not.toBe(presented)
+    expect(calls.replaceCalls).toHaveLength(1)
+    expect(calls.replaceCalls[0]!.origin).toEqual(ORIGIN)
+    expect(calls.replaceCalls[0]!.origin).not.toBe(presented)
+    const admission = context.baseGate.state.admissions.find(item => item.operation === 'remote.bindRoot')
+    expect(admission?.origin).toEqual(ORIGIN)
+    expect(admission?.origin).not.toBe(presented)
+    await context.feature.dispose()
+  })
+
+  it('keeps a post-bind rewrite of the presented origin invisible through the grant', async () => {
+    const { grants } = unsupervisedGrants()
+    const context = await mountedSetup({ grants })
+    const presented = { ...ORIGIN }
+    const bound = await context.feature.bindRoot({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path', filePreview: 'stable-path',
+        fileSearch: 'stable-path', fileDownload: 'stable-path',
+      },
+    } as never)
+    expect(bound).toMatchObject({ ok: true })
+    if (!bound.ok) return
+    ;(presented as { session: string }).session = 'mutated-after-bind'
+    expect(bound.value.origin.session).toBe(ORIGIN.session)
+    await context.feature.dispose()
+  })
+
+  it('listGrants rows carry isolated clones that ignore later caller rewrites', async () => {
+    const { grants } = unsupervisedGrants()
+    const context = await mountedSetup({ grants })
+    const presented = { ...ORIGIN }
+    const bound = await context.feature.bindRoot({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path', filePreview: 'stable-path',
+        fileSearch: 'stable-path', fileDownload: 'stable-path',
+      },
+    } as never)
+    expect(bound).toMatchObject({ ok: true })
+    const listed = await context.feature.listGrants({ origin: presented })
+    expect(listed).toMatchObject({ ok: true })
+    if (!listed.ok) return
+    expect(listed.value).toHaveLength(1)
+    expect(listed.value[0]!.origin).toEqual(ORIGIN)
+    expect(listed.value[0]!.origin).not.toBe(presented)
+    ;(listed.value[0]!.origin as { session: string }).session = 'mutated-after-list'
+    ;(presented as { session: string }).session = 'mutated-after-list'
+    const again = await context.feature.listGrants({ origin: { ...ORIGIN } })
+    expect(again).toMatchObject({ ok: true })
+    if (again.ok) expect(again.value[0]!.origin.session).toBe(ORIGIN.session)
+    await context.feature.dispose()
+  })
+
+  it('revokeBinding persists through cloned origins on read and replace', async () => {
+    const { grants, calls } = unsupervisedGrants()
+    const context = await mountedSetup({ grants })
+    const presented = { ...ORIGIN }
+    const bound = await context.feature.bindRoot({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path', filePreview: 'stable-path',
+        fileSearch: 'stable-path', fileDownload: 'stable-path',
+      },
+    } as never)
+    expect(bound).toMatchObject({ ok: true })
+    calls.replaceCalls.length = 0
+    const revoked = await context.feature.revokeBinding({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a',
+    })
+    expect(revoked).toMatchObject({ ok: true, value: { state: 'revoked' } })
+    if (!revoked.ok) return
+    expect(revoked.value.origin).toEqual(ORIGIN)
+    expect(revoked.value.origin).not.toBe(presented)
+    expect(calls.replaceCalls).toHaveLength(1)
+    expect(calls.replaceCalls[0]!.origin).toEqual(ORIGIN)
+    expect(calls.replaceCalls[0]!.origin).not.toBe(presented)
+    await context.feature.dispose()
+  })
+
+  it('persists a withheld mark and notifies the lease through a cloned origin', async () => {
+    const { grants, calls } = unsupervisedGrants()
+    const first = await mountedSetup({ grants })
+    const seeded = await first.feature.bindRoot({
+      origin: ORIGIN, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path', filePreview: 'stable-path',
+        fileSearch: 'stable-path', fileDownload: 'stable-path',
+      },
+    } as never)
+    expect(seeded).toMatchObject({ ok: true })
+    await first.feature.dispose()
+    const narrowed = manifestRaw({ bindings: [bindingA({ actions: ['read'] }), bindingB()] })
+    const context = await mountedSetup({ grants, manifest: narrowed })
+    const presented = { ...ORIGIN }
+    const waiting = context.feature.waitForAuthorizationChange({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a',
+      budget: featureBudget(10_000), leaseMs: 30_000,
+    })
+    calls.replaceCalls.length = 0
+    const actual = await context.feature.filesAuthorization.authorize({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', purpose: 'list', budget: featureBudget(),
+    })
+    expect(actual).toMatchObject({ ok: false, error: { code: 'endpoint-withheld' } })
+    expect(calls.replaceCalls).toHaveLength(1)
+    expect(calls.replaceCalls[0]!.record.state).toBe('withheld')
+    expect(calls.replaceCalls[0]!.origin).toEqual(ORIGIN)
+    expect(calls.replaceCalls[0]!.origin).not.toBe(presented)
+    expect(await waiting).toMatchObject({ ok: true, value: { changed: true } })
+    await context.feature.dispose()
+  })
+
+  it.each([null, {}] as const)('keeps insufficient-evidence denial for an unverified supervisedReader %s', async reader => {
+    const { grants, calls } = unsupervisedGrants()
+    const context = await mountedSetup({ grants: { ...grants, supervisedReader: reader } })
+    const presented = { ...ORIGIN }
+    const bound = await context.feature.bindRoot({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', path: '/srv/a',
+      actions: ['read', 'write', 'exec'],
+      optIns: {
+        directoryListing: 'stable-path', filePreview: 'stable-path',
+        fileSearch: 'stable-path', fileDownload: 'stable-path',
+      },
+    } as never)
+    expect(bound).toMatchObject({ ok: true, value: { state: 'registered' } })
+    if (bound.ok) expect(bound.value.origin).not.toBe(presented)
+    calls.readOrigins.length = 0
+    const actual = await context.feature.filesAuthorization.authorize({
+      origin: presented, environmentId: 'env-a', rootId: 'root-a', purpose: 'list', budget: featureBudget(),
+    })
+    expect(actual).toMatchObject({ ok: false, error: { code: 'admission-denied' } })
+    expect(calls.readOrigins).toHaveLength(0)
+    await context.feature.dispose()
   })
 })
