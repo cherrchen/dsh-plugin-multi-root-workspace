@@ -4,7 +4,7 @@
  * requests. It never authorizes anything by itself.
  */
 
-import type { Budget, OriginRef, Relative, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
+import type { Budget, Hash, OriginRef, Relative, Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { FeatureAdmissionRequest, FeatureGate, FeatureScope } from './contracts.ts'
 import { defaultNowMonoMs, type Id } from './contracts.ts'
@@ -16,6 +16,12 @@ export type OperationInput = Readonly<{
   budget?: Budget
   signal?: AbortSignal
   timeoutMs?: number
+}>
+
+/** Digest fields binding one admission request to its full invocation. */
+export type FeatureAdmissionBinding = Readonly<{
+  argsHash?: Hash
+  limitsHash?: Hash
 }>
 
 export type FilesRuntime = Readonly<{
@@ -31,6 +37,7 @@ export type FilesRuntime = Readonly<{
     input?: OperationInput,
     kind?: string,
     targets?: readonly Relative[],
+    bind?: FeatureAdmissionBinding,
   ) => FeatureAdmissionRequest
   updateScope: (scope: FeatureScope) => void
 }>
@@ -106,12 +113,14 @@ export function createFilesRuntime(options: FilesRuntimeOptions): FilesRuntime {
       const signal = signals.length === 1 ? signals[0]! : AbortSignal.any(signals)
       return { signal, deadlineMonoMs }
     },
-    admission(origin, operation, input, kind, targets) {
+    admission(origin, operation, input, kind, targets, bind) {
       return {
         origin,
         operation,
         ...(kind === undefined ? {} : { kind }),
         ...(targets === undefined ? {} : { targets }),
+        ...(bind?.argsHash === undefined ? {} : { argsHash: bind.argsHash }),
+        ...(bind?.limitsHash === undefined ? {} : { limitsHash: bind.limitsHash }),
       }
     },
   }

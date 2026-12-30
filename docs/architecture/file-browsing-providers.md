@@ -4,7 +4,7 @@ id: arch-file-browsing-providers
 type: architecture
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-30
 ---
 
 # 架构：Files 浏览提供方（本地 + SSH 远端）
@@ -42,6 +42,7 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 | 远端契约 | `src/remote/files-contract.ts` | 严格 schema、预算、固定错误码 |
 | 预览 Viewer | `src/client/file-preview/` | 不透明资源地址、只读渲染 |
 | 宿主通道 | `src/remote/panel-contract.ts`、`src/contract.ts` | 面板 RPC 与响应形状 |
+| 受管远端 Files 面板 | `src/production/managed-remote-panel.ts` | 受监督入口下七个冻结 remoteFiles/remotes 端点：挂载管理行且受管来源活跃才受理，按请求自身 sessionId 解析原会话来源 OriginRef 与独立预算，应答复审 wire 形态后成帧 |
 
 依赖方向全部向内：provider 只依赖线端口与身份；RootSwitcher 只依赖选择与 surface；宿主侧只依赖 RPC 契约与环境管理器。`remoteFiles` 席位缺失时 ssh 工厂为 `undefined`，远端行仍出现但不可选——与本地附加根不可挂载时同一降级形状。
 
@@ -61,6 +62,16 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 
 **预览/搜索/下载。** 三者是 provider 的可选端口，分别由 `filePreview`、`fileSearch`、`fileDownload` 断言与端点提示控制。预览使用不透明资源地址；搜索在 owned SFTP 通道上有界 DFS；下载是拉式分帧传输，客户端按偏移/长度与 sha256 校验后才产出 `Blob`。
 
+**受管来源的远端私有准入（`packages/features`）。** `RemoteFilesEngine` 为受管（installed/supervised）Files 来源保留的私有层，不是公共协议；普通入口行为不变。每个 `files.remote.*` 操作在进入 gate 前绑定一个仅本操作可见的准入回调（`admit`/`verify`/`deliver`），它只携带 gate 复核过的原 `OriginRef` 与会话一致性字段（`sessionId`、`environmentId`、`rootId`、`authorization`、`purpose`）——不携带 `FeatureScope`、`Admission` 或解析出的 origin 副本。
+
+远端列举、搜索、下载、取消下载、打开预览和等待授权变化在首次 `await` 前只采集实际使用的字段。单参数和双参数调用均保留不可枚举的输入字段、原始 `origin` 引用和会话校验。显式传入第二个预算参数时，期限取自该预算，不读取 `input.budget`。独立的 `input.signal` 仍可取消请求。搜索从根开始，不读取 `relativePath`，路径组件沿用原校验，排除列表先复制再校验。
+
+受信 gate 请求通过 `argsHash`（完整请求去除授权令牌后的摘要）与 `limitsHash`（期限摘要）绑定，执行端请求由同一组采集值生成，任何准入后的调用方改写都不能使实际请求偏离准入摘要。`admit` 是实际 I/O 前的实质核验，且仅当调用方自己出示原 `OriginRef` 时才把 gate 复核的 origin 传给真实授权器，缓存 scope 或解析副本不能代替原件；`deliver` 是交付前的第二次核验，要求新 grant 的 `metadataKey` 与本操作首次准入绑定的 grant 完全一致并重新断言 binding；下载在每一帧与提交帧之间同样经此复核，取消也先核验再发 `downloadCancel` 且只在自有 `transferId` 上清理。会话丢失/替换、binding 或 incarnation 变化、grant 到期分别以 `session-unavailable`/`binding-changed`/固定码拒绝；已取回的字节与新建的预览资源在交付失败时丢弃或过期，绝不借用前次授权。`waitForAuthorizationChange` 仍是元数据租约：初验、通知触发的复验与最终核验都走真实授权器，租约存活期不做任何远端 I/O。预览资源记录绑定打开时的原 OriginRef 与会话字段，`readPreview`/`previewDestination(s)` 的每次核验都以记录字段连同 gate 复核的 origin 送入授权器。未安装 `remote`/`authorization` 端口时各操作保持 `provider-unavailable`；受管面板、原会话接入与部署证明属后续装配，此层不开放。
+
+**受管远端浏览。** [命令通道](../../src/command.ts)注册时固定受监督 Host 和面板实例。面板缺失、被替换或 Host 已退役时拒绝请求，禁止回退旧 Registry。当前生产装配尚未提供受管远端来源。受监督入口下七个冻结端点（remoteFiles.list/read/search/downloadStart/downloadNext/downloadCancel 与 remotes.waitForAuthorizationChange）由[私有面板适配器](../../src/production/managed-remote-panel.ts)服务：仅当该面板挂到 `startup.management.remoteFiles` 且装配方注入的窄受管回调集 `ManagedRemoteFiles` 活跃时受理。请求先按冻结 schema 解码，再按自身 `sessionId` 经[根会话核验](../../src/production/root-gate.ts)解析出原始活会话的来源 OriginRef；只有该引用、已解码请求与当次有界预算越过来源边界——适配器不构造 grant、Admission、scope 或部署拼写，也不查询兼容 Registry。每次异步应答前后复核挂载行、原 Authority/Host/连接、来源存活性、会话核验与预算；应答再按冻结 wire 形态复审后才成帧，read 与 downloadNext 以元数据加单个 `bytes` attachment 交付，downloadNext 另校验帧 offset 与请求一致。整文件冒充分帧、超界帧与未知错误一律固定码拒绝；真实装配点（受监督分支管理行的 remoteFiles 接线）未接入前全部请求保持拒绝，绝不回落旧 Registry `remoteFilesService`。
+
+面板按[远端失败分类](../contracts/remote-environments.md)保留首次中止原因。预算定时器触发或单调时钟达到截止点均算 `timeout`；两者之前的调用方撤销算 `cancelled`，即使来源在预算到期后才返回也不改判。面板不依据调用方提供的中止理由分类，请求结束时移除分类监听。
+
 ## 失败与安全边界
 
 - 浏览器 bundle 不含 `src/remote/*` 传输代码；唯一远端面是面板通道上的严格 RPC。
@@ -69,6 +80,7 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 - 根探测先 `lstat` 拒绝符号链接置换，`realpath` 前后各一次祖先校验；段级 `lstat` 先于 `realpath`。
 - 绑定断言是部署断言，不是运行时证明：`directoryListing:'stable-path'` 保护的是目标文件名/对象映射、全部祖先、挂载、符号链接与硬链接来源，而不只是“路径拼写稳定”；`filePreview` / `fileSearch` / `fileDownload` 各自独立，不从彼此继承。SFTP v3 没有 inode/fd-bound 或 ABA 防护，同名真实目录在两次操作之间被替换时仍可能被访问；`stable-path` 由部署方承担这部分保证。
 - 授权不落盘：浏览令牌只存于会话内 RPC 与内存选择；菜单与 header 只展示 `rootId · 环境名 · 路径`。
+- 受管分支只认装配方挂载的面板对象与活跃受管来源：缺受管来源、克隆或跨会话来源引用、旧 Registry、过期答复与整文件冒充分帧均按固定词表拒绝。
 
 ## 兼容性与限制
 
@@ -82,8 +94,8 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 
 ## 代码与验证入口
 
-- 实现：`src/client/files-tree/`、`src/client/file-preview/`、`src/workspace-files.ts`、`src/remote/files-service.ts`、`src/remote/files-contract.ts`、`src/remote/files-search.ts`、`src/remote/transfer.ts`、`src/remote/panel-contract.ts`。
-- 测试：`tests/client-files.spec.tsx`、`tests/client-files-provider.spec.ts`、`tests/client-remote-files-client.spec.ts`、`tests/client-remote-file-preview.spec.ts`、`tests/client-remote-row-menu.spec.ts`、`tests/remote-files-service.spec.ts`、`tests/remote-files-search.spec.ts`、`tests/remote-file-preview-contract.spec.ts`、`tests/remote-protocol.spec.ts`、`tests/static-ssh-imports.spec.ts`。
+- 实现：`src/client/files-tree/`、`src/client/file-preview/`、`src/workspace-files.ts`、`src/remote/files-service.ts`、`src/remote/files-contract.ts`、`src/remote/files-search.ts`、`src/remote/transfer.ts`、`src/remote/panel-contract.ts`、`src/production/managed-remote-panel.ts`。受管来源私有准入：`packages/features/src/files.ts`、`packages/features/src/internal/files-remote.ts`、`packages/features/src/internal/files-runtime.ts`。
+- 测试：`tests/client-files.spec.tsx`、`tests/client-files-provider.spec.ts`、`tests/client-remote-files-client.spec.ts`、`tests/client-remote-file-preview.spec.ts`、`tests/client-remote-row-menu.spec.ts`、`tests/remote-files-service.spec.ts`、`tests/remote-files-search.spec.ts`、`tests/remote-file-preview-contract.spec.ts`、`tests/remote-protocol.spec.ts`、`tests/static-ssh-imports.spec.ts`、`tests/contracts/managed-remote-panel.spec.ts`、`tests/contracts/features-files.spec.ts`。
 - 门禁：`pnpm test`、`pnpm typecheck`、`pnpm pack:check`、`pnpm docs:check`。
 
 相关文档：[Files 浏览合同](../contracts/files-browsing.md)、[SSH 远端架构](./remote-environments.md)、[远端预览架构](./remote-file-preview.md)、[ADR-0052](../decisions/ADR-0052-provider-file-browsing.md)、[ADR-0053](../decisions/ADR-0053-provider-remote-file-preview.md)、[ADR-0054](../decisions/ADR-0054-remote-file-browsing-parity.md)、[ADR-0055](../decisions/ADR-0055-merged-workspace-file-opt-ins.md)。

@@ -56,7 +56,7 @@ import {
   type RemoteRemotesView,
 } from './files-contract.ts'
 import type { RemotePreviewDestination, ViewerCandidatesPort } from './files-local.ts'
-import type { FilesRuntime } from './files-runtime.ts'
+import type { FeatureAdmissionBinding, FilesRuntime } from './files-runtime.ts'
 import { ensureSessionMatches, sameScopeIdentity } from './files-runtime.ts'
 import {
   deriveFilesCapabilitySurfaces,
@@ -316,6 +316,47 @@ type PreviewRecord = {
   contentLoaded: boolean
 }
 
+/**
+ * The remote-only private admission callback of one trusted operation. Every
+ * call is a fresh substantive check against the real authorizer and carries
+ * nothing but the gate-verified original OriginRef plus the bound session-
+ * consistency fields — never a FeatureScope, an Admission or a parsed origin
+ * copy. `admit` is the substantive pre-I/O check, `verify` a fresh metadata
+ * recheck, and `deliver` additionally requires the grant bound to this same
+ * operation at first admission.
+ */
+type RemoteAdmission = Readonly<{
+  admit(context: FeatureGateContext, budget: Budget, use?: 'metadata' | 'io'): Promise<Result<NormalizedGrant>>
+  verify(context: FeatureGateContext, budget: Budget): Promise<Result<NormalizedGrant>>
+  deliver(context: FeatureGateContext, grant: NormalizedGrant, budget: Budget): Promise<Result<NormalizedGrant>>
+}>
+
+type RemoteAdmissionBinding = Readonly<{
+  purpose: RemoteFilesPurpose
+  sessionId: string
+  environmentId: string
+  rootId: string
+  authorization?: string
+  callerOrigin?: OriginRef
+}>
+
+/**
+ * Digest fields binding one remote gate request to its complete wire request
+ * and deadline. The authorization token never enters the digest.
+ */
+function remoteAdmissionBind(
+  operation: string,
+  kind: string,
+  request: Readonly<Record<string, unknown>>,
+  deadlineMonoMs: number,
+): FeatureAdmissionBinding {
+  const { authorization: _authorization, ...withoutToken } = request
+  return {
+    argsHash: digestValue({ operation, kind, request: withoutToken }),
+    limitsHash: digestValue({ deadlineMonoMs }),
+  }
+}
+
 type RemoteOpSpec<T, Req extends ParsedRemoteFilesRequest> = Readonly<{
   operation: string
   kind: string
@@ -330,6 +371,7 @@ type RemoteOpSpec<T, Req extends ParsedRemoteFilesRequest> = Readonly<{
     request: Req,
     budget: Budget,
     io: RemoteFilesIoPort,
+    admission: RemoteAdmission,
   ) => Promise<Result<T>>
 }>
 
@@ -533,17 +575,6 @@ function normalizeGrant(
   })
 }
 
-function grantFromPreview(record: PreviewRecord): RemoteFilesAuthorizationInput {
-  return {
-    origin: record.origin,
-    sessionId: record.sessionId,
-    environmentId: record.environmentId,
-    rootId: record.rootId,
-    authorization: record.authorization,
-    purpose: 'preview',
-  }
-}
-
 function previewRecordMatchesGrant(record: PreviewRecord, grant: NormalizedGrant): boolean {
   return record.environmentId === grant.environmentId
     && record.rootId === grant.rootId
@@ -555,28 +586,24 @@ function previewRecordMatchesGrant(record: PreviewRecord, grant: NormalizedGrant
 }
 
 function relativeInputOf(input: RemoteRootInput): Result<string> {
+  const components = input.components
+  if (components !== undefined && !Array.isArray(components)) return remoteFilesFailure('invalid-request')
+  const relative = components ?? input.relativePath
   let value: string
-  if (input.components !== undefined) {
-    if (!Array.isArray(input.components)) return remoteFilesFailure('invalid-request')
-    for (const part of input.components) {
+  if (Array.isArray(relative)) {
+    const parts: string[] = []
+    for (const part of relative) {
       if (typeof part !== 'string' || part.length === 0 || part === '.' || part === '..' || part.includes('/')) {
         return remoteFilesFailure('invalid-request')
       }
+      parts.push(part)
     }
-    value = input.components.join('/')
-  } else if (typeof input.relativePath === 'string') {
-    value = input.relativePath
-  } else if (Array.isArray(input.relativePath)) {
-    for (const part of input.relativePath) {
-      if (typeof part !== 'string' || part.length === 0 || part === '.' || part === '..' || part.includes('/')) {
-        return remoteFilesFailure('invalid-request')
-      }
-    }
-    value = input.relativePath.join('/')
-  } else if (typeof input.path === 'string') {
-    value = input.path
+    value = parts.join('/')
+  } else if (typeof relative === 'string') {
+    value = relative
   } else {
-    value = ''
+    const path = input.path
+    value = typeof path === 'string' ? path : ''
   }
   if (!validRemoteRelativePath(value)) return remoteFilesFailure('invalid-request')
   return ok(value)
@@ -595,6 +622,31 @@ function checkInputKeys(input: unknown, allowed: readonly string[]): Result<neve
 
 function sessionIdOf(input: RemoteControlInput, origin: OriginRef): string {
   return input.sessionId ?? input.session ?? origin.session
+}
+
+/**
+ * Collects the caller-controlled fields of one operation exactly once: every
+ * property is read a single time at entry, before the first suspension, so a
+ * later caller-side rewrite cannot move the executed request away from the
+ * admitted digest. Only references are captured, so the caller's signal and
+ * budget stay live and the presented origin keeps its original reference.
+ */
+function remoteControlOf(input: RemoteControlInput, explicitBudget?: Budget): RemoteControlInput {
+  const sessionId = input.sessionId
+  const session = input.session
+  const origin = input.origin
+  // Keep the original input intact for key checks and non-enumerable fields.
+  const budget = explicitBudget ?? input.budget
+  const signal = input.signal
+  const timeoutMs = input.timeoutMs
+  return {
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(session === undefined ? {} : { session }),
+    ...(origin === undefined ? {} : { origin }),
+    ...(budget === undefined ? {} : { budget }),
+    ...(signal === undefined ? {} : { signal }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+  }
 }
 
 function makeWireBase(input: RemoteRootInput, sessionId: string, authorization: string): {
@@ -820,6 +872,59 @@ export class RemoteFilesEngine {
     }
   }
 
+  /**
+   * Private remote admission callback bound to one trusted operation. Every
+   * call is a fresh substantive check against the real authorizer through the
+   * original OriginRef the gate re-verified — not a FeatureScope, an
+   * Admission, or a parsed copy. `admit` is the substantive pre-I/O check and
+   * forwards the gate-verified origin only when the caller itself proved that
+   * original reference; `verify` is a fresh metadata recheck; `deliver` is
+   * the delivery recheck that additionally requires the grant bound to this
+   * same operation at first admission. A lost or replaced session, binding or
+   * grant refuses instead of borrowing the earlier grant.
+   */
+  private remoteAdmission(bound: RemoteAdmissionBinding): RemoteAdmission {
+    const purpose = bound.purpose
+    const fields = (authorization: string | undefined): RemoteFilesAuthorizationInput => ({
+      sessionId: bound.sessionId,
+      environmentId: bound.environmentId,
+      rootId: bound.rootId,
+      ...(authorization === undefined ? {} : { authorization }),
+      purpose,
+    })
+    return {
+      admit: async (context, budget, use = 'metadata') => {
+        if (bound.callerOrigin !== undefined && !sameOrigin(bound.callerOrigin, context.origin)) {
+          return remoteFilesFailure('session-unavailable')
+        }
+        return await this.authorize({
+          ...fields(bound.authorization),
+          ...(bound.callerOrigin === undefined ? {} : { origin: context.origin }),
+        }, budget, use)
+      },
+      verify: async (context, budget) => {
+        return await this.authorize({ ...fields(bound.authorization), origin: context.origin }, budget)
+      },
+      deliver: async (context, grant, budget) => {
+        const fresh = await this.authorize({
+          ...fields(grant.authorization),
+          sessionId: grant.sessionId,
+          environmentId: grant.environmentId,
+          rootId: grant.rootId,
+          origin: context.origin,
+        }, budget)
+        if (!fresh.ok) return fresh as Result<never>
+        if (fresh.value.metadataKey !== grant.metadataKey) {
+          return remoteFilesFailure('binding-changed')
+        }
+        if (!remoteFilesBindingAccepts(fresh.value.binding, purpose)) {
+          return remoteFilesFailure(remoteFilesBindingRejection(fresh.value.binding, purpose))
+        }
+        return fresh
+      },
+    }
+  }
+
   private expirePreview(record: PreviewRecord): void {
     if (record.expired) return
     record.expired = true
@@ -848,50 +953,62 @@ export class RemoteFilesEngine {
 
   private async runRemoteOp<T, Req extends ParsedRemoteFilesRequest>(
     input: RemoteRootInput,
+    explicitBudget: Budget | undefined,
     spec: RemoteOpSpec<T, Req>,
   ): Promise<Result<T>> {
     const runtime = this.runtime
     if (this.disposed || runtime.disposed()) return remoteFilesFailure('provider-unavailable')
-    const origin = await runtime.originFor(input)
-    if (!origin.ok) return origin
-    const sessionId = sessionIdOf(input, origin.value)
+    // The legal parameters of one operation are collected exactly once, at
+    // entry and before the first suspension: a caller-side rewrite after
+    // handoff cannot move the admitted digest away from the executed
+    // request. Only references are captured, so the caller's signal and
+    // budget stay live and the presented origin keeps its original
+    // reference.
+    const control = remoteControlOf(input, explicitBudget)
+    const environmentId = input.environmentId
+    const rootId = input.rootId
+    const authorization = input.authorization
     const relativeRes = relativeInputOf(input)
+    const origin = await runtime.originFor(control)
+    if (!origin.ok) return origin
+    const sessionId = sessionIdOf(control, origin.value)
     if (!relativeRes.ok) return relativeRes as Result<never>
     const endpoint = spec.endpoint
-    const wireBaseAuth = input.authorization ?? '0'.repeat(64)
+    const wireBaseAuth = authorization ?? '0'.repeat(64)
     if (!isHashText(wireBaseAuth)) return remoteFilesFailure('invalid-request')
+    const wireInput: RemoteRootInput = { environmentId, rootId }
     const buildWire = spec.buildWire ?? ((rawInput: RemoteRootInput, sid: string, auth: string, relative: string) =>
       remoteWireRequest(endpoint, rawInput, sid, auth, relative))
-    const preliminary = buildWire(input, sessionId, wireBaseAuth, relativeRes.value)
+    const preliminary = buildWire(wireInput, sessionId, wireBaseAuth, relativeRes.value)
     if (!preliminary.ok) return preliminary as Result<never>
-    const budget = runtime.budgetFor(input, spec.timeoutMs)
+    const budget = runtime.budgetFor(control, spec.timeoutMs)
     const cancelledEarly = cancellation(budget, runtime)
     if (cancelledEarly !== undefined) return cancelledEarly
     const targets = undefined
-    const request = runtime.admission(origin.value, spec.operation, input, spec.kind, targets)
+    const request = runtime.admission(origin.value, spec.operation, control, spec.kind, targets,
+      remoteAdmissionBind(spec.operation, spec.kind, preliminary.value as unknown as Record<string, unknown>, budget.deadlineMonoMs))
+    const admission = this.remoteAdmission({
+      purpose: spec.purpose,
+      sessionId,
+      environmentId,
+      rootId,
+      ...(authorization === undefined ? {} : { authorization }),
+      ...(control.origin === undefined ? {} : { callerOrigin: control.origin }),
+    })
     const { budget: ioBudget, end } = requestWindow(budget)
     const pre = await runtime.gate.run(request, budget, async context => {
       runtime.updateScope(context.scope)
       const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
       if (!sessionCheck.ok) return sessionCheck
       this.reconcilePreviewsForScope(context.scope)
-      const authInput: RemoteFilesAuthorizationInput = {
-        sessionId,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
-        ...(input.authorization === undefined ? {} : { authorization: input.authorization }),
-        purpose: spec.purpose,
-        // A cached scope may identify a session, but cannot supply the caller's original reference.
-        ...(input.origin === undefined ? {} : { origin: context.origin }),
-      }
-      const grantRes = await this.authorize(authInput, ioBudget, 'io')
+      const grantRes = await admission.admit(context, ioBudget, 'io')
       if (!grantRes.ok) return grantRes as Result<never>
       const grant = grantRes.value
       this.reconcilePreviewsForGrant(grant)
       if (!remoteFilesBindingAccepts(grant.binding, spec.purpose)) {
         return remoteFilesFailure(remoteFilesBindingRejection(grant.binding, spec.purpose))
       }
-      const wire = buildWire(input, sessionId, grant.authorization, relativeRes.value)
+      const wire = buildWire(wireInput, sessionId, grant.authorization, relativeRes.value)
       if (!wire.ok) return wire as Result<never>
       if (spec.endpoint === REMOTE_FILES_ENDPOINTS.list || spec.endpoint === REMOTE_FILES_ENDPOINTS.read || spec.endpoint === REMOTE_FILES_ENDPOINTS.search) {
         const relative = (wire.value as { relativePath?: string }).relativePath
@@ -902,7 +1019,7 @@ export class RemoteFilesEngine {
       }
       const io = this.remote
       if (io === undefined) return remoteFilesFailure('provider-unavailable')
-      const value = await spec.run(context, grant, wire.value as Req, ioBudget, io)
+      const value = await spec.run(context, grant, wire.value as Req, ioBudget, io, admission)
       if (!value.ok) return value
       return ok({ value: value.value, scope: context.scope, grant, metadataKey: grant.metadataKey })
     }).finally(end)
@@ -919,40 +1036,23 @@ export class RemoteFilesEngine {
         spec.onDiscard?.()
         return remoteFilesFailure(stale)
       }
-      const grant = pre.value.grant
-      const authInput: RemoteFilesAuthorizationInput = {
-        sessionId: grant.sessionId,
-        environmentId: grant.environmentId,
-        rootId: grant.rootId,
-        authorization: grant.authorization,
-        purpose: spec.purpose,
-        origin: context.origin,
-      }
-      const fresh = await this.authorize(authInput, budget)
+      const fresh = await admission.deliver(context, pre.value.grant, budget)
       if (!fresh.ok) {
         spec.onDiscard?.()
         return fresh as Result<never>
-      }
-      if (fresh.value.metadataKey !== pre.value.metadataKey) {
-        spec.onDiscard?.()
-        return remoteFilesFailure('binding-changed')
-      }
-      if (!remoteFilesBindingAccepts(fresh.value.binding, spec.purpose)) {
-        spec.onDiscard?.()
-        return remoteFilesFailure(remoteFilesBindingRejection(fresh.value.binding, spec.purpose))
       }
       return ok(pre.value.value)
     })
     return post
   }
 
-  async list(input: RemoteListInput): Promise<Result<RemoteFilesListing>> {
+  async list(input: RemoteListInput, explicitBudget?: Budget): Promise<Result<RemoteFilesListing>> {
     const keyCheck = checkInputKeys(input, REMOTE_ROOT_KEYS)
     if (keyCheck !== undefined) return keyCheck
     if (this.active.list >= this.limits.concurrent) return remoteFilesFailure('resource-budget')
     this.active.list += 1
     try {
-      return await this.runRemoteOp<RemoteFilesListing, ParsedRemoteFilesRequest>(input, {
+      return await this.runRemoteOp<RemoteFilesListing, ParsedRemoteFilesRequest>(input, explicitBudget, {
         operation: 'files.remote.list',
         kind: 'list',
         purpose: 'list',
@@ -984,26 +1084,40 @@ export class RemoteFilesEngine {
     }
   }
 
-  async search(input: RemoteSearchInput): Promise<Result<RemoteFilesSearchResult>> {
+  async search(input: RemoteSearchInput, explicitBudget?: Budget): Promise<Result<RemoteFilesSearchResult>> {
     const keyCheck = checkInputKeys(input, [...REMOTE_ROOT_KEYS, 'query', 'excludedPaths', 'includeHidden', 'respectGitignore'])
     if (keyCheck !== undefined) return keyCheck
-    if (typeof input.query !== 'string' || input.query.length === 0) return remoteFilesFailure('invalid-request')
+    // Every legal parameter is sampled exactly once into this snapshot, at
+    // entry and before the first suspension: validation, the admitted digest
+    // and the executed request all observe the same values.
+    // Object rest drops non-enumerable controls, including cancellation.
+    const control = remoteControlOf(input, explicitBudget)
+    const { query, excludedPaths: exclusions, includeHidden: hidden, respectGitignore: respect,
+      environmentId, rootId, authorization, components } = input
+    if (typeof query !== 'string' || query.length === 0) return remoteFilesFailure('invalid-request')
     if (this.active.search >= this.limits.search.concurrent) return remoteFilesFailure('resource-budget')
-    const query = input.query
-    const excludedPaths = input.excludedPaths ?? []
-    const includeHidden = input.includeHidden ?? false
-    const respectGitignore = input.respectGitignore ?? true
-    if (!Array.isArray(excludedPaths) || excludedPaths.some(path => typeof path !== 'string' || !validRemoteRelativePath(path))) {
+    const rawExcluded = exclusions ?? []
+    const includeHidden = hidden ?? false
+    const respectGitignore = respect ?? true
+    if (!Array.isArray(rawExcluded)) return remoteFilesFailure('invalid-request')
+    // The exclusion list is copied before it is validated so the executed
+    // request carries exactly the snapshot that passed validation.
+    const excludedPaths = [...rawExcluded]
+    if (excludedPaths.some(path => typeof path !== 'string' || !validRemoteRelativePath(path))) {
       return remoteFilesFailure('invalid-request')
     }
     const queryText = query
     const searchInput: RemoteRootInput = {
-      ...input,
+      ...control,
+      environmentId,
+      rootId,
+      ...(authorization === undefined ? {} : { authorization }),
+      ...(components === undefined ? {} : { components }),
       relativePath: '',
     }
     this.active.search += 1
     try {
-      return await this.runRemoteOp<RemoteFilesSearchResult, RemoteFilesSearchRequest>(searchInput, {
+      return await this.runRemoteOp<RemoteFilesSearchResult, RemoteFilesSearchRequest>(searchInput, undefined, {
         operation: 'files.remote.search',
         kind: 'search',
         purpose: 'search',
@@ -1264,7 +1378,7 @@ export class RemoteFilesEngine {
     }
   }
 
-  async download(input: RemoteDownloadInput): Promise<Result<RemoteDownloadResult>> {
+  async download(input: RemoteDownloadInput, explicitBudget?: Budget): Promise<Result<RemoteDownloadResult>> {
     const keyCheck = checkInputKeys(input, REMOTE_ROOT_KEYS)
     if (keyCheck !== undefined) return keyCheck
     if (this.active.download >= this.limits.download.concurrent) {
@@ -1272,13 +1386,13 @@ export class RemoteFilesEngine {
     }
     this.active.download += 1
     try {
-      return await this.runRemoteOp<RemoteDownloadResult, RemoteFilesDownloadStartRequest>(input, {
+      return await this.runRemoteOp<RemoteDownloadResult, RemoteFilesDownloadStartRequest>(input, explicitBudget, {
         operation: 'files.remote.download',
         kind: 'read',
         purpose: 'download',
         endpoint: REMOTE_FILES_ENDPOINTS.downloadStart,
         timeoutMs: this.limits.download.deadlineMs,
-        run: async (context, grant, startRequest, budget, io) => {
+        run: async (context, grant, startRequest, budget, io, admission) => {
           if (startRequest.relativePath === '') return remoteFilesFailure('invalid-request')
           if (typeof io.downloadStart !== 'function' || typeof io.downloadNext !== 'function') {
             return remoteFilesFailure('provider-unavailable')
@@ -1318,10 +1432,10 @@ export class RemoteFilesEngine {
               await this.cancelTransfer(io, cancelRequest, grant, budget)
               return cancel
             }
-            const authRecheck = await this.recheckDownloadAuth(context.origin, startRequest, grant, budget)
+            const authRecheck = await admission.deliver(context, grant, budget)
             if (!authRecheck.ok) {
               await this.cancelTransfer(io, cancelRequest, grant, budget)
-              return authRecheck
+              return authRecheck as Result<never>
             }
             const nextWireRaw: Record<string, unknown> = {
               sessionId: startRequest.sessionId,
@@ -1377,10 +1491,10 @@ export class RemoteFilesEngine {
             await this.cancelTransfer(io, cancelRequest, grant, budget)
             return cancelCheck
           }
-          const authRecheck = await this.recheckDownloadAuth(context.origin, startRequest, grant, budget)
+          const authRecheck = await admission.deliver(context, grant, budget)
           if (!authRecheck.ok) {
             await this.cancelTransfer(io, cancelRequest, grant, budget)
-            return authRecheck
+            return authRecheck as Result<never>
           }
           const commitRaw: Record<string, unknown> = {
             sessionId: startRequest.sessionId,
@@ -1431,28 +1545,6 @@ export class RemoteFilesEngine {
     }
   }
 
-  private async recheckDownloadAuth(
-    origin: OriginRef,
-    request: RemoteFilesDownloadStartRequest,
-    grant: NormalizedGrant,
-    budget: Budget,
-  ): Promise<Result<true>> {
-    const fresh = await this.authorize({
-      origin,
-      sessionId: request.sessionId,
-      environmentId: request.environmentId,
-      rootId: request.rootId,
-      authorization: request.authorization,
-      purpose: 'download',
-    }, budget)
-    if (!fresh.ok) return fresh as Result<never>
-    if (fresh.value.metadataKey !== grant.metadataKey) return remoteFilesFailure('binding-changed')
-    if (!remoteFilesBindingAccepts(fresh.value.binding, 'download')) {
-      return remoteFilesFailure(remoteFilesBindingRejection(fresh.value.binding, 'download'))
-    }
-    return ok(true)
-  }
-
   private async pullWithBudget(
     call: () => Promise<Result<unknown> | unknown>,
     budget: Budget,
@@ -1482,35 +1574,50 @@ export class RemoteFilesEngine {
     return await pending.promise
   }
 
-  async cancelDownload(input: RemoteDownloadCancelInput): Promise<Result<Readonly<{ cancelled: true }>>> {
+  async cancelDownload(input: RemoteDownloadCancelInput, explicitBudget?: Budget): Promise<Result<Readonly<{ cancelled: true }>>> {
     const keyCheck = checkInputKeys(input, [...REMOTE_ROOT_KEYS, 'transferId'])
     if (keyCheck !== undefined) return keyCheck
-    if (typeof input.transferId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(input.transferId)) {
+    // One entry collection; the validated value, the admitted digest and the
+    // executed cancel are one sample even if the caller rewrites `input`.
+    const transferId = input.transferId
+    if (typeof transferId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(transferId)) {
       return remoteFilesFailure('invalid-request')
     }
     const relativeRes = relativeInputOf(input)
     if (!relativeRes.ok) return relativeRes as Result<never>
     const relativePath = relativeRes.value
     if (relativePath === '') return remoteFilesFailure('invalid-request')
-    const origin = await this.runtime.originFor(input)
+    const control = remoteControlOf(input, explicitBudget)
+    const environmentId = input.environmentId
+    const rootId = input.rootId
+    const authorization = input.authorization
+    const origin = await this.runtime.originFor(control)
     if (!origin.ok) return origin
-    const sessionId = sessionIdOf(input, origin.value)
-    const budget = this.runtime.budgetFor(input, this.limits.deadlineMs)
-    const request = this.runtime.admission(origin.value, 'files.remote.downloadCancel', input, 'read')
+    const sessionId = sessionIdOf(control, origin.value)
+    const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
+    const request = this.runtime.admission(origin.value, 'files.remote.downloadCancel', control, 'read', undefined,
+      remoteAdmissionBind('files.remote.downloadCancel', 'read', {
+        sessionId,
+        environmentId,
+        rootId,
+        relativePath,
+        transferId,
+      }, budget.deadlineMonoMs))
+    const admission = this.remoteAdmission({
+      purpose: 'download',
+      sessionId,
+      environmentId,
+      rootId,
+      ...(authorization === undefined ? {} : { authorization }),
+      ...(control.origin === undefined ? {} : { callerOrigin: control.origin }),
+    })
     const { budget: ioBudget, end } = requestWindow(budget)
     const pre = await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
       const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
       if (!sessionCheck.ok) return sessionCheck
       this.reconcilePreviewsForScope(context.scope)
-      const grantRes = await this.authorize({
-        sessionId,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
-        ...(input.authorization === undefined ? {} : { authorization: input.authorization }),
-        purpose: 'download',
-        ...(input.origin === undefined ? {} : { origin: context.origin }),
-      }, ioBudget, 'io')
+      const grantRes = await admission.admit(context, ioBudget, 'io')
       if (!grantRes.ok) return grantRes as Result<never>
       const grant = grantRes.value
       this.reconcilePreviewsForGrant(grant)
@@ -1522,11 +1629,11 @@ export class RemoteFilesEngine {
       const raw = await callIo<unknown>(() => io.downloadCancel!({
         source: grant.source,
         sessionId,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
+        environmentId,
+        rootId,
         relativePath,
         authorization: grant.authorization,
-        transferId: input.transferId,
+        transferId,
         ...(grant.path === undefined ? {} : { rootPath: grant.path }),
       }, ioBudget))
       if (!raw.ok) return raw as Result<never>
@@ -1541,43 +1648,48 @@ export class RemoteFilesEngine {
       if (afterCancel !== undefined) return afterCancel
       const stale = scopeStale(pre.value.scope, context.scope)
       if (stale !== undefined) return remoteFilesFailure(stale)
-      const fresh = await this.authorize({
-        sessionId: pre.value.grant.sessionId,
-        environmentId: pre.value.grant.environmentId,
-        rootId: pre.value.grant.rootId,
-        authorization: pre.value.grant.authorization,
-        purpose: 'download',
-        origin: context.origin,
-      }, budget)
+      const fresh = await admission.deliver(context, pre.value.grant, budget)
       if (!fresh.ok) return fresh as Result<never>
-      if (fresh.value.metadataKey !== pre.value.metadataKey) return remoteFilesFailure('binding-changed')
-      if (!remoteFilesBindingAccepts(fresh.value.binding, 'download')) {
-        return remoteFilesFailure(remoteFilesBindingRejection(fresh.value.binding, 'download'))
-      }
       return ok(pre.value.result)
     })
     return post
   }
-  async openPreview(input: RemotePreviewOpenInput): Promise<Result<RemotePreviewOpenResult>> {
+  async openPreview(input: RemotePreviewOpenInput, explicitBudget?: Budget): Promise<Result<RemotePreviewOpenResult>> {
     const keyCheck = checkInputKeys(input, [...REMOTE_ROOT_KEYS, 'rowKind'])
     if (keyCheck !== undefined) return keyCheck
     if (this.disposed || this.runtime.disposed()) return remoteFilesFailure('provider-unavailable')
     const relativeRes = relativeInputOf(input)
     if (!relativeRes.ok) return relativeRes as Result<never>
     if (relativeRes.value === '') return remoteFilesFailure('invalid-request')
-    const origin = await this.runtime.originFor(input)
+    // One entry collection before the first suspension; the admitted digest
+    // and the executed request stay one value on a later caller-side rewrite.
+    const control = remoteControlOf(input, explicitBudget)
+    const environmentId = input.environmentId
+    const rootId = input.rootId
+    const authorization = input.authorization
+    const origin = await this.runtime.originFor(control)
     if (!origin.ok) return origin
-    const sessionId = sessionIdOf(input, origin.value)
+    const sessionId = sessionIdOf(control, origin.value)
+    const wireInput: RemoteRootInput = { environmentId, rootId }
     const preliminary = remoteWireRequest(
       REMOTE_FILES_ENDPOINTS.previewOpen,
-      input,
+      wireInput,
       sessionId,
-      input.authorization ?? '0'.repeat(64),
+      authorization ?? '0'.repeat(64),
       relativeRes.value,
     )
     if (!preliminary.ok) return preliminary as Result<never>
-    const budget = this.runtime.budgetFor(input, this.limits.deadlineMs)
-    const request = this.runtime.admission(origin.value, 'files.remote.openPreview', input, 'preview')
+    const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
+    const request = this.runtime.admission(origin.value, 'files.remote.openPreview', control, 'preview', undefined,
+      remoteAdmissionBind('files.remote.openPreview', 'preview', preliminary.value as unknown as Record<string, unknown>, budget.deadlineMonoMs))
+    const admission = this.remoteAdmission({
+      purpose: 'preview',
+      sessionId,
+      environmentId,
+      rootId,
+      ...(authorization === undefined ? {} : { authorization }),
+      ...(control.origin === undefined ? {} : { callerOrigin: control.origin }),
+    })
     type PreviewOpenPre = {
       data: RemotePreviewOpenResult
       scope: FeatureScope
@@ -1590,14 +1702,7 @@ export class RemoteFilesEngine {
       const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
       if (!sessionCheck.ok) return sessionCheck
       this.reconcilePreviewsForScope(context.scope)
-      const grantRes = await this.authorize({
-        sessionId,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
-        ...(input.authorization === undefined ? {} : { authorization: input.authorization }),
-        purpose: 'preview',
-        ...(input.origin === undefined ? {} : { origin: context.origin }),
-      }, budget)
+      const grantRes = await admission.admit(context, budget)
       if (!grantRes.ok) return grantRes as Result<never>
       const grant = grantRes.value
       this.reconcilePreviewsForGrant(grant)
@@ -1606,7 +1711,7 @@ export class RemoteFilesEngine {
       }
       const wire = remoteWireRequest(
         REMOTE_FILES_ENDPOINTS.previewOpen,
-        input,
+        wireInput,
         sessionId,
         grant.authorization,
         relativeRes.value,
@@ -1705,21 +1810,10 @@ export class RemoteFilesEngine {
         if (pre.value.newRecord !== undefined) this.expirePreview(pre.value.newRecord)
         return remoteFilesFailure(stale)
       }
-      const fresh = await this.authorize({
-        sessionId: pre.value.grant.sessionId,
-        environmentId: pre.value.grant.environmentId,
-        rootId: pre.value.grant.rootId,
-        authorization: pre.value.grant.authorization,
-        purpose: 'preview',
-        origin: context.origin,
-      }, budget)
+      const fresh = await admission.deliver(context, pre.value.grant, budget)
       if (!fresh.ok) {
         if (pre.value.newRecord !== undefined) this.expirePreview(pre.value.newRecord)
         return fresh as Result<never>
-      }
-      if (fresh.value.metadataKey !== pre.value.grant.metadataKey) {
-        if (pre.value.newRecord !== undefined) this.expirePreview(pre.value.newRecord)
-        return remoteFilesFailure('binding-changed')
       }
       return ok(pre.value.data)
     })
@@ -1738,7 +1832,8 @@ export class RemoteFilesEngine {
     } else {
       const keyCheck = checkInputKeys(resourceOrInput, ['resource', ...REMOTE_COMMON_KEYS])
       if (keyCheck !== undefined) return keyCheck
-      resource = typeof resourceOrInput.resource === 'string' ? resourceOrInput.resource : undefined
+      const resourceField = resourceOrInput.resource
+      resource = typeof resourceField === 'string' ? resourceField : undefined
       control = resourceOrInput
     }
     if (resource === undefined || !isPreviewResourceAddress(resource)) return remoteFilesFailure('preview-expired')
@@ -1753,10 +1848,23 @@ export class RemoteFilesEngine {
     }
     this.active.previewRead += 1
     try {
-      const origin = await this.runtime.originFor({ ...control, origin: control.origin ?? record.origin, sessionId: control.sessionId ?? record.sessionId })
+      const controlIn = remoteControlOf(control)
+      const origin = await this.runtime.originFor({ ...controlIn, origin: controlIn.origin ?? record.origin, sessionId: controlIn.sessionId ?? record.sessionId })
       if (!origin.ok) return origin
-      const budget = this.runtime.budgetFor(control, this.limits.read.deadlineMs)
-      const request = this.runtime.admission(origin.value, 'files.remote.readPreview', control, 'preview')
+      const budget = this.runtime.budgetFor(controlIn, this.limits.read.deadlineMs)
+      const request = this.runtime.admission(origin.value, 'files.remote.readPreview', controlIn, 'preview', undefined,
+        remoteAdmissionBind('files.remote.readPreview', 'preview', {
+          resource,
+          sessionId: record.sessionId,
+        }, budget.deadlineMonoMs))
+      const admission = this.remoteAdmission({
+        purpose: 'preview',
+        sessionId: record.sessionId,
+        environmentId: record.environmentId,
+        rootId: record.rootId,
+        authorization: record.authorization,
+        callerOrigin: record.origin,
+      })
       const { budget: readBudget, end } = requestWindow(budget, record.controller.signal)
       const pre = await this.runtime.gate.run(request, budget, async context => {
         this.runtime.updateScope(context.scope)
@@ -1764,7 +1872,7 @@ export class RemoteFilesEngine {
         if (!sessionCheck.ok) return sessionCheck
         this.reconcilePreviewsForScope(context.scope)
         if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
-        const authRes = await this.authorize(grantFromPreview(record), readBudget, 'io')
+        const authRes = await admission.admit(context, readBudget, 'io')
         if (!authRes.ok) {
           if (!record.expired && retryablePreview(authRes.error.code)) return authRes as Result<never>
           this.expirePreview(record)
@@ -1852,7 +1960,7 @@ export class RemoteFilesEngine {
           this.expirePreview(pre.value.record)
           return remoteFilesFailure('preview-expired')
         }
-        const fresh = await this.authorize(grantFromPreview(pre.value.record), budget)
+        const fresh = await admission.verify(context, budget)
         if (!fresh.ok && retryablePreview(fresh.error.code)) return fresh as Result<never>
         if (!fresh.ok || !previewRecordMatchesGrant(pre.value.record, fresh.value)) {
           this.expirePreview(pre.value.record)
@@ -1886,20 +1994,25 @@ export class RemoteFilesEngine {
     control: RemoteControlInput = {},
   ): Promise<Result<Readonly<{ disposed: boolean; count: number }>>> {
     if (typeof resource !== 'string' || resource.length === 0) return remoteFilesFailure('invalid-request')
+    const controlIn = remoteControlOf(control)
     const record = this.previews.get(resource)
-    if (control.sessionId !== undefined && record !== undefined && control.sessionId !== record.sessionId) {
+    if (controlIn.sessionId !== undefined && record !== undefined && controlIn.sessionId !== record.sessionId) {
       return remoteFilesFailure('preview-expired')
     }
     const origin = await this.runtime.originFor({
-      ...control,
-      ...(control.sessionId === undefined && record !== undefined ? { sessionId: record.sessionId } : {}),
+      ...controlIn,
+      ...(controlIn.sessionId === undefined && record !== undefined ? { sessionId: record.sessionId } : {}),
     })
     if (!origin.ok) return origin
-    const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
+    const budget = this.runtime.budgetFor(controlIn, this.limits.deadlineMs)
     const request = this.runtime.admission(origin.value, 'files.remote.disposePreview', {
-      ...control,
-      sessionId: control.sessionId ?? origin.value.session,
-    }, 'preview')
+      ...controlIn,
+      sessionId: controlIn.sessionId ?? origin.value.session,
+    }, 'preview', undefined,
+      remoteAdmissionBind('files.remote.disposePreview', 'preview', {
+        resource,
+        sessionId: controlIn.sessionId ?? origin.value.session,
+      }, budget.deadlineMonoMs))
     return await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
       const target = this.previews.get(resource)
@@ -1927,17 +2040,31 @@ export class RemoteFilesEngine {
     if (!destinations.includes(destination)) return remoteFilesFailure('capability-missing')
     const record = this.previews.get(resource)
     if (record === undefined || record.expired) return remoteFilesFailure('preview-expired')
-    const origin = await this.runtime.originFor({ ...control, origin: control.origin ?? record.origin, sessionId: control.sessionId ?? record.sessionId })
+    const controlIn = remoteControlOf(control)
+    const origin = await this.runtime.originFor({ ...controlIn, origin: controlIn.origin ?? record.origin, sessionId: controlIn.sessionId ?? record.sessionId })
     if (!origin.ok) return origin
-    const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
-    const request = this.runtime.admission(origin.value, 'files.remote.previewDestination', control, 'preview')
+    const budget = this.runtime.budgetFor(controlIn, this.limits.deadlineMs)
+    const request = this.runtime.admission(origin.value, 'files.remote.previewDestination', controlIn, 'preview', undefined,
+      remoteAdmissionBind('files.remote.previewDestination', 'preview', {
+        resource,
+        destination,
+        sessionId: record.sessionId,
+      }, budget.deadlineMonoMs))
+    const admission = this.remoteAdmission({
+      purpose: 'preview',
+      sessionId: record.sessionId,
+      environmentId: record.environmentId,
+      rootId: record.rootId,
+      authorization: record.authorization,
+      callerOrigin: record.origin,
+    })
     const pre = await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
       const sessionCheck = ensureSessionMatches(context.scope, { sessionId: record.sessionId })
       if (!sessionCheck.ok) return sessionCheck
       this.reconcilePreviewsForScope(context.scope)
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
-      const authRes = await this.authorize(grantFromPreview(record), budget)
+      const authRes = await admission.admit(context, budget)
       if (!authRes.ok && retryablePreview(authRes.error.code)) return authRes as Result<never>
       if (!authRes.ok || !previewRecordMatchesGrant(record, authRes.value)
         || !remoteFilesBindingAccepts(authRes.value.binding, 'preview')) {
@@ -1971,7 +2098,7 @@ export class RemoteFilesEngine {
         return remoteFilesFailure('preview-expired')
       }
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
-      const fresh = await this.authorize(grantFromPreview(record), budget)
+      const fresh = await admission.verify(context, budget)
       if (!fresh.ok && retryablePreview(fresh.error.code)) return fresh as Result<never>
       if (!fresh.ok || !previewRecordMatchesGrant(record, fresh.value)
         || !remoteFilesBindingAccepts(fresh.value.binding, 'preview')) {
@@ -1992,10 +2119,23 @@ export class RemoteFilesEngine {
     if (record === undefined || record.expired) return remoteFilesFailure('preview-expired')
     const capabilities = deriveFilesCapabilitySurfaces({ viewerCandidates: this.viewerCandidates })
     if (!filesCapabilityAvailable(capabilities.viewer)) return remoteFilesFailure('capability-missing')
-    const origin = await this.runtime.originFor({ ...control, origin: control.origin ?? record.origin, sessionId: control.sessionId ?? record.sessionId })
+    const controlIn = remoteControlOf(control)
+    const origin = await this.runtime.originFor({ ...controlIn, origin: controlIn.origin ?? record.origin, sessionId: controlIn.sessionId ?? record.sessionId })
     if (!origin.ok) return origin
-    const budget = this.runtime.budgetFor(control, this.limits.deadlineMs)
-    const request = this.runtime.admission(origin.value, 'files.remote.previewDestinations', control, 'preview')
+    const budget = this.runtime.budgetFor(controlIn, this.limits.deadlineMs)
+    const request = this.runtime.admission(origin.value, 'files.remote.previewDestinations', controlIn, 'preview', undefined,
+      remoteAdmissionBind('files.remote.previewDestinations', 'preview', {
+        resource,
+        sessionId: record.sessionId,
+      }, budget.deadlineMonoMs))
+    const admission = this.remoteAdmission({
+      purpose: 'preview',
+      sessionId: record.sessionId,
+      environmentId: record.environmentId,
+      rootId: record.rootId,
+      authorization: record.authorization,
+      callerOrigin: record.origin,
+    })
     const candidates = filesViewerDestinations(
       this.viewerCandidates,
       this.viewerCandidates?.hasFloatController?.() === true,
@@ -2006,7 +2146,7 @@ export class RemoteFilesEngine {
       if (!sessionCheck.ok) return sessionCheck
       this.reconcilePreviewsForScope(context.scope)
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
-      const authRes = await this.authorize(grantFromPreview(record), budget)
+      const authRes = await admission.admit(context, budget)
       if (!authRes.ok && retryablePreview(authRes.error.code)) return authRes as Result<never>
       if (!authRes.ok || !previewRecordMatchesGrant(record, authRes.value)
         || !remoteFilesBindingAccepts(authRes.value.binding, 'preview')) {
@@ -2044,7 +2184,7 @@ export class RemoteFilesEngine {
         return remoteFilesFailure('preview-expired')
       }
       if (record.expired || this.previews.get(resource) !== record) return remoteFilesFailure('preview-expired')
-      const fresh = await this.authorize(grantFromPreview(record), budget)
+      const fresh = await admission.verify(context, budget)
       if (!fresh.ok && retryablePreview(fresh.error.code)) return fresh as Result<never>
       if (!fresh.ok || !previewRecordMatchesGrant(record, fresh.value)
         || !remoteFilesBindingAccepts(fresh.value.binding, 'preview')) {
@@ -2059,52 +2199,70 @@ export class RemoteFilesEngine {
   async copyRemotePath(input: RemoteCopyPathInput): Promise<Result<string>> {
     let ref: RemoteRowMenuRef
     if (isRecord(input) && 'kind' in input) {
-      if (input.kind !== 'mrfw-remote-file' || !isRecord(input.value)) return remoteFilesFailure('invalid-request')
-      const check = checkInputKeys(input.value, ['sessionId', 'environmentId', 'rootId', 'authorization', 'relativePath', 'rowKind'])
+      if (input.kind !== 'mrfw-remote-file') return remoteFilesFailure('invalid-request')
+      const refValue = input.value
+      if (!isRecord(refValue)) return remoteFilesFailure('invalid-request')
+      const check = checkInputKeys(refValue, ['sessionId', 'environmentId', 'rootId', 'authorization', 'relativePath', 'rowKind'])
       if (check !== undefined) return check
-      ref = input.value as unknown as RemoteRowMenuRef
+      ref = refValue as unknown as RemoteRowMenuRef
     } else {
       const check = checkInputKeys(input, ['sessionId', 'environmentId', 'rootId', 'authorization', 'relativePath', 'rowKind'])
       if (check !== undefined) return check
       ref = input as unknown as RemoteRowMenuRef
     }
-    if (typeof ref.sessionId !== 'string' || ref.sessionId.length === 0
-      || typeof ref.environmentId !== 'string' || typeof ref.rootId !== 'string'
-      || typeof ref.authorization !== 'string' || !isHashText(ref.authorization)
-      || typeof ref.relativePath !== 'string' || ref.relativePath === ''
-      || !validRemoteRelativePath(ref.relativePath)) {
+    // One entry collection; the validated fields, the admitted digest and
+    // the executed lookup are one sample even if the caller rewrites `ref`.
+    const refSessionId = ref.sessionId
+    const refEnvironmentId = ref.environmentId
+    const refRootId = ref.rootId
+    const refAuthorization = ref.authorization
+    const refRelativePath = ref.relativePath
+    const refRowKind = ref.rowKind
+    if (typeof refSessionId !== 'string' || refSessionId.length === 0
+      || typeof refEnvironmentId !== 'string' || typeof refRootId !== 'string'
+      || typeof refAuthorization !== 'string' || !isHashText(refAuthorization)
+      || typeof refRelativePath !== 'string' || refRelativePath === ''
+      || !validRemoteRelativePath(refRelativePath)) {
       return remoteFilesFailure('invalid-request')
     }
-    if (ref.rowKind !== undefined && ref.rowKind !== 'file' && ref.rowKind !== 'directory') {
+    if (refRowKind !== undefined && refRowKind !== 'file' && refRowKind !== 'directory') {
       return remoteFilesFailure('invalid-request')
     }
-    const origin = await this.runtime.originFor({ sessionId: ref.sessionId })
+    const origin = await this.runtime.originFor({ sessionId: refSessionId })
     if (!origin.ok) return origin
-    const budget = this.runtime.budgetFor({ sessionId: ref.sessionId }, this.limits.deadlineMs)
-    const request = this.runtime.admission(origin.value, 'files.remote.copyRemotePath', { sessionId: ref.sessionId }, 'read')
+    const budget = this.runtime.budgetFor({ sessionId: refSessionId }, this.limits.deadlineMs)
+    const request = this.runtime.admission(origin.value, 'files.remote.copyRemotePath', { sessionId: refSessionId }, 'read', undefined,
+      remoteAdmissionBind('files.remote.copyRemotePath', 'read', {
+        sessionId: refSessionId,
+        environmentId: refEnvironmentId,
+        rootId: refRootId,
+        relativePath: refRelativePath,
+        ...(refRowKind === undefined ? {} : { rowKind: refRowKind }),
+      }, budget.deadlineMonoMs))
+    const admission = this.remoteAdmission({
+      purpose: 'list',
+      sessionId: refSessionId,
+      environmentId: refEnvironmentId,
+      rootId: refRootId,
+      authorization: refAuthorization,
+      callerOrigin: origin.value,
+    })
     const pre = await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
-      const sessionCheck = ensureSessionMatches(context.scope, { sessionId: ref.sessionId })
+      const sessionCheck = ensureSessionMatches(context.scope, { sessionId: refSessionId })
       if (!sessionCheck.ok) return sessionCheck
       this.reconcilePreviewsForScope(context.scope)
       const authPort = this.authorization
-      let grantMetadataKey: string | undefined
+      let grant: NormalizedGrant | undefined
       if (authPort !== undefined && typeof authPort.authorize === 'function') {
-        const grantRes = await this.authorize({
-          sessionId: ref.sessionId,
-          environmentId: ref.environmentId,
-          rootId: ref.rootId,
-          authorization: ref.authorization,
-          purpose: 'list',
-          origin: context.origin,
-        }, budget)
+        const grantRes = await admission.admit(context, budget)
         if (!grantRes.ok) return grantRes as Result<never>
-        grantMetadataKey = grantRes.value.metadataKey
+        grant = grantRes.value
       }
       const listRemotes = authPort?.listRemotes ?? this.remote?.remotesList
       if (typeof listRemotes !== 'function') return remoteFilesFailure('capability-missing')
       const raw = await callIo<unknown>(() => listRemotes.call(authPort?.listRemotes !== undefined ? authPort : this.remote, {
-        sessionId: ref.sessionId,
+        sessionId: refSessionId,
         origin: context.origin,
       }, budget), 'provider-unavailable')
       if (!raw.ok) return raw as Result<never>
@@ -2115,41 +2273,33 @@ export class RemoteFilesEngine {
         return remoteFilesFailure('provider-unavailable')
       }
       const endpoint = view.endpoints.find(candidate =>
-        candidate.environmentId === ref.environmentId && candidate.rootId === ref.rootId)
+        candidate.environmentId === refEnvironmentId && candidate.rootId === refRootId)
       if (endpoint === undefined) return remoteFilesFailure('root-unregistered')
       if (endpoint.state !== 'registered') return remoteFilesFailure('root-unregistered')
       if (!endpoint.actions.includes('read')) return remoteFilesFailure('capability-unsupported')
       if (endpoint.browseAuthorization === undefined) return remoteFilesFailure('binding-changed')
-      if (endpoint.browseAuthorization !== ref.authorization) return remoteFilesFailure('binding-changed')
+      if (endpoint.browseAuthorization !== refAuthorization) return remoteFilesFailure('binding-changed')
       const prefix = endpoint.path
       if (!validRemoteAbsolutePrefix(prefix)) return remoteFilesFailure('invalid-listing')
-      if (utf8Length(`${prefix === '/' ? '' : prefix}/${ref.relativePath}`) > this.limits.absolutePathBytes) {
+      if (utf8Length(`${prefix === '/' ? '' : prefix}/${refRelativePath}`) > this.limits.absolutePathBytes) {
         return remoteFilesFailure('invalid-request')
       }
       const copied = prefix === '/'
-        ? `/${ref.relativePath}`
-        : `${prefix.replace(/\/+$/u, '')}/${ref.relativePath}`
-      if (!copied.startsWith('/') || copied.includes('\0') || !validRemoteRelativePath(ref.relativePath)) {
+        ? `/${refRelativePath}`
+        : `${prefix.replace(/\/+$/u, '')}/${refRelativePath}`
+      if (!copied.startsWith('/') || copied.includes('\0') || !validRemoteRelativePath(refRelativePath)) {
         return remoteFilesFailure('invalid-request')
       }
-      return ok({ copied, scope: context.scope, grantMetadataKey })
+      return ok({ copied, scope: context.scope, grant })
     })
     if (!pre.ok) return pre as Result<never>
     const post = await this.runtime.gate.run(request, budget, async context => {
       this.runtime.updateScope(context.scope)
       const stale = scopeStale(pre.value.scope, context.scope)
       if (stale !== undefined) return remoteFilesFailure(stale)
-      if (pre.value.grantMetadataKey !== undefined && this.authorization !== undefined) {
-        const fresh = await this.authorize({
-          sessionId: ref.sessionId,
-          environmentId: ref.environmentId,
-          rootId: ref.rootId,
-          authorization: ref.authorization,
-          purpose: 'list',
-          origin: context.origin,
-        }, budget)
+      if (pre.value.grant !== undefined && this.authorization !== undefined) {
+        const fresh = await admission.deliver(context, pre.value.grant, budget)
         if (!fresh.ok) return fresh as Result<never>
-        if (fresh.value.metadataKey !== pre.value.grantMetadataKey) return remoteFilesFailure('binding-changed')
       }
       return ok(pre.value.copied)
     })
@@ -2164,64 +2314,80 @@ export class RemoteFilesEngine {
         return remoteFilesFailure('invalid-request')
       }
     }
-    if (typeof input.sessionId !== 'string' || input.sessionId.length === 0
-      || typeof input.environmentId !== 'string' || input.environmentId.length === 0
-      || typeof input.rootId !== 'string' || input.rootId.length === 0
-      || typeof input.authorization !== 'string' || !isHashText(input.authorization)
-      || typeof input.relativePath !== 'string' || input.relativePath === ''
-      || !validRemoteRelativePath(input.relativePath)) {
+    // One sample per field: the emitted target carries exactly the values
+    // that passed validation.
+    const sessionId = input.sessionId
+    const environmentId = input.environmentId
+    const rootId = input.rootId
+    const authorization = input.authorization
+    const relativePath = input.relativePath
+    const rowKindField = input.rowKind
+    if (typeof sessionId !== 'string' || sessionId.length === 0
+      || typeof environmentId !== 'string' || environmentId.length === 0
+      || typeof rootId !== 'string' || rootId.length === 0
+      || typeof authorization !== 'string' || !isHashText(authorization)
+      || typeof relativePath !== 'string' || relativePath === ''
+      || !validRemoteRelativePath(relativePath)) {
       return remoteFilesFailure('invalid-request')
     }
-    const rowKind = input.rowKind === undefined ? 'file' : input.rowKind
+    const rowKind = rowKindField === undefined ? 'file' : rowKindField
     if (rowKind !== 'file' && rowKind !== 'directory') return remoteFilesFailure('invalid-request')
     return ok({
       kind: 'mrfw-remote-file',
       value: {
-        sessionId: input.sessionId,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
-        authorization: input.authorization,
-        relativePath: input.relativePath,
+        sessionId,
+        environmentId,
+        rootId,
+        authorization,
+        relativePath,
         rowKind,
       },
     })
   }
 
-  async waitForAuthorizationChange(input: RemoteAuthorizationLeaseInput): Promise<Result<RemoteAuthorizationChangeResult>> {
+  async waitForAuthorizationChange(input: RemoteAuthorizationLeaseInput, explicitBudget?: Budget): Promise<Result<RemoteAuthorizationChangeResult>> {
     const keyCheck = checkInputKeys(input, ['sessionId', 'session', 'origin', 'environmentId', 'rootId', 'authorization', 'budget', 'signal', 'timeoutMs'])
     if (keyCheck !== undefined) return keyCheck
     if (this.disposed || this.runtime.disposed()) return remoteFilesFailure('provider-unavailable')
-    if (typeof input.authorization !== 'string' || !isHashText(input.authorization)) return remoteFilesFailure('invalid-request')
+    // One entry collection; the validated token, the admitted digest, the
+    // watch registration and every recheck are one sample of `input`.
+    const authorization = input.authorization
+    if (typeof authorization !== 'string' || !isHashText(authorization)) return remoteFilesFailure('invalid-request')
     const authPort = this.authorization
     if (authPort === undefined) return remoteFilesFailure('provider-unavailable')
     if (this.waits >= this.limits.waitConcurrent) return remoteFilesFailure('resource-budget')
     this.waits += 1
     try {
-      const origin = await this.runtime.originFor(input)
+      const control = remoteControlOf(input, explicitBudget)
+      const environmentId = input.environmentId
+      const rootId = input.rootId
+      const origin = await this.runtime.originFor(control)
       if (!origin.ok) return origin
-      const sessionId = sessionIdOf(input, origin.value)
+      const sessionId = sessionIdOf(control, origin.value)
       const check = parseRemoteFilesRequest(REMOTE_FILES_ENDPOINTS.waitForAuthorizationChange, {
         sessionId,
-        environmentId: input.environmentId,
-        rootId: input.rootId,
-        authorization: input.authorization,
+        environmentId,
+        rootId,
+        authorization,
       })
       if (!check.ok) return check as Result<never>
-      const budget = this.runtime.budgetFor(input, this.limits.waitLeaseMs)
-      const admissionRequest = this.runtime.admission(origin.value, 'files.remotes.waitForAuthorizationChange', input, 'list')
+      const budget = this.runtime.budgetFor(control, this.limits.waitLeaseMs)
+      const admissionRequest = this.runtime.admission(origin.value, 'files.remotes.waitForAuthorizationChange', control, 'list', undefined,
+        remoteAdmissionBind('files.remotes.waitForAuthorizationChange', 'list', check.value as unknown as Record<string, unknown>, budget.deadlineMonoMs))
+      const admission = this.remoteAdmission({
+        purpose: 'list',
+        sessionId,
+        environmentId,
+        rootId,
+        authorization,
+        ...(control.origin === undefined ? {} : { callerOrigin: control.origin }),
+      })
       const initial = await this.runtime.gate.run(admissionRequest, budget, async context => {
         this.runtime.updateScope(context.scope)
         const sessionCheck = ensureSessionMatches(context.scope, { sessionId })
         if (!sessionCheck.ok) return sessionCheck
         this.reconcilePreviewsForScope(context.scope)
-        const authRes = await this.authorize({
-          sessionId,
-          environmentId: input.environmentId,
-          rootId: input.rootId,
-          authorization: input.authorization,
-          purpose: 'list',
-          ...(input.origin === undefined ? {} : { origin: context.origin }),
-        }, budget)
+        const authRes = await admission.admit(context, budget)
         if (!authRes.ok) return authRes as Result<never>
         if (!remoteFilesBindingAccepts(authRes.value.binding, 'list')) {
           return remoteFilesFailure(remoteFilesBindingRejection(authRes.value.binding, 'list'))
@@ -2268,9 +2434,9 @@ export class RemoteFilesEngine {
         return await this.authorize({
           origin: origin.value,
           sessionId,
-          environmentId: input.environmentId,
-          rootId: input.rootId,
-          authorization: input.authorization,
+          environmentId,
+          rootId,
+          authorization,
           purpose: 'list',
         }, this.runtime.budgetFor({ signal: budget.signal, timeoutMs }))
       }
@@ -2279,14 +2445,7 @@ export class RemoteFilesEngine {
           this.runtime.updateScope(context.scope)
           if (!sameOrigin(initial.value.scope.origin, context.scope.origin)) return ok(changedOutcome())
           if (context.scope.incarnation !== initial.value.scope.incarnation) return ok(changedOutcome())
-          const authRes = await this.authorize({
-            sessionId,
-            environmentId: input.environmentId,
-            rootId: input.rootId,
-            authorization: input.authorization,
-            purpose: 'list',
-            origin: context.origin,
-          }, budget)
+          const authRes = await admission.verify(context, budget)
           if (!authRes.ok) {
             return isAuthorizedError(authRes.error.code)
               ? ok(changedOutcome(authRes.error.code))
@@ -2340,9 +2499,9 @@ export class RemoteFilesEngine {
             rawWatch = await Promise.resolve(authPort.watch({
               origin: origin.value,
               sessionId,
-              environmentId: input.environmentId,
-              rootId: input.rootId,
-              authorization: input.authorization,
+              environmentId,
+              rootId,
+              authorization,
               purpose: 'list',
             }, listener))
           } else if (typeof authPort.subscribe === 'function') {

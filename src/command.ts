@@ -32,6 +32,7 @@
 import { DEFAULT_MAX_ADDITIONAL_ROOTS, validateRootEdit } from '@dsh-plugin-multi-root-workspace/application/use-cases'
 import type { ManagementView, Id, RootEdit } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { changeInstalledRoot, queryInstalledChange, cancelRootChange, type Intent } from './production/managed-change.ts'
+import { MANAGED_REMOTE_FILES_ENDPOINTS } from './production/managed-remote-panel.ts'
 import { installedAuthority } from './production/installed-authority.ts'
 import { readInstalledRoots, rootOriginOf } from './production/root-gate.ts'
 import { reconcileManagedWorktrees } from './production/managed-worktree-tracker.ts'
@@ -257,7 +258,9 @@ export interface CommandConfig {
  * @param config - the row's config; `dshHome` feeds `isolate-profiles` only.
  */
 export function apply(ctx: Context, config: CommandConfig = {}): void {
-  const native = installedAuthority(ctx)?.launch.supervisedEntry
+  const startup = installedAuthority(ctx)
+  const native = startup?.launch.supervisedEntry
+  const remoteFiles = native ? startup.management?.remoteFiles : undefined
   if (!native) captureSshProfile(ctx)
   ctx.commands.register({
     name: COMMAND_NAME,
@@ -291,8 +294,19 @@ export function apply(ctx: Context, config: CommandConfig = {}): void {
       return
     }
     const rpc = connectionRpcFor(connectionCtx, connection)
-    const disposePanel = rpc.handle(PANEL_CHANNEL, async (endpoint, payload, signal) =>
-      await dispatchPanelRequest(ctx, endpoint, payload, signal))
+    const disposePanel = rpc.handle(PANEL_CHANNEL, async (endpoint, payload, signal) => {
+      // Bind the channel to its mounting Host. A retired channel cannot use
+      // its replacement's panel or fall through to the compatibility Registry.
+      if (native && (MANAGED_REMOTE_FILES_ENDPOINTS as readonly string[]).includes(endpoint)) {
+        if (remoteFiles && installedAuthority(ctx) === startup && !startup.retired &&
+          startup.management?.remoteFiles === remoteFiles) {
+          return await remoteFiles.dispatch(endpoint, payload, signal)
+        }
+        const { message, retryable } = REMOTE_FILES_FAILURES['provider-unavailable']
+        return { ok: false, error: { code: 'provider-unavailable', message, details: { retryable } } }
+      }
+      return await dispatchPanelRequest(ctx, endpoint, payload, signal)
+    })
     if (native) return () => { void disposePanel() }
     const disposeSettings = rpc.handle(SSH_SETTINGS_CHANNEL, async (endpoint, payload) =>
       await dispatchPanelRequest(ctx, endpoint, payload, undefined, true))

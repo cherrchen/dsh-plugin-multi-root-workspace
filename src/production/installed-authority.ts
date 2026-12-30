@@ -68,6 +68,7 @@ type Startup = {
     confirm?: import('./managed-change.ts').ConfirmRoots
     lookupApproved?: import('./managed-change.ts').LookupApproved
     canOfferWrite(sessionId: string): boolean
+    remoteFiles?: import('./managed-remote-panel.ts').ManagedRemotePanel
     skills?: import('./managed-skills-panel.ts').ManagedSkillsPanel
     discoverWorktrees?: NonNullable<ReturnType<typeof import('@dsh-plugin-multi-root-workspace/distribution/bootstrap').supervisedWorktreeDiscovery>>
     worktrees?: import('./managed-worktree-panel.ts').ManagedWorktreePanel

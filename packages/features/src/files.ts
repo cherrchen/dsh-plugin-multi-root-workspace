@@ -432,13 +432,13 @@ export function createFilesFeature(options: FilesFeatureOptions): FilesFeature {
   let disposed = false
 
   const remoteList = async (input: RemoteListInput, budget?: Budget): Promise<Result<RemoteFilesListing>> =>
-    await remoteEngine.list(withBudget(input, budget))
+    await remoteEngine.list(input, budget)
   const remoteSearch = async (input: RemoteSearchInput, budget?: Budget): Promise<Result<RemoteFilesSearchResult>> =>
-    await remoteEngine.search(withBudget(input, budget))
+    await remoteEngine.search(input, budget)
   const remoteDownload = async (input: RemoteDownloadInput, budget?: Budget): Promise<Result<RemoteDownloadResult>> =>
-    await remoteEngine.download(withBudget(input, budget))
+    await remoteEngine.download(input, budget)
   const remoteDownloadCancel = async (input: RemoteDownloadCancelInput, budget?: Budget): Promise<Result<Readonly<{ cancelled: true }>>> =>
-    await remoteEngine.cancelDownload(withBudget(input, budget))
+    await remoteEngine.cancelDownload(input, budget)
 
   const localList = async (input: LocalRootInput, budget?: Budget): Promise<Result<LocalListing>> =>
     await local.list(withBudget(input, budget))
@@ -487,7 +487,7 @@ export function createFilesFeature(options: FilesFeatureOptions): FilesFeature {
     search: remoteSearch,
     download: remoteDownload,
     downloadCancel: remoteDownloadCancel,
-    openPreview: async (input, budget) => await remoteEngine.openPreview(withBudget(input, budget)),
+    openPreview: async (input, budget) => await remoteEngine.openPreview(input, budget),
     readPreview: async (resource, control) => await remoteEngine.readPreview(resource, controlFrom(control)),
     disposePreview: async (resource, control) => await remoteEngine.disposePreview(resource, controlFrom(control)),
     previewDestination: async (resource, destination, control) =>
@@ -495,7 +495,7 @@ export function createFilesFeature(options: FilesFeatureOptions): FilesFeature {
     previewDestinations: async (resource, control) => await remoteEngine.previewDestinations(resource, controlFrom(control)),
     copyRemotePath: async input => await remoteEngine.copyRemotePath(input),
     rowMenuTarget: input => remoteEngine.rowMenuTarget(input),
-    waitForAuthorizationChange: async (input, budget) => await remoteEngine.waitForAuthorizationChange(withBudget(input, budget)),
+    waitForAuthorizationChange: async (input, budget) => await remoteEngine.waitForAuthorizationChange(input, budget),
   }
 
   return {
