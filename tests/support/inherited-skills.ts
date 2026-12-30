@@ -6,12 +6,11 @@ import type { supervisedFiles } from '@dsh-plugin-multi-root-workspace/distribut
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { PANEL_CHANNEL } from '../../src/contract.ts'
+import { SkillsClient } from '../../src/client/skills-client.ts'
+import { namespaceSource } from '../../src/client/skills.tsx'
 
 type Skills = NonNullable<ReturnType<typeof supervisedFiles>>['skills']
 type Panel = (endpoint: string, payload: object, signal: AbortSignal) => Promise<unknown>
-type Reply = {
-  ok: boolean; value?: { content?: string; skills?: { name: string; modelInvocable: boolean }[] }
-}
 
 export async function mountSkills(ctx: Context, enhanced: boolean) {
   await ctx.plugin(AgentRegistry)
@@ -30,6 +29,13 @@ export async function mountSkills(ctx: Context, enhanced: boolean) {
     const name = alias + ':review'
     const other = alias + ':second'
     const body = enhanced ? 'enhanced body' : 'body v2'
+    if (!panel) throw new Error('missing Skills panel')
+    // Keep only the transport in-process. Use the registered Host route and
+    // the production client decoder, completion filter and insertion text.
+    const client = new SkillsClient({ rpc: { call(channel, endpoint, payload, signal) {
+      if (channel !== PANEL_CHANNEL || !payload || typeof payload !== 'object') throw new Error('invalid Skills RPC')
+      return panel(endpoint, payload, signal ?? budget().signal)
+    } } })
     const agent = { id: session.id, session, ctx } as Agent
     const leave = ctx.agents.enter(agent)
     const step = async (text: string) => {
@@ -54,10 +60,18 @@ export async function mountSkills(ctx: Context, enhanced: boolean) {
         (await ctx.skills.get(first.value.internalId, { scope: agent }))?.content !== first.value.content ||
         await ctx.skills.get(restricted.internalId, { scope: agent })) throw new Error('model policy')
       const sessionId = session.id
-      const list = await panel?.('skillsList', { sessionId }, budget().signal) as Reply | undefined
-      const preview = await panel?.('skillsPreview', { sessionId, name }, budget().signal) as Reply | undefined
-      if (!list?.ok || !list.value?.skills?.some(row => row.name === other && !row.modelInvocable) ||
-        !preview?.ok || preview.value?.content !== body + '\n') throw new Error('panel policy')
+      const source = namespaceSource(client, key => key)
+      const candidates = await source.candidates({ sessionId }, { query: alias + ':', signal: budget().signal })
+      const pick = (target: string) => {
+        const candidate = candidates.find(row => row.name === target)
+        if (!candidate) throw new Error('missing Skills completion')
+        return source.onPick({ candidate }).text
+      }
+      const reviewPick = pick(name)
+      const secondPick = pick(other)
+      const preview = await client.preview(sessionId, name, budget().signal)
+      if (!client.snapshot(sessionId)?.skills.some(row => row.name === other && !row.modelInvocable) ||
+        preview.content !== body + '\n') throw new Error('panel policy')
       for (const late of [false, true]) {
         const request = Object.freeze(budget())
         const listed = await skills.listCatalog(origin, request)
@@ -81,14 +95,16 @@ export async function mountSkills(ctx: Context, enhanced: boolean) {
         if (entered !== late || result.ok || published) throw new Error('lost file delivered')
         if (!late) writeFileSync(second, secondText)
       }
-      const result = await step('/' + name + ' /' + other + ' /' + name)
+      const result = await step(reviewPick + secondPick + reviewPick)
       if (result.match(/body v2|enhanced body|second body/g)?.join('|') !== body + '|second body') throw new Error('ordered bodies')
       rmSync(second)
-      const notice = await step('')
-      if (notice.split('previous instructions: ' + other).length !== 2 || (await step('')).includes('no longer available')) {
+      const notice = await step(secondPick)
+      if (notice.includes('second body') || notice.split('previous instructions: ' + other).length !== 2 ||
+        (await step('')).includes('no longer available')) {
         throw new Error('withdrawal count')
       }
     } finally {
+      client.dispose()
       leave()
       rmSync(second, { force: true })
     }

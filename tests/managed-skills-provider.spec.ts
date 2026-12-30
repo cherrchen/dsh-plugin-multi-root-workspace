@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import Llm, { createUserMessage, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { ok, fail, type Id } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { internalSkillId, SKILLS_PROVIDER, type SkillInvocation } from '@dsh-plugin-multi-root-workspace/features/context'
 import * as renderer from '../src/compat/skill-content.ts'
 import * as installed from '../src/production/installed-authority.ts'
 import * as gate from '../src/production/root-gate.ts'
 import { installManagedSkillsProvider, type ManagedSkillsPort } from '../src/production/managed-skills-provider.ts'
+import { createManagedSkillsPanel } from '../src/production/managed-skills-panel.ts'
+import { apply } from '../src/command.ts'
+import { PANEL_CHANNEL } from '../src/contract.ts'
+import { installSkillsClient, type namespaceSource } from '../src/client/skills.tsx'
+import { SessionStore } from './support/session.ts'
 import { createFixtureWorkspace } from './support/temp-workspace.ts'
 import { skillsStack, project, writeSkill } from './support/skills-stack.ts'
 
@@ -55,6 +62,83 @@ describe.each(['native', 'enhanced'])('managed Skills on DSH (%s launch fixture)
     release = await installManagedSkillsProvider(stack.ctx, port)
   })
   afterEach(async () => { await release?.(); vi.restoreAllMocks(); await stack.dispose(); fixture.dispose() })
+
+  it('delivers client picks and one withdrawal through AgentLoop to the model adapter', async () => {
+    const { ctx } = stack
+    await ctx.plugin(SessionStore)
+    if (AgentLoop.inject.includes('sessionData')) {
+      const kit = await import('@deepseek-ai/dsh-agent-loop-testkit')
+      await ctx.plugin(kit.MemorySessionDataService)
+    }
+    await ctx.plugin(Llm)
+    const requests: GenerateOptions[] = []
+    class Recorder extends LlmAdapter {
+      async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+        requests.push(request)
+        yield { type: 'text-delta', index: 0, text: 'Done' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }
+    ctx.llm.registerAdapter(['skills-test'], new Recorder())
+    await ctx.plugin(AgentLoop, { agents: [] })
+    const cwd = agent.session.header.cwd
+    if (!cwd) throw new Error('missing Skills fixture origin')
+    const live = await ctx.agentLoop.create(SessionId('skills-delivery'), { provider: 'skills-test', model: 'local' }, { cwd })
+    const session = { sessionId: live.id }
+    vi.mocked(gate.rootOriginOf).mockReturnValue(ok({ session: live.id, epoch: gate.rootSessionEpoch(live.session), hostRun: 'host' }) as never)
+    vi.mocked(gate.resolveRootLiveSession).mockReturnValue(ok({ session: live.session, sessionCwd: cwd }) as never)
+
+    // Real registered endpoints and client source, with in-process RPC and a fixture trigger registry.
+    const startup = installed.installedAuthority(ctx)!
+    startup.management = { skills: createManagedSkillsPanel(ctx, port) } as never
+    type Handler = (endpoint: string, payload: unknown, signal?: AbortSignal) => Promise<unknown>
+    const routes = new Map<string, Handler>()
+    ctx.provide('commands', { register: () => () => {} } as never)
+    ctx.provide('webServer', {} as never)
+    ctx.provide('connection', { rpc: {
+      handle: (key: string, handler: Handler) => { routes.set(key, handler); return () => routes.delete(key) },
+      call: (key: string, ...args: Parameters<Handler>) => routes.get(key)!(...args),
+    } } as never)
+    await ctx.plugin({ name: 'skills-panel', apply })
+    expect([...routes.keys()]).toEqual([PANEL_CHANNEL])
+    type Source = ReturnType<typeof namespaceSource>
+    const registered = Promise.withResolvers<Source>()
+    ctx.provide('inputTriggers' as never, { registerSource(value: Source) { registered.resolve(value); return () => {} } } as never)
+    installSkillsClient(ctx, key => key, () => () => {})
+    const source = await registered.promise
+    rows[1] = { ...rows[1]!, modelInvocable: false }
+    const candidates = await source.candidates(session, { query: 'review', signal: new AbortController().signal })
+    expect(candidates.map(row => row.name)).toEqual(['left:review', 'right:review'])
+    expect(JSON.stringify(candidates)).not.toContain('BODY')
+    const pick = (index: number) => source.onPick({ candidate: candidates[index]! }).text
+    const errors: unknown[] = []
+    ctx.on('agent/error', ({ error }) => { errors.push(error) })
+    async function turn(text: string) {
+      const count = requests.length
+      live.followup(user(text))
+      await live.whenIdle()
+      expect(errors).toEqual([])
+      expect(requests).toHaveLength(count + 1)
+      const request = requests[count]!
+      expect(request.sessionId).toBe(live.id)
+      return JSON.stringify(request.messages)
+    }
+    const first = await turn('list')
+    expect(first).toContain('left description')
+    expect(first).not.toMatch(/right description|BODY/)
+    const input = pick(1) + pick(0) + pick(1)
+    const sent = await turn(input)
+    expect(sent).toContain(input)
+    expect(sent.match(/(left|right) BODY/g)).toEqual(['right BODY', 'left BODY'])
+    expect(port.consumeBatch).toHaveBeenCalledOnce()
+    enabled = false
+    const revoked = await turn(input)
+    expect(revoked).toMatch(/previous instructions: left:review, right:review/)
+    const history = await turn('continue')
+    expect(history.match(/no longer available/g)).toHaveLength(1)
+    expect(history.match(/(left|right) BODY/g)).toEqual(['right BODY', 'left BODY'])
+    expect(port.consumeBatch).toHaveBeenCalledOnce()
+  })
 
   it('hands the decision to the waterfall before batch completion', async () => {
     rows = rows.map(row => ({ ...row, modelInvocable: false }))

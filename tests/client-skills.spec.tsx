@@ -11,6 +11,49 @@ const cleanups: (() => void)[] = []
 afterEach(() => { cleanup(); for (const stop of cleanups.splice(0).reverse()) stop() })
 
 describe('namespaced Web Skills', () => {
+  it('releases a pending changes poll on reset and watches only the replacement catalog', async () => {
+    const polls: AbortSignal[] = []
+    let generation = 0
+    const client = new SkillsClient({ rpc: { call: async (_channel, endpoint, _payload, signal) => {
+      if (endpoint === 'skillsChanges') {
+        polls.push(signal!)
+        return await new Promise((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }))
+      }
+      return { ok: true, value: { sessionId: 'a', generation: ++generation, enabled: true, skills: [
+        { name: 'root:review-' + generation, description: 'Review', modelInvocable: true },
+      ] } }
+    } } })
+    cleanups.push(() => client.dispose())
+    const source = namespaceSource(client, t)
+    const session = { sessionId: 'a' }
+    const stop = source.subscribeLexicon(session, () => {})
+    await waitFor(() => expect(polls).toHaveLength(1))
+    expect(source.lexicon(session)).toEqual(['root:review-1'])
+    client.reset()
+    expect(polls[0]!.aborted).toBe(true)
+    await waitFor(() => expect(polls).toHaveLength(2))
+    expect(source.lexicon(session)).toEqual(['root:review-2'])
+    stop()
+    expect(polls[1]!.aborted).toBe(true)
+    expect(source.lexicon(session)).toBeUndefined()
+  })
+
+  it('discards a delayed preview after the last unsubscribe even if the same session reopens', async () => {
+    const reply = Promise.withResolvers<unknown>()
+    const catalog = { sessionId: 'a', generation: 1, enabled: true, skills: [] }
+    const client = new SkillsClient({ rpc: { call: async (_channel, endpoint) =>
+      endpoint === 'skillsPreview' ? await reply.promise : { ok: true, value: catalog } } })
+    cleanups.push(() => client.dispose())
+    const stop = client.subscribe('a', () => {})
+    const preview = client.preview('a', 'root:review')
+    stop()
+    await client.list('a')
+    stop()
+    reply.resolve({ ok: true, value: { ...catalog, name: 'root:review', content: 'old' } })
+    await expect(preview).rejects.toThrow('Stale Skills preview')
+    expect(client.snapshot('a')).toEqual(catalog)
+  })
+
   it('completes /root: queries and inserts the full literal reference without internal IDs', async () => {
     const client = new SkillsClient({ rpc: { call: async () => ({ ok: true, value: { sessionId: 'a', generation: 1, enabled: true, skills: [
       { name: 'root:review', description: 'Review', modelInvocable: true }, { name: 'root:user-only', description: 'User', modelInvocable: false },
