@@ -272,12 +272,8 @@ it.runIf((darwinSeatbelt || linuxBwrap) && (ptcVersion === '0.2.2-rc.5' || ptcVe
         program, stateOwner, cwd: paths.primary, bindings: [], sandboxPolicy: policy, timeoutMs: 6000,
       }))
       try {
-        const first = run('const retained = 41; retained')
-        await expect(runtime.release(stateOwner)).rejects.toMatchObject({ code: 'ptc-rebind-required' })
-        expect(await first).toMatchObject({ value: 41 })
-        const next = run('retained + 1')
-        await expect(runtime.release(stateOwner)).rejects.toMatchObject({ code: 'ptc-rebind-required' })
-        expect(await next).toMatchObject({ value: 42 })
+        expect(await run('const retained = 41; retained')).toMatchObject({ value: 41 })
+        expect(await run('retained + 1')).toMatchObject({ value: 42 })
         const cancelled = runtime.resolve({ program: 'retained', stateOwner, cwd: paths.primary, bindings: [], sandboxPolicy: policy, signal: AbortSignal.abort() })
         await expect(runtime.run(cancelled)).rejects.toMatchObject({ code: 'cancelled' })
         authority.state.revoked = true
@@ -286,9 +282,14 @@ it.runIf((darwinSeatbelt || linuxBwrap) && (ptcVersion === '0.2.2-rc.5' || ptcVe
         await runtime.release(stateOwner)
         expect(await run('typeof retained')).toMatchObject({ value: 'undefined' })
         expect(authority.state.calls).toHaveLength(4)
-      } finally {
         await runtime.release(stateOwner)
-        restore()
+        for (const [program, value] of [['const pendingValue = 17; pendingValue', 17], ['pendingValue + 1', 18]] as const) {
+          const [execution, release] = await Promise.allSettled([run(program), runtime.release(stateOwner)])
+          expect(release).toMatchObject({ status: 'rejected', reason: { code: 'ptc-rebind-required' } })
+          expect(execution).toMatchObject({ status: 'fulfilled', value: { value } })
+        }
+      } finally {
+        try { await runtime.release(stateOwner) } finally { restore() }
       }
     } finally {
       while (fibers.length > 0) await fibers.pop()?.dispose()
