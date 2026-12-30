@@ -78,14 +78,16 @@ const staging = (name: string) => name.endsWith('.mrw-stage') || name.endsWith('
 async function checkEdits(variant: 'file-edit' | 'file-concurrent') {
   const base = authorityFixtureDirectory('owner')
   try {
-    const { supervisor, version, confirm } = await supervisedBootFixture(base, variant)
+    const { supervisor, version, confirm, dsh } = await supervisedBootFixture(base, variant)
     const ready = async (child: ReturnType<typeof supervisor.start>, mode: string) => {
       const result = await child.ready
       const checkpoint = join(base, 'files-' + mode)
       expect(result, existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : 'boot failed').toBe(true)
       expect(readFileSync(checkpoint, 'utf8')).toBe('complete')
       const root = join(base, 'extra-' + mode)
-      if (variant === 'file-edit') {
+      if (variant === 'file-edit' && dsh === '0.2.2-rc.5') {
+        expect(readFileSync(join(root, 'ed-literal'), 'utf8')).toBe('alpha beta gamma\n')
+      } else if (variant === 'file-edit') {
         expect(readFileSync(join(root, 'ed-literal'), 'utf8')).toBe('alpha BETA gamma\n')
         expect(readFileSync(join(root, 'ed-ambig'), 'utf8')).toBe('z y z\n')
         expect(readFileSync(join(root, 'ed-guarded'), 'utf8')).toBe('V1\nv2\n')
@@ -117,7 +119,7 @@ async function checkEdits(variant: 'file-edit' | 'file-concurrent') {
   } finally { rmSync(base, { recursive: true, force: true }) }
 }
 
-it('preserves managed edit effects and rejects invalid edits in both modes', () => checkEdits('file-edit'), 60_000)
+it('enforces the version-specific managed edit contract in both modes', () => checkEdits('file-edit'), 60_000)
 
-it('serializes conflicting managed edits and recovers on a fresh version in both modes',
+it('serializes conflicting managed mutations and recovers on a fresh version in both modes',
   () => checkEdits('file-concurrent'), 60_000)

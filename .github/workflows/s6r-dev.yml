@@ -278,8 +278,8 @@ jobs:
           const fileDispatch = observe('tests/integration/managed-file-dispatch.integration.spec.ts',
             ['file-effects', 'file-no-move'].map(name => 'binds the built Host to real file tools in both modes (' + name + ')'))
           const fileEdits = observe('tests/integration/managed-file-dispatch.integration.spec.ts', [
-            'preserves managed edit effects and rejects invalid edits in both modes',
-            'serializes conflicting managed edits and recovers on a fresh version in both modes',
+            'enforces the version-specific managed edit contract in both modes',
+            'serializes conflicting managed mutations and recovers on a fresh version in both modes',
           ])
           const fileCancellation = observe('tests/integration/managed-file-dispatch.integration.spec.ts', [
             'cancels in-flight managed file writes and moves deterministically (file-cancel)',

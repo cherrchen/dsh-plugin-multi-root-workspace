@@ -194,12 +194,22 @@ export async function checkManagedFileDispatch(ctx: Context, session: ReturnType
     mkdirSync(root, { mode: 0o700 })
     assert.equal((await command('add "' + root + '" --read-write'))?.kind, 'success')
 
+    const release = host('@deepseek-ai/dsh/package.json').version
+    assert.ok(release === '0.2.2-rc.5' || release === '0.2.3-alpha.4')
+    const writeOnly = release === '0.2.2-rc.5'
     if (variant === 'file-concurrent') {
+      const mutate = (path: string, before: string, after: string) =>
+        writeOnly ? write(after + '\n', path) : edit(path, before, after)
       const pinned = new Map<string, ReturnType<typeof version>>()
-      const off = ctx.on('fs/edit-intent', async (target, _actor, next) => {
-        const observed = pinned.get(basename(target.displayPath))
-        return observed === undefined ? next() : { version: observed }
-      })
+      const off = writeOnly
+        ? ctx.on('fs/write-intent', async (target, _actor, next) => {
+          const observed = pinned.get(basename(target.displayPath))
+          return observed === undefined ? next() : { kind: 'replaceIfVersion' as const, version: observed }
+        })
+        : ctx.on('fs/edit-intent', async (target, _actor, next) => {
+          const observed = pinned.get(basename(target.displayPath))
+          return observed === undefined ? next() : { version: observed }
+        })
       try {
         mark('concurrent independent edits')
         const files = ['A', 'B'].map(label => {
@@ -208,7 +218,7 @@ export async function checkManagedFileDispatch(ctx: Context, session: ReturnType
           pinned.set(basename(path), version(path))
           return { path, label }
         })
-        const results = await Promise.all(files.map(({ path, label }) => edit(path, label + '0', label + '1')))
+        const results = await Promise.all(files.map(({ path, label }) => mutate(path, label + '0', label + '1')))
         for (const [index, { path, label }] of files.entries()) {
           assert.equal(results[index]?.isError, false)
           assert.equal(read(path), label + '1\n')
@@ -221,7 +231,7 @@ export async function checkManagedFileDispatch(ctx: Context, session: ReturnType
         writeFileSync(shared, 's0\n')
         pinned.set(basename(shared), version(shared))
         const edits = ['W1', 'W2']
-        const race = await Promise.all(edits.map(value => edit(shared, 's0', value)))
+        const race = await Promise.all(edits.map(value => mutate(shared, 's0', value)))
         const winner = race.findIndex(result => result.isError === false)
         assert.notEqual(winner, -1)
         const loser = race[1 - winner]
@@ -232,7 +242,7 @@ export async function checkManagedFileDispatch(ctx: Context, session: ReturnType
 
         mark('concurrent recovery')
         pinned.set(basename(shared), version(shared))
-        assert.equal((await edit(shared, read(shared).trim(), 'recovered')).isError, false)
+        assert.equal((await mutate(shared, read(shared).trim(), 'recovered')).isError, false)
         assert.equal(read(shared), 'recovered\n')
         assert.equal(clean(), true)
       } finally { off() }
@@ -243,6 +253,21 @@ export async function checkManagedFileDispatch(ctx: Context, session: ReturnType
     mark('edit literal')
     const literal = join(root, 'ed-literal')
     writeFileSync(literal, 'alpha beta gamma\n')
+    if (writeOnly) {
+      // rc.5 admits write only. Reject the edit before the tool samples intent.
+      let entered = false
+      const off = ctx.on('fs/edit-intent', async () => { entered = true; return undefined })
+      try {
+        const denied = await edit(literal, 'beta', 'BETA')
+        assert.equal(denied.isError, true)
+        assert.equal(denied.error?.message, 'native-contract-unsupported')
+        assert.equal(entered, false)
+        assert.equal(read(literal), 'alpha beta gamma\n')
+        assert.equal(clean(), true)
+      } finally { off() }
+      mark('complete')
+      return
+    }
     const replaced = await edit(literal, 'beta', 'BETA')
     assert.equal(replaced.isError, false)
     assert.equal(read(literal), 'alpha BETA gamma\n')
