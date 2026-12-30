@@ -43,7 +43,7 @@ Windows 九回执旅程用 `DSH_WORKTREE_TRACE=time` 记录分段同步栈采样
 
 Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 
-Linux Authority 逐文件检查下表十五组。低于下限、漏跑、跳过或失败均阻断。调用与派发、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
+Linux Authority 逐文件检查下表十七组。低于下限、漏跑、跳过或失败均阻断。调用与派发、受管命令队列、Skills 批内撤回、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
 
 Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-windows` 核对受管装配的模式、套件和标题。Native、Enhanced 各 42 项，另验真实 DSH guard 拒绝及从临时 SQLite Owner 读取视图后缺受信票据的拒绝。每项须恰好通过一次，顺序不限。按提交和尝试号分存首次失败及重试。
 
@@ -57,6 +57,7 @@ Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-
 | [进程准入与复用](../../tests/contracts/process-fence-stage6.spec.ts) | 4 | 模拟准入和进程句柄 |
 | [安装操作要求](../../tests/contracts/managed-operation-needs-stage6.spec.ts) | 60 | 49 条操作、缺少可选项、附加约束、旧表、无效标识、未知项与不可变快照，逐项匹配完整标题 |
 | [调用与派发](../../tests/contracts/managed-dispatch-stage6.spec.ts) | 118 | 分别核对原 103 项和全部 118 项摘要。原有调用、嵌套、参数、信号、操作要求及 OPS 复核不变。新增前台 Bash 模拟准入各模式 4 项、退役 7 项 |
+| [受管命令队列](../../tests/contracts/managed-command-queue.spec.ts) | 14 | 两种模式各七项。真实工具队列配合模拟执行端，核对顺序、取消、预算、重复调用标识、关闭和失证，不启动终端 |
 | [Host 与调度](../../tests/integration/lifecycle-hosts.integration.spec.ts) | 9 | Host 夹具、实际 DSH 写工具与 guard 接缝、过期投影、能力条件与混合 Provider 拒绝 |
 | [已安装的会话身份](../../tests/contracts/managed-session-ids-stage6.spec.ts) | 36 | 两种模式下的原始标识、连接内映射、提案来源和过期拒绝，使用模拟端口 |
 | [已安装的调用身份](../../tests/contracts/managed-call-ids-stage6.spec.ts) | 78 | 分别核对原 69 项与全部 78 项摘要，新增 9 项检查移动的有序双端绑定及失效拒绝。两种模式下的原始标识、重复调用、父子关系、单次消费和失效拒绝，使用模拟端口 |
@@ -66,6 +67,7 @@ Linux、macOS 和 Windows 分别由 `authority`、`native-macos` 和 `authority-
 | [文件与上下文](../../tests/contracts/files-context-stage6.spec.ts) | 6 | 搜索、预览、下载、指令、Skills 和 LSP 的模拟端口 |
 | [业务读取范围](../../tests/contracts/files-service-scope-stage6.spec.ts) | 10 | 模拟文件读取、监听、指令、LSP 和 Skills 的准入、取消与交付 |
 | [受管 Skills Provider](../../tests/managed-skills-provider.spec.ts) | 60 | 两种启动模式下的环境隔离、模型调用、面板、批量交出和撤回，使用受管端口替身 |
+| [Skills 批内撤回](../../tests/managed-skills-withdrawal.spec.ts) | 2 | 两种模式各一项。进程内连接 Provider 与受管批次端口，核对批内关闭单根开关后当步静默、后续只撤回一次，模型使用本地替身 |
 | [Skills 批次](../../tests/contracts/managed-skills-batch-stage6.spec.ts) | 12 | 逐文件预算、原始回执、交出前复核和交出后的审计异常 |
 | [本地业务](../../tests/contracts/local-features-stage6.spec.ts) | 5 | Worktree、Auto Review 与 OPS 的模拟端口 |
 

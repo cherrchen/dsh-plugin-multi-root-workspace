@@ -40,10 +40,12 @@ jobs:
               tests/contracts/managed-ops-stage6.spec.ts
               tests/contracts/managed-operation-needs-stage6.spec.ts
               tests/contracts/managed-dispatch-stage6.spec.ts
+              tests/contracts/managed-command-queue.spec.ts
               tests/integration/lifecycle-hosts.integration.spec.ts
               tests/contracts/files-context-stage6.spec.ts
               tests/contracts/files-service-scope-stage6.spec.ts
               tests/managed-skills-provider.spec.ts
+              tests/managed-skills-withdrawal.spec.ts
               tests/contracts/managed-skills-batch-stage6.spec.ts
               tests/contracts/local-features-stage6.spec.ts
               tests/e2e/authority-process.e2e.ts
@@ -515,6 +517,8 @@ jobs:
           const windowsOps = casePaths('tests/ops-compat.spec.ts')
           const installedSessions = casePaths('tests/integration/installed-session-ids-stage6.integration.spec.ts')
           const managedNeeds = casePaths('tests/contracts/managed-operation-needs-stage6.spec.ts')
+          const managedQueue = casePaths('tests/contracts/managed-command-queue.spec.ts')
+          const skillsWithdrawal = casePaths('tests/managed-skills-withdrawal.spec.ts')
           const managedDispatch = casePaths('tests/contracts/managed-dispatch-stage6.spec.ts')
           const cliCases = casePaths('tests/engineering/certification-cli-cases.spec.ts')
           const cliPlan = casePaths('tests/engineering/certification-cli-plan.spec.ts')
@@ -560,7 +564,7 @@ jobs:
             authorityProtocol, managedSsh, managedOps, windowsOps, winBindings,
             worktreeSettings, worktreeSwitch, worktreeTrace,
             reminderPanel, reminderAdmission, reminderSession, reminderProcesses, reminderPersistence,
-            managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
+            managedNeeds, managedQueue, skillsWithdrawal, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
             nativeJourneys,
             enhancedJourneys,
             fileDispatch, fileEdits, fileCancellation,
@@ -744,6 +748,12 @@ jobs:
               'edec21d69bfe29bab83c41aa599dc15b7f2c903e6821a82a477520b186ab3e00', 'original managed dispatch cases changed')
             assert.equal(caseDigest(managedDispatch),
               '032257e1b8566266fff6aabc0fa683fb9296419a2e3b423ba4d7504c98765542', 'managed dispatch cases changed')
+            assert.equal(managedQueue?.length, 14)
+            assert.equal(caseDigest(managedQueue),
+              '20ac64715bc7e16c8111e916e9707bba941cc4dc7647eda63d811dcc814cfa74', 'managedQueue cases changed')
+            assert.equal(skillsWithdrawal?.length, 2)
+            assert.equal(caseDigest(skillsWithdrawal),
+              'cf1571044ddbe3beb3c67b904e7139ae91365ba0756ba9320b31de39725df953', 'skillsWithdrawal cases changed')
             assert.equal(hostDispatch?.length, 9)
             assert.equal(caseDigest(hostDispatch),
               '15e24f394979bfbf184e6a0d0ef644889f7fa588afc67ec102272518d6219b94', 'host dispatch cases changed')
@@ -757,10 +767,12 @@ jobs:
               ['tests/contracts/managed-ops-stage6.spec.ts', 176],
               ['tests/contracts/managed-operation-needs-stage6.spec.ts', 60],
               ['tests/contracts/managed-dispatch-stage6.spec.ts', 118],
+              ['tests/contracts/managed-command-queue.spec.ts', 14],
               ['tests/integration/lifecycle-hosts.integration.spec.ts', 9],
               ['tests/contracts/files-context-stage6.spec.ts', 6],
               ['tests/contracts/files-service-scope-stage6.spec.ts', 10],
               ['tests/managed-skills-provider.spec.ts', 60],
+              ['tests/managed-skills-withdrawal.spec.ts', 2],
               ['tests/contracts/managed-skills-batch-stage6.spec.ts', 12],
               ['tests/contracts/local-features-stage6.spec.ts', 5],
             ]
