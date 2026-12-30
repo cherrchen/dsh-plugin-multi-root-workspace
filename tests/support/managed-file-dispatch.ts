@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { FsVersion } from '@deepseek-ai/dsh-fs'
+import { executeTool } from './tool-executor.ts'
 import type { createTestSession } from './session.ts'
 
 const host = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'))
@@ -43,6 +45,35 @@ async function afterPublication<T>(target: string, effect: (stage: string) => vo
   }
 }
 
+// Both engines stage into a private sibling directory before publishing by
+// name. Aborting inside that real mkdir lands the cancellation in-flight yet
+// before any effect; the publication rename lands it after the commit.
+const isStagingPath = (p: unknown) => typeof p === 'string' && (p.endsWith('.mrw-stage') || p.endsWith('.tmpdir'))
+async function abortAtStaging<T>(ctl: AbortController, body: () => Promise<T>) {
+  const real = fs.mkdir
+  let count = 0
+  // Forward every mkdir overload, including the recursive return value.
+  fs.mkdir = new Proxy(real, {
+    async apply(mkdir, _receiver, args: Parameters<typeof real>) {
+      const out = await mkdir(...args)
+      if (isStagingPath(args[0])) {
+        count++
+        ctl.abort()
+      }
+      return out
+    },
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await body()
+    assert.equal(count, 1)
+    return result
+  } finally {
+    fs.mkdir = real
+    syncBuiltinESMExports()
+  }
+}
+
 export async function checkManagedFileDispatch(ctx: Context, session: ReturnType<typeof createTestSession>,
   base: string, mode: string, variant: string, execute: (name: string, args: unknown) => Promise<Response>) {
   const mark = (phase: string) => writeFileSync(join(base, 'files-' + mode), phase)
@@ -56,6 +87,101 @@ export async function checkManagedFileDispatch(ctx: Context, session: ReturnType
   const write = (content: string, file_path = file) => execute('write', { file_path, content })
   const patch = (...lines: string[]) => execute('apply_patch', { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') })
   const move = (source: string, target: string) => ['*** Update File: ' + source, '*** Move to: ' + target, '@@', '-one', '+two']
+  if (variant === 'file-cancel') {
+    // Deterministic in-flight cancellation. The child aborts the call's own
+    // signal from inside the engine's real builtins (staging mkdir before any
+    // effect, publication rename after the commit); never a timer.
+    const exec = (name: string, args: unknown, signal: AbortSignal) =>
+      executeTool(ctx, { callId: randomUUID(), name, args, agent: { session } as never, signal }) as Promise<Response>
+    const clean = () => !readdirSync(root).some(isStagingPath)
+    const live = (ctl: AbortController) => AbortSignal.any([ctl.signal, AbortSignal.timeout(20_000)])
+    const patchIn = (signal: AbortSignal, ...lines: string[]) =>
+      exec('apply_patch', { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') }, signal)
+    const seen: Record<string, unknown> = {}
+    mark('cancel plugin')
+    await ctx.plugin(await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-tool-fs')).href) as never, {
+      write: true, read: false, readImage: false, edit: true, applyPatch: true,
+    } as never)
+    mkdirSync(root, { mode: 0o700 })
+    assert.equal((await command('add "' + root + '" --read-write'))?.kind, 'success')
+    // A call cancelled before dispatch never reaches the file layer.
+    mark('cancel before dispatch')
+    const cwBefore = join(root, 'cw-before')
+    const before = await exec('write', { file_path: cwBefore, content: 'x' },
+      AbortSignal.any([AbortSignal.abort(), AbortSignal.timeout(20_000)]))
+    seen.beforeDispatch = before
+    assert.equal(before.isError, true)
+    assert.equal(existsSync(cwBefore), false)
+    // Aborted in-flight before publication: refused, no file, owned staging removed.
+    mark('cancel write staging')
+    const cwPre = join(root, 'cw-pre')
+    let ctl = new AbortController()
+    const staging = await abortAtStaging(ctl, () => exec('write', { file_path: cwPre, content: 'gone' }, live(ctl)))
+    seen.stagingAbort = staging
+    assert.equal(staging.isError, true)
+    assert.match(JSON.stringify(staging), /abort|cancel/i)
+    assert.equal(existsSync(cwPre), false)
+    assert.equal(clean(), true)
+    // Aborted in-flight after publication: the committed write stays, staging
+    // cleanup still completes, the result reports the cancellation and the
+    // effect is never rolled back or replayed.
+    mark('cancel write published')
+    const cwPost = join(root, 'cw-post')
+    ctl = new AbortController()
+    const published = await afterPublication(cwPost, () => ctl.abort(),
+      () => exec('write', { file_path: cwPost, content: 'committed' }, live(ctl)))
+    seen.publishedAbort = published
+    assert.equal(published.isError, true)
+    assert.match(JSON.stringify(published), /abort|cancel/i)
+    assert.equal(read(cwPost), 'committed')
+    assert.equal(clean(), true)
+    if (mode === 'enhanced' && host('@deepseek-ai/dsh/package.json').version === '0.2.3-alpha.4') {
+      // Move aborted while staging its destination: nothing published, source
+      // untouched, staging removed.
+      mark('cancel move staging')
+      const ms = join(root, 'cm-pre-src')
+      const md = join(root, 'cm-pre-dst')
+      writeFileSync(ms, 'one\n')
+      ctl = new AbortController()
+      const mpre = await abortAtStaging(ctl, () => patchIn(live(ctl), ...move(ms, md)))
+      seen.moveStagingAbort = mpre
+      assert.equal(mpre.isError, true)
+      assert.match(JSON.stringify(mpre), /abort|cancel/i)
+      assert.equal(read(ms), 'one\n')
+      assert.equal(existsSync(md), false)
+      assert.equal(clean(), true)
+      // Move aborted after the destination published: the contract still
+      // finishes the source recheck and deletion, the destination keeps its
+      // committed content, no later admission runs and the result is not
+      // rendered 'unknown' — it reports the cancellation.
+      mark('cancel move published')
+      const ps = join(root, 'cm-post-src')
+      const pd = join(root, 'cm-post-dst')
+      const sk = join(root, 'cm-post-skip')
+      writeFileSync(ps, 'one\n')
+      ctl = new AbortController()
+      const mpost = await afterPublication(pd, () => ctl.abort(),
+        () => patchIn(live(ctl), ...move(ps, pd), '*** Add File: ' + sk, '+bad'))
+      seen.movePublishedAbort = mpost
+      assert.equal(mpost.isError, true)
+      assert.match(JSON.stringify(mpost), /abort|cancel/i)
+      assert.equal(read(pd), 'two\n')
+      assert.equal(existsSync(ps), false)
+      assert.equal(existsSync(sk), false)
+      assert.equal(clean(), true)
+    }
+    // A later call on a fresh signal dispatches normally: the cancelled
+    // frames were retired and cannot leak into the next admission.
+    mark('cancel recovery')
+    const cwRec = join(root, 'cw-recovered')
+    const recovered = await exec('write', { file_path: cwRec, content: 'alive' }, AbortSignal.timeout(20_000))
+    seen.recovery = recovered
+    assert.equal(recovered.isError, false)
+    assert.equal(read(cwRec), 'alive')
+    writeFileSync(join(base, 'cancel-' + mode + '.json'), JSON.stringify(seen, null, 1))
+    mark('complete')
+    return
+  }
   mark('foreign tool')
   let entered = false
   const dispose = ctx.tools.register({

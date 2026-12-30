@@ -54,7 +54,7 @@ export async function supervisedBootFixture(base: string, variant: string, media
   const requirements = defaultRequirements().filter((r: { operation: string }) =>
     ['write', 'edit', 'apply_patch', 'delete', 'write.staging', 'write.residue', 'write.exclusive', 'worktree'].includes(r.operation) ||
     (variant === 'success' && r.operation === 'bash') ||
-    (variant === 'file-effects' && r.operation === 'move'))
+    ((variant === 'file-effects' || variant === 'file-cancel') && r.operation === 'move'))
   const definitions = defaultDefinitions().filter((def: { id: string; kind: string }) => def.kind === 'mandatory' ||
     requirements.some((row: { all: string[] }) => row.all.includes(def.id)) ||
     requirements.some((row: { extra: { require: string[] }[] }) => row.extra.some(item => item.require.includes(def.id))))

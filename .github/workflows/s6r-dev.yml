@@ -277,6 +277,9 @@ jobs:
           }
           const fileDispatch = observe('tests/integration/managed-file-dispatch.integration.spec.ts',
             ['file-effects', 'file-no-move'].map(name => 'binds the built Host to real file tools in both modes (' + name + ')'))
+          const fileCancellation = observe('tests/integration/managed-file-dispatch.integration.spec.ts', [
+            'cancels in-flight managed file writes and moves deterministically (file-cancel)',
+          ])
           const platformChecks = []
           if (LANE === 'authority' || LANE === 'native-macos' || LANE === 'authority-windows') {
             platformChecks.push({ file: 'tests/integration/authority-host-cleanup.spec.ts', cases: observe('tests/integration/authority-host-cleanup.spec.ts', [
@@ -554,7 +557,7 @@ jobs:
             managedNeeds, managedDispatch, hostDispatch, capabilityEvidence, cliCases, cliPlan, certification: false,
             nativeJourneys,
             enhancedJourneys,
-            fileDispatch,
+            fileDispatch, fileCancellation,
             retirementContinuity,
             installerContinuity,
             coldHandoff,
@@ -607,6 +610,8 @@ jobs:
             assert.equal(boot?.length, 16)
             for (const test of boot) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(fileDispatch?.length, 2)
+            assert.equal(fileCancellation?.length, 1)
+            assert.deepEqual(fileCancellation[0].statuses, ['passed'], fileCancellation[0].title)
             for (const test of fileDispatch) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.equal(retirementContinuity?.length, 14)
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
