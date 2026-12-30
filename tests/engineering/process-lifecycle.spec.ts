@@ -183,6 +183,273 @@ describe('owned process lifecycle', () => {
     }
   })
 
+  // A signal-0 probe proves the PID number is bound, not that the tracked
+  // process survived: a spawn still entering the table or a PID recycled
+  // after the snapshot is live yet absent. Synthetic tables and a scripted
+  // probe exercise the fresh-sample decision without any real process.
+  function psMock(tables: string[]) {
+    const queue = [...tables]
+    return async (importOriginal: () => Promise<typeof import('node:child_process')>) => {
+      const cp = await importOriginal()
+      return {
+        ...cp,
+        execFile(file: string, args: readonly string[], options: unknown, callback?: (error: unknown, stdout: string) => void) {
+          const cb = (typeof options === 'function' ? options : callback)!
+          if (file !== 'ps' || queue.length === 0) cb(new Error('unexpected process sample'), '')
+          else cb(null, queue.shift()!)
+          return { kill() {}, unref() {} } as never
+        },
+      }
+    }
+  }
+
+  async function withTableSupervisor(tables: string[], births = new Map<number, number>()) {
+    vi.resetModules()
+    vi.doMock('node:child_process', psMock(tables))
+    if (process.platform === 'linux') {
+      vi.doMock('node:fs', async importOriginal => {
+        const fs = await importOriginal<typeof import('node:fs')>()
+        return {
+          ...fs,
+          readlinkSync(path: Parameters<typeof fs.readlinkSync>[0]) {
+            return path === '/proc/self/ns/pid' ? 'pid:[1]' as never : fs.readlinkSync(path)
+          },
+          readFileSync(file: Parameters<typeof fs.readFileSync>[0], options?: Parameters<typeof fs.readFileSync>[1]) {
+            const tick = births.get(Number(/^\/proc\/(\d+)\/stat$/u.exec(String(file))?.[1]))
+            return tick === undefined ? fs.readFileSync(file, options as never)
+              : `1 (fixture) S ${process.pid} ${'0 '.repeat(17)}${tick}` as never
+          },
+        }
+      })
+    }
+    return await import('../../scripts/lib/process-supervisor.mjs')
+  }
+
+  const unmockTable = () => {
+    vi.doUnmock('node:child_process')
+    vi.doUnmock('node:fs')
+    vi.resetModules()
+  }
+
+  const esrch = () => Object.assign(new Error('missing process'), { code: 'ESRCH' })
+  const selfRow = () => `${process.pid} 1 ${process.pid} Ss 01:00`
+
+  it.skipIf(process.platform === 'win32')('confirms a live tracked PID absent from one snapshot by a fresh sample', async () => {
+    const root = 2_147_483_000
+    const pid = 2_147_483_001
+    const live = new Set([pid])
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) { live.delete(Math.abs(target)); return true }
+      if (live.has(target)) return true
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([
+        selfRow(),
+        `${selfRow()}\n${pid} ${process.pid} ${pid} S 00:00`,
+        selfRow(),
+      ], new Map([[pid, 900]]))
+      const birth = process.platform === 'linux' ? 'pid:[1]:900' : '-'
+      const descendants = [...mod.trackedSpawns(`${pid} ${Date.now()} ${process.pid} ${birth}\n`, root, true)]
+      const result = await mod.superviseTermination(root, { descendants, graceMs: 5 })
+      expect(result).toMatchObject({ ok: true, survivors: [], cleaned: [pid] })
+      expect(probe.mock.calls).toContainEqual([pid, 'SIGTERM'])
+    } finally {
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('releases a tracked number recycled after the snapshot without signaling', async () => {
+    const root = 2_147_483_000
+    const pid = 2_147_483_001
+    const live = new Set([pid])
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) throw new Error('unverified ownership')
+      if (live.has(target)) return true
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([
+        selfRow(),
+        `${selfRow()}\n${pid} 1 ${pid} S 00:00`,
+        selfRow(),
+      ], new Map([[pid, 901]]))
+      const birth = process.platform === 'linux' ? 'pid:[1]:900' : '-'
+      const descendants = [...mod.trackedSpawns(`${pid} ${Date.now() - 60_000} ${process.pid} ${birth}\n`, root, true)]
+      expect(await mod.superviseTermination(root, { descendants, graceMs: 5 }))
+        .toEqual({ ok: true, survivors: [] })
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([])
+    } finally {
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('still fails closed on a bound number missing after a fresh sample', async () => {
+    const root = 2_147_483_000
+    const pid = 2_147_483_001
+    const live = new Set([pid])
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) throw new Error('unverified ownership')
+      if (live.has(target)) return true
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([selfRow(), selfRow()], new Map([[pid, 900]]))
+      const birth = process.platform === 'linux' ? 'pid:[1]:900' : '-'
+      const descendants = [...mod.trackedSpawns(`${pid} ${Date.now()} ${process.pid} ${birth}\n`, root, true)]
+      expect(await mod.superviseTermination(root, { descendants, graceMs: 5 }))
+        .toEqual({ ok: false, survivors: [], reason: '[process] live owned process missing from snapshot' })
+    } finally {
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('releases a number that unbinds between the probe and the fresh sample', async () => {
+    const root = 2_147_483_000
+    const pid = 2_147_483_001
+    let bound = true
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) throw new Error('unverified ownership')
+      if (target === pid && bound) { bound = false; return true }
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([selfRow(), selfRow(), selfRow()])
+      const birth = process.platform === 'linux' ? 'pid:[1]:900' : '-'
+      const descendants = [...mod.trackedSpawns(`${pid} ${Date.now()} ${process.pid} ${birth}\n`, root, true)]
+      expect(await mod.superviseTermination(root, { descendants, graceMs: 5 }))
+        .toEqual({ ok: true, survivors: [] })
+    } finally {
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('confirms a live root absent from one snapshot by a fresh sample', async () => {
+    const root = 2_147_483_000
+    const live = new Set([root])
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) { live.delete(Math.abs(target)); return true }
+      if (live.has(target)) return true
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([
+        selfRow(),
+        `${selfRow()}\n${root} ${process.pid} ${root} S 00:00`,
+        selfRow(),
+      ], new Map([[root, 900]]))
+      const observed = new Map()
+      mod.rememberRoot(observed, { pid: root, exitCode: null, signalCode: null }, Date.now())
+      const result = await mod.superviseTermination(root, { descendants: [...observed.values()], graceMs: 5 })
+      expect(result).toMatchObject({ ok: true, survivors: [], cleaned: [root] })
+      // Group membership is inferred from the same fresh sample, so the
+      // root terminates through its process group rather than a bare PID.
+      expect(probe.mock.calls).toContainEqual([-root, 'SIGTERM'])
+    } finally {
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
+  // Every fresh sample faces the same integrity gate as the first: a table
+  // missing this supervisor's own row is a remnant that can neither verify
+  // an owned process nor attest cleanup, no matter which rows it carries.
+  it.skipIf(process.platform === 'win32')('refuses to verify a tracked PID from a fresh sample missing itself', async () => {
+    const root = 2_147_483_000
+    const pid = 2_147_483_001
+    const now = 1_700_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const live = new Set([pid])
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) throw new Error('signalled from a remnant sample')
+      if (live.has(target)) return true
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([
+        selfRow(),
+        `${pid} ${process.pid} ${pid} S 00:00`,
+      ], new Map([[pid, 900]]))
+      const birth = process.platform === 'linux' ? 'pid:[1]:900' : '-'
+      const descendants = [...mod.trackedSpawns(`${pid} ${now} ${process.pid} ${birth}\n`, root, true)]
+      expect(await mod.superviseTermination(root, { descendants, graceMs: 5 }))
+        .toEqual({ ok: false, survivors: [], reason: '[process] incomplete process snapshot' })
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([])
+    } finally {
+      clock.mockRestore()
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses to adopt a root from a fresh sample missing itself', async () => {
+    const root = 2_147_483_000
+    const now = 1_700_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const live = new Set([root])
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) throw new Error('signalled from a remnant sample')
+      if (live.has(target)) return true
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([
+        selfRow(),
+        `${root} ${process.pid} ${root} S 00:00`,
+      ], new Map([[root, 900]]))
+      const observed = new Map()
+      mod.rememberRoot(observed, { pid: root, exitCode: null, signalCode: null }, now)
+      expect(await mod.superviseTermination(root, { descendants: [...observed.values()], graceMs: 5 }))
+        .toEqual({ ok: false, survivors: [], reason: '[process] incomplete process snapshot' })
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([])
+    } finally {
+      clock.mockRestore()
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
+  // The fresh sample that proves the root also decides group membership and
+  // descendants: a group member that only exists in the fresh sample must be
+  // terminated through the group signal in the same round.
+  it.skipIf(process.platform === 'win32')('infers group and descendants from the same fresh sample that holds the root', async () => {
+    const root = 2_147_483_000
+    const member = 2_147_483_002
+    const now = 1_700_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const live = new Set([root, member])
+    const probe = vi.spyOn(process, 'kill').mockImplementation((target: number, signal: string | number) => {
+      if (signal !== 0) {
+        if (target < 0) live.clear()
+        else live.delete(target)
+        return true
+      }
+      if (live.has(target)) return true
+      throw esrch()
+    })
+    try {
+      const mod = await withTableSupervisor([
+        selfRow(),
+        `${selfRow()}\n${root} ${process.pid} ${root} S 00:00\n${member} 1 ${root} S 00:00`,
+        selfRow(),
+      ], new Map([[root, 900], [member, 901]]))
+      const observed = new Map()
+      mod.rememberRoot(observed, { pid: root, exitCode: null, signalCode: null }, now)
+      expect(await mod.superviseTermination(root, { descendants: [...observed.values()], graceMs: 5 }))
+        .toEqual({ ok: true, survivors: [], cleaned: [root, member] })
+      expect(probe.mock.calls).toContainEqual([-root, 'SIGTERM'])
+      expect(probe.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([[-root, 'SIGTERM']])
+    } finally {
+      clock.mockRestore()
+      probe.mockRestore()
+      unmockTable()
+    }
+  })
+
   it('never interprets a partial tracking append as a live PID', () => {
     const birth = process.platform === 'linux' ? 'pid:[101]:900' : '-'
     const record = `45 10000 44 ${birth}\n`

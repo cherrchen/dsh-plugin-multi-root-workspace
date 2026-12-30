@@ -235,14 +235,34 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
       group = []
       survivors = []
       try {
-        const rows = await readPosixRows()
-        const byPid = new Map(rows.map(row => [row.pid, row]))
-        if (!byPid.has(process.pid)) throw new Error('[process] incomplete process snapshot')
-        const root = byPid.get(rootPid)
-        const rootLive = root && processSurvivor(rootPid, root.state)
-        if (!root && rootIdentity && processSurvivor(rootPid)) {
-          throw new Error('[process] live root missing from snapshot')
+        // Every sample passes the same integrity gate: a table without this
+        // supervisor's own row proves nothing, so no signal or cleanup
+        // judgement may be based on it.
+        const takeSample = async () => {
+          const sample = await readPosixRows()
+          const sampleByPid = new Map(sample.map(row => [row.pid, row]))
+          if (!sampleByPid.has(process.pid)) throw new Error('[process] incomplete process snapshot')
+          return { rows: sample, byPid: sampleByPid }
         }
+        let { rows, byPid } = await takeSample()
+        let root = byPid.get(rootPid)
+        // A signal-0 probe proves the number is bound, not that the root
+        // survived: a PID recycled after this snapshot is live yet absent.
+        // Judge it by one fresh sample; a number still bound after a second
+        // missing sample means the process table itself cannot be trusted.
+        // When that fresh sample contains the root it becomes the only
+        // table for group and descendant inference; rows from two samples
+        // are never mixed.
+        if (!root && rootIdentity && processSurvivor(rootPid)) {
+          const resampled = await takeSample()
+          root = resampled.byPid.get(rootPid)
+          if (!root && processSurvivor(rootPid)) throw new Error('[process] live root missing from snapshot')
+          if (root) {
+            rows = resampled.rows
+            byPid = resampled.byPid
+          }
+        }
+        const rootLive = root && processSurvivor(rootPid, root.state)
         if (!rootLive) rootGone = true
         // Direct group callers have no ChildProcess. Bind their first live
         // snapshot once. A managed launch must have its original handle.
@@ -278,23 +298,42 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
         }
         const live = new Set(group.map(row => row.pid))
         if (rootMatches) live.add(rootPid)
-        for (const [pid, metadata] of tracked) {
-          const row = byPid.get(pid)
-          // An old hook PID, even a numerically live one, never suffices.
-          if (!processSurvivor(pid, row?.state)) continue
-          if (!row) {
-            if (matchesBirth(metadata)) throw new Error('[process] live owned process missing from snapshot')
-            continue
-          }
+        const verifyTracked = (pid, metadata, row) => {
           if (!row.startedAtMs || !metadata.startedAtMs) throw new Error('[process] missing process start identity')
           if (Math.abs(metadata.startedAtMs - row.startedAtMs) > START_TOLERANCE_MS || !matchesBirth(metadata)) {
             tracked.delete(pid)
-            continue
+            return
           }
           if (!LINUX && metadata.ppid !== row.ppid && row.ppid !== 1 && !tracked.has(row.ppid)) {
             throw new Error('[process] process ancestry changed without a verifiable birth')
           }
           live.add(pid)
+        }
+        const missing = []
+        for (const [pid, metadata] of tracked) {
+          const row = byPid.get(pid)
+          // An old hook PID, even a numerically live one, never suffices.
+          if (!processSurvivor(pid, row?.state)) continue
+          if (row === undefined) missing.push([pid, metadata])
+          else verifyTracked(pid, metadata, row)
+        }
+        // A bound but absent number may be a spawn still entering the table
+        // or a PID recycled after the snapshot rather than a live owned
+        // process. One fresh sample taken after the probes decides under
+        // the same integrity gate; a number still bound after a second
+        // missing sample means the process table itself cannot be trusted.
+        if (missing.length > 0) {
+          const resampled = (await takeSample()).byPid
+          for (const [pid, metadata] of missing) {
+            const row = resampled.get(pid)
+            if (row === undefined) {
+              if (processSurvivor(pid) && matchesBirth(metadata)) {
+                throw new Error('[process] live owned process missing from snapshot')
+              }
+            } else if (processSurvivor(pid, row.state)) {
+              verifyTracked(pid, metadata, row)
+            }
+          }
         }
         survivors = [...live]
         return true
