@@ -198,8 +198,10 @@ export async function inheritedEnhancedFixture(base: string) {
         ctx, ref.value, extra, files, skills, async input => (await command(input))?.kind === 'success',
         async target => !!(await write('denied', target)).isError, activity, completed) : undefined
       if (joint && !activity) completed('catalog')
+      if (contextHome) completed('installed')
       const checkContext = (contextTest && !activity) || process.argv[5] === 'skills-mode'
-        ? await (await import('./inherited-context.ts')).exerciseContext(ctx, session, ref.value, extra, contextTest, contextHome ? join(base, 'context-home') : undefined, joint) : undefined
+        ? await (await import('./inherited-context.ts')).exerciseContext(ctx, session, ref.value, extra, contextTest, contextHome ? join(base, 'context-home') : undefined, joint,
+          contextHome ? () => completed('request') : undefined) : undefined
       if (joint && !activity) completed('request')
       let checkRevoked: Awaited<ReturnType<typeof checkEdits>> | undefined
       if (process.argv[5] === 'switch-mode') {

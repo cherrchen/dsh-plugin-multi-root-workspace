@@ -6,7 +6,8 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import type { OriginRef } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { getProductionRuntime } from '../../src/production/runtime.ts'
 
-export async function exerciseContext(ctx: Context, session: Agent['session'], origin: OriginRef, extra: string, enabled: boolean, configured?: string, catalog = false) {
+export async function exerciseContext(ctx: Context, session: Agent['session'], origin: OriginRef, extra: string, enabled: boolean, configured?: string, catalog = false,
+  requestCompleted?: () => void) {
   const runtime = await getProductionRuntime(ctx)
   if (!runtime.ok) throw new Error('context-host')
   const { context, lsp, gate } = runtime.value.composition
@@ -59,6 +60,7 @@ export async function exerciseContext(ctx: Context, session: Agent['session'], o
   if (configured || catalog) {
     try {
       after = await (await import('./inherited-request.ts')).firstRequest(ctx, session.header.cwd!, extra, catalog)
+      requestCompleted?.()
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('context-')) throw error
       throw new Error('context-loop')

@@ -60,7 +60,8 @@ function activationFixture() {
   return { base, cleanups, dispose }
 }
 
-function jointPhases(variant: string) {
+function activationPhases(variant: string) {
+  if (variant === 'context-home-mode') return ['installed', 'request']
   return variant === 'context-activity-mode'
     ? ['review', 'dispatch', 'regrant', 'collisions']
     : ['review', 'catalog', 'request']
@@ -190,7 +191,7 @@ function runClaimChild(cleanups: Cleanup[], script: string, config: unknown) {
 describe('S6-4 real activation and migration', () => {
   it('rejects late or missing activation checkpoints even on a successful Ready', async () => {
     const { base } = activationFixture()
-    const phases = jointPhases('context-joint-mode')
+    const phases = activationPhases('context-joint-mode')
     writeFileSync(join(base, 'completed-request'), '')
     await expect(timedReady(Promise.resolve(true), base, phases, performance.now())).rejects.toThrow()
     writeFileSync(join(base, 'completed-review'), '')
@@ -365,12 +366,12 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-context', 'native-context-home', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', exerciseActivation, 60_000)
 
-  for (const variant of ['context-joint-mode', 'context-activity-mode']) {
+  for (const variant of ['context-home-mode', 'context-joint-mode', 'context-activity-mode']) {
     // NTFS runs the same live Host through several separately timed phases.
-    const phases = jointPhases(variant)
+    const phases = activationPhases(variant)
     it(`binds the inspected catalog to the inherited Host (${variant})`,
       () => exerciseActivation(variant), process.platform === 'win32' ? (phases.length + 1) * 60_000 : 60_000)
   }
@@ -388,6 +389,7 @@ describe('S6-4 real activation and migration', () => {
     markWorktree('setup')
     const activity = variant === 'context-activity-mode'
     const joint = variant === 'context-joint-mode' || activity
+    const phased = joint || variant === 'context-home-mode'
     const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'context-activity-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
       'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli(base) : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli(base)
@@ -724,7 +726,7 @@ describe('S6-4 real activation and migration', () => {
         // Vitest can start cleanup while the timed-out body still awaits Ready.
         // Wait for the child before closing its supervisor and removing its files.
         // The successful journey independently requires a clean stop below.
-        if (joint) cleanups.push(async () => {
+        if (phased) cleanups.push(async () => {
           await successor.stop()
           await supervisor.close()
         })
@@ -733,8 +735,8 @@ describe('S6-4 real activation and migration', () => {
         // The synchronous claim is complete. The parent still checks the
         // prepared, assembled, ready and opening phases before dispatch.
         revokeAtOpening = variant === 'loss-mode'
-        const ready = joint
-          ? await timedReady(successor.ready, base, jointPhases(variant), timingStart)
+        const ready = phased
+          ? await timedReady(successor.ready, base, activationPhases(variant), timingStart)
           : await successor.ready
         const path = join(fixture.outside, 'enhanced.txt')
         if (variant === 'mixed-mode' || variant === 'loss-mode') {
