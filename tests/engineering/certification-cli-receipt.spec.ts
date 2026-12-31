@@ -81,7 +81,7 @@ const validDump = `
   if (process.argv.includes('--dump-config')) console.log(${JSON.stringify(dumpRows)})
 `
 
-it('keeps an observed exit code when private paths embed the word timed out', async () => {
+it('distinguishes an observed exit from an unconfirmed Job when private paths embed the word timed out', async () => {
   const context = coldFixture('ACC-HOST-019')
   const leaked = join(context.scratchRoot, 'cli-aggregate-timed out-x')
   writeFileSync(context.runtime.dshCli, `
@@ -97,8 +97,16 @@ it('keeps an observed exit code when private paths embed the word timed out', as
   })
   const result = await runCase(context)
   expect(result.status).toBe('fail')
-  expect(result).not.toHaveProperty('infrastructureFailure')
-  expect(result.checks).toContainEqual(expect.objectContaining({ id: 'dump-config-plugin-rows', result: 'fail', actual: 'exit 7' }))
+  // On Windows close belongs to the Job runner, not the CLI process.
+  if (process.platform === 'win32') {
+    expect(result.infrastructureFailure).toBe(true)
+    expect(result.checks).toContainEqual(expect.objectContaining({
+      id: 'dump-config-plugin-rows', result: 'not-run', actual: 'CLI configuration read unconfirmed',
+    }))
+  } else {
+    expect(result).not.toHaveProperty('infrastructureFailure')
+    expect(result.checks).toContainEqual(expect.objectContaining({ id: 'dump-config-plugin-rows', result: 'fail', actual: 'exit 7' }))
+  }
   expect(result.cleanup).toEqual({ ok: false, processStopped: false, errors: ['CLI configuration cleanup failed'] })
   expect(JSON.stringify(result.cleanup.errors)).not.toContain(leaked)
   expect(String(result.observation)).not.toContain(leaked)

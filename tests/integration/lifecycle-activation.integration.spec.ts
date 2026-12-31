@@ -155,6 +155,24 @@ function runClaimChild(cleanups: Cleanup[], script: string, config: unknown) {
 }
 
 describe('S6-4 real activation and migration', () => {
+  it('rejects a near-name root in the runtime body even when snapshot metadata is correct', async () => {
+    const { matchesRuntimeTopology } = await import('../support/inherited-request.ts')
+    const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
+    const root = 'C:\\work\\additional'
+    const render = (path: string) => 'Current DSH workspace roots: ' + JSON.stringify([path])
+    const text = render(root)
+    const original = createUserMessage({
+      source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'multi-root:scope', text }] },
+      content: [{ type: 'text', text }],
+    })
+    const changed = { ...original, content: [{ type: 'text' as const, text: render(root + '-other') }] }
+    expect(matchesRuntimeTopology([original], original.content, root)).toBe(true)
+    expect(matchesRuntimeTopology([changed], original.content, root)).toBe(false)
+    expect(matchesRuntimeTopology([changed], changed.content, root)).toBe(false)
+    const unrelated = createUserMessage({ source: { kind: 'user' }, content: original.content })
+    expect(matchesRuntimeTopology([unrelated, changed], original.content, root)).toBe(false)
+  })
+
   it('detects a different object at the same unlocked root path', async () => {
     const { base } = activationFixture()
     const root = join(base, 'additional')

@@ -166,9 +166,12 @@ describe('Enhanced file effects at the native load, store and removal boundaries
     const original = join(canonical, leaf)
     const alternate = join(canonical, alias)
     writeFileSync(original, 'probe')
-    const probe = statSync(original)
-    const other = statSync(alternate, { throwIfNoEntry: false })
+    const probe = statSync(original, { bigint: true })
+    const other = statSync(alternate, { bigint: true, throwIfNoEntry: false })
     const same = other !== undefined && probe.dev === other.dev && probe.ino === other.ino
+    // Missing Windows names share a conservative folded queue key even
+    // when the volume stores these spellings as distinct files.
+    const serialized = same || process.platform === 'win32'
     await unlink(original)
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -183,12 +186,13 @@ describe('Enhanced file effects at the native load, store and removal boundaries
     await Promise.race([entered.promise, first.then(() => { throw new Error('expected publication') })])
     const input = { displayPath: alternate, content: 'second' }
     try {
-      const timeoutMs = parent === '.' ? (same ? 150 : 30000) : 225
+      const timeoutMs = parent === '.' ? (serialized ? 150 : 30000) : 225
       const second = await fs.writeText(input, { timeoutMs })
-      expect(second).toMatchObject(same ? { error: { code: 'timeout' } } : { ok: true })
-      expect(state.calls).toHaveLength(same ? 1 : 2)
+      expect(second).toMatchObject(serialized ? { error: { code: 'timeout' } } : { ok: true })
+      expect(state.calls).toHaveLength(serialized ? 1 : 2)
       expect(existsSync(original)).toBe(false)
-      if (!same) expect(readFileSync(alternate, 'utf8')).toBe('second')
+      if (serialized) expect(existsSync(alternate)).toBe(false)
+      else expect(readFileSync(alternate, 'utf8')).toBe('second')
     } finally {
       release.resolve()
       await first
@@ -199,6 +203,7 @@ describe('Enhanced file effects at the native load, store and removal boundaries
     expect(readFileSync(original, 'utf8')).toBe(published)
     expect(await fs.writeText(input)).toMatchObject({ ok: true })
     expect(readFileSync(original, 'utf8')).toBe(same ? 'second' : published)
+    expect(readFileSync(alternate, 'utf8')).toBe('second')
   })
 
   it.runIf(process.platform !== 'win32')('keeps private text, bytes and owned directories under restrictive umasks', async () => {
@@ -566,9 +571,14 @@ describe('Enhanced file effects at the native load, store and removal boundaries
     const { fs, state } = enhanced({ hooks: { inspectTemp({ tempPath, stagingDir }) {
       if (variant === 'content') writeFileSync(tempPath, 'foreign')
       else {
+        // Keep the open file and staging directory intact across the swap,
+        // but park the file outside both directories while they are renamed.
+        const parked = join(primary, 'parked')
+        renameSync(tempPath, parked)
         renameSync(parent, join(primary, 'original-parent'))
         mkdirSync(parent)
         renameSync(join(primary, 'original-parent', basename(stagingDir)), stagingDir)
+        renameSync(parked, tempPath)
       }
     } } })
     const result = await fs.writeText({ displayPath: path, content: 'trusted',

@@ -4,7 +4,7 @@ id: dev-verification-gates
 type: development
 status: current
 lang: zh
-date: 2026-12-08
+date: 2026-12-31
 ---
 
 # 验证门禁：覆盖率、依赖图与 Agent 输出
@@ -58,6 +58,10 @@ Darwin 在同一作业中用独立短目录和 `DSH_NATIVE_AUTHORITY=1` 运行�
 
 扩展这四项前，Linux 需在独立 ext4 卷上复验短套接字路径、终止信号、租约释放和 WAL 回读。Windows 需在私有 NTFS 目录验证进程退出状态、命名管道关闭顺序、SQLite 文件路径匹配和 WAL/SHM 共享句柄清退。两平台均需独立核实提交时点及恢复结果，不能由 Darwin 的 `SIGKILL` 结果推定。
 
+[Authority 原生作业](../../.github/workflows/authority-runtime.yml)的 Linux S6-4 和 S6-5 回归步骤各自在执行测试的 Bash 进程中加载[临时卷脚本](../../scripts/ci/authority-volume.sh)。脚本通过 `DSH_AUTHORITY_FIXTURE_ROOT` 指向独立 ext4 卷，步骤退出时卸载。后续步骤不能沿用前一步的挂载或环境变量。
+
+S6-5 的 [Windows 跨进程夹具](../../tests/support/remote-binding-child.ts)保留安装环境的默认平台列表，验证平台拒绝后独立 Authority 进程读回空授权。[离线组合测试](../../tests/contracts/features-remote.spec.ts)另用显式支持 `win32` 的模拟环境验证缺少发起端证据时拒绝挂载。模拟结果不计为 Windows 实机证据。
+
 Linux 完整覆盖率车道为 Authority 夹具单独挂载具有唯一 UUID 的临时 ext4 卷，运行真实 Owner、Facade 和物理身份用例。在 CI 的 `/var/tmp` 下为该卷创建独立挂载点，避免经过账户主目录的继承 ACL，受管 Native 的主根与附加根都使用此卷，且附加根必须位于 DSH 自动临时写权限之外。该子进程只预加载 tsx/esm，避免 CommonJS 转译器为同一 Provider 建立不同构造器。其他测试沿用原临时目录。Windows CI 的受管写入夹具将主根和附加根放到同一专用目录，避免把工作区临时盘当作具备连续 USN 日志的卷。两者仍须独立通过物理身份核验。Windows 夹具先拒绝默认组所有者生成的 sidecar，再以隔离测试进程的实际用户作为新对象默认所有者验证正例，结束时恢复。工程资源测试的 Git 夹具准备使用与用例相同的 30 秒预算，进程回收和超时断言保持原值。Windows [进程回收](../../scripts/lib/process-supervisor.mjs)在根 PID 探测明确返回 ESRCH 时直接结束，避免对已退出的根重新枚举进程树。权限不足或探测结果不明仍走原有进程快照核验。
 
 覆盖率阈值（唯一 owner：`scripts/lib/coverage-thresholds.mjs`；直接单进程 Vitest 与合并门禁读取同一对象）：
@@ -82,6 +86,7 @@ execution 的 Native、Enhanced、runtime 及共享内部实现进入 core-auth�
 CI：
 
 - [矩阵计划](../../scripts/ci/plan.mjs)按 PR 目标分支或 push、手动运行所在分支选择。develop 和 `feat/refactor-*` 仅测 DSH `0.2.2-rc.5`。main、指向 main 的 PR、其他分支和未知来源保持 29 个精确版本。两者均覆盖 ubuntu-latest、ubuntu-22.04、macos-latest，Windows 由 `DSH_WINDOWS_CI=1` 追加。触发条件见 [CI](../../.github/workflows/ci.yml)。
+- [逐版本车道](../../scripts/ci/run-group.mjs)在每个版本的 42 分钟预算内[从本地工作区检出](../../scripts/ci/version-checkout.mjs)目标提交及其祖先。源和副本必须初始干净，提交与树须一致。副本使用独立 Git 目录和分离的 HEAD，不继承源仓库配置或远端。重定向版本后的修改保留为真实工作区差异，不得用作干净候选认证。
 - 重构分支的覆盖率、浏览器、Authority 和 Node 26 使用 rc.5，其他分支使用开发 pin。构建工具、锁文件、许可清单和唯一候选双包仍按开发 pin 校验。运行时在临时 checkout 中按精确版本安装并复核解析结果，不改发布支持表。各重构镜像须执行生产组合集成套件，实际安装的行为冒烟还要确认 Worktrees 行接入共享组合。
 - `releases` job 在安装 Playwright Chromium 后依次运行 `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser`；两者都是真实浏览器证据，不进入 Node 覆盖率。
 - `releases` job 还运行 `pnpm resources:check`、静态 `pnpm resources:gate -- --static`，并在 PR 上用 PR Base 做独立资源 Ratchet 比较。该步骤只证明静态资源治理；动态资源证据门禁要等维护者接受预算后由 Development Pin 车道接入，不能用 CI 绿灯替代资源验收。

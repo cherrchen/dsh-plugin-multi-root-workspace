@@ -678,7 +678,7 @@ function withRestrictedPipeToken(connectPeer: () => void): void {
       if (!current(-2, 8, 1, thread) || !restricted(ptr(thread))
         || !get(ptr(thread), 1, actual, actual.length, size)
         || !equal(ptr(user), ptr(actual))) throw new Error('restricted same-user thread required')
-      // Both opening the pipe and sending the v2 preamble must be synchronous.
+      // Capture the restricted identity synchronously at pipe open.
       connectPeer()
     } finally { if (!revert()) process.abort() }
   } finally { closeTokens() }
@@ -693,9 +693,10 @@ async function runRestrictedWindowsPipe(endpointDirectory: string): Promise<void
   try {
     withRestrictedPipeToken(() => {
       if (!pipe.connect(fd, endpoint)) throw new Error('private pipe connection failed')
-      // Retain the pin even if cleanup of the thread token then fails.
-      peer = pipe.attest(fd)
     })
+    // The client's pipe uses static security tracking. Pin the server and
+    // send the preamble only after restoring the child's process access.
+    peer = pipe.attest(fd)
     const socket = pipe.wrap(fd)
     socket.on('data', (bytes: Buffer) => { received += bytes.length })
     await new Promise<void>((resolve, reject) => {

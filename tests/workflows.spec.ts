@@ -3,6 +3,7 @@ import { parse } from 'yaml'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { SUPPORTED_DSH_RELEASES } from '../src/compat/dsh-version.ts'
 import { waitForMainCI } from '../scripts/verify-release-ci.mjs'
@@ -17,6 +18,71 @@ const read = (path: string): string => readFileSync(path, 'utf8')
 const artifactSuffix = '-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}'
 
 describe('CI workflow gates', () => {
+  it('checks out an independent local lane with real history before repinning', () => {
+    const runner = read('scripts/ci/run-group.mjs')
+    const checkout = "await step('source', process.execPath, [fileURLToPath(new URL('./version-checkout.mjs', import.meta.url))])"
+    expect(runner).toContain(checkout)
+    expect(runner.indexOf(checkout)).toBeLessThan(runner.indexOf("await step('repoint'"))
+    const root = mkdtempSync(join(tmpdir(), 'version lane-'))
+    const source = join(root, 'source # 中文')
+    const lane = join(root, 'lane')
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)))
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trim()
+    const run = (sha: string) => spawnSync(process.execPath, [join(process.cwd(), 'scripts/ci/version-checkout.mjs')], {
+      cwd: lane, encoding: 'utf8',
+      env: { ...process.env, GITHUB_WORKSPACE: source, GITHUB_SHA: sha,
+        GIT_DIR: join(source, '.git'), GIT_WORK_TREE: source, GIT_INDEX_FILE: join(root, 'foreign-index') },
+    })
+    try {
+      // The enclosing workflow may have checked out only one commit.
+      mkdirSync(source)
+      mkdirSync(lane)
+      git(source, 'init', '-q', '--template=')
+      git(source, 'config', 'user.name', 'CI fixture')
+      git(source, 'config', 'user.email', 'fixture@example.invalid')
+      const commit = (version: string) => {
+        writeFileSync(join(source, 'package.json'), JSON.stringify({ version }) + '\n')
+        git(source, 'add', 'package.json')
+        git(source, 'commit', '--no-gpg-sign', '-qm', version)
+        return git(source, 'rev-parse', 'HEAD')
+      }
+      const parent = commit('1.0.0')
+      const sha = commit('1.0.1')
+      git(source, 'remote', 'add', 'origin', 'https://example.invalid/unused')
+      git(source, 'config', 'credential.helper', 'unused-fixture')
+      const config = readFileSync(join(source, '.git/config'))
+      const tree = git(source, 'rev-parse', 'HEAD^{tree}')
+      const index = readFileSync(join(source, '.git/index'))
+      expect(run('HEAD').stderr).toContain('Invalid local CI source')
+      expect(run(parent).stderr).toContain('Unexpected CI commit')
+      const extra = join(source, 'unexpected-file')
+      writeFileSync(extra, 'dirty')
+      expect(run(sha).stderr).toContain('Dirty initial CI checkout')
+      rmSync(extra)
+      expect(existsSync(join(lane, '.git'))).toBe(false)
+      const result = run(sha)
+      expect(result.status, result.stderr).toBe(0)
+      expect(git(lane, 'rev-parse', 'HEAD', 'HEAD^{tree}', 'HEAD^').split(/\r?\n/u)).toEqual([sha, tree, parent])
+      expect(git(lane, 'branch', '--show-current')).toBe('')
+      expect(git(lane, 'status', '--porcelain')).toBe('')
+      expect(git(lane, 'remote')).toBe('')
+      expect(readFileSync(join(lane, '.git/config'), 'utf8')).not.toContain('unused-fixture')
+      expect(existsSync(join(lane, '.git/objects/info/alternates'))).toBe(false)
+      expect(existsSync(join(root, 'foreign-index'))).toBe(false)
+      writeFileSync(join(lane, 'package.json'), '{}')
+      expect(git(lane, 'status', '--porcelain')).toContain('package.json')
+      expect(run(sha).stderr).toContain('empty lane')
+      expect(readFileSync(join(source, '.git/index'))).toEqual(index)
+      expect(git(source, 'status', '--porcelain')).toBe('')
+      expect(readFileSync(join(source, '.git/config'))).toEqual(config)
+      renameSync(lane, join(root, 'previous'))
+      mkdirSync(lane)
+      git(source, 'fetch', '-q', '--depth=1', '--no-tags', pathToFileURL(join(root, 'previous')).href, sha)
+      expect(run(sha).stderr).toContain('incomplete history')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
   it('chooses the PR destination and keeps main and unknown refs on full compatibility', () => {
     const branch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/feat/refactor-distribution-certification' }
     expect(refactorLane(branch)).toBe(true)
@@ -124,10 +190,15 @@ describe('CI workflow gates', () => {
       'export DSH_CI_AUTHORITY_VOLUME=', 'export DSH_AUTHORITY_FIXTURE_ROOT=']) expect(script).toContain(required)
     expect(read('.github/workflows/ci.yml')).toContain(mount + '\n          node scripts/ci/run-group.mjs')
     const authority = read('.github/workflows/authority-runtime.yml')
-    const lifecycle = authority.indexOf('Regress the accepted S6-4 lifecycle suite')
-    const isolated = authority.indexOf(mount, lifecycle)
-    expect(isolated).toBeGreaterThan(lifecycle)
-    expect(isolated).toBeLessThan(authority.indexOf('node scripts/check-entry-migration.mjs', lifecycle))
+    const steps = parse(authority).jobs.posix.steps
+    for (const [suite, command] of [
+      ['S6-4 lifecycle', 'node scripts/check-entry-migration.mjs'],
+      ['S6-5 feature and remote', 'node scripts/ci/s65/regression.mjs'],
+    ] as const) {
+      const step = steps.find((item: { name?: string }) => item.name === `Regress the accepted ${suite} suite`)
+      expect(step?.shell).toBe('bash')
+      expect(step.run).toContain(`if [[ "$RUNNER_OS" == Linux ]]; then ${mount}; fi\n${command}`)
+    }
     expect(authority).toContain('DSH_DUPLICATE_')
   })
 

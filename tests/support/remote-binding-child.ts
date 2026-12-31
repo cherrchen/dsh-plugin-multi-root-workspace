@@ -191,10 +191,11 @@ async function register(host: ManagedHost, auth: Awaited<ReturnType<typeof start
       },
     }))
     try {
-      // No Windows initiator evidence is provisioned by this fixture.
+      // The installed environment uses the default SSH platform list, before initiator checks.
       if (process.platform === 'win32') {
         const decision = must(await composition.remote.refresh())
-        assert(!decision.mounted && decision.code === 'windows-initiator-unavailable')
+        assert(!decision.mounted && decision.code === 'platform-mismatch')
+        assert.deepEqual(decision.tools, [])
         return
       }
       let accepted = false, presented = 0

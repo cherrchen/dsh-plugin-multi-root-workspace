@@ -132,7 +132,7 @@ pnpm install --frozen-lockfile
 
 | 变量 | 作用 |
 | --- | --- |
-| `DSH_CLI` | 指定要驱动的 `dsh` 入口；默认用 `devDependencies` 里 pin 的那份，矩阵回归用它切到独立安装 |
+| `DSH_CLI` | 指定要驱动的 `dsh` 入口；默认用 `devDependencies` 里 pin 的那份，矩阵回归用它切到独立安装。`smoke:behavior` 从所选 CLI 的模块树加载 `FileSystem` 和 `LocalSandboxProvider`，用 `instanceof` 核对夹具提供者与实际宿主的基类身份 |
 | `DSH_SMOKE_HOME` | 冒烟临时根目录，默认 `tmpdir()/dsh-multi-root-smoke` |
 | `DSH_SMOKE_KEEP=1` | 保留临时 `$DSH_HOME` 与夹具；`docs:check` 忽略 `.dsh-smoke/` |
 | `DSH_SMOKE_PLUGIN_SOURCE` | `smoke:behavior` 的 `dsh plugin add` 来源(目录或 tarball);`smoke:packed` 内部指向打出的 `.tgz` |

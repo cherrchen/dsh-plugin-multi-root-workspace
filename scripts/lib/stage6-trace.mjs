@@ -376,22 +376,30 @@ function observationKey(path, row) {
   return witnessKey(path, row.title) + (row.branch ? '\0' + row.branch : '')
 }
 
+// Canonical relative path: a spelling with empty, '.' or '..' segments may
+// still resolve to the same file but is never the same registered identity.
+function checkTestPath(testFile) {
+  check(/^tests\/[\w./-]+$/u.test(testFile) && testFile.split('/').every(segment =>
+    segment !== '' && segment !== '.' && segment !== '..'), 'invalid test path')
+}
+
 // Pin the reviewed checks separately from the digest of the entire live
 // declaration. New adjacent checks can be added without relabelling a test.
 // Delegated cases without an inline assertion pin the exact invocation.
-// A rebind item pins the pinned current digest and compares the complete
-// ordered proof, so a subset, duplicate or reorder is rejected outright.
+// A rebind item is located by file and title alone: the branch must equal
+// the registered value exactly and the proof the complete ordered group —
+// a key mismatch is drift, never a downgrade to member checking.
 export function assertStage6Declaration(observation, root = REPO_ROOT) {
   const { testFile, declarationSha256, conditions, proof } = observation
-  check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
+  checkTestPath(testFile)
   const matches = traceDeclarations(root, testFile).filter(entry => sameDeclaration(entry, observation))
-  const rebind = rebinds.find(entry => entry.testFile === testFile && entry.title === observation.title &&
-    (entry.branch ?? undefined) === (observation.branch ?? undefined))
+  const rebind = rebinds.find(entry => entry.testFile === testFile && entry.title === observation.title)
   check(matches.length === 1 && matches[0].digest === declarationSha256 &&
     isDeepStrictEqual(matches[0].conditions, conditions) && Array.isArray(proof) &&
     (proof.length > 0 || !matches[0].assertions.length) && proof.every(claim =>
       matches[0].assertions.some(current => isDeepStrictEqual(current, claim))) &&
-    (!rebind || (declarationSha256 === rebind.digest &&
+    (!rebind || ((rebind.branch ?? undefined) === (observation.branch ?? undefined) &&
+      declarationSha256 === rebind.digest &&
       isDeepStrictEqual(proof.map(claim => claim.hash), rebind.current))), 'declaration drift ' + testFile)
 }
 
@@ -480,7 +488,7 @@ function rebindGroup(root, testFile, row, current) {
  * digests are proven — the previous side against the pinned commit. */
 export function assertStage6Rebind(row, root = REPO_ROOT) {
   const { testFile, title } = row
-  check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
+  checkTestPath(testFile)
   const matches = traceDeclarations(root, testFile).filter(entry => sameDeclaration(entry, row))
   check(matches.length === 1, 'missing or duplicate test ' + testFile + ' ' + title)
   const [current] = matches
@@ -495,7 +503,7 @@ export function assertStage6Rebind(row, root = REPO_ROOT) {
 
 function observations(root, table, cases, declarations, observed) {
   for (const [testFile, rows] of Object.entries(table)) {
-    check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
+    checkTestPath(testFile)
     if (!declarations.has(testFile)) declarations.set(testFile, traceDeclarations(root, testFile))
     for (const row of rows) {
       const id = observationKey(testFile, row)

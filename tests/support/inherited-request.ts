@@ -2,12 +2,21 @@ import { challengePinnedRoot } from './inherited-replacement.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import Llm, { createUserMessage, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import Llm, { createUserMessage, LlmAdapter, type GenerateOptions, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { wrapMethod } from '../../src/method-wrapper.ts'
 import { join } from 'node:path'
 import { writeSync, writeFileSync, rmSync } from 'node:fs'
+
+// The first request has one runtime snapshot. Its source.sections can still
+// carry the right path when the model-visible body has been changed.
+export function matchesRuntimeTopology(messages: GenerateOptions['messages'], content: UserMessage['content'], root: string) {
+  const runtime = messages.filter(message => message.role === 'user' && message.source?.kind === 'runtime-context')
+  return runtime.length === 1 && JSON.stringify(runtime[0]!.content) === JSON.stringify(content) &&
+    content.some(block => block.type === 'text' && block.text.includes('Current DSH workspace roots:') &&
+      block.text.includes(JSON.stringify(root)))
+}
 
 /** Use DSH to append the messages and request records. Only the model is local. */
 export async function firstRequest(ctx: Context, primary: string, extra: string, catalog: boolean) {
@@ -28,7 +37,10 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
   await ctx.plugin(AgentLoop, { agents: [] })
   const tool = catalog ? await ctx.plugin(await import('@deepseek-ai/dsh-tool-skill')) : undefined
   const live = await ctx.agentLoop.create(SessionId('context-request'), { provider: 'context-test', model: 'local' }, { cwd: primary })
-  const encodedRoot = JSON.stringify(extra).slice(1, -1)
+  // Topology embeds a JSON array in plain text. Serializing an event or
+  // request escapes that text a second time, including Windows separators.
+  const rootToken = JSON.stringify(extra)
+  const recordedToken = JSON.stringify(rootToken).slice(1, -1)
   const second = join(extra, 'CLAUDE.md')
   writeFileSync(second, 'second instruction marker', { flag: 'wx' })
   try {
@@ -132,13 +144,16 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
     if (catalog && (!sent.includes('/alpha:sample') || !sent.includes('test skill') || !sent.includes('primary-skill') ||
       sent.includes('skill-body-marker') || sent.includes('only for review'))) throw new Error('context-log')
     const topology = events.slice(0, header).find(row => row.type === 'user/message' &&
-      row.data.source.kind === 'runtime-context' && JSON.stringify(row.data).includes('Current DSH workspace roots:'))
-    if (!topology || !sent.includes('Current DSH workspace roots:') || !sent.includes('are candidate additional roots for the file write tool') ||
-      !sent.includes('does not establish write access for Bash, PTY, PTC or other tools') ||
-      (!catalog && (!sent.includes('bash') || !sent.includes('cannot write additional roots'))) ||
-      !JSON.stringify(topology).includes(encodedRoot)) throw new Error('context-log')
+      row.data.source.kind === 'runtime-context' && JSON.stringify(row.data.content).includes('Current DSH workspace roots:'))
+    if (topology?.type !== 'user/message' || !matchesRuntimeTopology(requests[0].messages, topology.data.content, extra)) {
+      throw new Error('context-log')
+    }
+    const body = JSON.stringify(topology.data.content)
+    if (!body.includes('are candidate additional roots for the file write tool') ||
+      !body.includes('does not establish write access for Bash, PTY, PTC or other tools') ||
+      (!catalog && (!body.includes('bash') || !body.includes('cannot write additional roots')))) throw new Error('context-log')
     writeSync(2, 'context-loop ' + JSON.stringify({ ordered: true, catalog, replayed: rows.length,
-      topology: sent.includes('Current DSH workspace roots:') }) + '\n')
+      topology: body.includes('Current DSH workspace roots:') }) + '\n')
     const run = async () => {
       live.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'continue' }] }))
       await live.whenIdle()
@@ -172,12 +187,12 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
       const controller = new AbortController()
       const request = { agent, session: agent.session, scope: agent, signal: controller.signal }
       const proposed = await ctx.systemPrompt.assemble(request)
-      if (!proposed.contexts.some(row => row.name === 'multi-root:scope' && row.text.includes(extra))) throw new Error('context-content')
+      if (!proposed.contexts.some(row => row.name === 'multi-root:scope' && row.text.includes(rootToken))) throw new Error('context-content')
       const decision = await agentEvents(ctx, agent).waterfall('agent/pre-step',
         { turn: 8, step: 1, messages: [], signal: controller.signal }, async () => ({ kind: 'enter' as const, messages: [] }))
       if (decision.kind !== 'enter') throw new Error('context-content')
       return { controller, refresh: () => ctx.systemPrompt.refreshContext(proposed, request).contexts
-        .some(row => row.name === 'multi-root:scope' && row.text.includes(extra)) }
+        .some(row => row.name === 'multi-root:scope' && row.text.includes(rootToken)) }
     }
     const [current, cancelled] = await Promise.all([handoff(live), handoff(other)])
     cancelled.controller.abort()
@@ -196,7 +211,10 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
       await run()
       const log = typeof live.session.readEvents === 'function' ? await live.session.readEvents() : live.session.snapshotEvents()
       const latest = log.filter(row => row.type === 'user/message' && row.data.source.kind === 'runtime-context').at(-1)
-      if (!latest || JSON.stringify(latest).includes(encodedRoot) || !log.some(row => row.type === 'user/message' &&
+      if (!latest) throw new Error('context-revoke')
+      // Reject both a rendered topology entry and any raw path left in metadata.
+      const recorded = JSON.stringify(latest)
+      if (recorded.includes(recordedToken) || recorded.includes(rootToken.slice(1, -1)) || !log.some(row => row.type === 'user/message' &&
         JSON.stringify(row.data).includes('no longer an additional root'))) throw new Error('context-revoke')
       writeSync(2, 'context-loop revoked=true\n')
     }

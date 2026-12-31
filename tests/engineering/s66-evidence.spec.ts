@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -647,7 +647,7 @@ describe('S6-6 same-commit evidence gate', () => {
     await expect(verify(file)).rejects.toThrow('aggregate candidate mismatch')
     symlinkSync(dir, join(shard, 'nested-link'), 'junction')
     await expect(verify(file)).rejects.toThrow('invalid platform evidence media')
-    rmSync(join(shard, 'nested-link'))
+    unlinkSync(join(shard, 'nested-link'))
     mkdirSync(join(root, 'extra'))
     await expect(verify(file)).rejects.toThrow('three-platform evidence directory')
     expect(existsSync(file)).toBe(false)

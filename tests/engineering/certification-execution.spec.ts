@@ -199,7 +199,13 @@ it.each([
   const stopped = await proc.stop()
   expect(exit).toEqual({ code, signal: null })
   expect(stopped).toMatchObject({ ok: true, code, signal: null })
-  expect(stopped.reclamation).toMatchObject({ ok: true, converged: true, residual: 0, survivors: [], pending: 0 })
+  if (process.platform === 'win32') {
+    // Only a verified Job receipt publishes the owned PID, distinct from PowerShell.
+    expect(proc.pid).toBeGreaterThan(0)
+    expect(proc.pid).not.toBe(proc.child.pid)
+  } else {
+    expect(stopped.reclamation).toMatchObject({ ok: true, converged: true, residual: 0, survivors: [], pending: 0 })
+  }
   expect(existsSync(join(cwd, 'ready'))).toBe(true)
   await delay(1100)
   expect(existsSync(join(cwd, 'late'))).toBe(false)

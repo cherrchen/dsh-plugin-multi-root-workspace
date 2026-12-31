@@ -3337,6 +3337,40 @@ describe('installed SSH Files business check with simulated installation and in-
     return { ...f, ...context, channelPort: f.transport, bridge, input }
   }
 
+  it('checks platform eligibility before Windows initiator evidence in an offline composition', async () => {
+    const f = await sshFixture('enhanced')
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const host = Object.assign(f.host, {
+      profile: f.identity.profile, bindOpsGuard: () => () => {}, ownDispatch: () => {},
+    })
+    const transport = createTransport()
+    const store = createStore()
+    const settings = createInitialSettings({ values: {
+      remoteEnvironments: true, remoteRiskConfirmed: true, remoteMode: 'personal',
+    } })
+    for (const [supportedPlatforms, code] of [
+      [undefined, 'platform-mismatch'],
+      [['win32'], 'windows-initiator-unavailable'],
+    ] as const) {
+      const created = await createFeatureComposition({
+        host, platform: 'win32', sessions: () => [], settings: () => settings, applyInitialSettings: false,
+        rootsView: async () => fail('invalid-ref', 'unused'),
+        remote: {
+          store, transport: transport.port, manifest: manifestRaw(),
+          environment: fullSettings({ platform: 'win32', supportedPlatforms }),
+        },
+      })
+      if (!created.ok) throw new Error(created.error.code)
+      try {
+        expect(await created.value.remote.refresh()).toMatchObject({
+          ok: true, value: { mounted: false, code, tools: [] },
+        })
+      } finally { await created.value.dispose() }
+    }
+    expect(transport.calls.open).toHaveLength(0)
+    expect(store.updates).toBe(0)
+  })
+
   it('keeps supervised composition tied to the Enhanced pair and installation consent', async () => {
     const f = await business()
     const { origin, sessionId, environmentId, rootId } = f.input
@@ -3360,7 +3394,7 @@ describe('installed SSH Files business check with simulated installation and in-
     const load = vi.fn(() => f.store.load())
     const register = vi.fn()
     const created = await createFeatureComposition({
-      host, sessions: () => [{ id: origin.session, epoch: origin.epoch, header: f.session.header }],
+      host, platform: 'linux', sessions: () => [{ id: origin.session, epoch: origin.epoch, header: f.session.header }],
       rootsView: async () => fail('invalid-ref', 'unused'), settings: () => settings, applyInitialSettings: false,
       remote: { transport: f.transport.port, toolRegistry: { register, unregister: vi.fn() } },
       supervisedRemoteFiles: {

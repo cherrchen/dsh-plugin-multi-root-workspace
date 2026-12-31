@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { serveInheritedNative } from '../../src/production/launcher.ts'
 import { mountDshNativeWorld } from './lifecycle-fixtures.ts'
 import { mountCompat } from './compat.ts'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
@@ -23,7 +23,7 @@ export async function mountJourney(base: string, primary: string, descriptor: De
 
 export async function bootJourney(base: string, primary: string, descriptor: Descriptor,
   variant: 'other-first' | 'preceding' | 'mismatch' | 'wrong-anchor' | 'ordinary' = 'ordinary') {
-  const settingsRequire = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-app-boot/package.json'))
+  const settingsRequire = createRequire(realpathSync(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-settings/package.json')))
   let ConfigEditor: { apply?: unknown } | undefined
   try {
     ConfigEditor = (await import(pathToFileURL(settingsRequire.resolve('@deepseek-ai/dsh-config-editor')).href)).default

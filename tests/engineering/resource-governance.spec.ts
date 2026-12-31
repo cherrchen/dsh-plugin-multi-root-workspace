@@ -33,8 +33,7 @@ function registryContext(overrides = {}) {
   }
 }
 
-// CI version lanes use git archive. Give the evidence gate a real, stable
-// checkout independent of both the archive and concurrent test writes.
+// Keep the evidence checkout independent of lane repinning and concurrent test writes.
 const evidenceRoot = mkdtempSync(join(tmpdir(), 'resource-source-'))
 afterAll(() => rmSync(evidenceRoot, { recursive: true, force: true }))
 beforeAll(() => {

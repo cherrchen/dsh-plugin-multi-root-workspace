@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Hash, Platform } from '@dsh-plugin-multi-root-workspace/domain'
 import { ok } from '@dsh-plugin-multi-root-workspace/application/ports'
@@ -205,8 +205,16 @@ describe('S6-3 Enhanced filesystem real effects', () => {
     let foreign = ''
     const fixture = makeFixture({ hooks: {
       inspectTemp({ stagingDir, tempPath }) {
-        const moved = kind === 'file' ? tempPath : stagingDir
-        renameSync(moved, join(fixture.extra, 'original'))
+        const original = join(fixture.extra, 'original')
+        if (kind === 'file') renameSync(tempPath, original)
+        else {
+          // Windows blocks moving a directory containing an open file. Move
+          // the same file out and back without closing the engine's handle.
+          const parked = join(fixture.extra, 'parked')
+          renameSync(tempPath, parked)
+          renameSync(stagingDir, original)
+          renameSync(parked, join(original, basename(tempPath)))
+        }
         if (kind === 'missing') return
         if (kind === 'directory') mkdirSync(stagingDir)
         foreign = kind === 'non-directory' ? stagingDir : tempPath

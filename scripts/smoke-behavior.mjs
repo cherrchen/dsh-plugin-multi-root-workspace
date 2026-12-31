@@ -35,20 +35,25 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { FileSystem } from '@deepseek-ai/dsh-fs'
-import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
-import { captureCommand } from './lib/dsh-runtime.mjs'
 import { nativeHostAvailability } from '@dsh-electron/dsh-plugin-multi-root-workspace/registry'
 import MultiRootFileSystem from '@dsh-electron/dsh-plugin-multi-root-workspace/fs'
 import MultiRootSandboxProvider from '@dsh-electron/dsh-plugin-multi-root-workspace/sandbox'
 import { removeBehaviorHome, removeScratchTree } from './lib/smoke-cleanup.mjs'
 import { createChecker } from './lib/check.mjs'
 import { requireKernelRunner } from '../tests/support/kernel-runner.ts'
-import { assertIsolatedHome, ensureProfileCopyImport, installPluginProfile, pluginPackageDir, REPO_ROOT, resolvePluginIdentity, resolveScratchHome, runDsh, runtimeRequire } from './lib/dsh-runtime.mjs'
+import {
+  assertIsolatedHome, captureCommand, ensureProfileCopyImport, installPluginProfile, loadRuntimeModule,
+  pluginPackageDir, REPO_ROOT, resolvePluginIdentity, resolveScratchHome, runDsh, runtimeRequire,
+} from './lib/dsh-runtime.mjs'
 import { bootProfile } from './lib/profile-boot.mjs'
 import { legacyCompositionFixture } from './lib/legacy-composition-fixture.mjs'
 import { disposeHistoricalFixture, ensureHistoricalFixture, installHistoricalFixturePackage, installedHistoricalFixtureDir } from './lib/historical-fixture.mjs'
 import { runForeground } from './lib/shell-exec.mjs'
+
+// The fixture inherits from the selected CLI's module graph. Even an identical
+// package version installed in this checkout can have a distinct constructor.
+const { FileSystem } = await loadRuntimeModule('@deepseek-ai/dsh-fs')
+const { LocalSandboxProvider } = await loadRuntimeModule('@deepseek-ai/dsh-sandbox-local')
 
 const home = resolveScratchHome(`behavior-${process.pid}`)
 const fixtureRoot = join(REPO_ROOT, '.dsh-smoke', `behavior-${process.pid}`)

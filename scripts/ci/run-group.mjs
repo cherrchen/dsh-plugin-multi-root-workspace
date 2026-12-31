@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import { nodeForRelease, versionLanePolicy, coverageVersion } from './plan.mjs'
 import { groupRunId, workflowAttempt } from './platform-lanes.mjs'
 import { AUTO_REVIEW_CONTRACT_DATA } from '../lib/auto-review-development.mjs'
@@ -39,7 +39,6 @@ for (const root of [tempRoot, '/tmp']) {
 }
 const pin = JSON.parse(readFileSync(join(workspace, 'package.json'), 'utf8')).devDependencies['@deepseek-ai/dsh']
 const scratch = mkdtempSync(join(parent, 'mr-'))
-const archive = join(scratch, 'source.tar')
 
 async function verify(version) {
   // Every joint Auto Review release runs the source-only fork gate on the full
@@ -62,7 +61,7 @@ async function verify(version) {
   try {
     mkdirSync(cwd)
     const env = {
-      ...process.env,
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
       ...policyEnvironment(policy),
       DSH_HOME: join(temp, 'dsh'),
       DSH_SMOKE_HOME: join(temp, 'smoke'),
@@ -107,7 +106,7 @@ async function verify(version) {
         : await runCommand(command, args, options)
       if (result.code !== 0) throw new Error(`${command} exited ${result.code}`)
     }
-    await step('source', 'tar', ['-xf', archive])
+    await step('source', process.execPath, [fileURLToPath(new URL('./version-checkout.mjs', import.meta.url))])
     if (version !== pin) {
       await step('repoint', process.execPath, ['scripts/upgrade-dsh.mjs', version])
       // pnpm also rechecks the ages before every script in this disposable tree.
@@ -199,7 +198,6 @@ async function verify(version) {
 
 try {
   console.log(`[ci] ${policySummary(policy)}`)
-  execFileSync('git', ['archive', '--format=tar', '-o', archive, sha], { cwd: workspace, stdio: 'inherit' })
   const results = []
   const concurrent = Math.min(versions.length, policy.versionLaneConcurrency)
   for (let start = 0; start < versions.length; start += concurrent) {

@@ -102,7 +102,7 @@ describe('private workspace package boundary', () => {
   it.each(['name', 'exports', 'files', 'main', 'types', 'dsh'])('rejects a change to root public %s', field => {
     const root = fixture()
     try {
-      // Version lanes run from git archive. Mutate an isolated copy of the real manifest.
+      // Mutate an isolated copy of the real manifest.
       const baseline = JSON.parse(readFileSync('package.json', 'utf8'))
       const path = join(root, 'package.json')
       const manifest = structuredClone(baseline)

@@ -479,6 +479,13 @@ test('T keeps the frozen inputs untouched and binds the three reviewed rows only
     // Wrong conditions or a wrong title never reach the rebind.
     assert.throws(() => assertStage6Rebind({ ...row, conditions: ['it.each([0])'] }), /test condition changed/u)
     assert.throws(() => assertStage6Rebind({ ...row, title: title + ' (drifted)' }), /missing or duplicate test/u)
+    // A non-canonical path spelling or a fabricated branch is rejected
+    // outright instead of degrading to a looser match.
+    assert.throws(() => assertStage6Rebind({ ...row, testFile: path.replace('tests/', 'tests/./') }), /invalid test path/u)
+    assert.throws(() => assertStage6Rebind({ ...row, branch: '' }), /no reviewed rebind/u)
+    if (conditions.length) {
+      assert.throws(() => assertStage6Rebind({ ...row, branch: conditions[0] }), /no reviewed rebind/u)
+    }
     // A same-file declaration without a reviewed rebind stays rejected.
     assert.throws(() => assertStage6Rebind({ ...row, title: sibling, conditions: [] }), /no reviewed rebind/u)
     // The observation produced through the trace keeps the original proof
@@ -495,6 +502,8 @@ test('T keeps the frozen inputs untouched and binds the three reviewed rows only
       { ...traced, declarationSha256: previousDigest },
       { ...traced, conditions: ['it.each([0])'] },
       { ...traced, title: title + ' (drifted)' },
+      { ...traced, branch: '' },
+      { ...traced, branch: conditions[0] ?? 'describe.skipIf(process.platform === "win32")' },
       { ...traced, proof: [{ line: traced.proof[0].line, hash: previous.at(-1) }] },
       { ...traced, proof: traced.proof.slice(0, -1) },
       { ...traced, proof: [...traced.proof, traced.proof[0]] },
@@ -504,6 +513,10 @@ test('T keeps the frozen inputs untouched and binds the three reviewed rows only
     if (traced.proof.length > 1) tampered.push({ ...traced, proof: [...traced.proof].reverse() })
     for (const candidate of tampered) {
       assert.throws(() => assertStage6Declaration(candidate), /declaration drift/u)
+    }
+    // A non-canonical path spelling is rejected before any declaration work.
+    for (const testFile of [path.replace('tests/', 'tests/./'), 'tests//' + path.slice('tests/'.length)]) {
+      assert.throws(() => assertStage6Declaration({ ...traced, testFile }), /invalid test path/u)
     }
     // Old assertion text in an unreachable branch still parses, so it must
     // never let the row skip the digest approval. The doctored copy keeps
