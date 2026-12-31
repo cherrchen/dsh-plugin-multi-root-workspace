@@ -138,6 +138,8 @@ async function verify(version) {
     // Version lanes multiply inside the test runner as well as across CI
     // groups. Divide the unit cap so the process tree stays within policy.
     const testEnv = { ...env, DSH_TEST_MAX_WORKERS: String(versionLanePolicy(policy, versions.length).testMaxWorkers) }
+    // Reuse compiled modules across fresh test processes only within this checkout.
+    if (windows && !coverage) testEnv.NODE_COMPILE_CACHE = join(temp, 'test-compile-cache')
     if (coverage) {
       if (!process.env.DSH_CI_AUTHORITY_VOLUME) throw new Error('coverage requires the isolated ext4 Authority volume')
       testEnv.DSH_EXT4_ACCEPTANCE = '1'

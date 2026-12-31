@@ -86,7 +86,7 @@ execution 的 Native、Enhanced、runtime 及共享内部实现进入 core-auth�
 CI：
 
 - [矩阵计划](../../scripts/ci/plan.mjs)按 PR 目标分支或 push、手动运行所在分支选择。develop 和 `feat/refactor-*` 仅测 DSH `0.2.2-rc.5`。main、指向 main 的 PR、其他分支和未知来源保持 29 个精确版本。两者均覆盖 ubuntu-latest、ubuntu-22.04、macos-latest，Windows 由 `DSH_WINDOWS_CI=1` 追加。触发条件见 [CI](../../.github/workflows/ci.yml)。
-- [逐版本车道](../../scripts/ci/run-group.mjs)在每个版本的 42 分钟预算内[从本地工作区检出](../../scripts/ci/version-checkout.mjs)目标提交及其祖先。源和副本必须初始干净，提交与树须一致。副本使用独立 Git 目录和分离的 HEAD，不继承源仓库配置或远端。重定向版本后的修改保留为真实工作区差异，不得用作干净候选认证。
+- [逐版本车道](../../scripts/ci/run-group.mjs)在每个版本的 42 分钟预算内[从本地工作区检出](../../scripts/ci/version-checkout.mjs)目标提交及其祖先。Windows 非覆盖率测试按版本临时缓存 Node 编译结果。源与副本须初始干净、提交与树一致。副本独立 Git 目录、分离 HEAD，不继承源配置或远端。重定向版本后的修改保留为真实工作区差异，不得用作干净候选认证。
 - 重构分支的覆盖率、浏览器、Authority 和 Node 26 使用 rc.5，其他分支使用开发 pin。构建工具、锁文件、许可清单和唯一候选双包仍按开发 pin 校验。运行时在临时 checkout 中按精确版本安装并复核解析结果，不改发布支持表。各重构镜像须执行生产组合集成套件，实际安装的行为冒烟还要确认 Worktrees 行接入共享组合。
 - `releases` job 在安装 Playwright Chromium 后依次运行 `pnpm test:panel-browser` 与 `pnpm test:remote-tree-browser`；两者都是真实浏览器证据，不进入 Node 覆盖率。
 - `releases` job 还运行 `pnpm resources:check`、静态 `pnpm resources:gate -- --static`，并在 PR 上用 PR Base 做独立资源 Ratchet 比较。该步骤只证明静态资源治理；动态资源证据门禁要等维护者接受预算后由 Development Pin 车道接入，不能用 CI 绿灯替代资源验收。
