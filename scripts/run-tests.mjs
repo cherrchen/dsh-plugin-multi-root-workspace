@@ -31,7 +31,7 @@ import { ensureBuild } from './lib/artifact-store.mjs'
 import { recordEngineeringEvent } from './lib/engineering-ledger.mjs'
 import { runCommand, terminateGroup } from './lib/spawn-child.mjs'
 import { policyEnvironment, resolveResourcePolicy } from './lib/resource-policy.mjs'
-import { selectGroups } from './lib/test-groups.mjs'
+import { checkProcessCases, groupProcesses, selectGroups } from './lib/test-groups.mjs'
 import {
   aggregateTestReports, atomicWriteJson, readTestReport, reporterIdentity, testEvidence,
 } from './lib/test-evidence.mjs'
@@ -266,7 +266,12 @@ async function main() {
   const results = []
   const reports = []
 
+  const processes = group => groupProcesses(group, process.platform, options.coverage, owner !== undefined)
+  const required = groups.flatMap(processes)
   const runGroup = async group => {
+    for (const part of processes(group)) await runProcess(part)
+  }
+  const runProcess = async group => {
     const started = Date.now()
     const evidence = testEvidence({ group: group.name, scope: 'group', runId: RUN_ID })
     removeReport(evidence.reportPath)
@@ -278,7 +283,7 @@ async function main() {
       ...process.env,
       ...policyEnvironment(policy),
       DSH_TEST_EVIDENCE_ID: JSON.stringify(identity), DSH_CI_VITEST_REPORT: evidence.reportPath,
-      ...(group.kind === 'node' ? { DSH_TEST_GROUP: group.name } : {}),
+      ...(group.kind === 'node' ? { DSH_TEST_GROUP: group.selection ?? group.name } : {}),
       ...(options.coverage
         ? { DSH_COVERAGE_RAW: '1', DSH_COVERAGE_DIR: join(coverageRoot, '.raw', group.name) }
         : { DSH_COVERAGE_RAW: '0' }),
@@ -290,6 +295,7 @@ async function main() {
     const args = [
       ...(group.kind === 'browser' ? ['--config', group.config] : []),
       ...(options.coverage ? ['--coverage'] : []),
+      ...(group.filters ?? []),
       ...options.forwarded,
       `--reporter=${REPORTER}`,
     ]
@@ -301,6 +307,7 @@ async function main() {
       const report = readTestReport(evidence.reportPath, policy)
       if (JSON.stringify(report.identity) !== JSON.stringify(identity)) throw new Error('evidence identity mismatch')
       if (!report.complete || report.cases.length === 0) throw new Error('incomplete or empty evidence')
+      checkProcessCases(group, report.cases)
       reports.push(report)
     } catch (error) { evidenceError = error }
     const code = result.code !== 0 || evidenceError !== undefined ? 1 : 0
@@ -328,12 +335,12 @@ async function main() {
   const failed = results.filter(result => result.code !== 0)
   let aggregationError
   try {
-    const aggregate = aggregateTestReports(reports, groups.map(group => group.name))
+    const aggregate = aggregateTestReports(reports, required.map(group => group.name))
     saveOwnerReport(aggregate, join(
       process.env.DSH_TEST_LOG_DIR ?? join(REPO_ROOT, '.test-logs'), RUN_ID, 'report.json',
     ))
   } catch (error) { aggregationError = error }
-  console.log(`[test] ${groups.length} group(s): ${groups.length - failed.length} passed, ${failed.length} failed`)
+  console.log(`[test] ${required.length} group(s): ${required.length - failed.length} passed, ${failed.length} failed`)
   if (aggregationError !== undefined) console.error(`[test] aggregation failed: ${aggregationError.message}`)
   if (options.coverage) {
     if (failed.length === 0 && aggregationError === undefined) validateCurrentCoverage(groups)

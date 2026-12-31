@@ -5,7 +5,7 @@ import { join, relative, sep } from 'node:path'
 import coverage from 'istanbul-lib-coverage'
 import { describe, expect, it } from 'vitest'
 import { artifactKey, computeDirectoryDigest, ensureBuild } from '../../scripts/lib/artifact-store.mjs'
-import { evaluateThresholds } from '../../scripts/merge-coverage.mjs'
+import { evaluateThresholds, mergeCoverageRecord } from '../../scripts/merge-coverage.mjs'
 import { expandBraces, globToRegExp } from '../../scripts/lib/coverage-glob.mjs'
 import {
   parsePosixProcessTable, parseWindowsProcessTable, summarizeProcessTable,
@@ -13,7 +13,7 @@ import {
 import {
   policyEnvironment, RESOURCE_DEFAULTS, resolveResourcePolicy, workersForGroup,
 } from '../../scripts/lib/resource-policy.mjs'
-import { classifyTestFile, TEST_GROUPS } from '../../scripts/lib/test-groups.mjs'
+import { checkProcessCases, classifyTestFile, groupProcesses, TEST_GROUPS } from '../../scripts/lib/test-groups.mjs'
 import { runtimeTimeout } from '../../scripts/lib/dsh-runtime.mjs'
 import { aggregateTestReports, atomicWriteJson, readTestReport, testEvidence } from '../../scripts/lib/test-evidence.mjs'
 
@@ -194,6 +194,26 @@ describe('test groups', () => {
     expect(new Set(nodeGroups.flatMap(group => group.include)).size).toBe(nodeGroups.flatMap(group => group.include).length)
   })
 
+  it('requires both disjoint Windows integration reports and unique successful Host journeys', () => {
+    const group = TEST_GROUPS.find(row => row.name === 'integration')!
+    const [host, rest] = groupProcesses(group, 'win32', false, true)
+    const file = 'tests/integration/lifecycle-activation.integration.spec.ts'
+    expect(host.filters).toEqual([file])
+    expect(rest.filters).toEqual(['--exclude', file])
+    const cases = ['joint', 'activity'].map(mode => ({
+      file, name: `binds the inspected catalog to the inherited Host (context-${mode}-mode)`, state: 'passed',
+    }))
+    checkProcessCases(host, cases)
+    checkProcessCases(rest, [{ file: 'tests/other.integration.spec.ts' }])
+    expect(() => checkProcessCases(rest, cases)).toThrow()
+    expect(() => checkProcessCases(host, cases.slice(1))).toThrow()
+    expect(() => checkProcessCases(host, [...cases, ...cases])).toThrow()
+    expect(() => checkProcessCases(host, cases.map(row => ({ ...row, state: 'skipped' })))).toThrow()
+    expect(groupProcesses(group, 'linux', false, true)).toEqual([group])
+    expect(groupProcesses(group, 'win32', true, true)).toEqual([group])
+    expect(groupProcesses(group, 'win32', false, false)).toEqual([group])
+  })
+
   it('classifies integration before the plain spec pattern', () => {
     expect(classifyTestFile('tests/remote-profile-guard.integration.spec.ts')).toBe('integration')
     expect(classifyTestFile('tests/roots.spec.ts')).toBe('unit')
@@ -225,6 +245,17 @@ describe('coverage merging', () => {
     const summary = merged.fileCoverageFor('/repo/src/a.ts').toSummary()
     expect(summary.statements.covered).toBe(2)
     expect(summary.statements.total).toBe(2)
+  })
+
+  it('reports both groups and the first conflicting branch without merging their hits', () => {
+    const file = join(process.cwd(), 'src', 'roots.ts')
+    const record = (line: number) => {
+      const loc = { start: { line, column: 1 }, end: { line, column: 3 } }
+      return { ...fileCoverage(file, [true]), branchMap: { 0: { loc, locations: [loc] } }, b: { 0: [1] } }
+    }
+    expect(() => mergeCoverageRecord(file, record(7), record(9), 'unit', 'runtime'))
+      .toThrow(/branchMap differs between groups at #0: unit .*7:1:7:3.* vs runtime .*9:1:9:3/)
+    expect(mergeCoverageRecord(file, record(7), record(7)).b[0]).toEqual([2])
   })
 
   it('fails when a required raw group is missing', () => {

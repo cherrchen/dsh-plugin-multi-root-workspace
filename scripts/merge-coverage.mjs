@@ -91,13 +91,26 @@ function validateRecord(file, record) {
   return record
 }
 
-export function mergeCoverageRecord(file, first, second) {
+function mappingDetail(map, id) {
+  const item = map?.[id]
+  const range = loc => [loc?.start?.line, loc?.start?.column, loc?.end?.line, loc?.end?.column]
+    .map(n => Number.isSafeInteger(n) ? n : '-').join(':')
+  const locations = item ? [item.loc ?? item, ...(item.locations ?? [])].map(range).join(',') : 'missing'
+  return `${Object.keys(map ?? {}).length} entries [${locations}]`
+}
+
+export function mergeCoverageRecord(file, first, second, source = 'previous', group = 'current') {
   validateRecord(file, first)
   validateRecord(file, second)
   const result = { ...second }
   for (const field of ['statementMap', 'fnMap', 'branchMap']) {
     if (!isDeepStrictEqual(first[field], second[field])) {
-      throw new Error(`[coverage] mapping conflict for ${file}: ${field} differs between groups`)
+      const left = first[field]
+      const right = second[field]
+      const id = [...Object.keys(left ?? {}), ...Object.keys(right ?? {})]
+        .find(key => !isDeepStrictEqual(left?.[key], right?.[key]))
+      throw new Error(`[coverage] mapping conflict for ${relativeFile(file)}: ${field} differs between groups` +
+        ` at #${id}: ${source} ${mappingDetail(left, id)} vs ${group} ${mappingDetail(right, id)}`)
     }
   }
   for (const field of ['s', 'f']) {
@@ -111,6 +124,7 @@ export async function mergeCoverageGroups(directory, groups) {
   const rawRoot = join(directory, '.raw')
   const missing = []
   const records = new Map()
+  const sources = new Map()
   for (const group of groups) {
     const rawFile = join(rawRoot, group, 'coverage-final.json')
     if (!existsSync(rawFile)) {
@@ -121,8 +135,11 @@ export async function mergeCoverageGroups(directory, groups) {
     for await (const [file, rawRecord] of readCoverageRecords(rawFile)) {
       const record = validateRecord(file, rawRecord)
       const previous = records.get(file)
-      if (previous) records.set(file, mergeCoverageRecord(file, previous, record))
-      else records.set(file, record)
+      if (previous) records.set(file, mergeCoverageRecord(file, previous, record, sources.get(file), group))
+      else {
+        sources.set(file, group)
+        records.set(file, record)
+      }
       count += 1
     }
     if (count === 0) throw new Error(`[coverage] every raw group file is empty: ${group}`)

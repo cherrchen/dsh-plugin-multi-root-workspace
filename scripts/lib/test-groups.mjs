@@ -136,3 +136,29 @@ export function selectGroups(value) {
     return group
   })
 }
+
+const activation = 'tests/integration/lifecycle-activation.integration.spec.ts'
+
+// One logical heavy group, two serial Vitest processes on the NTFS matrix.
+// Coverage always needs one complete Istanbul map per logical group.
+export function groupProcesses(group, platform, coverage, owned) {
+  if (platform !== 'win32' || !owned || coverage || group.name !== 'integration') return [group]
+  return [
+    { ...group, name: 'integration-activation', selection: group.name, filters: [activation] },
+    { ...group, selection: group.name, filters: ['--exclude', activation] },
+  ]
+}
+
+export function checkProcessCases(group, cases) {
+  if (!group.selection) return
+  const isolated = group.name === 'integration-activation'
+  if (!cases.length || cases.some(row => (row.file.replaceAll('\\', '/') === activation) !== isolated)) {
+    throw new Error('Unexpected activation partition in ' + group.name)
+  }
+  if (isolated) {
+    for (const mode of ['context-joint-mode', 'context-activity-mode']) {
+      const rows = cases.filter(row => row.name.endsWith('binds the inspected catalog to the inherited Host (' + mode + ')'))
+      if (rows.length !== 1 || rows[0].state !== 'passed') throw new Error('Missing or failed activation: ' + mode)
+    }
+  }
+}

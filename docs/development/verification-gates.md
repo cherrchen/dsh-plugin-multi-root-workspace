@@ -81,7 +81,7 @@ execution 的 Native、Enhanced、runtime 及共享内部实现进入 core-auth�
 
 阈值是 2026-12-08 基线向下约 1–2 个百分点的下限，不是目标值。平台专有文件（Windows personal/initiator/ACL、`registry-lease-win32`、`wsl-bridge-entry`）与独立进程入口不进入分组阈值；它们由条件 Windows CI、浏览器配置或冒烟覆盖，不能被 Linux 覆盖率 lane 伪造为已测。
 
-`pnpm test:coverage` 不使用单进程全量运行：`scripts/run-tests.mjs` 让 `unit`、`integration`、`e2e`、`runtime` 各自在独立 Vitest 进程中写 Istanbul `coverage-final.json`（不是原始 V8 执行数据）。`scripts/merge-coverage.mjs` 流式按源文件累加命中次数，执行一次全局门禁，再生成报告；合并前不评估任何分组阈值，任一必需分组失败或原始文件缺失时整条命令失败。`--no-report` 与 `--report-only` 分离渲染阶段，正式验收仍保留 HTML/JSON/summary/LCOV。`DSH_COVERAGE_MERGE=0` 只保留用于调试的单进程模式，不是验收路径。`DSH_TEST_MAX_WORKERS` 默认 `2`，`DSH_HEAVY_CONCURRENCY` 默认 `1`；提高并发不改变阈值。
+`pnpm test:coverage` 不使用单进程全量运行：`scripts/run-tests.mjs` 让 `unit`、`integration`、`e2e`、`runtime` 各自在独立 Vitest 进程中写 Istanbul `coverage-final.json`（不是原始 V8 执行数据）。`scripts/merge-coverage.mjs` 流式按源文件累加命中次数，执行一次全局门禁，再生成报告；合并前不评估分组阈值。缺文件或组失败即失败，映射冲突报组名及首差位置并失败。`--no-report` 与 `--report-only` 分离渲染阶段，正式验收仍保留 HTML/JSON/summary/LCOV。`DSH_COVERAGE_MERGE=0` 只保留用于调试的单进程模式，不是验收路径。`DSH_TEST_MAX_WORKERS` 默认 `2`，`DSH_HEAVY_CONCURRENCY` 默认 `1`；提高并发不改变阈值。
 
 CI：
 
@@ -96,7 +96,7 @@ CI：
 
 ## 检查与预期结果
 
-联合激活使用两次独立安装。context-joint-mode 验证跨功能目录与撤销，context-activity-mode 在连续会话中验证 Review 重放、迟到结果与授权代次变化。两例分别核验 21 和 7 次变更，不合并为一次运行证据。非 Windows 每例限 60 秒。Windows 的 NTFS 实跑按阶段计时，每段限 60 秒。目录旅程分为审查、目录、请求和撤销清退四段，活动旅程分为审查、工具派发、重新授权、同号冲突和重放清退五段。父进程按序核对同一 Host 的完成标记，缺失即失败。每例外层上限分别为 240 和 300 秒，单操作期限和 CI 作业预算不变。Windows 双包冒烟使用运行器临时目录部署 CLI 和配置，避免短路径别名影响模块身份。CLI 缺少独立受管观察时，认证仍阻塞。
+联合激活使用两次独立安装。context-joint-mode 验证跨功能目录与撤销，context-activity-mode 在连续会话中验证 Review 重放、迟到结果与授权代次变化。两例分别核验 21 和 7 次变更，不合并为一次运行证据。非 Windows 每例限 60 秒。Windows 每段限 60 秒。目录旅程分为审查、目录、请求和撤销清退四段，活动旅程分为审查、工具派发、重新授权、同号冲突和重放清退五段。父进程按序核对同一 Host 的完成标记，缺失即失败。每例外层上限分别为 240 和 300 秒，单操作期限和 CI 作业预算不变。Windows 双包冒烟使用运行器临时目录部署 CLI 和配置，避免短路径别名影响模块身份。CLI 缺少独立受管观察时，认证仍阻塞。
 
 - `pnpm test:coverage` 在四个分组全部通过后合并结果，打印全局与分组摘要。低于任一阈值、分组失败或原始文件缺失时退出 1，错误行点名具体 glob。
 - 合并门禁通过后执行 `coverage:denominator`。以当前检出的 `analyzeCoverageMap()` 生产文件清单为准，按开发 pin 的静态排除规则划分 `required` 和 `excluded`，两者之和须等于 `total`。每个必需文件都须在合并后的 Istanbul 报告中有记录，零命中也计入分母。静态排除项（独立进程入口、上游副本、当前 pin 非活跃的 Auto Review 代际）须对应真实生产文件，即使出现在报告中也不计入分母。缺少必需文件、出现清单外记录、排除项过期或临时豁免非空均失败。`vitest.config.ts` 与审计共用 [覆盖率分母规则](../../scripts/lib/coverage-denominator.mjs)。

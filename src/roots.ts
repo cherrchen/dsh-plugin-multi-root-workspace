@@ -278,6 +278,12 @@ export class RootValidationError extends Error {
   }
 }
 
+// A direct imported call in a default argument gets different V8 source
+// ranges in SSR and jsdom. Keep the call local and resolve HOME on each use.
+function systemHome(): string {
+  return homedir()
+}
+
 /**
  * Expand the one shell shorthand an operator may reasonably type, and nothing
  * else: a leading `~` (alone or as `~/…`). Every other relative spelling is
@@ -287,7 +293,7 @@ export class RootValidationError extends Error {
  * @param home - the home directory to expand against; defaults to `os.homedir()`.
  * @returns the expanded path (still unvalidated).
  */
-export function expandRootInput(raw: string, home: string = homedir()): string {
+export function expandRootInput(raw: string, home: string = systemHome()): string {
   const trimmed = raw.trim()
   if (trimmed === '~') return home
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return join(home, trimmed.slice(2))
