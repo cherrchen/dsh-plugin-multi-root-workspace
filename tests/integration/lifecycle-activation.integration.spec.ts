@@ -370,10 +370,11 @@ describe('S6-4 real activation and migration', () => {
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-context', 'native-context-home', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', exerciseActivation, 60_000)
 
   for (const variant of ['context-home-mode', 'context-joint-mode', 'context-activity-mode']) {
-    // NTFS runs the same live Host through several separately timed phases.
+    // Continuous journeys use one live Host across all timed phases.
     const phases = activationPhases(variant)
+    const staged = process.platform === 'win32' || (process.platform === 'darwin' && variant !== 'context-home-mode')
     it(`binds the inspected catalog to the inherited Host (${variant})`,
-      () => exerciseActivation(variant), process.platform === 'win32' ? (phases.length + 1) * 60_000 : 60_000)
+      () => exerciseActivation(variant), staged ? (phases.length + 1) * 60_000 : 60_000)
   }
 
   async function exerciseActivation(variant: string) {
