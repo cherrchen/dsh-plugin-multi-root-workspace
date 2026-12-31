@@ -12,7 +12,8 @@ import { getProductionRuntime } from '../../src/production/runtime.ts'
 type Ports = NonNullable<ReturnType<typeof supervisedFiles>>
 
 export async function jointContext(ctx: Context, origin: OriginRef, extra: string, files: Omit<Ports, 'skills'>,
-  skills: Ports['skills'], command: (input: string) => Promise<boolean>, refused: (path: string) => Promise<boolean>, activity: boolean) {
+  skills: Ports['skills'], command: (input: string) => Promise<boolean>, refused: (path: string) => Promise<boolean>, activity: boolean,
+  completed: (phase: string) => void) {
   const runtime = await getProductionRuntime(ctx)
   if (!runtime.ok) throw new Error('joint-host')
   const { context, ops, lsp } = runtime.value.composition
@@ -126,10 +127,11 @@ export async function jointContext(ctx: Context, origin: OriginRef, extra: strin
   update(true)
   update(false)
   if (await assertCurrent().then(() => true, () => false)) throw new Error('joint-review-generation')
+  completed('review')
   // Replay and late-result probes share the same live Agent sessions for
   // their entire history. Keep the catalog journey on its own installation.
   if (activity) {
-    await (await import('./inherited-review-ops.ts')).reviewWhileEnabled(ctx, session.header.cwd!, extra, update, command)
+    await (await import('./inherited-review-ops.ts')).reviewWhileEnabled(ctx, session.header.cwd!, extra, update, command, completed)
   } else {
     // Exercise both replacement generations here too. No simulated receipts.
     if (!await command('remove 1') || !await command('add "' + extra + '" --read-only') ||

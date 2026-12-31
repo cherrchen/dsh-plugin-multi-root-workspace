@@ -11,7 +11,7 @@ import { installedAuthority } from '../../src/production/installed-authority.ts'
 import { executeTool } from './tool-executor.ts'
 
 export async function reviewWhileEnabled(ctx: Context, primary: string, extra: string, update: (on: boolean) => void,
-  command: (input: string) => Promise<boolean>) {
+  command: (input: string) => Promise<boolean>, completed: (phase: string) => void) {
   const session = createTestSession(ctx, 'review-live' as never, { meta: { cwd: primary } })
   const agent = { id: session.id, session, ctx } as Agent
   const leave = ctx.agents.enter(agent)
@@ -67,6 +67,7 @@ export async function reviewWhileEnabled(ctx: Context, primary: string, extra: s
       if (!observed) throw new Error('joint-ops-preflight')
       if (!JSON.stringify(refused).includes('standing Session limits are not proved')) throw new Error('joint-ops-limits')
       process.stderr.write('joint-ops reviewer=pre-execute admissions=' + observed + ' model=absent body=blocked\n')
+      completed('dispatch')
     } finally { facade.admitExecution = admit }
     // A first call can finish before its Session result is published.
     // Hold the original lookup, or an independent control read when the
@@ -145,6 +146,7 @@ export async function reviewWhileEnabled(ctx: Context, primary: string, extra: s
       if (!reviewed.constraints.some(row => row.text.includes('replacement activity')) ||
         reviewed.constraints.some(row => row.text.includes('active only'))) throw new Error('joint-fresh-activity')
       process.stderr.write('joint-fresh previous-step=old write=new active=new old=absent\n')
+      completed('regrant')
       const issue = async (id: string, directory: string, failure?: 'write' | 'edit') => {
         const dir = join(extra, directory)
         mkdirSync(dir)
@@ -221,6 +223,7 @@ export async function reviewWhileEnabled(ctx: Context, primary: string, extra: s
         const message = createToolResultMessage({ callId: callId as never, content: [{ type: 'text', text: text || 'missing' }], isError })
         return () => late.append('tool/result', { turn: 4, step: 1, message }, { surfaceOp: 'append', sourceEventSeqs: [seq] })
       }
+      completed('collisions')
       const oldRead = await read('old-read')
       const missingRead = await read('missing-read', true)
       oldRead()

@@ -193,11 +193,14 @@ export async function inheritedEnhancedFixture(base: string) {
         if (!managedView.ok || managedRow?.member.id !== member || managedRow.aliasId !== 'extra-root' ||
           managedRow.skillsEnabled !== false || managedRow.member.access !== 'read-write') throw new Error('management view missed the edits')
       }
+      const completed = (phase: string) => writeFileSync(join(base, 'completed-' + phase), '', { flag: 'wx' })
       const afterRemoval = joint ? await (await import('./inherited-joint.ts')).jointContext(
         ctx, ref.value, extra, files, skills, async input => (await command(input))?.kind === 'success',
-        async target => !!(await write('denied', target)).isError, activity) : undefined
+        async target => !!(await write('denied', target)).isError, activity, completed) : undefined
+      if (joint && !activity) completed('catalog')
       const checkContext = (contextTest && !activity) || process.argv[5] === 'skills-mode'
         ? await (await import('./inherited-context.ts')).exerciseContext(ctx, session, ref.value, extra, contextTest, contextHome ? join(base, 'context-home') : undefined, joint) : undefined
+      if (joint && !activity) completed('request')
       let checkRevoked: Awaited<ReturnType<typeof checkEdits>> | undefined
       if (process.argv[5] === 'switch-mode') {
         await checkWriteParents(ctx, extra, (file, content) => write(content, file))

@@ -60,6 +60,39 @@ function activationFixture() {
   return { base, cleanups, dispose }
 }
 
+function jointPhases(variant: string) {
+  return variant === 'context-activity-mode'
+    ? ['review', 'dispatch', 'regrant', 'collisions']
+    : ['review', 'catalog', 'request']
+}
+
+// Only a completed, expected checkpoint advances the deadline. No heartbeat,
+// retries or child restarts. Keep the test's original start for the first phase.
+async function timedReady(ready: Promise<boolean>, base: string, phases: string[], start: number) {
+  let index = 0
+  const check = () => {
+    const now = performance.now()
+    if (now - start >= 60_000) throw new Error('Activation timed out before ' + (phases[index] ?? 'Ready'))
+    while (index < phases.length && existsSync(join(base, 'completed-' + phases[index]))) {
+      process.stderr.write(`activation phase=${phases[index]} elapsedMs=${Math.round(now - start)}\n`)
+      index++
+      start = now
+    }
+  }
+  let timer: ReturnType<typeof setInterval> | undefined
+  try {
+    const expired = new Promise<never>((_, reject) => {
+      timer = setInterval(() => {
+        try { check() } catch (error) { reject(error) }
+      }, 100)
+    })
+    const result = await Promise.race([ready, expired])
+    check()
+    if (result) expect(index).toBe(phases.length)
+    return result
+  } finally { clearInterval(timer) }
+}
+
 function must<T>(result: { ok: true; value: T } | { ok: false; error: { code: string; message: string } }): T {
   if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
   return result.value
@@ -155,6 +188,16 @@ function runClaimChild(cleanups: Cleanup[], script: string, config: unknown) {
 }
 
 describe('S6-4 real activation and migration', () => {
+  it('rejects late or missing activation checkpoints even on a successful Ready', async () => {
+    const { base } = activationFixture()
+    const phases = jointPhases('context-joint-mode')
+    writeFileSync(join(base, 'completed-request'), '')
+    await expect(timedReady(Promise.resolve(true), base, phases, performance.now())).rejects.toThrow()
+    writeFileSync(join(base, 'completed-review'), '')
+    await expect(timedReady(Promise.resolve(true), base, phases, performance.now() - 60_000))
+      .rejects.toThrow('Activation timed out before review')
+  })
+
   it('rejects a near-name root in the runtime body even when snapshot metadata is correct', async () => {
     const { matchesRuntimeTopology } = await import('../support/inherited-request.ts')
     const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
@@ -322,8 +365,17 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'context-activity-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
-    'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-context', 'native-context-home', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+    'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-context', 'native-context-home', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', exerciseActivation, 60_000)
+
+  for (const variant of ['context-joint-mode', 'context-activity-mode']) {
+    // NTFS runs the same live Host through several separately timed phases.
+    const phases = jointPhases(variant)
+    it(`binds the inspected catalog to the inherited Host (${variant})`,
+      () => exerciseActivation(variant), process.platform === 'win32' ? (phases.length + 1) * 60_000 : 60_000)
+  }
+
+  async function exerciseActivation(variant: string) {
     const { base, cleanups } = activationFixture()
     const timingStart = performance.now()
     const markWorktree = (step: string) => {
@@ -681,7 +733,9 @@ describe('S6-4 real activation and migration', () => {
         // The synchronous claim is complete. The parent still checks the
         // prepared, assembled, ready and opening phases before dispatch.
         revokeAtOpening = variant === 'loss-mode'
-        const ready = await successor.ready
+        const ready = joint
+          ? await timedReady(successor.ready, base, jointPhases(variant), timingStart)
+          : await successor.ready
         const path = join(fixture.outside, 'enhanced.txt')
         if (variant === 'mixed-mode' || variant === 'loss-mode') {
           if (variant === 'loss-mode') expect(successorChecks).toBe(4)
@@ -1202,7 +1256,7 @@ describe('S6-4 real activation and migration', () => {
       expect(() => supervisor.start()).toThrow('installation-continuity-unknown')
       markWorktree('verified')
     } finally { await supervisor.close() }
-  }, 60_000)
+  }
 
   it('passes the installed Profile only through child IPC and selects SQLite before the Registry opens JSON', async () => {
     const { base } = activationFixture()
