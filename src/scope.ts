@@ -16,6 +16,7 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/scope
  */
 
+import { managedPrompt } from './production/managed-prompt.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { statSync } from 'node:fs'
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -31,6 +32,7 @@ import { primaryKey, type RootAccess } from './roots.ts'
 import {
   currentRegistryOperation, operationFrameState, rememberOperationProfile, operationPermitsProfile,
 } from './registry-operation.ts'
+import { assemblySession } from './compat/assembly-session.ts'
 import { aroundTool, nativeToolEnvironmentRefusal } from './compat/tool-context.ts'
 import { policyOriginRoot } from './compat/session-directory.ts'
 import { opsDispatchBarrier, opsSpawnPermitted } from './compat/ops-tools.ts'
@@ -658,6 +660,16 @@ export class MultiRootScopeService extends Service {
           const session = assembly.agent?.session
           if (session === undefined) return ''
           const policy = scope.sandboxPolicy.resolve({ session })
+          const managed = assembly.agent && managedPrompt(scope, assembly.agent,
+            assemblySession(assembly), assembly.signal)
+          if (managed !== undefined) {
+            if (managed) return managed
+            const safety = this.resolveSnapshot(policy.mode, session.header.cwd ?? policy.workspaceRoot, [],
+              managed !== null && this.registryAuthority === 'available')
+            return renderWorkspaceRootsContext({ platform: process.platform, mode: policy.mode, primaryRoot: safety.primaryRoot,
+              roots: [], cappedTools: [], authority: safety.authority,
+              ...(safety.protectedHome === undefined ? {} : { protectedHome: safety.protectedHome }) })
+          }
           const resolved = this.snapshot(policy)
           // Zero roots normally contributes nothing — except while the
           // registry authority is unavailable (Full-access is enforced as

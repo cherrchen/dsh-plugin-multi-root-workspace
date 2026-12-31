@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { listToolDefinitions } from './support/tool-executor.ts'
 import { provideReadySshProfile } from './support/ssh-profile.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { apply as applyRemoteTools, Config as RemoteToolsConfig, inject } from '../src/remote/tools.ts'
@@ -32,6 +33,9 @@ vi.mock('../src/remote/ssh-environment.ts', async (importOriginal) => {
       if (probe.remotes === undefined || probe.backends === undefined) throw new Error('test fake remotes not installed')
       super(options.manifest, probe.remotes, probe.backends)
       probe.personalMounts++
+    }
+    async openFilesSftp(environmentId: string) {
+      return { ...await this.openSftp(environmentId), live: () => true }
     }
     rebind(manifest: unknown) {
       Object.assign(this, { deployment: manifest })
@@ -88,12 +92,13 @@ const BROKER = { socketPath: '/broker/broker.sock', brokerUid: 999, credentialRo
 
 async function mountRow(
   options: {
+    withPanel?: boolean
     remote?: { enabled?: boolean; personalPath?: string; credentialRoot?: string }
     config?: { enabled?: boolean; broker?: boolean; mode?: 'personal' | 'team' | 'hardened' }
   } = {},
 ): Promise<{ hooks: () => SwitchHooks | undefined; live: { enabled: boolean; mode?: string; team?: Record<string, unknown> } }> {
   world = await mountRemoteTools(fixture, {
-    withTools: false,
+    withTools: false, withPanel: options.withPanel ?? false,
     remote: { personalPath: join(fixture.base, 'personal.json'), credentialRoot: join(fixture.base, 'cred'), ...options.remote },
   })
   provideReadySshProfile(world.ctx, fixture.base, world.ctx.multiRootCompat.report.release!)
@@ -208,6 +213,83 @@ describe.skipIf(process.platform === 'win32')('the remote-tools live switch', ()
     await expect.poll(() => world!.call('remote_copy', localToLocal))
       .toMatchObject({ status: 'failed', code: 'direction-unsupported' })
     expect(probe.personalMounts).toBe(1)
+  })
+
+  gated(`detaches a busy Files service and mounts a new one through Settings${gateSkipped}`, async () => {
+    const personalPath = join(fixture.base, 'remote-personal.json')
+    const credentialRoot = join(fixture.base, 'cred')
+    writeFileSync(personalPath, JSON.stringify({
+      schemaVersion: 1, revision: 0,
+      environments: [{
+        environmentId: 'build', platform: 'linux',
+        endpoint: { hostname: 'build.internal', port: 22, user: 'builder' },
+        credential: { kind: 'ssh-config', alias: 'build-host' },
+        hostKey: `SHA256:${'A'.repeat(43)}`, helper: null,
+        workspace: '/srv/root',
+        transfer: { maxBytes: 1024 * 1024, timeoutMs: 10_000 },
+      }],
+      bindings: [{
+        primary: fixture.workspace, environmentId: 'build', rootId: 'app', path: '/srv/root',
+        actions: ['read', 'write', 'exec'], directoryListing: 'stable-path',
+        transfers: [
+          { direction: 'import', peer: { environmentId: 'local', rootId: 'primary' } },
+          { direction: 'export', peer: { environmentId: 'local', rootId: 'primary' } },
+        ],
+      }],
+    }), { mode: 0o600 })
+    const { hooks, live } = await mountRow({
+      withPanel: true, remote: { enabled: false, personalPath, credentialRoot },
+      config: { enabled: false, broker: false, mode: 'personal' },
+    })
+    await expect.poll(() => hooks(), { timeout: 2_000 }).not.toBeUndefined()
+    world!.remotes.get('build')!.seed('/srv/root/src/a.txt', 'personal bytes\n')
+
+    live.enabled = true
+    hooks()!.onChange()
+    await expect.poll(() => world!.stack.registry.remoteStatus.state, { timeout: 5_000 }).toBe('ready')
+    expect(world!.stack.registry.remoteMode).toBe('personal')
+    // The plane becomes ready before the personal manager installs the verifier and tools.
+    await expect.poll(() => world!.call('remote_copy', localToLocal), { timeout: 5_000 })
+      .toMatchObject({ status: 'failed', code: 'direction-unsupported' })
+    // Personal custody never talks to a broker.
+    expect(probe.attest).not.toHaveBeenCalled()
+
+    await registerRemote(world!, 'build', 'app')
+
+    const registry = world!.stack.registry
+    const old = registry.remoteFilesService!
+    const tools = () => listToolDefinitions(world!.ctx, world!.agent).map(tool => tool.name)
+    expect(tools()).toEqual(expect.arrayContaining(['remote_copy', 'remote_bash']))
+    const sessionId = world!.session.id
+    const view = await world!.panel('remotes', { sessionId })
+    const endpoints = (view.value as { endpoints: { rootId: string; browseAuthorization?: string }[] }).endpoints
+    const authorization = endpoints.find(row => row.rootId === 'app')!.browseAuthorization!
+    expect(authorization).toMatch(/^[0-9a-f]{64}$/)
+    const req = { sessionId, environmentId: 'build', rootId: 'app', relativePath: '', authorization }
+    const remote = world!.remotes.get('build')!
+    remote.hangReaddir = true
+    const pending = world!.panel('remoteFiles.list', req)
+    try {
+      await vi.waitFor(() => expect(remote.sftpCalls).toContain('readdir /srv/root'))
+      live.enabled = false
+      hooks()!.onChange()
+      await expect(pending).resolves.toMatchObject({ ok: false, error: { code: 'provider-unavailable' } })
+      await expect.poll(() => registry.remoteStatus.state).toBe('disabled')
+      expect(registry.remoteFilesService).toBeUndefined()
+      expect(tools()).not.toContain('remote_copy')
+      expect(tools()).not.toContain('remote_bash')
+      const before = remote.sftpCalls.length
+      await expect(old.list(req)).rejects.toMatchObject({ code: 'provider-unavailable' })
+      await expect(world!.panel('remoteFiles.list', req)).resolves.toMatchObject({ ok: false, error: { code: 'provider-unavailable' } })
+      expect(remote.sftpCalls.length).toBe(before)
+    } finally { remote.hangReaddir = false }
+    live.enabled = true
+    hooks()!.onChange()
+    await expect.poll(() => registry.remoteFilesService).toBeDefined()
+    expect(registry.remoteFilesService).not.toBe(old)
+    expect(probe.personalMounts).toBe(2)
+    expect(tools()).toEqual(expect.arrayContaining(['remote_copy', 'remote_bash']))
+    await expect(old.list(req)).rejects.toMatchObject({ code: 'provider-unavailable' })
   })
 
   gated(`keeps a running personal copy through unrelated binding and connection saves${gateSkipped}`, async () => {

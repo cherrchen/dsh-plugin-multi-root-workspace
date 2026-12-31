@@ -53,9 +53,9 @@ describe('public LSP routing', () => {
     const { query } = await lsp()
     const foreign = join(fixture.base, 'foreign'); mkdirSync(foreign)
     const path = join(fixture.outside, 'same.ts')
-    expect(await query(path, foreign)).toMatchObject({ hover: { contents: expect.stringContaining(`"workspaceRoot":${JSON.stringify(foreign)}`) } })
+    await expect(query(path, foreign)).rejects.toMatchObject({ code: 'lsp-workspace-unproven' })
     ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [])
-    expect(await query(path)).toMatchObject({ hover: { contents: expect.stringContaining(`"workspaceRoot":${JSON.stringify(fixture.workspace)}`) } })
+    await expect(query(path)).rejects.toMatchObject({ code: 'lsp-workspace-unproven' })
   })
   it('restores the actual service method when the row unloads', async () => {
     const { fiber, query } = await lsp()
@@ -75,7 +75,7 @@ describe('public LSP routing', () => {
     renameSync(fixture.outside, join(fixture.base, 'saved'))
     const other = join(fixture.base, 'other'); mkdirSync(other); writeFileSync(join(other, 'same.ts'), '')
     symlinkSync(other, fixture.outside, 'dir')
-    expect(await query('../out/same.ts')).toMatchObject({ hover: { contents: expect.stringContaining(`"workspaceRoot":${JSON.stringify(fixture.workspace)}`) } })
+    await expect(query('../out/same.ts')).rejects.toMatchObject({ code: 'lsp-workspace-unproven' })
   })
 })
 
@@ -597,10 +597,11 @@ it('routes concurrent effective cwd queries using each calling session origin, n
     await new Promise(resolve => setTimeout(resolve, 5))
     return query(file, nested)
   })
-  const [first, second] = await Promise.all([request(fixture.workspace, '../same.ts'), request(other, '../same.ts')])
+  const [first] = await Promise.all([
+    request(fixture.workspace, '../same.ts'),
+    expect(request(other, '../same.ts')).rejects.toMatchObject({ code: 'lsp-workspace-unproven' }),
+  ])
   expect(first).toMatchObject({ hover: { contents: expect.stringContaining(`"workspaceRoot":${JSON.stringify(canonicalPath(fixture.outside))}`) } })
-  expect(second).toMatchObject({ hover: { contents: expect.stringContaining(`"workspaceRoot":${JSON.stringify(other)}`) } })
-  expect(second).toMatchObject({ hover: { contents: expect.stringContaining(`"filePath":${JSON.stringify(join(fixture.outside, 'same.ts'))}`) } })
 })
 
 it('uses the policy fallback for a session without origin metadata instead of authorizing its effective cwd', async () => {
@@ -610,8 +611,8 @@ it('uses the policy fallback for a session without origin metadata instead of au
   const result = await waterfall('tools/execute', { agent: { session: { header: {} } } }, async () => query('same.ts', fixture.outside))
   expect(result).toMatchObject({ hover: { contents: expect.stringContaining(`"workspaceRoot":${JSON.stringify(canonicalPath(fixture.outside))}`) } })
   ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [])
-  const removed = await waterfall('tools/execute', { agent: { session: { header: {} } } }, async () => query('same.ts', fixture.outside))
-  expect(removed).toMatchObject({ hover: { contents: expect.stringContaining(`"workspaceRoot":${JSON.stringify(fixture.workspace)}`) } })
+  await expect(waterfall('tools/execute', { agent: { session: { header: {} } } }, async () => query('same.ts', fixture.outside)))
+    .rejects.toMatchObject({ code: 'lsp-workspace-unproven' })
 })
 
 describe('routed additional-root search', () => {

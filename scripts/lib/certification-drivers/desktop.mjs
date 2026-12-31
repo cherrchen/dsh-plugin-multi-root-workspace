@@ -30,6 +30,7 @@ import { openTarGz } from '../tar.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
 import { runCommand } from '../spawn-child.mjs'
 import { ownedDescendants, processSurvivor, superviseTermination } from '../process-supervisor.mjs'
+import { ordinaryLaunchChecks } from './activation.mjs'
 import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
 
 export const HOST = 'desktop'
@@ -3652,6 +3653,7 @@ export async function runCase(context = {}) {
     const cleanupResult = removeOwnedPaths(createdPaths)
     cleanup = { ok: cleanupResult.ok && (launch === undefined), removed: cleanupResult.removed, failures: cleanupResult.failures }
     addEvent('desktop-driver', 'cleanup', 'all scratch directories and child processes are cleaned up', cleanup.ok ? 'clean' : 'incomplete', cleanup.ok ? 'pass' : 'fail')
+    checks.push(...ordinaryLaunchChecks('desktop', context.mode))
     const statusChecks = missingRequiredCaseChecks(
       checks,
       caseId,

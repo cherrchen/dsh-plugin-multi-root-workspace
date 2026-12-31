@@ -119,6 +119,11 @@ async function installedFormatVersion(): Promise<number | undefined> {
  *   user-visible context instead of reporting a misconfigured composition.
  */
 export async function createInstructionMessage(input: InstructionMessageInput): Promise<UserMessage> {
+  return (await loadInstructionMessageFactory())(input)
+}
+
+/** Load optional peers before a managed delivery commits its ledger. */
+export async function loadInstructionMessageFactory(): Promise<(input: InstructionMessageInput) => UserMessage> {
   let module: LlmModule
   try {
     // A literal specifier on purpose, and dynamic on purpose: this is an
@@ -134,17 +139,14 @@ export async function createInstructionMessage(input: InstructionMessageInput): 
     )
   }
   const create = module.createUserMessage as CreateInstructionMessage
-  // Normalize the message through the shared feature implementation before it
-  // reaches the optional upstream constructor.
-  const canonical = buildPackageInstructionMessage({
-    text: input.text,
-    plugin: input.plugin,
-    path: '',
-  })
-  return create({
-    content: [{ type: 'text', text: canonical.content }],
-    source: instructionSource(canonical.plugin, await installedFormatVersion()),
-  })
+  const version = await installedFormatVersion()
+  return input => {
+    const canonical = buildPackageInstructionMessage({ text: input.text, plugin: input.plugin, path: '' })
+    return create({
+      content: [{ type: 'text', text: canonical.content }],
+      source: instructionSource(canonical.plugin, version),
+    })
+  }
 }
 
 /** The source object the installed format will persist. */

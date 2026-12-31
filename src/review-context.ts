@@ -38,6 +38,8 @@ import {
   type FeatureScope,
   type RootLiveSession,
 } from './production/root-gate.ts'
+import { installedAuthority } from './production/installed-authority.ts'
+import { managedReviewInput } from './production/managed-review.ts'
 import type { RootStatus } from './roots.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -157,7 +159,7 @@ export class MultiRootReviewContext extends Service {
     })
   }
 
-  private prepare(exec: ReviewExecution, signal: AbortSignal): { input: ReviewContextBuildInput; live: RootLiveSession } {
+  private prepare(exec: ReviewExecution, signal: AbortSignal): ReviewContextBuildInput | Promise<ReviewContextBuildInput> {
     signal.throwIfAborted()
     // A non-local environment target runs outside every fence this context
     // describes; refuse before gathering local constraints for it.
@@ -184,6 +186,7 @@ export class MultiRootReviewContext extends Service {
     const sessionRef: ReviewSessionRef = {
       header: typeof session.header.cwd === 'string' ? { cwd: session.header.cwd } : null,
     }
+    const managed = installedAuthority(this.ctx)
     const rootGate = createRootFeatureGate(this.ctx)
     const gate: FeatureGate = {
       run: (request, budget, body) => rootGate.run(request, budget, body),
@@ -265,15 +268,16 @@ export class MultiRootReviewContext extends Service {
       environmentKind: 'local',
       opsToken: startOpsToken,
       readOpsToken: () => encodedOps(opsCompatibilityToken(this.ctx)),
+      readOpsEpoch: () => this.ctx.get('multiRootOpsCompatibility')?.status().generation.toString(),
       registry,
       budget: { signal, deadlineMonoMs: Number.POSITIVE_INFINITY },
       maxBytes: DEFAULT_MAX_BYTES,
       gate,
       instructionSource,
       nativeInstructionFingerprint: nativeInstructionFingerprint(session),
-      nativeInstructionProvenance: this.ctx.multiRootInstructions.knownRoots(session),
+      nativeInstructionProvenance: managed ? [] : this.ctx.multiRootInstructions.knownRoots(session),
     }
-    return { input, live }
+    return managed ? managedReviewInput(this.ctx, live, exec, input) : input
   }
 
   private rootContext(snapshot: ReviewContextSnapshot): ReviewContext {
@@ -316,7 +320,8 @@ export class MultiRootReviewContext extends Service {
   }
 
   async build(exec: ReviewExecution, signal: AbortSignal): Promise<ReviewContext> {
-    const { input } = this.prepare(exec, signal)
+    const prepared = this.prepare(exec, signal)
+    const input = prepared instanceof Promise ? await prepared : prepared
     const built = await buildReviewContext(input)
     if (!built.ok) throwReviewFailure(built.error, signal)
     const context = this.rootContext(built.value)
@@ -325,7 +330,11 @@ export class MultiRootReviewContext extends Service {
   }
 
   async assertCurrent(exec: ReviewExecution, snapshot: ReviewContext, signal: AbortSignal): Promise<void> {
-    const { input } = this.prepare(exec, signal)
+    const prepared = this.prepare(exec, signal)
+    const input = prepared instanceof Promise ? await prepared : prepared
+    if (installedAuthority(this.ctx) && !this.packageSnapshots.has(snapshot)) {
+      throw new Error('review-context: the snapshot belongs to a different reviewer lifetime')
+    }
     const stored = this.packageSnapshots.get(snapshot)
       ?? ({ fingerprint: snapshot.fingerprint } as ReviewContextSnapshot)
     const result = await assertReviewContextCurrent(input, stored)

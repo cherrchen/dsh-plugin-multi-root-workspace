@@ -32,10 +32,10 @@ import {
   IconClose,
   IconWorkspaceTree,
 } from '../compat/client-icons.ts'
-import { errorKeyOf, PanelError } from './panel-client.ts'
+import { changeMessage, errorKeyOf, PanelError } from './panel-client.ts'
 import { noticeStyle, useNoticePlacement } from './notice-placement.ts'
 import { onWorktreePromptRequest } from './worktree-prompt-bus.ts'
-import type { WorktreeClient } from './worktree-client.ts'
+import { InterruptedResolve, type WorktreeClient } from './worktree-client.ts'
 import type { Translate } from './WorkspaceFoldersAction.tsx'
 
 /** The composed props of the overlay occupant. */
@@ -178,7 +178,9 @@ function skippedKeys(
 export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
   const { client, sessionId, subscribeSession, t, previewOnly } = props
   const { readEnabled, subscribeEnabled } = props
-  const [currentSession, setCurrentSession] = useState<string | undefined>(() => sessionId())
+  const [activation, setActivation] = useState(() => ({ session: sessionId() }))
+  const currentSession = activation.session
+  const active = useRef(activation)
   const [notice, setNotice] = useState<NoticeState | undefined>(undefined)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [rows, setRows] = useState<readonly WorktreePromptView[] | undefined>(undefined)
@@ -186,6 +188,7 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
   const [rowErrors, setRowErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [skippedCount, setSkippedCount] = useState(0)
   const [busy, setBusy] = useState(false)
+  const [receipt, setReceipt] = useState<PanelError['change']>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [laterMode, setLaterMode] = useState<DialogLaterMode>('until-new-worktree')
   const [laterOpen, setLaterOpen] = useState(false)
@@ -201,17 +204,22 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
   const placement = useNoticePlacement(notice !== undefined)
 
   const mounted = useRef(true)
-  /** The session whose activation already consumed its one automatic check. */
-  const checkedSession = useRef<string | undefined>(undefined)
-  /** The session the last activation effect observed; undefined until mounted. */
-  const observedSession = useRef<{ readonly value: string | undefined } | undefined>(undefined)
+  const checkedSession = useRef<typeof activation | undefined>(undefined)
+  // Revisions are opaque. A poll issued before a successful decision cannot
+  // replace its view, even when the two responses arrive in reverse order.
+  const decisionGeneration = useRef(0)
   /**
    * The freshness token of everything the UI currently owns. A result whose
    * epoch is not current — session switched, switch turned off, Dialog closed —
    * must never move the UI.
    */
   const workEpoch = useRef(0)
-  const freshAbort = useRef<AbortController | undefined>(undefined)
+  // Only the passive fresh read can drain across a session switch. Aborting
+  // fetch would settle the client before the Host releases its busy slot.
+  const freshQueries = useRef(new Map<string, ReturnType<WorktreeClient['prompt']>>())
+  const readLifetime = useRef(new AbortController())
+  const activationAbort = useRef<AbortController | undefined>(undefined)
+  const pendingDecision = useRef<{ epoch: number; done: ReturnType<WorktreeClient['resolve']> } | undefined>(undefined)
   const dialogAbort = useRef<AbortController | undefined>(undefined)
   /** The session the Dialog was opened for; it is never anything else. */
   const dialogSession = useRef<string | undefined>(undefined)
@@ -236,35 +244,23 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
 
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    if (readLifetime.current.signal.aborted) readLifetime.current = new AbortController()
+    return () => {
+      mounted.current = false
+      checkedSession.current = undefined
+      readLifetime.current.abort()
+      activationAbort.current?.abort()
+      dialogAbort.current?.abort()
+    }
   }, [])
 
   // Both signals are read live: a subscription callback may run between renders.
   useEffect(() => { sessionIdRef.current = sessionId; readEnabledRef.current = readEnabled })
 
-  // The session share changes independently of this component; the overlay
-  // must follow the live session, never a value captured at mount time.
-  useEffect(() => {
-    const update = (): void => { setCurrentSession(sessionId()) }
-    update()
-    return subscribeSession(update)
-  }, [sessionId, subscribeSession])
-
-  // A session change ends everything the previous session's UI owned: abort
-  // both in-flight requests, hide the notice and the Dialog, and forget the
-  // Dialog's transient state. The next session gets its own activation below.
-  useEffect(() => {
-    const session = currentSession
-    const previous = observedSession.current
-    if (previous === undefined) {
-      observedSession.current = { value: session }
-      return
-    }
-    if (previous.value === session) return
-    observedSession.current = { value: session }
+  const invalidate = useCallback(() => {
     workEpoch.current += 1
-    freshAbort.current?.abort()
-    freshAbort.current = undefined
+    activationAbort.current?.abort()
+    activationAbort.current = undefined
     dialogAbort.current?.abort()
     dialogAbort.current = undefined
     dialogSession.current = undefined
@@ -283,41 +279,65 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
     setAccessMenuKey(undefined)
     manualDialogOpen.current = false
     setEmptyNotice(undefined)
-    // "From empty to a valid session" is a fresh activation later: forget that
-    // an earlier visit to the same id consumed its check.
-    if (session === undefined || session === '') checkedSession.current = undefined
-  }, [currentSession])
+    setReceipt(undefined)
+  }, [])
+
+  // Abort at notification time, before another batch can start. A round trip
+  // in one React turn is a new activation even if the final id is unchanged.
+  useEffect(() => {
+    const update = (): void => {
+      const session = sessionId()
+      if (active.current.session === session) return
+      active.current = { session }
+      invalidate()
+      setActivation(active.current)
+    }
+    update()
+    return subscribeSession(update)
+  }, [invalidate, sessionId, subscribeSession])
 
   // The ONE automatic trigger: a valid session becomes current and the
-  // feature is not known to be off. Fresh is a pure query, so a duplicate mount
-  // (React StrictMode) only repeats a read — the checkedSession ref keeps the
-  // notice single.
+  // feature is not known to be off. Yield even on first dispatch so StrictMode
+  // cleanup and same-turn session notifications can retire it before RPC.
   useEffect(() => {
-    const session = currentSession
+    const session = activation.session
     if (client === undefined || session === undefined || session === '') return
-    if (checkedSession.current === session) return
-    checkedSession.current = session
+    if (active.current !== activation || checkedSession.current === activation) return
+    checkedSession.current = activation
     if (readEnabledRef.current?.() === false) return
     const controller = new AbortController()
-    freshAbort.current?.abort()
-    freshAbort.current = controller
+    activationAbort.current?.abort()
+    activationAbort.current = controller
     const epoch = ++workEpoch.current
     void (async () => {
+      // Wait for settlement only. Each live activation makes its own query,
+      // never adopting the old result or retrying a rejected request.
+      const queries = freshQueries.current
+      await queries.get(session)?.catch(() => {})
+      const current = () => mounted.current && !controller.signal.aborted
+        && epoch === workEpoch.current && sessionIdRef.current() === session
+      if (!current() || readEnabledRef.current?.() === false) return
       let answer: Awaited<ReturnType<WorktreeClient['prompt']>>
       try {
-        answer = await client.prompt(session, { fresh: true }, controller.signal)
+        // Bound the transport by the managed panel's 20 s request budget.
+        // Activation cancellation still stops adoption, seen and all writes.
+        const transport = AbortSignal.any([readLifetime.current.signal, AbortSignal.timeout(20_000)])
+        const query = client.prompt(session, { fresh: true }, transport)
+        queries.set(session, query)
+        answer = await query
+        if (transport.aborted) return
       } catch {
         // Any failure — not-enabled, not-available, session-not-found, a
         // transport error — is silence. There is no retry and no backoff.
         return
+      } finally {
+        queries.delete(session)
       }
-      if (!mounted.current || controller.signal.aborted || epoch !== workEpoch.current) return
-      if (sessionIdRef.current() !== session) return
-      if (answer.prompts.length === 0) return
+      if (!current() || answer.prompts.length === 0) return
       setNotice({ session, prompts: answer.prompts })
-      void client.seen(session, answer.prompts.map(prompt => prompt.id)).catch(() => {})
+      void client.seen(session, answer.prompts.map(prompt => prompt.id), controller.signal).catch(() => {})
     })()
-  }, [client, currentSession])
+  }, [activation, client])
 
   // The settings switch is a capability gate, never a prompt trigger. Turning
   // it off hides what it made possible; turning it back on does nothing.
@@ -325,29 +345,11 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
     if (subscribeEnabled === undefined) return
     return subscribeEnabled(() => {
       if (readEnabledRef.current?.() !== false) return
-      workEpoch.current += 1
-      freshAbort.current?.abort()
-      freshAbort.current = undefined
-      dialogAbort.current?.abort()
-      dialogAbort.current = undefined
-      dialogSession.current = undefined
-      setNotice(undefined)
-      setDialogOpen(false)
-      setRows(undefined)
-      setSelected(new Map())
-      setRowErrors(new Map())
-      setSkippedCount(0)
-      setError(undefined)
-      setBusy(false)
-      setLaterMode('until-new-worktree')
-      setLaterOpen(false)
-      setSnoozeOpen(false)
-      setAccessByKey(new Map())
-      setAccessMenuKey(undefined)
-      manualDialogOpen.current = false
-      setEmptyNotice(undefined)
+      invalidate()
+      readLifetime.current.abort()
+      readLifetime.current = new AbortController()
     })
-  }, [subscribeEnabled])
+  }, [invalidate, subscribeEnabled])
 
   /** Close the Dialog and abort its long poll immediately (X, Escape, mask). */
   const closeDialog = useCallback(() => {
@@ -425,18 +427,30 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
         return
       }
       adopt(answer.prompts, answer.viewRevision)
-      void client.seen(session, answer.prompts.map(prompt => prompt.id)).catch(() => {})
+      void client.seen(session, answer.prompts.map(prompt => prompt.id), controller.signal).catch(() => {})
       while (!cancelled) {
-        let result: Awaited<ReturnType<WorktreeClient['wait']>>
+        let result: Awaited<ReturnType<WorktreeClient['wait']>> | undefined
+        const generation = decisionGeneration.current
         const seen = seenRevision.current === undefined ? {} : { seenViewRevision: seenRevision.current }
         try {
           result = await client.wait(session, seen, controller.signal)
         } catch {
-          if (!cancelled && !controller.signal.aborted && mounted.current) closeDialog()
-          return
+          // Wait failures close the dialog only after any pending receipt.
+          result = undefined
         }
+        // The Host holds its mutation slot throughout confirmation. A timeout
+        // must not rearm wait into that slot or retire a pending receipt.
+        const decision = pendingDecision.current
+        if (decision?.epoch === epoch) await decision.done.catch(() => {})
         if (cancelled || controller.signal.aborted) return
         if (epoch !== workEpoch.current || sessionIdRef.current() !== session) return
+        if (!result) {
+          if (mounted.current) closeDialog()
+          return
+        }
+        if (result.status !== 'lost' && result.status !== 'unactivated'
+          && generation !== decisionGeneration.current) continue
+        if (decision?.epoch === epoch && result.status === 'timeout') continue
         // A wait that raced the resolve may report the revision the resolve
         // already applied; keep that post-resolve state intact.
         if ((result.status === 'prompt' || result.status === 'prompts' || result.status === 'stale')
@@ -447,11 +461,11 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
         switch (result.status) {
           case 'prompt':
             adopt([result.prompt], result.viewRevision)
-            void client.seen(session, [result.prompt.id]).catch(() => {})
+            void client.seen(session, [result.prompt.id], controller.signal).catch(() => {})
             break
           case 'prompts':
             adopt(result.prompts, result.viewRevision)
-            void client.seen(session, result.prompts.map(prompt => prompt.id)).catch(() => {})
+            void client.seen(session, result.prompts.map(prompt => prompt.id), controller.signal).catch(() => {})
             break
           case 'timeout':
             seenRevision.current = result.viewRevision
@@ -483,11 +497,15 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
       access: accessByKey.get(byId.get(id)?.key ?? '') ?? 'inherit',
     }))
     const epoch = workEpoch.current
+    if (pendingDecision.current?.epoch === epoch) return
     setBusy(true)
     setError(undefined)
     try {
-      const answer = await client.resolve(session, ids, 'add', { accesses })
+      const done = client.resolve(session, ids, 'add', { accesses }, dialogAbort.current?.signal)
+      pendingDecision.current = { epoch, done }
+      const answer = await done
       if (!mounted.current || epoch !== workEpoch.current || sessionIdRef.current() !== session) return
+      decisionGeneration.current += 1
       appliedRevision.current = answer.viewRevision
       seenRevision.current = answer.viewRevision
       const errors = rowErrorMap(visible, answer.skipped)
@@ -499,9 +517,16 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
       setAccessByKey(previous => reconcileAccesses(previous, answer.prompts))
     } catch (failure: unknown) {
       if (!mounted.current || epoch !== workEpoch.current || sessionIdRef.current() !== session) return
+      if (failure instanceof PanelError && failure.change) {
+        // A pending wait must not replace this receipt with another offer.
+        dialogAbort.current?.abort()
+        setReceipt(failure.change)
+        return
+      }
       if (failure instanceof PanelError && failure.code === 'worktree/not-enabled') { closeDialog(); return }
       setError(failure instanceof PanelError ? failure.code : 'fallback')
     } finally {
+      if (pendingDecision.current?.epoch === epoch) pendingDecision.current = undefined
       if (mounted.current && epoch === workEpoch.current) setBusy(false)
     }
   }, [accessByKey, client, closeDialog, dialogOpen, rows])
@@ -515,13 +540,18 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
     const ids = visible.map(row => row.id)
     if (ids.length === 0) return
     const epoch = workEpoch.current
+    if (pendingDecision.current?.epoch === epoch) return
     setBusy(true)
     setError(undefined)
     try {
-      const answer = laterMode === 'permanent'
-        ? await client.resolve(session, ids, 'dismiss', { dontRemind: true })
-        : await client.snooze(session, ids, { mode: laterMode })
+      const signal = dialogAbort.current?.signal
+      const done = laterMode === 'permanent'
+        ? client.resolve(session, ids, 'dismiss', { dontRemind: true }, signal)
+        : client.snooze(session, ids, { mode: laterMode }, signal)
+      pendingDecision.current = { epoch, done }
+      const answer = await done
       if (!mounted.current || epoch !== workEpoch.current || sessionIdRef.current() !== session) return
+      decisionGeneration.current += 1
       appliedRevision.current = answer.viewRevision
       seenRevision.current = answer.viewRevision
       if (answer.skipped.length === 0) { closeDialog(); return }
@@ -541,8 +571,19 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
     } catch (failure: unknown) {
       if (!mounted.current || epoch !== workEpoch.current || sessionIdRef.current() !== session) return
       if (failure instanceof PanelError && failure.code === 'worktree/not-enabled') { closeDialog(); return }
+      if (failure instanceof InterruptedResolve) {
+        // Do not offer an already acknowledged reminder again on retry.
+        decisionGeneration.current += 1
+        seenRevision.current = failure.viewRevision
+        appliedRevision.current = failure.viewRevision
+        const accepted = new Set(failure.resolved.map(row => row.id))
+        setRows(visible.filter(row => !accepted.has(row.id)))
+        setRowErrors(rowErrorMap(visible, failure.skipped))
+        setSkippedCount(failure.skipped.length)
+      }
       setError(failure instanceof PanelError ? failure.code : 'fallback')
     } finally {
+      if (pendingDecision.current?.epoch === epoch) pendingDecision.current = undefined
       if (mounted.current && epoch === workEpoch.current) setBusy(false)
     }
   }, [client, closeDialog, dialogOpen, laterMode, rows])
@@ -558,6 +599,7 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
     workEpoch.current += 1
     setNotice(undefined)
     dialogSession.current = session
+    setReceipt(undefined)
     setRows(undefined)
     setSelected(new Map())
     setRowErrors(new Map())
@@ -580,9 +622,9 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
   const openDialog = useCallback(() => {
     const current = notice
     if (client === undefined || current === undefined) return
-    if (current.session !== currentSession || sessionIdRef.current() !== current.session) return
+    if (active.current !== activation || current.session !== currentSession || sessionIdRef.current() !== current.session) return
     openDialogFor(current.session)
-  }, [client, currentSession, notice, openDialogFor])
+  }, [activation, client, currentSession, notice, openDialogFor])
 
   /** Accept the manager's request only while its session is current. */
   const openWorktreePrompt = useCallback((session: string): boolean => {
@@ -601,12 +643,12 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
   const snoozeNotice = useCallback((mode: WorktreeSnoozeMode) => {
     const current = notice
     if (client === undefined || current === undefined) { setNotice(undefined); return }
-    if (current.session !== currentSession || sessionIdRef.current() !== current.session) { setNotice(undefined); return }
+    if (active.current !== activation || current.session !== currentSession || sessionIdRef.current() !== current.session) { setNotice(undefined); return }
     const epoch = workEpoch.current
     void (async () => {
       let answer: Awaited<ReturnType<WorktreeClient['snooze']>>
       try {
-        answer = await client.snooze(current.session, current.prompts.map(prompt => prompt.id), { mode })
+        answer = await client.snooze(current.session, current.prompts.map(prompt => prompt.id), { mode }, activationAbort.current?.signal)
       } catch {
         // A transport/authority failure is still silence for the activation that
         // showed this notice: it closes and this Host never retries it
@@ -627,7 +669,7 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
       const remaining = answer.prompts.filter(prompt => refused.has(prompt.key))
       setNotice(remaining.length === 0 ? undefined : { session: current.session, prompts: remaining })
     })()
-  }, [client, currentSession, notice])
+  }, [activation, client, currentSession, notice])
 
   /**
    * Close the notice without recording a reminder decision.
@@ -732,7 +774,9 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
             ? t(mainCheckout ? 'worktree.mainTitle' : 'worktree.title')
             : t('worktree.listTitle', { count: dialogRows.length })}
           closeLabel={t('panel.close')}
-          footer={previewOnly ? (
+          footer={receipt ? (
+            <Button variant="outline" size="sm" onClick={closeDialog}>{t('panel.close')}</Button>
+          ) : previewOnly ? (
             <Button variant="outline" size="sm" onClick={closeDialog}>{t('worktree.previewClose')}</Button>
           ) : (
             <div className="mrfw-worktreeFooter">
@@ -784,7 +828,12 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
             </div>
           )}
         >
-          <div className="mrfw-worktreeList">
+          {receipt ? (
+            <p role="alert" className="mrfw-alert">
+              {changeMessage(receipt, t)}
+              {receipt.request && <> <code>{receipt.request}</code></>}
+            </p>
+          ) : <div className="mrfw-worktreeList">
             {skippedCount > 0 ? <p role="alert" className="mrfw-alert">{t('worktree.skipped', { count: skippedCount })}</p> : null}
             {dialogRows.map(row => {
               const isMain = row.kind === 'main-checkout'
@@ -865,7 +914,7 @@ export function WorktreePrompt(props: WorktreePromptProps): ReactNode {
             })}
             {previewOnly ? <p className="mrfw-note">{t('worktree.previewOnly')}</p> : null}
             {error === undefined ? null : <p role="alert" className="mrfw-alert">{t(errorKeyOf(error))}</p>}
-          </div>
+          </div>}
         </Modal>
       )}
       {/* The manual entry's empty result, as the primitive's lowest-level

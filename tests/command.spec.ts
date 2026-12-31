@@ -14,7 +14,7 @@ import { linkSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, wr
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
-import type { CommandDefinition } from '@deepseek-ai/dsh-commands'
+import Commands, { type CommandDefinition } from '@deepseek-ai/dsh-commands'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthorityRpcError } from '../src/authority/protocol.ts'
 import * as CommandModule from '../src/command.ts'
@@ -221,8 +221,68 @@ describe('parseFoldersCommand', () => {
     expect(parseFoldersCommand('isolate-profiles --apply')).toEqual({ verb: 'isolate-profiles', rest: '--apply' })
   })
 
-  it('rejects an unknown subcommand with a stable code', () => {
-    expect(() => parseFoldersCommand('nope')).toThrowError(/unknown subcommand/)
+  it('returns the same bounded hint for unknown verbs in the parser and ordinary command', async () => {
+    await mount()
+    const message = 'unknown subcommand; try /workspace-folders help'
+    for (const input of ['nope', 'x'.repeat(4096), '目录🌐'.repeat(512), 'bad\u001b[31mverb\u0007', '/synthetic/home/private', 'bad\r\nargument']) {
+      expect(() => parseFoldersCommand(input)).toThrowError(expect.objectContaining({ code: 'invalid-ref', message }))
+      expect(await run(input)).toEqual({ kind: 'error', text: '/workspace-folders: invalid-ref: ' + message })
+    }
+  })
+
+  it('preserves only local RPC and root codes through both real managed command handlers', async () => {
+    const ctx = new Context()
+    try {
+      await ctx.plugin(Commands)
+      const get = vi.fn()
+      ctx.provide('sessions', { get } as never)
+      stageAuthorityLaunch(ctx, { profile: {}, supervisedEntry: true } as never)
+      CommandModule.apply(ctx)
+      const agent = { session: { id: 'session', append: () => {} } }
+      const message = 'synthetic failure /synthetic/home/private'
+      const failures: [unknown, string][] = [
+        [new AuthorityRpcError('authority-disconnected', message), 'authority-disconnected'],
+        [new AuthorityRpcError('duplicate', message), 'duplicate'],
+        ...['unknown-code', 'constructor', '__proto__', 'duplicate\npath', message, 'x'.repeat(675)]
+          .map((code): [unknown, string] => [new AuthorityRpcError(code, message), 'authority-unavailable']),
+        [Object.assign(new Error(message), { code: 'duplicate' }), 'authority-unavailable'],
+        [new Error(message), 'authority-unavailable'],
+      ]
+      for (const [failure, expected] of failures) {
+        get.mockImplementation(() => { throw failure })
+        for (const line of ['/workspace-folders list', '/add-dirs /synthetic/root']) {
+          const answer = await ctx.commands.execute(agent as never, line, [], AbortSignal.timeout(5000))
+          expect(answer?.result).toMatchObject({ kind: 'error', text: '/workspace-folders: ' + expected })
+        }
+      }
+      expect(get).toHaveBeenCalledTimes(failures.length * 2)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('bounds ordinary rejection text and preserves actionable hints without exposing the input', async () => {
+    const stack = await mount()
+    const before = await run('list')
+    const input = '/synthetic/home/' + '目录'.repeat(675) + '\u0007'
+    for (const [verb, hint] of [
+      ['isolate-profiles', 'invalid-ref: isolate-profiles accepts only --apply or nothing'],
+      ['remove', 'not-found: run /workspace-folders list and check the root reference'],
+      ['access 1', 'invalid-ref: use a root reference and inherit, read-only, or read-write'],
+      ['cancel', 'not-found: no matching pending workspace-folder plan'],
+      ['restore', 'confirmation-required: restore requires a trusted local Host confirmation'],
+      ['confirm', 'confirmation-required: confirm requires a trusted local Host confirmation'],
+    ]) {
+      expect(await run(verb + ' ' + input)).toEqual({ kind: 'error', text: '/workspace-folders: ' + hint })
+    }
+    const refresh = vi.spyOn(stack.registry, 'refresh')
+    try {
+      for (const error of [new Error(input), new AuthorityRpcError('unknown-code', input), input]) {
+        refresh.mockRejectedValueOnce(error)
+        expect(await run('list')).toEqual({ kind: 'error', text: '/workspace-folders: registry-error: check registry status before another change' })
+      }
+    } finally { refresh.mockRestore() }
+    expect(await run('list')).toEqual(before)
   })
 })
 
@@ -258,6 +318,7 @@ describe('renderRootsReport', () => {
     const text = renderRootsReport('/ws', [], 'multi_root_workspace: file is not valid JSON')
     expect(text).toContain('Root registry unavailable:')
     expect(text).not.toContain('No additional roots')
+    expect(text).not.toContain('multi_root_workspace')
   })
 
   it('reports the configured limit and warns on a historical over-limit store', () => {
@@ -1604,10 +1665,11 @@ describe('per-root access on the command and the panel', () => {
 it.each(['duplicate', 'authority-disconnected'])('preserves shared authority errors on command and panel surfaces: %s', async code => {
   const stack = await mount({ withConnection: true })
   const message = code === 'authority-disconnected' ? 'registry request result is unknown; resynchronize before another mutation' : 'duplicate root'
-  const spy = vi.spyOn(stack.registry, 'add').mockRejectedValue(new AuthorityRpcError(code, message))
+  const peerMessage = 'peer diagnostic /synthetic/home/private'
+  const spy = vi.spyOn(stack.registry, 'add').mockRejectedValue(new AuthorityRpcError(code, peerMessage))
   try {
-    expect((await run(`add ${fixture.outside}`)).text).toContain(`${code}: ${message}`)
-    expect(await callPanel('add', { sessionId: PANEL_SESSION, path: fixture.outside })).toMatchObject({ ok: false, error: { code, message } })
+    expect((await run(`add ${fixture.outside}`)).text).toBe(`/workspace-folders: ${code}: ${message}`)
+    expect(await callPanel('add', { sessionId: PANEL_SESSION, path: fixture.outside })).toMatchObject({ ok: false, error: { code, message: peerMessage } })
   } finally { spy.mockRestore() }
 })
 

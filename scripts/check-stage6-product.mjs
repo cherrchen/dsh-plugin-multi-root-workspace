@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 import { loadRegistry, validateAcceptance, validateStage6 } from './check-acceptance.mjs'
 import { bindManagedSource, checkFormalCertification } from './check-formal-certification.mjs'
-import { verifyS66Evidence, aggregateSealedEvidence, candidateCheckout, assertManagedCandidate, originalShards } from './ci/verify-s66-evidence.mjs'
+import { PLATFORMS, verifyS66Evidence, verifyAggregateUpload, aggregateSealedEvidence, candidateCheckout, assertManagedCandidate, originalShards } from './ci/verify-s66-evidence.mjs'
 import { decisionAxesValidator, historyDigest, identityKey, independent, isGovernanceRun, MAX_EVIDENCE_BYTES, readBounded, sameIdentity, verifiedProductHistory, sha256 } from './lib/acceptance-evidence.mjs'
 import { MANDATORY_CAPABILITIES } from './lib/capability-catalog.mjs'
 import { planMatrix } from './ci/plan.mjs'
@@ -17,7 +17,7 @@ import { expandMatrix } from './lib/acceptance-matrix.mjs'
 import { assertStage6Scope, stage6ProductTrace } from './lib/stage6-trace.mjs'
 import { TUI_ADAPTATION_BASELINE, TUI_NPM_INTEGRITY_SHA512, TUI_PACKAGE_NAME, TUI_VERSION } from './lib/tui-provenance.mjs'
 import { CERTIFICATION_ARTIFACTS, checkCertificationRegistry, gitIdentity, normalizeDualManifest,
-  readSealedDirectory, readValidatedCertificationRecords } from './lib/certification.mjs'
+  readDualArtifactManifest, readSealedDirectory, readValidatedCertificationRecords } from './lib/certification.mjs'
 import { frozenAcceptanceDigest } from './lib/certification-profile.mjs'
 
 const denominators = { '5f': [12, 26], 'stage-6': [246, 917], ci: [22, 66], release: [7, 21] }
@@ -323,8 +323,18 @@ function originalDirectories(evidenceDirectory, coverage) {
   return directories
 }
 
+export function assertRestoredPair(root, coverage) {
+  const { sha, tree } = coverage
+  const pair = pairIdentity(readDualArtifactManifest(root), { commit: sha, tree })
+  if (!isDeepStrictEqual(coverage.shards.map(row => row.platform).sort(), PLATFORMS) ||
+    coverage.shards.some(shard => !Object.keys(pair).every(key => isDeepStrictEqual(pair[key], shard[key])))) {
+    throw new Error('restored dual artifacts differ from the shared CI pair')
+  }
+}
+
 function verifyRestoredCertification(root, managedSource, directories, coverage) {
   const { sha, tree } = coverage
+  assertRestoredPair(root, coverage)
   const pin = managedSource.inspectManagedEvidence()
   const local = checkFormalCertification(root, { profile, managedSource })
   if (!local.ok || local.testedCommit !== sha || local.testedTree !== tree ||
@@ -358,7 +368,7 @@ export async function certifyManagedStage6(root, management = {}, { runId, attem
     !validDigest(pin.indexSha256) || pin.indexSha256 === pin.authorizationSha256) {
     throw new Error('independent approval mismatch')
   }
-  const originals = management.evidenceDirectory
+  const originals = Object.hasOwn(management, 'evidenceDirectory') ? management.evidenceDirectory : undefined
   if (!validText(aggregate) || !validText(originals) || runId === undefined || attempt === undefined) {
     throw new Error('missing managed workflow inputs')
   }
@@ -375,6 +385,10 @@ export async function certifyManagedStage6(root, management = {}, { runId, attem
   }
   const directories = originalDirectories(evidenceDirectory, coverage)
   const formal = verifyRestoredCertification(root, managedSource, directories, coverage)
+  if (process.env.GITHUB_ACTIONS === 'true' &&
+    !await verifyAggregateUpload(aggregate, evidenceDirectory, { managedSource })) {
+    throw new Error('managed aggregate does not match this CI attempt')
+  }
   const coverageSha256 = sha256(JSON.stringify(coverage, null, 2) + '\n')
   if (sha256(readBounded(aggregate)) !== coverageSha256) throw new Error('managed aggregate changed')
   managedSource.inspectManagedEvidence()

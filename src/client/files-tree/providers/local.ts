@@ -27,8 +27,8 @@ import {
   filesCapabilityAvailable,
 } from '@dsh-plugin-multi-root-workspace/distribution/client'
 import type { FilesMenuSeat, FilesRowKind } from '../context-menu.ts'
-import { windowsRoot } from '../locate.ts'
-import { childPath } from '../resource-path.ts'
+import { normalizedRoot, windowsRoot } from '../locate.ts'
+import { childPath, trimLocalSeparators } from '../resource-path.ts'
 import type { FilesSearchRun, WorkspaceSearchAnswer, WorkspaceSearchRequest } from '../search-client.ts'
 import type { DirLevel } from '../store.ts'
 import {
@@ -163,14 +163,9 @@ export function createLocalWorkspaceProvider(
   ports: LocalWorkspacePorts,
 ): WorkspaceFilesProvider {
   const sessionId = identity.sessionId
-  const trimmedRoot = absoluteRoot.replace(/[/\\]+$/, '')
-  const normalizedRoot = trimmedRoot.replace(/\\/g, '/')
   const caseless = windowsRoot(absoluteRoot)
-  // The alternate spellings a resource key may arrive in: the root's own
-  // string plus the separator/case-normalized form a host search answer may
-  // carry. On POSIX a `\` is a filename byte, never a separator, so the
-  // normalized match only applies where the root itself is Windows-shaped.
-  const alternate = caseless || absoluteRoot.includes('\\')
+  const trimmedRoot = trimLocalSeparators(absoluteRoot)
+  const comparableRoot = normalizedRoot(absoluteRoot)
   const sameRoot = (head: string, root: string): boolean =>
     caseless ? head.toLowerCase() === root.toLowerCase() : head === root
   /**
@@ -178,12 +173,13 @@ export function createLocalWorkspaceProvider(
    * when the key is outside the root's geometry.
    */
   const tailOf = (treePath: string): string | undefined => {
+    if (!treePath || windowsRoot(treePath) !== caseless) return undefined
     if (treePath === absoluteRoot || treePath === trimmedRoot) return ''
     if (treePath.startsWith(`${trimmedRoot}/`)) return treePath.slice(trimmedRoot.length + 1)
-    if (!alternate) return undefined
+    if (!caseless) return undefined
     const normalized = treePath.replace(/\\/g, '/')
-    if (sameRoot(normalized, normalizedRoot)) return ''
-    const prefix = `${normalizedRoot}/`
+    if (sameRoot(normalized, comparableRoot)) return ''
+    const prefix = `${comparableRoot}/`
     const head = normalized.slice(0, prefix.length)
     return sameRoot(head, prefix) ? normalized.slice(prefix.length) : undefined
   }
@@ -208,12 +204,22 @@ export function createLocalWorkspaceProvider(
     ref.relativePath === '' ? absoluteRoot : childPath(absoluteRoot, ref.relativePath)
   const viewer = deriveFilesCapabilitySurfaces({ viewerCandidates: ports.canOpen })
   const viewerAvailable = filesCapabilityAvailable(viewer.viewer)
+  // The Host's fileAddressFor folds backslashes into separators. Never send
+  // a Viewer the address of a different POSIX file, even on legacy hosts.
+  const viewerAddress = (ref: WorkspaceResourceRef): string | undefined => {
+    if (!admitted(ref)) return undefined
+    const path = absolute(ref)
+    if (!caseless && path.includes('\\')) return undefined
+    return fileAddressFor(sessionId, undefined, path)
+  }
   const preview = {
-    canOpen: (ref: WorkspaceResourceRef): boolean =>
-      admitted(ref) && (!viewerAvailable || ports.canOpen!(fileAddressFor(sessionId, undefined, absolute(ref)))),
+    canOpen: (ref: WorkspaceResourceRef): boolean => {
+      const address = viewerAddress(ref)
+      return address !== undefined && (!viewerAvailable || ports.canOpen!(address))
+    },
     open: (ref: WorkspaceResourceRef, options?: { readonly replaceTab?: TabId }): void => {
-      if (!admitted(ref)) return
-      ports.open(fileAddressFor(sessionId, undefined, absolute(ref)), options)
+      const address = viewerAddress(ref)
+      if (address !== undefined) ports.open(address, options)
     },
   }
   const capabilities = deriveFilesCapabilitySurfaces({
@@ -248,8 +254,8 @@ export function createLocalWorkspaceProvider(
           // answers for another root would draw its rows under this tree's
           // keys. The comparison is normalized so a Windows spelling that
           // differs only in case or separators still counts as the same root.
-          const claimed = answer.root.replace(/[/\\]+$/, '').replace(/\\/g, '/')
-          if (!sameRoot(claimed, normalizedRoot)) {
+          const claimed = normalizedRoot(answer.root)
+          if (!answer.root || windowsRoot(answer.root) !== caseless || !sameRoot(claimed, comparableRoot)) {
             throw new RemoteError('gateway/internal', 'the search answer names a different workspace root', {})
           }
           return answer

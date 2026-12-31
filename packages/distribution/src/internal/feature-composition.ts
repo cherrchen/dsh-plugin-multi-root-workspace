@@ -111,6 +111,7 @@ import {
 } from '@dsh-plugin-multi-root-workspace/adapters/ssh'
 import type { FeatureGate } from './feature-gate.ts'
 import { createManagedFeatureGate, featureAdmissionRequired } from './feature-gate.ts'
+import { privateContextGate } from './managed-context.ts'
 import { registerRemoteReads, supervisedReadGate } from './managed-files.ts'
 import {
   createDefaultOpenSshHelper,
@@ -564,11 +565,16 @@ export async function createFeatureComposition(
     return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 1_048_576 ? raw : 65_536
   }
   const explicitContextBudget = options.context?.maxInstructionBytes !== undefined || options.context?.maxBytes !== undefined
-  const prebuiltContext = options.context?.prebuilt
+  const installedContext = featureAdmissionRequired(options.host)
+  // The prebuilt feature closes over the public, deliberately refusing
+  // gate. An installed reader needs its own private gate and strict fs.
+  const contextGate = installedContext ? privateContextGate(gate) : gate
+  const privateFs = installedContext ? createNodeContextFsPort({ followSymlinks: false }) as unknown as ContextFsPort : contextFs
+  const prebuiltContext = installedContext ? undefined : options.context?.prebuilt
   const ownsContextFeature = prebuiltContext === undefined
   const context = prebuiltContext ?? createContextFeature({
-    gate,
-    fs: contextFs,
+    gate: contextGate,
+    fs: privateFs,
     platform,
     ...(explicitContextBudget ? {} : { maxInstructionBytes: instructionsBudgetSetting }),
     ...(options.context?.dshHome === undefined ? {} : { dshHome: options.context.dshHome }),
@@ -590,8 +596,8 @@ export async function createFeatureComposition(
     globalEnabled: () => currentSettings.values.skillsGlobal !== false,
   })
   const lsp = createLspRouter({
-    gate,
-    fs: contextFs,
+    gate: contextGate,
+    fs: privateFs,
     platform,
     ...(options.lsp?.query === undefined ? {} : { query: options.lsp.query }),
     ...(options.lsp?.hasProvider === undefined ? {} : { hasProvider: options.lsp.hasProvider }),
@@ -1342,6 +1348,11 @@ export async function createFeatureComposition(
   }
 
   const routeContextFeature = async (endpoint: string, rawBody: unknown, route: RouteContext, budget: Budget): Promise<Result<unknown>> => {
+    // A public request cannot attest tool activity, read cached bindings or
+    // claim an installed Agent's delivery ledger using a copied Session ID.
+    if (installedContext && ['context.recordToolCall', 'context.recordToolResult', 'lsp.bindings'].includes(endpoint)) {
+      return fail('admission-required', 'installed context requires the original supervised Session')
+    }
     const base = { origin: route.origin, sessionId: route.session.id, budget }
     switch (endpoint) {
       case 'context.topology': {
@@ -1461,6 +1472,7 @@ export async function createFeatureComposition(
           operation: 'review.context.build',
           kind: 'read',
         } as const
+        const generation = opsFeature!.status().generation
         const built = await gate.run(admissionRequest, budget, async (admitted) => {
           const scope = admitted.scope
           const scopeKey = JSON.stringify({
@@ -1535,10 +1547,7 @@ export async function createFeatureComposition(
               const current = opsFeature!.status()
               return `ops:${current.enabled ? current.tokenId ?? current.generation : 'disabled'}`
             },
-            readOpsEpoch: () => {
-              const current = opsFeature!.status()
-              return current.enabled ? `gen:${current.generation}` : undefined
-            },
+            readOpsEpoch: () => `gen:${opsFeature!.status().generation}`,
             registry,
             budget,
             nowMonoMs: () => performance.now(),
@@ -1577,6 +1586,9 @@ export async function createFeatureComposition(
             activeTool: scope.activeTool,
             roots: scope.roots.map(root => [root.id, root.path, root.access, root.effective, root.incarnation]),
           })
+          if (opsFeature!.status().generation !== generation) {
+            return fail('review-context/ops-generation-changed', 'OPS compatibility changed before review delivery')
+          }
           if (currentKey !== built.value.scopeKey) {
             return fail('session-stale', 'the review scope changed before delivery')
           }

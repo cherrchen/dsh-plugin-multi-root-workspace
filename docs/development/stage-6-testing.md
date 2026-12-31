@@ -4,7 +4,7 @@ id: dev-stage-6-testing
 type: development
 status: current
 lang: zh
-date: 2026-12-30
+date: 2026-12-31
 ---
 
 # Stage 6 测试设施
@@ -47,13 +47,9 @@ Stage 6 组合裁决要求显式 PASS。必需、可选及排除组合均复用�
 
 复核目录在 JSON 同级提供 blobs 子目录，以内容 SHA-256 为文件名，存放有界的 UTF-8 复核报告、原始观察、独立副作用检查和排除依据。ci.evidenceSha256 关联同提交 GitHub Actions 导出的 databaseId、headSha、workflowName、conclusion、jobs，必须包含成功的 gate。hostGraphDigest 关联实际构建的 host.json。图中只计生产入口可达且有渲染字节的模块，仍须复核真实调用。平台 CI 存在独立索引时另存 stage6-product 分片，保留运行尝试编号；没有索引时不会生成虚假运行。
 
-Web 的模式往返检查在页面首次导航前注册欢迎对话框处理器，重载沿用同一处理器。选择 Enhanced 和恢复 Native 均须观察到本次保存模式的重启提示。保存偏好不证明已完成激活。
+[真实 Host 驱动预验](./stage-6-host-drivers.md)说明浏览器、终端与命令观察，以及普通启动和受管实效的边界。
 
 当前双包认证从归一化来源记录读取 Core 指纹，并单独比对构建输入和 `lib` 摘要。三平台重算要求规范、实测提交和制品来源均属于同一候选。来自另一构建的记录不能补足槽位。
-
-TUI 认证槽位继续绑定前端 `0.20.2`。驱动从实际 CLI 入口解析 DSH 包并核对声明的可执行文件，以唯一的 `tui-dsh-backend` 检查封存后端版本。能力目录的 `hostVersion` 取自 TUI 包，`dsh` 取自该检查。登记重算、能力目录生成和三平台聚合均核对后端与所选 profile 的基线。缺失该观察的历史记录须重新采集。
-
-ACC-HOST-023 需要 DSH_CERT_BARE_DSH_TARBALL 指向裸 DSH 基线包。TUI 预检核对冻结 npm 完整性，实际传入替代包、同名改包、错误摘要及来源文件，记录各拒绝结果及配置目录前后摘要。TUI 添加根目录须从最新完整报告读取精确路径、数量和只读状态。命令拒绝比较前后报告，来源探针不能替代命令拒绝。Web 面板对客户端传入 storePath、effectiveCwd 的请求采集拒绝与操作前后状态，链接只记录目标摘要，不跟随。无法读取或截断时不得推断零副作用。
 
 同一目标和七轴组合只登记一种适用性。未审结的重试分支阻止关闭。已经独立接受的重试只结清它所引用的失败链，保留历次运行原件。
 
@@ -78,8 +74,6 @@ CLI 与 Web 驱动读取 `dsh --version` 时，只采信正常退出且标准输
 HOST-019 与 HOST-025 用 `runBounded` 执行有限时长的普通配置读取，按[资源合同](../contracts/engineering-resource-governance.md)回收所属进程树。中断、超时、输出溢出或回收异常后仍比较工作区、隔离 DSH 目录（含安装树）、原包与暂存包。快照按相对路径和文件摘要比对，符号链接只比较链接本身。只允许首次生成精确路径 `profiles/headless/cordis.yml` 且内容符合两版 DSH 的空 `PROFILE_ROOT_CONFIG`。超出遍历或读取预算、读取不完整、回收未确认时均不得声称未变。
 
 监督器以 `interrupted`、`timedOut`、`cleanupVerified`、`reclamation` 字段交付首次中断与回收回执；诊断文本不参与停止确认，路径关键字不能改写退出码或首因。[清理回归](../../tests/engineering/certification-cli-cleanup.spec.ts)与[回执分类回归](../../tests/engineering/certification-cli-receipt.spec.ts)核对首因与清理错误分列；仅凭关闭事件或诊断全串相等不能确认停止，未确认时 `cleanup.ok` 与 `processStopped` 为 false、未见写入记 `not-run`，`cleanup.errors` 与观察用固定分类，不带私有路径。普通 `runCase` 缺私有部署交接即 blocked。
-
-HOST-019 在 rc.5 和 alpha.4 各自的专用空 Store、隔离主根与空候选目录运行。受管 POSIX 子进程在 [serveInstalledHost](../../src/production/launcher.ts) 捕获部署方法前绑定[取消探针](../../scripts/lib/certification-drivers/cli-plan.mjs)的 `confirmRoots`，保留部署方的 `lookupApproved`。在 `start` 内用同一会话调用 `run`。探针只发起一次 `/add-dirs`，核对挂起的计划、请求与初始视图，再通过 `planPending` 通知隔离终端发送 Ctrl-C。未到挂起就退出时通知为 false。子进程收到 SIGINT 后用同一命令服务取消原计划。核对确认信号中止、取消应答、原命令错误码、目录戳及其直接条目和前后视图。用独立时限查原请求回执，迟答无效，丢失答复且查不到回执时仍为未知，禁止重交。后读失败须保留已见提交、矛盾应答或目录变更。管理进程确认退役后用 `inspectRetiredCliStore` 只读检查修订、提交、回执、消费、授权与成员。独立复核仍需实际终端中断、退出码和副作用原件。Windows 控制台另验。
 
 `CT-cli-linux-alpha4` 的两个用例各按 scoped 和 alias 分开核验。Enhanced 先检查普通冷安装，再由独立管理方提供双模式批准、期望版本和重启确认。[管理入口](../../scripts/lib/managed-installation.mjs)的 `manageCertifiedProfile` 目前只接受 rc.5，不能据此给 alpha.4 调用 [activateEnhanced](../../packages/distribution/src/internal/supervisor.ts)。运行 `pnpm exec vitest run tests/engineering/certification-cli-cases.spec.ts tests/engineering/certification-cli-plan.spec.ts` 核对路由、错误分类及取消协议。夹具不计入正式认证。
 
@@ -112,10 +106,6 @@ node scripts/harness/platform-safety.mjs
 - 真实平台 fixture：`scripts/harness/platform-safety.mjs`。
 - 设施测试：`tests/engineering/process-harness.spec.ts`、`tests/engineering/port-contract-harness.spec.ts`、`tests/engineering/gate-foundation.spec.ts`。
 - S6-6 设施：`scripts/build-artifacts.mjs`、`scripts/check-artifact-parity.mjs`、`scripts/check-production-isolation.mjs`、`scripts/lib/build-metafile.mjs`、`scripts/lib/production-isolation.mjs`、`scripts/lib/packed-lifecycle.mjs`、`scripts/verify-packed-lifecycle.mjs`、`scripts/smoke-packed-dual-behavior.mjs`、`scripts/lib/coverage-denominator.mjs`、`scripts/check-coverage-denominator.mjs`、`scripts/check-capabilities.mjs`、`scripts/lib/capability-inputs.mjs`、`scripts/lib/capability-catalog.mjs`、`scripts/run-certification.mjs`、`scripts/certify-host.mjs`、`scripts/check-certification.mjs`、`scripts/check-formal-certification.mjs`、`scripts/lib/certification.mjs`、`scripts/lib/certification-requirements.mjs`、`scripts/lib/certification-execution.mjs`、`scripts/lib/certification-drivers/{web,desktop,tui,cli}.mjs`、`scripts/certification/{lanes.json,capability-surfaces.json}`、`scripts/ci/verify-s66-evidence.mjs`；测试见 `tests/engineering/artifact-parity.spec.ts`、`packed-consumer.spec.ts`、`production-isolation.spec.ts`、`packed-lifecycle.spec.ts`、`coverage-denominator.spec.ts`、`coverage-map.spec.ts`、`capability-catalog.spec.ts`、`capability-inputs.spec.ts`、`certification.spec.ts`、`certification-execution.spec.ts`、`certification-coverage.spec.ts`、`certification-{web,desktop,tui,cli}-cases.spec.ts`、`s66-evidence.spec.ts`。
-
-Web 认证在隔离的 en-US 浏览器中先暂缓同源 `/api/session/create`，记录等待请求数，要求面板显示精确的无会话文案且根列表不存在。关闭面板后放行原请求，等待路由处理完成，再通过 Host API 创建测试会话。不得伪造响应或用已选中的默认会话替代无会话观察。活会话列表等待浏览器实际发出的 list 和根列表可见，核对会话、请求与响应 RPC ID、完整主根及面板显示的路径。
-
-HOST-018 的安装面检查从唯一的 `runtime-*.js` 沿平铺目录中的静态 ESM 导入和转出解析标识符。缺件、越界、链接、歧义入口或解析失败均拒绝。该检查仅补充冷启动、偏好保存、重启提示及伪造请求拒绝的真实观察。
 
 Desktop 在独立用户目录中按实际语言查找插件入口与设置卡片。按 CDP 调用预算等待控件可用，核验本次从 Native 选择 Enhanced 触发的重启提示标题和说明，并在关闭后重验选择未回滚。空态只能证明展示，来源和在线读取能力要求真实会话的成功列表响应及请求关联。提示不证明 Enhanced 已经生效。
 

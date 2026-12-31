@@ -678,6 +678,7 @@ async function readBoundedBytes(
     readonly signal?: AbortSignal
     readonly expectedCanonical?: string
   },
+  destination: 'bytes' | 'text-decoder' = 'bytes',
 ): Promise<Result<Uint8Array>> {
   const valid = validatePath(path)
   if (!valid.ok) return valid
@@ -743,7 +744,10 @@ async function readBoundedBytes(
       !await stillBound(path, info, options.expectedCanonical, 'file')) {
       return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
     }
-    return ok(new Uint8Array(buffer.buffer, buffer.byteOffset, offset).slice())
+    // Only the internal decoder consumes a view. Byte callers must never
+    // see unused capacity or other allocations in the backing buffer.
+    const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, offset)
+    return ok(destination === 'text-decoder' ? bytes : bytes.slice())
   } catch (error) {
     return mapFsFailure(error, 'read')
   } finally {
@@ -773,7 +777,7 @@ async function readTextBounded(
   if (options.expectedCanonical !== undefined && canonical.value !== options.expectedCanonical) {
     return fail(LOCAL_FS_ERROR_CODES.invalidPath, 'the admitted file changed')
   }
-  const bytes = await readBoundedBytes(path, maxBytes, options)
+  const bytes = await readBoundedBytes(path, maxBytes, options, 'text-decoder')
   if (!bytes.ok) return bytes
   let content: string
   try {

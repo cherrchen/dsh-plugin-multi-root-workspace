@@ -3,12 +3,14 @@ import type { Context, Fiber, Plugin } from '@deepseek-ai/cordis'
 import { AUTO_REVIEW_IMPLEMENTATIONS, requireAutoReviewBaseline, requireAutoReviewRelease, type AutoReviewBaseline } from '../compat/auto-review-contract.ts'
 import { assertForkPackages } from '../compat/auto-review-packages.ts'
 import { AutoReviewTakeover } from '../compat/auto-review-loader.ts'
+import { installedAuthority } from '../production/installed-authority.ts'
 import MultiRootReviewContext from '../review-context.ts'
+import { ManagedReviewContext } from '../production/managed-review-service.ts'
 import type { AutoReviewSettings } from '@dsh-plugin-multi-root-workspace/features/review'
 import { getProductionRuntime } from '../production/runtime.ts'
 
 export const name = 'multi-root-auto-review'
-export const inject = ['loader', 'multiRootCompat', 'multiRootProviders', 'multiRootScope', 'multiRootRegistry', 'multiRootInstructions', 'sandboxPolicy', 'workingDirectory', 'fs', 'approval', 'llm', 'permissionPresets', 'sessions', 'tools']
+export const inject = ['loader', 'multiRootCompat', 'multiRootProviders', 'multiRootScope', 'sandboxPolicy', 'workingDirectory', 'fs', 'approval', 'llm', 'permissionPresets', 'sessions', 'tools']
 
 /** The bundled implementation must expose the Loader's plugin face. */
 function assertImplementation(value: unknown): asserts value is Plugin.Object {
@@ -47,6 +49,15 @@ export async function apply(ctx: Context): Promise<void> {
   const release = requireAutoReviewRelease(ctx.multiRootCompat.release)
   const baseline = requireAutoReviewBaseline(release)
   assertForkPackages(release)
+  const installed = installedAuthority(ctx)
+  // Keep the ordinary dependency lifetime. Only the verified installation
+  // replaces the two compatibility services with its own private reads.
+  await ctx.inject(installed ? ['agents'] : ['multiRootRegistry', 'multiRootInstructions'], child =>
+    activate(child, ctx, release, baseline, installed))
+}
+
+async function activate(ctx: Context, entry: Context, release: ReturnType<typeof requireAutoReviewRelease>,
+  baseline: AutoReviewBaseline, installed: ReturnType<typeof installedAuthority>) {
   // The production Loader entry routes baseline selection, fork-gate approval
   // and the loaded implementation through the shared distribution runtime
   // instead of keeping a second feature/decision path in the root plugin.
@@ -55,6 +66,10 @@ export async function apply(ctx: Context): Promise<void> {
     throw new Error(
       `multi-root Auto Review: the production feature runtime is unavailable (${runtimeResult.error.code}: ${runtimeResult.error.message})`,
     )
+  }
+  if (installedAuthority(ctx) !== installed || (installed && (!installed.launch.supervisedEntry ||
+    !runtimeResult.value.managedHost.enhanced || !runtimeResult.value.managedHost.canOffer('review', {})))) {
+    throw new Error('multi-root Auto Review: the installed review requirement is unavailable')
   }
   const feature = runtimeResult.value.composition.review
   let loadedFork: Plugin.Object | undefined
@@ -75,7 +90,7 @@ export async function apply(ctx: Context): Promise<void> {
     },
   })
   await ctx.effect(async function* () {
-    const takeover = new AutoReviewTakeover(ctx)
+    const takeover = new AutoReviewTakeover(entry)
     // Collect these in ONE effect. Cordis unloads separate effects in
     // parallel; yielding moves them into this effect's ordered cleanup.
     yield takeover.stopHook
@@ -92,7 +107,7 @@ export async function apply(ctx: Context): Promise<void> {
           ? `multi-root Auto Review: feature integration is ${applied.value.status} (${applied.value.reason ?? 'not loaded'})`
           : `multi-root Auto Review: feature integration failed (${applied.error.code}: ${applied.error.message})`)
       }
-      const mountedContext = ctx.plugin(MultiRootReviewContext)
+      const mountedContext = ctx.plugin(installed ? ManagedReviewContext : MultiRootReviewContext)
       context = mountedContext.ctx.fiber
       await mountedContext
       // FiberState.ACTIVE is 2; cordis publishes the state as a const enum

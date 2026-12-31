@@ -22,12 +22,14 @@ import { createReadStream } from 'node:fs'
 import { homedir, tmpdir, release, arch, type as osType } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { redactText } from '../certification-execution.mjs'
 import { captureCommand } from '../dsh-runtime.mjs'
 import { readBounded } from '../bounded-read.mjs'
 import { openTarGz } from '../tar.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
 import { terminateGroup } from '../spawn-child.mjs'
 import { processSurvivor, superviseTermination } from '../process-supervisor.mjs'
+import { ordinaryLaunchChecks } from './activation.mjs'
 import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
 import {
   TUI_ADAPTATION_BASELINE,
@@ -169,7 +171,11 @@ export function event(observer, kind, expect, actual, result, output = '') {
     expect,
     actual,
     result,
-    output: redactSensitive(output),
+    // A frame, tail or screen diff can start halfway through a secret.
+    // PTY text is exported only from complete, sanitized captures below.
+    output: kind === 'pty-output' || (observer === 'dsh-tui-runtime' && kind !== 'pty-transcript')
+      || ['dsh-tui-pty', 'dsh-tui-non-dsh-kernel', 'dsh-tui-locale'].includes(observer)
+      ? '' : redactSensitive(output),
   }
 }
 
@@ -584,6 +590,22 @@ export function screenText(value) {
     .trim()
 }
 
+const isWideCodePoint = cp => cp >= 0x1100 && (
+  (cp <= 0x115f)
+  || (cp >= 0x2e80 && cp <= 0x303e)
+  || (cp >= 0x3041 && cp <= 0x33ff)
+  || (cp >= 0x3400 && cp <= 0x4dbf)
+  || (cp >= 0x4e00 && cp <= 0xa4cf)
+  || (cp >= 0xac00 && cp <= 0xd7a3)
+  || (cp >= 0xf900 && cp <= 0xfaff)
+  || (cp >= 0xfe10 && cp <= 0xfe19)
+  || (cp >= 0xfe30 && cp <= 0xfe6f)
+  || (cp >= 0xff00 && cp <= 0xff60)
+  || (cp >= 0xffe0 && cp <= 0xffe6)
+  || (cp >= 0x1f300 && cp <= 0x1faff)
+  || (cp >= 0x20000 && cp <= 0x3fffd)
+)
+
 /**
  * Render a bounded terminal screen from raw PTY output. Ink redraws with
  * cursor movement (CSI C/B/H, erase) instead of emitting complete lines, so
@@ -593,28 +615,17 @@ export function screenText(value) {
 export function renderTerminalScreen(value, { rows = TERMINAL_ROWS, cols = TERMINAL_COLS } = {}) {
   const blank = () => Array(cols).fill(' ')
   let grid = Array.from({ length: rows }, blank)
+  // A space in the final cell can be data. Preserve it only if printing
+  // actually wrapped into the adjacent row, never for ordinary grid padding.
+  const wraps = new WeakMap()
   let mainGrid
   let r = 0
   let c = 0
   let savedR = 0
   let savedC = 0
-  const isWideCodePoint = cp => cp >= 0x1100 && (
-    (cp <= 0x115f)
-    || (cp >= 0x2e80 && cp <= 0x303e)
-    || (cp >= 0x3041 && cp <= 0x33ff)
-    || (cp >= 0x3400 && cp <= 0x4dbf)
-    || (cp >= 0x4e00 && cp <= 0xa4cf)
-    || (cp >= 0xac00 && cp <= 0xd7a3)
-    || (cp >= 0xf900 && cp <= 0xfaff)
-    || (cp >= 0xfe10 && cp <= 0xfe19)
-    || (cp >= 0xfe30 && cp <= 0xfe6f)
-    || (cp >= 0xff00 && cp <= 0xff60)
-    || (cp >= 0xffe0 && cp <= 0xffe6)
-    || (cp >= 0x1f300 && cp <= 0x1faff)
-    || (cp >= 0x20000 && cp <= 0x3fffd)
-  )
   const isWideCell = cell => typeof cell === 'string' && cell !== '' && isWideCodePoint(cell.codePointAt(0))
   const clearCell = (row, col) => {
+    wraps.delete(grid[row])
     const current = grid[row][col]
     if (current === '') {
       if (col > 0) grid[row][col - 1] = ' '
@@ -646,7 +657,12 @@ export function renderTerminalScreen(value, { rows = TERMINAL_ROWS, cols = TERMI
     }
     const width = isWideCodePoint(cp) ? 2 : 1
     if (r >= rows) { grid.shift(); grid.push(blank()); r = rows - 1 }
-    if (c + width > cols) advanceLine()
+    if (c + width > cols) {
+      const previous = grid[r]
+      const full = c === cols
+      advanceLine()
+      if (full) wraps.set(previous, grid[r])
+    }
     clearCell(r, c)
     if (width === 2) clearCell(r, c + 1)
     grid[r][c] = ch
@@ -673,6 +689,7 @@ export function renderTerminalScreen(value, { rows = TERMINAL_ROWS, cols = TERMI
       const altMode = /^\?(?:1049|47|1047)\b/u.test(params)
       const nums = params.replace(/^[?>=!]/u, '').split(';').map(item => Number.parseInt(item, 10))
       const n = Number.isFinite(nums[0]) && nums[0] > 0 ? nums[0] : 1
+      if (['J', 'K', 'X', 'P', '@'].includes(cmd)) wraps.delete(grid[r])
       if (cmd === 'H' || cmd === 'f') {
         r = Math.max(0, Math.min(rows - 1, (nums[0] || 1) - 1))
         c = Math.max(0, Math.min(cols - 1, (nums[1] || 1) - 1))
@@ -744,7 +761,10 @@ export function renderTerminalScreen(value, { rows = TERMINAL_ROWS, cols = TERMI
     if (next === '8') { r = savedR; c = savedC; i += 2; continue }
     i += 2
   }
-  return grid.map(row => row.join('').replace(/[ \t]+$/u, '')).join('\n').replace(/\n+$/u, '')
+  return grid.map((row, index) => {
+    const text = row.join('')
+    return wraps.has(row) && wraps.get(row) === grid[index + 1] ? text : text.trimEnd()
+  }).join('\n').replace(/\n+$/u, '')
 }
 
 function createTerminalScreen(options = {}) {
@@ -757,75 +777,347 @@ function createTerminalScreen(options = {}) {
   }
 }
 
-function screenDelta(before, after) {
-  const counts = new Map()
-  for (const line of String(before ?? '').split('\n').map(item => item.trimEnd())) {
-    counts.set(line, (counts.get(line) ?? 0) + 1)
+// Join only physical, full-width wraps of a numbered row. Preserve path
+// spaces and do this before comparing screens so reflow is not a new reply.
+function terminalLines(screen) {
+  const lines = String(screen ?? '').split('\n')
+  const result = []
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i]
+    if (/^\s*\d+ (?!of )/u.test(line)) {
+      while (i + 1 < lines.length) {
+        let cells = 0
+        for (const ch of lines[i]) {
+          if (!/\p{Mark}/u.test(ch) && ch !== '\u200d') cells += isWideCodePoint(ch.codePointAt(0)) ? 2 : 1
+        }
+        if (cells !== TERMINAL_COLS || !lines[i + 1] || /^\s*(?:\d+ |Workspace root|\/workspace-folders)/u.test(lines[i + 1])) break
+        line += lines[++i]
+      }
+    }
+    result.push(line.trim())
   }
-  const added = []
-  for (const line of String(after ?? '').split('\n').map(item => item.trimEnd())) {
-    const count = counts.get(line) ?? 0
-    if (count > 0) counts.set(line, count - 1)
-    else added.push(line)
-  }
-  return added.join('\n').trim()
+  return result
 }
 
-/** Stable projection of the on-screen roots report for zero-side-effect checks. */
+function startsWithLines(lines, prefix) {
+  return lines.length >= prefix.length && prefix.every((line, index) => lines[index] === line)
+}
+
+export function screenDelta(before, after) {
+  const prior = terminalLines(before).filter(Boolean)
+  const current = terminalLines(after).filter(Boolean)
+  return startsWithLines(current, prior) ? current.slice(prior.length).join('\n') : ''
+}
+
+function interleavedReply(lines, command) {
+  // Help contains literal command examples, and the diagnostics title quotes
+  // its own command. Neither permits a second prompt or arbitrary invocation.
+  const help = command === '/workspace-folders help' && observedCommandHelp(lines.join('\n'))
+  return lines.some((line, index) => {
+    if (/^[❯>$#]\s*\//u.test(line)) return true
+    if (!/^\/[a-zA-Z][\w-]*(?:\s|$)/u.test(line)) return false
+    if (help && (index === 0 && /^\/workspace-folders (?:—|\[list\|)/u.test(line)
+      || /^\/(?:workspace-folders (?:list$|(?:add|remove|revoke|alias|alias-id|skills|access|sort|restore|reveal|confirm|cancel|isolate-profiles|receipt) (?:<|\[))|add-dirs \[)/u.test(line))) return false
+    return !(index === 0 && command === '/workspace-folders isolate-profiles'
+      && line === command + ' — pnpm import isolation for the DSH home')
+  })
+}
+
+export function commandReplyDelta(before, atEnter, after, command) {
+  // Align the same input position in all three snapshots. The command
+  // replaces an empty prompt (or appends to history); only a contiguous
+  // insertion after that echo can be a reply. A scrolled or reordered
+  // viewport cannot attest which occurrence of a repeated command ran.
+  const prior = terminalLines(before).filter(Boolean)
+  const typed = terminalLines(atEnter).filter(Boolean)
+  const current = terminalLines(after).filter(Boolean)
+  const prompt = line => /^[❯>$#]$/u.test(line)
+  const matches = line => line?.replace(/^[❯>$#]\s*/u, '') === command
+  const idle = prior.findLastIndex(prompt)
+  const position = idle < 0 ? prior.length : idle
+  const history = prior.slice(0, position)
+  const footer = prior.slice(position + 1)
+  if (!startsWithLines(typed, history) || !startsWithLines(current, history)
+    || !matches(typed[position]) || !matches(current[position])) return ''
+  const start = position + 1
+  const end = current.length - footer.length
+  if (typed.length !== start + footer.length || end <= start
+    || !startsWithLines(typed.slice(start), footer) || !startsWithLines(current.slice(end), footer)) return ''
+  const reply = current.slice(start, end)
+  if (prompt(reply.at(-1))) reply.pop()
+  if (reply.some(line => prompt(line) || footer.includes(line)) || interleavedReply(reply, command)) return ''
+  return reply.join('\n')
+}
+
+const ordinaryHeader = 'Workspace root (primary; access follows the current sandbox mode): '
+const managedHeader = 'Workspace root: '
+const ordinaryEmpty = 'No additional roots. Add one with /workspace-folders add <absolute path>.'
+const managedEmpty = 'No additional roots. Use /workspace-folders add <absolute path>.'
+
+const registrationOnly = 'Registered access only. Additional-root execution is unavailable.'
+const disabledEmpty = 'No additional roots. Additional-root execution is unavailable.'
+
+// Match src/command.ts renderReport and nativeCommand without projecting
+// away any lines. A syntactically complete but impossible write claim can
+// contradict a previous observation, but cannot establish a stable report.
+function parseRootsReport(screen) {
+  const lines = terminalLines(screen).filter(Boolean)
+  if (/^(?:[❯>$#]\s*)?\/workspace-folders list$/u.test(lines[0])) lines.shift()
+  const [header, first] = lines
+  if (!first) return undefined
+  const managed = header.startsWith(managedHeader)
+  const prefix = managed ? managedHeader : ordinaryHeader
+  const primary = header.slice(prefix.length)
+  if (!header.startsWith(prefix) || !primary.trim()) return undefined
+  const signature = lines.join('\n')
+  if (!managed && (first === ordinaryEmpty || first === disabledEmpty)) {
+    if (lines.length !== 2) return undefined
+    return { signature, primary, size: 0, disabled: first === disabledEmpty, consistent: true }
+  }
+
+  // Nonempty ordinary reports always end with a writable total, even
+  // when the Host exposes registration only. Count alone is a clipped view.
+  let end = lines.length
+  let writable
+  let warning
+  let disabled = false
+  if (!managed) {
+    writable = /^Writable additional roots( under the current mode)?: (0|[1-9]\d*) of ([1-9]\d*)\.$/u.exec(lines[--end])
+    if (!writable) return undefined
+    disabled = lines[end - 1] === registrationOnly
+    if (disabled) end--
+    if (lines[end - 1]?.startsWith('Warning:')) warning = lines[--end]
+  }
+  const count = (managed
+    ? /^(0|[1-9]\d*) of ([1-9]\d*) additional roots\. (Native|Enhanced) write checks the parent path and permissions for each file\.$/u
+    : /^([1-9]\d*) of ([1-9]\d*) additional roots\.$/u).exec(lines[--end])
+  if (!count) return undefined
+  const size = Number(count[1])
+  const limit = Number(count[2])
+  // maxAdditionalRoots (1..64) limits new grants, not the stored row count.
+  // Only renderReport emits a warning. nativeCommand ends at the mode footer.
+  if (limit > 64 || !Number.isSafeInteger(size)) return undefined
+  if (!managed && size > limit) {
+    const suffix = disabled ? ' registered roots are shown for inspection only.' : ' every stored root stays granted, only new adds are refused.'
+    if (warning !== 'Warning: the store exceeds the configured limit of ' + limit + ';' + suffix) return undefined
+  } else if (warning) return undefined
+  if (size === 0) {
+    if (end !== 2 || first !== managedEmpty) return undefined
+    return { signature, primary, size, disabled, consistent: true }
+  }
+  if (writable && (Number(writable[3]) !== size || Number(writable[2]) > size)) return undefined
+
+  let consistent = true
+  let fixed = 0
+  let inherited = 0
+  let withheld = 0
+  for (let index = 1; index <= size; index++) {
+    const row = lines[index]
+    if (!row?.startsWith(index + ' ')) return undefined
+    if (managed) {
+      const fields = /^\d+ .+ \((inherit|read-only|read-write), (available|missing|redirected|invalid|withheld)\) — (Native|Enhanced) write (available|unavailable); Skills preference: (?:on|off), alias-id: \S+$/u.exec(row)
+      if (!fields || fields[3] !== count[3]) return undefined
+      if (fields[4] === 'available' && (fields[1] === 'read-only' || fields[2] !== 'available')) consistent = false
+    } else {
+      const fields = /^\d+ .+ \((inherit|read-only|read-write)\)(?: \((missing|redirected|invalid): .+\))?(?: Skills: (?:on|off) \/\S+:)?$/u.exec(row)
+      if (!fields) return undefined
+      if (fields[2]) withheld++
+      else if (fields[1] === 'read-write') fixed++
+      else if (fields[1] === 'inherit') inherited++
+    }
+  }
+  if (withheld && !disabled) {
+    const expected = withheld + ' root(s) are registered but not writable right now; restore the directory and run /workspace-folders list, or remove the entry.'
+    if (lines[end - 1] !== expected) return undefined
+    end--
+  }
+  if (end !== size + 1) return undefined
+  if (writable) {
+    const total = Number(writable[2])
+    // Inherit follows one session mode for all available rows. Without a
+    // reported mode renderReport counts every available inherited row.
+    consistent = disabled ? total === 0
+      : total === fixed + inherited || (Boolean(writable[1]) && total === fixed)
+  }
+  return { signature, primary, size, disabled, consistent, managed, mode: count[3], first }
+}
+
 export function rootsReportSignature(screen) {
-  const report = latestRootsReport(screen)
-  if (!report) return undefined
-  const count = /^(\d+) of \d+ additional roots\.$/mu.exec(report)
-  if (!count || Number(count[1]) !== (report.match(/^\d+ (?!of )/gmu) ?? []).length) return undefined
-  // Continuation lines may contain part of the path or its access mode.
-  return report
+  const report = parseRootsReport(screen)
+  return report?.consistent ? report.signature : undefined
 }
 
-export function addedRootSignature(screen, path) {
-  const signature = rootsReportSignature(screen)
-  if (!signature || !path || !/^1 of \d+ additional roots\.$/mu.test(signature)) return undefined
-  const row = signature.split('\n').find(line => line.startsWith('1 '))
+export function addedRootSignature(screen, path, primary) {
+  const report = parseRootsReport(screen)
+  if (!report?.consistent || report.disabled || report.size !== 1 || !path || (primary && report.primary !== primary)) return undefined
+  const { signature, first: row, managed, mode } = report
+  if (managed) {
+    const expected = '1 ' + path + ' (read-only, available) — ' + mode + ' write unavailable; Skills preference: '
+    return row.startsWith(expected) && /^(?:on|off), alias-id: \S+$/u.test(row.slice(expected.length)) ? signature : undefined
+  }
   const expected = '1 ' + path + ' (read-only)'
   return row === expected || row?.startsWith(expected + ' Skills: ') ? signature : undefined
 }
 
-function latestRootsReport(screen) {
-  const lines = String(screen ?? '').split('\n').map(line => line.trim())
-  let start = -1
-  for (let index = 0; index < lines.length; index += 1) {
-    if (/^Workspace root \(primary; access follows the current sandbox mode\):/u.test(lines[index])) start = index
+// A complete empty report can prove a change even when its text does not
+// offer registration. Initial authority still requires the add guidance.
+export function observedInitialList(output, primary) {
+  if (typeof primary !== 'string' || !primary) return false
+  const report = rootsReportSignature(output)
+  if (!report) return false
+  const state = classifyTuiTranscript(output)
+  if (state.hasCrash || state.hasError || state.hasUndefinedCopy) return false
+  const [header, first] = report.split('\n')
+  return (header === ordinaryHeader + primary && first === ordinaryEmpty)
+    || (header === managedHeader + primary && first === managedEmpty)
+}
+
+// Retain only digests in checks and events. Compare the full attributed
+// reports even when storage bytes alone show no change.
+function compareRootReports(baseline, reread) {
+  const first = parseRootsReport(baseline)
+  const next = parseRootsReport(reread)
+  const changed = first && next && first.signature !== next.signature
+  const consistent = first?.consistent && next?.consistent
+  const digest = report => report && createHash('sha256').update(report.signature).digest('hex')
+  return {
+    result: changed ? 'fail' : consistent ? 'pass' : 'not-run',
+    registered: digest(first), reread: digest(next),
+    ...(first?.consistent === false || next?.consistent === false ? { contradictory: true } : {}),
   }
-  if (start < 0) return undefined
-  const report = []
-  for (let index = start; index < lines.length; index += 1) {
-    const line = lines[index]
-    report.push(line)
-    // The viewport can clip the trailing "Writable additional roots" line.
-    // Stop at the deterministic count line as well so two reads of the same
-    // on-screen report never differ only because of viewport height.
-    if (/^Writable additional roots/u.test(line) || /^\d+ of \d+ additional roots\./u.test(line)) break
+}
+
+export function tuiDenialEvidence(baseline, reread, before, after) {
+  const report = compareRootReports(baseline, reread)
+  const measured = /^[a-f0-9]{64}$/u.test(before) && /^[a-f0-9]{64}$/u.test(after)
+  const changed = report.result === 'fail' || (measured && before !== after)
+  return {
+    ...report,
+    result: changed ? 'fail' : report.result === 'pass' && measured ? 'pass' : 'not-run',
+    before: measured ? before : undefined, after: measured ? after : undefined,
   }
-  return report.join('\n').trim()
+}
+
+const commandDenials = {
+  'relative-path': ['tui-invalid-command-denied', ['not-absolute']],
+  endpoint: ['tui-invalid-endpoint-denied', ['invalid-ref']],
+  'extra-argument': ['tui-invalid-argv-denied', ['missing']],
+  confirmation: ['tui-confirm-requires-interaction', [
+    'confirmation-required', 'invalid-arguments', 'invalid-ref', 'invalid-session', 'session-stale', 'not-found',
+  ]],
+}
+
+// Build the check and its archived event together, before any subsequent
+// probe can fail. Missing observations cannot attest zero side effects.
+export function tuiDenialObservation(probe, output, baseline, reread, before, after) {
+  const [id, codes] = commandDenials[probe]
+  const response = evaluateCommandResponse(output)
+  const evidence = tuiDenialEvidence(baseline, reread, before, after)
+  const changed = evidence.result === 'fail'
+  const expectedCode = codes.includes(response.errorCode)
+  const passed = evidence.result === 'pass' && response.shapeOk && expectedCode
+  const result = changed || response.classification.hasCrash ? 'fail' : passed ? 'pass' : 'not-run'
+  const detail = {
+    ...(expectedCode ? { denialCode: response.errorCode } : {}),
+    ...(changed || passed ? { zeroSideEffect: !changed } : {}),
+  }
+  const assertion = probe + ' rejection preserves the registered root list, storage and profile'
+  const actual = JSON.stringify({ ...evidence, ...detail })
+  return {
+    response, evidence, passed,
+    check: check(id, 'deny', assertion, codes.join(' or ') + ' and unchanged state', actual, result, detail),
+    event: event('dsh-tui-pty', 'state', assertion, actual, result),
+  }
+}
+
+// Reopen still needs the original registration. A denial instead needs
+// adjacent reports, even when the previous list was empty or incomplete.
+export function tuiDenialSequence(initial) {
+  let baseline = initial
+  return (probe, output, reread, before, after) => {
+    const observation = tuiDenialObservation(probe, output, baseline, reread, before, after)
+    baseline = reread
+    return observation
+  }
+}
+
+async function denialSnapshot(home, profile) {
+  try {
+    const storage = join(home, 'storages')
+    if (![storage, profile].every(dir => lstatSync(dir).isDirectory())) return
+    const store = await pathDigest(storage, false)
+    const config = await pathDigest(profile)
+    return createHash('sha256').update(JSON.stringify([store, config])).digest('hex')
+  } catch {
+    return undefined
+  }
+}
+
+export function tuiCapabilityChecks({ listObserved, listClass, registered, invalidEvidence, privateStore,
+  invalidObserved, endpointDenied, extraArgDenied }) {
+  const addObserved = registered !== undefined
+  const rootsUnchanged = addObserved && invalidEvidence?.result === 'pass'
+  const tuiDenyProof = rootsUnchanged && invalidObserved
+  const mandatory = mandatoryCapabilityChecks({
+    'identity.origin': listObserved,
+    'composition.guard': listObserved && addObserved && tuiDenyProof,
+    'authority.live': listObserved && tuiDenyProof,
+    'store.private': privateStore,
+    'admission.ordered': listObserved && addObserved && tuiDenyProof,
+    'dispatch.bound': listObserved && tuiDenyProof,
+  }, {
+    'identity.origin': { listObserved, hasPrimaryPath: listClass.hasPrimaryPath, hasWorkspaceFolders: listClass.hasWorkspaceFolders },
+    'composition.guard': { listObserved, addObserved, tuiDenyProof },
+    'authority.live': { listObserved, addObserved, rootsUnchanged },
+    'store.private': { isolatedStore: privateStore },
+    'admission.ordered': { listObserved, addObserved, tuiDenyProof },
+    'dispatch.bound': { invalidObserved, endpointDenied, extraArgDenied, tuiDenyProof },
+  })
+  return mandatory.map(item => {
+    const [capability] = item.capabilities
+    const missing = (capability === 'identity.origin' && !listObserved)
+      || (['authority.live', 'admission.ordered', 'composition.guard', 'dispatch.bound'].includes(capability)
+        && (!listObserved || !addObserved || !invalidEvidence || invalidEvidence.result === 'not-run'
+          || (invalidEvidence.result === 'pass' && !invalidObserved)))
+    return missing ? { ...item, result: 'not-run' } : item
+  })
+}
+
+export function observedCommandHelp(output) {
+  const text = screenText(output)
+  return /^(?:\/workspace-folders — additional workspace roots of this session|\/workspace-folders \[list\|add <absolute path> )/mu.test(text) &&
+    /^(?:\s*\/workspace-folders remove <n\|path>|Changes require Host confirmation\.)$/mu.test(text)
+}
+
+// Managed commands return a bare code, optionally followed by a request
+// UUID. Ordinary commands include a colon and diagnostic instead.
+const rawException = /\b(?:[A-Za-z]*Error|[A-Za-z]*Exception)\s*:|(?:^|\n)\s*at\s+\S/u
+
+function commandErrorCode(line) {
+  if (rawException.test(line)) return undefined
+  const ordinary = /^(?:\/workspace-folders:\s+|error\s+)([a-z][a-z0-9-]*):\s+\S.*$/u.exec(line)
+  return ordinary?.[1] ?? /^\/workspace-folders: ([a-z][a-z0-9-]*)(?: [\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12})?$/u.exec(line)?.[1]
 }
 
 export function classifyTuiTranscript(value, options = {}) {
   const text = screenText(value)
   const primary = options.primaryPath
   const additional = options.additionalPath
-  const errorCodes = [...new Set([
-    ...text.matchAll(/(?:^|\n)[ \t]*(?:\/workspace-folders:\s+|error\s+)([a-z][a-z0-9-]*):/gu),
-  ].map(match => match[1]))]
   const responseLines = text.split('\n').map(line => line.trim()).filter(Boolean)
+  const exception = rawException.test(text)
+  const errorCodes = exception ? [] : [...new Set(responseLines.map(commandErrorCode).filter(Boolean))]
+  const echoOnly = responseLines.length === 1 && /^(?:[❯>$#]\s*)?\/(?:workspace-folders|add-dirs)(?:\s|$)/u.test(responseLines[0])
   return {
+    echoOnly,
     empty: text.length === 0,
-    hasWorkspaceFolders: /workspace-folders|workspace folders/iu.test(text),
-    hasPrimaryPath: typeof primary === 'string' && primary !== '' && text.includes(primary),
-    hasAdditionalPath: typeof additional === 'string' && additional !== '' && text.includes(additional),
-    hasHelp: /\/workspace-folders|list \| add|add <|help/iu.test(text),
+    hasWorkspaceFolders: !echoOnly && /workspace-folders|workspace folders/iu.test(text),
+    hasPrimaryPath: !echoOnly && typeof primary === 'string' && primary !== '' && text.includes(primary),
+    hasAdditionalPath: !echoOnly && typeof additional === 'string' && additional !== '' && text.includes(additional),
+    hasHelp: !echoOnly && /\/workspace-folders|list \| add|add <|help/iu.test(text),
     hasFullCommandTable: ['list', 'add', 'remove', 'revoke', 'access', 'alias', 'alias-id', 'skills', 'sort', 'restore', 'reveal', 'confirm', 'cancel']
       .every(token => new RegExp(`(?:^|[\\s|/])${token}(?=$|[\\s|])`, 'imu').test(text)),
     hasSettings: /settings|preferences|设置|配置|設定|paramètres|einstellungen|ajustes|configurações|настройки/iu.test(text),
-    hasError: /(?:^|\n)[ \t]*(?:\/workspace-folders:\s+|error\s+)[a-z][a-z0-9-]*:|invalid-arguments|invalid arguments|invalid-ref|not-absolute|unknown command|unknown subcommand|not found|does not exist|no directory was selected|\berror\b|\bdenied\b/iu.test(text),
+    hasError: errorCodes.length > 0 || /(?:^|\n)[ \t]*(?:\/workspace-folders:\s+|error\s+)[a-z][a-z0-9-]*:|invalid-arguments|invalid arguments|invalid-ref|not-absolute|unknown command|unknown subcommand|not found|does not exist|no directory was selected|\berror\b|\bdenied\b/iu.test(text),
     hasErrorCode: errorCodes.length > 0,
     errorCodes,
     hasEmptyState: /no additional roots|no roots|empty state|没有.*根|尚未.*根|aucune.*racine|keine.*wurzel|sin.*ra[íi]ces|sem.*ra[íi]zes|ルート.*ありません|корн.*нет/iu.test(text),
@@ -835,8 +1127,8 @@ export function classifyTuiTranscript(value, options = {}) {
     hasReady: /\bready\b/iu.test(text),
     hasRawLocaleKey: TUI_RAW_LOCALE_KEY.test(text),
     hasUndefinedCopy: /\b(?:undefined|\[object Object\]|NaN)\b/u.test(text),
-    hasCrash: /uncaught|unhandled|stack trace|segmentation fault|core dumped|panic/iu.test(text),
-    hasPluginMarker: /mrfw|multi-root|workspace-folders/iu.test(text),
+    hasCrash: exception || /uncaught|unhandled|stack trace|segmentation fault|core dumped|panic/iu.test(text),
+    hasPluginMarker: !echoOnly && /mrfw|multi-root|workspace-folders/iu.test(text),
     responseLineCount: responseLines.length,
     redactedSample: redactSensitive(text),
   }
@@ -845,24 +1137,22 @@ export function classifyTuiTranscript(value, options = {}) {
 export function evaluateCommandResponse(value, options = {}) {
   const classification = classifyTuiTranscript(value)
   const lines = screenText(value).split('\n').map(line => line.trim()).filter(Boolean)
-  const coded = line => /^(?:\/workspace-folders:\s+|error\s+)([a-z][a-z0-9-]*):/u.exec(line)
-  const errorLines = lines.filter(line => coded(line) !== null)
   // The terminal screen can retain the same wrapped/redrawn error line twice;
   // one fixed code repeated is still one response, while two distinct codes
   // mean the transcript interleaved unrelated responses.
-  const codes = [...new Set(errorLines.map(line => coded(line)?.[1]).filter(Boolean))]
+  const codes = classification.errorCodes
   // A real screen diff can include scrolled-back prior responses. Callers that
   // read a live screen pass latest:true to judge the response that ended the
   // command instead of every line the viewport re-exposed.
-  const errorCode = options.latest === true
-    ? codes[codes.length - 1]
+  const errorCode = classification.hasCrash ? undefined : options.latest === true
+    ? lines.map(commandErrorCode).filter(Boolean).at(-1)
     : codes.length === 1 ? codes[0] : undefined
   return {
     classification,
     errorCode,
     isError: errorCode !== undefined,
     responseLineCount: lines.length,
-    shapeOk: lines.length > 0 && !classification.hasCrash && !classification.hasUndefinedCopy
+    shapeOk: lines.length > 0 && !classification.echoOnly && !classification.hasCrash && !classification.hasUndefinedCopy
       && (options.latest === true || codes.length <= 1),
   }
 }
@@ -971,7 +1261,7 @@ export function evaluateLocaleSurfaceProbe({
     statusChinese: chineseStatusCopy(statusText),
     errorEnglish: /Unknown language "no-such-cert-locale" · \/lang to view all \(en \/ zh\)/u.test(screenText(errorText)),
     errorChinese: /未知语言「no-such-cert-locale」· \/lang 查看全部（en \/ zh）/u.test(screenText(errorText)),
-    confirmEnglish: /\/workspace-folders: confirmation-required:/u.test(screenText(confirmText)),
+    confirmEnglish: evaluateCommandResponse(confirmText).errorCode === 'confirmation-required',
     diagnosticEnglish: /\/workspace-folders isolate-profiles — pnpm import isolation for the DSH home/u.test(screenText(diagnosticText))
       && /DSH home:/u.test(screenText(diagnosticText))
       && /Home scan: scanned/u.test(screenText(diagnosticText))
@@ -2431,13 +2721,13 @@ console.log(JSON.stringify({ ok, denied: fs.existsSync(process.argv[4]) }));
   return { checks, events }
 }
 
-async function pathDigest(directory) {
+async function pathDigest(directory, packageLayout = true) {
   const entries = []
   let total = 0
   const walk = (current, depth) => {
     if (depth > 32) throw new Error(`package directory depth exceeded at ${current}`)
     for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name === 'node_modules' || entry.name === '.bin') continue
+      if (packageLayout && (entry.name === 'node_modules' || entry.name === '.bin')) continue
       const full = join(current, entry.name)
       if (entry.isDirectory()) walk(full, depth + 1)
       else if (entry.isFile()) {
@@ -2447,7 +2737,7 @@ async function pathDigest(directory) {
         if (total > MAX_INSTALLED_BYTES) throw new Error('installed package exceeds bounded size')
         if (entries.length >= MAX_INSTALLED_FILES) throw new Error('installed package exceeds bounded file count')
         entries.push({ rel, full, size })
-      } else if (entry.isSymbolicLink()) {
+      } else if (entry.isSymbolicLink() || !packageLayout) {
         throw new Error(`installed package contains a symlink: ${full}`)
       }
     }
@@ -2676,7 +2966,7 @@ export function startPtySession({ python3, bridgePath, entry, cwd, env, observer
     if (!text) return
     appendTranscript(text)
     if (session.events.length >= MAX_PTY_EVENTS) session.events.shift()
-    session.events.push(event(observer, 'pty-output', 'bounded PTY output from real TUI', `${Buffer.byteLength(text)} bytes`, 'pass', text))
+    session.events.push(event(observer, 'pty-output', 'bounded PTY output from real TUI', `${Buffer.byteLength(text)} bytes`, 'pass'))
     emit()
   }
   const lines = createInterface({ input: child.stdout })
@@ -2790,7 +3080,7 @@ async function waitForStable(session, { quietMs = 500, timeoutMs = 5000 } = {}) 
   }
 }
 
-async function sendTuiCommand(session, command, { waitMs = 2500, quietMs = 500, expectError = false } = {}) {
+export async function sendTuiCommand(session, command, { waitMs = 2500, quietMs = 500, expectError = false } = {}) {
   const beforeScreen = session.screen()
   session.write(command)
   await new Promise(resolveWait => setTimeout(resolveWait, 120))
@@ -2801,22 +3091,111 @@ async function sendTuiCommand(session, command, { waitMs = 2500, quietMs = 500, 
   await session.waitFor(item => item.exited || item.bytes > beforeEnterBytes
     || item.screen() !== beforeEnterScreen, waitMs)
   await waitForStable(session, { quietMs })
-  let delta = screenDelta(beforeScreen, session.screen())
+  const reply = () => commandReplyDelta(beforeScreen, beforeEnterScreen, session.screen(), command)
+  let delta = reply()
   if (delta === '' && !session.exited) {
     await session.waitFor(item => item.exited || item.screen() !== beforeScreen, waitMs)
     await waitForStable(session, { quietMs })
-    delta = screenDelta(beforeScreen, session.screen())
+    delta = reply()
   }
   if (expectError && !session.exited && evaluateCommandResponse(delta, { latest: true }).errorCode === undefined) {
     const deadline = Date.now() + 8000
     while (Date.now() < deadline && !session.exited) {
       await new Promise(resolveWait => setTimeout(resolveWait, 150))
-      const current = screenDelta(beforeScreen, session.screen())
-      if (current !== '') delta = current
+      delta = reply()
       if (evaluateCommandResponse(delta, { latest: true }).errorCode !== undefined) break
     }
   }
   return delta
+}
+
+// Normalize complete captures before inspecting sensitive fields. Refuse
+// malformed control sequences and ambiguous assignments instead of storing
+// a partially redacted transcript (including on failure).
+function archiveText(raw, env, paths) {
+  if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw) > MAX_PTY_TRANSCRIPT || !raw.isWellFormed()) return
+  let text = raw.replace(CSI_SEQUENCE, '').replace(/\r/gu, '')
+  if (/[\p{Cc}\p{Cf}\uFFFD]/u.test(text.replace(/[\n\t]/gu, ''))) return
+  for (const [name, value] of Object.entries(env)) {
+    if (SECRET_KEY.test(name) && typeof value === 'string' && value) text = text.replaceAll(value, '[REDACTED]')
+  }
+  for (const path of paths) if (path) text = text.replaceAll(path, '<isolated>')
+  // Validate before discarding anything. A second assignment or a wrapped
+  // field could otherwise hide an unfinished value behind a harmless session.
+  const field = /(?:api[_-]?key|token|session|secret|password|credential|authorization|cookie)["']?[ \t]*[=:][ \t]*/giu
+  const lines = text.split('\n')
+  let assignments = 0
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const [match, next] = line.matchAll(field)
+    if (!match) continue
+    if (next) return
+    assignments++
+    const value = line.slice(match.index + match[0].length)
+    const quoted = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[ \t]*[,}]?[ \t]*$/u.test(value)
+    // Bare values have no closing delimiter. A following line could be
+    // continuation data, even without indentation or a trailing backslash.
+    if (!quoted && (i < lines.length - 1 || !/^(?:[\w.+/~=-]+|\[REDACTED\])$/u.test(value))) return
+    lines[i] = line.slice(0, match.index) + '[REDACTED]'
+  }
+  if ([...text.replace(/\s/gu, '').matchAll(field)].length !== assignments) return
+  text = redactText(lines.join('\n'), env).replace(SECRET_VALUE, '[REDACTED]')
+  const compact = text.replace(/\s/gu, '')
+  if (paths.some(path => path && compact.includes(path.replace(/\s/gu, ''))) || compact.search(field) !== -1) return
+  if (/(?:\/(?:Users|home|private|Volumes)\/|[a-z]:[\\/]|\\\\|-----BEGIN.*PRIVATEKEY|Bearer)/iu.test(compact)) return
+  return text
+}
+
+export function pairedTranscriptEvents(session, phase, env, paths) {
+  if (session.truncated !== false) return []
+  const safe = archiveText(session.transcript, env, paths)
+  if (!safe) return []
+  const parts = safe.match(/[\s\S]{1,1024}/gu) ?? []
+  const sha256 = createHash('sha256').update(safe).digest('hex')
+  return parts.map((part, index) => event('dsh-tui-runtime', 'pty-transcript',
+    'ordered redacted PTY transcript', JSON.stringify({ phase, index, count: parts.length, sha256 }), 'pass', part))
+}
+
+export function archivePtyPair(first, second, env, paths) {
+  const initial = pairedTranscriptEvents(first, 'initial', env, paths)
+  const reopened = pairedTranscriptEvents(second, 'reopen', env, paths)
+  return initial.length && reopened.length ? [...initial, ...reopened] : []
+}
+
+// A bridge close code is not a PTY child exit status. Bind both sessions
+// to the same persisted row, excluding command echo and truncated captures.
+export function tuiPtyPair(first, second, registered, additional) {
+  const record = session => {
+    const transcript = session.transcript ?? ''
+    const clean = Array.isArray(session.survivors) && evaluateTuiCleanup(session.graceful, session.exitStatus, session.survivors)
+    return {
+      bytes: Buffer.byteLength(transcript),
+      sha256: createHash('sha256').update(transcript).digest('hex'),
+      exitStatus: session.exitStatus ?? null,
+      clean,
+      complete: transcript.length > 0 && session.truncated === false && clean,
+    }
+  }
+  const initial = record(first)
+  const reopen = record(second)
+  const report = compareRootReports(registered, second.outputs?.list)
+  const persisted = report.result === 'pass' && addedRootSignature(registered, additional) !== undefined
+  return { initial, reopen, report, persisted, complete: second.ok === true && initial.complete && reopen.complete && persisted }
+}
+
+export function tuiReopenObservation(pair, archived, reopenRun, tarballSha256) {
+  const failed = pair.report.result === 'fail' || (reopenRun.ok && (!pair.initial.clean || !pair.reopen.clean))
+  const result = failed ? 'fail' : archived && pair.complete ? 'pass' : 'not-run'
+  const detail = JSON.stringify({ ...pair, archived })
+  return {
+    check: check('tui-runtime-compat-reopen', 'allow',
+      'exact TUI artifact exits and reopens with recorded PTY transcript, exit code and clean process cleanup',
+      'matching full reports, reopen transcript, exit 0 and no surviving process', detail, result),
+    event: event('dsh-tui-runtime', 'reopen', 'real TUI reopens with paired transcript and exit record', JSON.stringify({
+      pair, archived, exitStatus: reopenRun.exitStatus, closeCode: reopenRun.closeCode,
+      survivors: reopenRun.survivors, tarballSha256,
+    }), result),
+  }
 }
 
 export function evaluateTuiCleanup(exitObserved, exitStatus, survivors = []) {
@@ -2887,7 +3266,7 @@ async function runTuiProbeSession({
     const outputs = {}
     for (const item of commands) {
       let output = await sendTuiCommand(session, item.command)
-      if (item.scrollDown === true && !session.exited) {
+      if (item.scrollDown === true && output && !session.exited) {
         // Settings is a focus-following list: reach the plugin-contributed
         // section below the initial viewport before judging its localized copy.
         let seenPlugin = classifyTuiTranscript(output).hasPluginMarker
@@ -2908,15 +3287,16 @@ async function runTuiProbeSession({
       }
       outputs[item.id] = output
     }
+    let graceful = false
     if (!session.exited && session.exitStatus === undefined) {
       session.write('\x1b')
       await new Promise(resolveWait => setTimeout(resolveWait, 120))
-      await requestTuiExit(session, Math.min(policy.timeoutMs, 45_000))
+      graceful = await requestTuiExit(session, Math.min(policy.timeoutMs, 45_000))
     }
     const stopped = await session.stop(policy.cleanupGraceMs)
     return {
       ok: true,
-      outputs,
+      outputs, graceful, truncated: session.truncated,
       transcript: session.transcript,
       exitStatus: session.exitStatus,
       closeCode: session.closeCode,
@@ -3409,7 +3789,7 @@ export async function runCase(context = {}) {
     })
     const started = await mainSession.waitFor(item => item.spawnError !== undefined || item.exited || item.bytes > 0, Math.min(policy.timeoutMs, 30_000))
     if (mainSession.spawnError !== undefined || !started || (mainSession.exited && mainSession.bytes === 0)) {
-      const reason = mainSession.spawnError?.message ?? (mainSession.exited ? `TUI exited ${mainSession.closeCode ?? mainSession.closeSignal} before output` : 'TUI produced no PTY output')
+      const reason = mainSession.spawnError ? 'TUI spawn failed' : (mainSession.exited ? `TUI exited ${mainSession.closeCode ?? mainSession.closeSignal} before output` : 'TUI produced no PTY output')
       addEvent('dsh-tui-pty', 'launch', 'real TUI launches through supervised PTY', reason, 'fail', mainSession.stderr)
       checks.push(check('tui-launch', 'state', 'real TUI launches through the supervised PTY bridge', 'PTY output from TUI', reason, 'fail'))
       await mainSession.stop(policy.cleanupGraceMs).catch(() => {})
@@ -3424,7 +3804,7 @@ export async function runCase(context = {}) {
       })
     }
     if (!await waitForTuiReady(mainSession, Math.min(policy.timeoutMs, 60_000))) {
-      const reason = mainSession.spawnError?.message ?? (mainSession.exited ? `TUI exited ${mainSession.closeCode ?? mainSession.closeSignal} before the interactive prompt` : 'TUI did not render an interactive prompt')
+      const reason = mainSession.spawnError ? 'TUI spawn failed' : (mainSession.exited ? `TUI exited ${mainSession.closeCode ?? mainSession.closeSignal} before the interactive prompt` : 'TUI did not render an interactive prompt')
       addEvent('dsh-tui-pty', 'launch', 'real TUI launches through supervised PTY', reason, 'fail', mainSession.stderr)
       checks.push(check('tui-launch', 'state', 'real TUI launches through the supervised PTY bridge', 'interactive TUI prompt', reason, 'fail'))
       await mainSession.stop(policy.cleanupGraceMs).catch(() => {})
@@ -3442,12 +3822,12 @@ export async function runCase(context = {}) {
 
     const listOutput = await sendTuiCommand(mainSession, '/workspace-folders list')
     const listClass = classifyTuiTranscript(listOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const listObserved = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders || listClass.hasPluginMarker
+    const listObserved = observedInitialList(listOutput, canonicalPrimary)
     checks.push(check(
       'tui-command-list',
       'allow',
       'real TUI observes /workspace-folders list output in the isolated workspace',
-      'observed workspace folder listing or plugin marker',
+      'matching primary and empty roots report',
       listObserved ? 'observed workspace folder output' : 'no workspace folder output observed',
       listObserved ? 'pass' : 'not-run',
     ))
@@ -3459,7 +3839,7 @@ export async function runCase(context = {}) {
 
     const helpOutput = await sendTuiCommand(mainSession, '/workspace-folders help')
     const helpClass = classifyTuiTranscript(helpOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const helpObserved = helpClass.hasHelp || helpClass.hasWorkspaceFolders
+    const helpObserved = observedCommandHelp(helpOutput)
     checks.push(check(
       'tui-command-help',
       'allow',
@@ -3477,7 +3857,8 @@ export async function runCase(context = {}) {
     const addClass = classifyTuiTranscript(addOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
     const listAfterAdd = await sendTuiCommand(mainSession, '/workspace-folders list')
     const listAfterAddClass = classifyTuiTranscript(listAfterAdd, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const registered = addedRootSignature(mainSession.screen(), canonicalAdditional)
+    const registered = addClass.empty || addClass.hasCrash || addClass.hasError ? undefined
+      : addedRootSignature(listAfterAdd, canonicalAdditional, canonicalPrimary)
     const addObserved = registered !== undefined
     checks.push(check(
       'tui-command-add-root',
@@ -3493,73 +3874,32 @@ export async function runCase(context = {}) {
       error: addClass.hasError,
     }), addObserved ? 'pass' : 'not-run', addClass.redactedSample)
 
-    const invalidOutput = await sendTuiCommand(mainSession, '/workspace-folders add relative/not-absolute', { waitMs: 6000, quietMs: 800, expectError: true })
-    const invalidClass = classifyTuiTranscript(invalidOutput, { primaryPath: canonicalPrimary, additionalPath: canonicalAdditional })
-    const invalidResponse = evaluateCommandResponse(invalidOutput, { latest: true })
-    await sendTuiCommand(mainSession, '/workspace-folders list')
-    // Keep the denial sequence together before settings/dialogs take keyboard focus.
-    const listBaseline = rootsReportSignature(mainSession.screen())
-    const listUnchanged = () => listBaseline !== undefined && rootsReportSignature(mainSession.screen()) === listBaseline
-    const rootsUnchanged = addObserved && listBaseline === registered
-    const invalidObserved = invalidResponse.errorCode === 'not-absolute' && rootsUnchanged
-    const invalidDeny = check(
-      'tui-invalid-command-denied',
-      'deny',
-      'invalid workspace folder command is rejected with fixed validation and zero registry side effect',
-      'not-absolute rejection and unchanged root list',
-      invalidObserved ? 'invalid command rejected and root list unchanged' : `errorCode=${String(invalidResponse.errorCode)} rootsUnchanged=${String(rootsUnchanged)}`,
-      invalidObserved ? 'pass' : 'not-run',
-      invalidObserved ? { denialCode: invalidResponse.errorCode, zeroSideEffect: true } : {},
-    )
-    checks.push(invalidDeny)
-    addEvent('dsh-tui-pty', 'command', 'invalid command rejected without side effect', JSON.stringify({
-      hasError: invalidClass.hasError,
-      errorCode: invalidResponse.errorCode ?? null,
-      rootsUnchanged,
-    }), invalidObserved ? 'pass' : 'not-run', invalidClass.redactedSample)
-
-    // Shared command/control response shape and strict rejection probes.
-    const endpointOutput = await sendTuiCommand(mainSession, '/workspace-folders unknown-endpoint', { waitMs: 6000, quietMs: 800, expectError: true })
-    const endpointResponse = evaluateCommandResponse(endpointOutput, { latest: true })
-    await sendTuiCommand(mainSession, '/workspace-folders list')
-    const endpointSideEffectFree = listUnchanged()
-    const extraArgOutput = await sendTuiCommand(mainSession, `/workspace-folders add ${additional} --read-only extra-arg`, { waitMs: 6000, quietMs: 800, expectError: true })
-    const extraArgResponse = evaluateCommandResponse(extraArgOutput, { latest: true })
-    await sendTuiCommand(mainSession, '/workspace-folders list')
-    const extraSideEffectFree = listUnchanged()
-    let confirmProfileBefore
-    let confirmProfileAfter
+    const observeDenial = tuiDenialSequence(listAfterAdd)
+    const probeDenial = async (probe, command) => {
+      const before = await denialSnapshot(dshHome, profileDir)
+      const output = await sendTuiCommand(mainSession, command, { waitMs: 6000, quietMs: 800, expectError: true })
+      const reread = await sendTuiCommand(mainSession, '/workspace-folders list')
+      const after = await denialSnapshot(dshHome, profileDir)
+      const observation = observeDenial(probe, output, reread, before, after)
+      checks.push(observation.check)
+      events.push(observation.event)
+      return observation
+    }
+    const { response: invalidResponse, evidence: invalidEvidence, passed: invalidObserved } =
+      await probeDenial('relative-path', '/workspace-folders add relative/not-absolute')
+    const { response: endpointResponse, passed: endpointDenied } =
+      await probeDenial('endpoint', '/workspace-folders unknown-endpoint')
+    const { response: extraArgResponse, passed: extraArgDenied } =
+      await probeDenial('extra-argument', `/workspace-folders add ${additional} --read-only extra-arg`)
     try {
-      confirmProfileBefore = (await pathDigest(profileDir)).digest
-      const confirmOutput = await sendTuiCommand(mainSession, '/workspace-folders confirm forged-plan-without-interaction', { waitMs: 6000, quietMs: 800, expectError: true })
-      const confirmResponse = evaluateCommandResponse(confirmOutput, { latest: true })
-      await sendTuiCommand(mainSession, '/workspace-folders list')
-      confirmProfileAfter = (await pathDigest(profileDir)).digest
-      const fixedCodes = ['confirmation-required', 'invalid-arguments', 'invalid-ref', 'invalid-session', 'session-stale', 'not-found']
-      const confirmObserved = confirmResponse.errorCode !== undefined && fixedCodes.includes(confirmResponse.errorCode)
-        && listUnchanged() && confirmProfileAfter === confirmProfileBefore
+      await probeDenial('confirmation', '/workspace-folders confirm forged-plan-without-interaction')
+    } catch {
       checks.push(check(
         'tui-confirm-requires-interaction',
         'deny',
         'TUI host cannot confirm or authorise a plan without a trusted local interaction and mutates no state',
         'fixed rejection code, unchanged root list and unchanged profile state',
-        confirmObserved
-          ? `errorCode=${confirmResponse.errorCode} with unchanged root list and profile state`
-          : `errorCode=${String(confirmResponse.errorCode)} listUnchanged=${String(listUnchanged())} profileUnchanged=${String(confirmProfileAfter === confirmProfileBefore)}`,
-        confirmObserved ? 'pass' : confirmResponse.classification.hasCrash ? 'fail' : 'not-run',
-        confirmObserved ? { denialCode: confirmResponse.errorCode, zeroSideEffect: true } : {},
-      ))
-      addEvent('dsh-tui-pty', 'authority', 'forged confirm without local interaction is rejected', JSON.stringify({
-        errorCode: confirmResponse.errorCode ?? null,
-        sideEffectFree: listUnchanged() && confirmProfileAfter === confirmProfileBefore,
-      }), confirmObserved ? 'pass' : 'not-run', confirmResponse.classification.redactedSample)
-    } catch (error) {
-      checks.push(check(
-        'tui-confirm-requires-interaction',
-        'deny',
-        'TUI host cannot confirm or authorise a plan without a trusted local interaction and mutates no state',
-        'fixed rejection code, unchanged root list and unchanged profile state',
-        error instanceof Error ? error.message : String(error),
+        'confirmation probe unavailable',
         'not-run',
       ))
     }
@@ -3567,8 +3907,8 @@ export async function runCase(context = {}) {
     const listResponse = evaluateCommandResponse(listOutput, { latest: true })
     const helpResponse = evaluateCommandResponse(helpOutput, { latest: true })
     const addResponse = evaluateCommandResponse(addOutput, { latest: true })
-    const shapeObserved = listResponse.shapeOk && helpResponse.shapeOk && addResponse.shapeOk
-      && endpointResponse.shapeOk && extraArgResponse.shapeOk && !invalidClass.hasCrash
+    const shapeObserved = listObserved && helpObserved && listResponse.shapeOk && helpResponse.shapeOk && addResponse.shapeOk
+      && endpointResponse.shapeOk && extraArgResponse.shapeOk && !invalidResponse.classification.hasCrash
     checks.push(check(
       'tui-command-response-shape',
       'allow',
@@ -3583,40 +3923,6 @@ export async function runCase(context = {}) {
       shapeObserved,
       endpointErrorCode: endpointResponse.errorCode ?? null,
     }), shapeObserved ? 'pass' : 'not-run', endpointResponse.classification.redactedSample)
-
-    const endpointDenied = endpointResponse.errorCode === 'invalid-ref' && endpointSideEffectFree
-    checks.push(check(
-      'tui-invalid-endpoint-denied',
-      'deny',
-      'unknown command endpoint/field spelling is rejected with fixed invalid-ref and zero side effect',
-      'invalid-ref and unchanged root list',
-      endpointDenied
-        ? 'invalid-ref rejection with unchanged root list'
-        : `errorCode=${String(endpointResponse.errorCode)} unchanged=${String(endpointSideEffectFree)}`,
-      endpointDenied ? 'pass' : endpointResponse.classification.hasCrash ? 'fail' : 'not-run',
-      endpointDenied ? { denialCode: endpointResponse.errorCode, zeroSideEffect: true } : {},
-    ))
-    addEvent('dsh-tui-pty', 'protocol', 'unknown command endpoint is rejected without side effect', JSON.stringify({
-      errorCode: endpointResponse.errorCode ?? null,
-      sideEffectFree: endpointSideEffectFree,
-    }), endpointDenied ? 'pass' : 'not-run', endpointResponse.classification.redactedSample)
-
-    const extraArgDenied = extraArgResponse.errorCode === 'missing' && extraSideEffectFree
-    checks.push(check(
-      'tui-invalid-argv-denied',
-      'deny',
-      'extra command arguments are rejected with a fixed validation code and no side effect',
-      'missing rejection and unchanged root list',
-      extraArgDenied
-        ? 'extra argument rejected with unchanged root list'
-        : `errorCode=${String(extraArgResponse.errorCode)} unchanged=${String(extraSideEffectFree)}`,
-      extraArgDenied ? 'pass' : extraArgResponse.classification.hasCrash ? 'fail' : 'not-run',
-      extraArgDenied ? { denialCode: extraArgResponse.errorCode, zeroSideEffect: true } : {},
-    ))
-    addEvent('dsh-tui-pty', 'protocol', 'extra command arguments rejected without side effect', JSON.stringify({
-      errorCode: extraArgResponse.errorCode ?? null,
-      sideEffectFree: extraSideEffectFree,
-    }), extraArgDenied ? 'pass' : 'not-run', extraArgResponse.classification.redactedSample)
 
     const settingsInput = ((context.env ?? process.env).DSH_CERT_TUI_SETTINGS_INPUT ?? '/settings')
     const settingsOutput = await sendTuiCommand(mainSession, settingsInput)
@@ -3698,7 +4004,7 @@ export async function runCase(context = {}) {
 
     const sharedViewObserved = listResponse.shapeOk && settingsObserved
       && !listClass.hasCrash && !settingsClass.hasCrash
-      && (listClass.hasWorkspaceFolders || listClass.hasPluginMarker || listClass.hasPrimaryPath || helpObserved)
+      && listObserved
     checks.push(check(
       'tui-shared-application-view',
       'allow',
@@ -3733,7 +4039,7 @@ export async function runCase(context = {}) {
     }), activationObserved ? 'pass' : 'not-run', settingsClass.redactedSample)
 
     const emptyStateObserved = listResponse.shapeOk && !listClass.hasError && !listClass.hasCrash
-      && (listClass.hasEmptyState || listClass.hasWorkspaceFolders || listClass.hasPluginMarker)
+      && listObserved && listClass.hasEmptyState
     checks.push(check(
       'tui-empty-state-safe',
       'deny',
@@ -3797,7 +4103,7 @@ export async function runCase(context = {}) {
       // plugin's output markers, never the command echo itself.
       const absenceText = screenText(absenceOutput)
       const hasPluginResponse = /Workspace root \(primary|No additional roots|additional roots of this session|multi-root workspace/iu.test(absenceText)
-      const clean = !absenceClass.hasCrash && !hasPluginResponse && absenceClass.hasPrimaryPath === false
+      const clean = !absenceClass.empty && !absenceClass.hasCrash && !hasPluginResponse && absenceClass.hasPrimaryPath === false
       absenceOk = clean && (absenceSession.exited ? (absenceSession.closeCode === 0 || absenceSession.exitStatus === 0) : true)
       addEvent('dsh-tui-non-dsh-kernel', 'absence', 'non-DSH kernel safely omits plugin contribution without crash', JSON.stringify({
         hasPluginMarker: hasPluginResponse,
@@ -3806,7 +4112,7 @@ export async function runCase(context = {}) {
         exitStatus: absenceSession.exitStatus,
       }), absenceOk ? 'pass' : 'not-run', absenceClass.redactedSample)
     } else {
-      addEvent('dsh-tui-non-dsh-kernel', 'absence', 'non-DSH kernel safely omits plugin contribution without crash', absenceSession.spawnError?.message ?? 'no output or exited immediately', 'not-run', absenceSession.stderr)
+      addEvent('dsh-tui-non-dsh-kernel', 'absence', 'non-DSH kernel safely omits plugin contribution without crash', absenceSession.spawnError ? 'TUI spawn failed' : 'no output or exited immediately', 'not-run', absenceSession.stderr)
     }
     const absenceDeny = check(
       'tui-non-dsh-kernel-absent',
@@ -3840,7 +4146,8 @@ export async function runCase(context = {}) {
         absenceOk = false
         absenceDeny.result = 'fail'
         if (stateUnchanged) absenceDeny.zeroSideEffect = true
-        else absenceDeny.zeroSideEffect = false
+        else if (absenceStateBefore && absenceStateAfter) absenceDeny.zeroSideEffect = false
+        else delete absenceDeny.zeroSideEffect
       }
     }
 
@@ -4014,29 +4321,15 @@ export async function runCase(context = {}) {
         policy,
       })
       for (const item of reopenRun.events ?? []) events.push(item)
-      const exitCode = reopenRun.exitStatus ?? reopenRun.closeCode
-      const reopenObserved = reopenRun.ok && exitCode === 0 && reopenRun.survivors.length === 0
-        && typeof reopenRun.transcript === 'string' && reopenRun.transcript.length > 0
-        && (reopenRun.outputs?.list ?? '').length > 0
-      checks.push(check(
-        'tui-runtime-compat-reopen',
-        'allow',
-        'exact TUI artifact exits and reopens with recorded PTY transcript, exit code and clean process cleanup',
-        'reopen transcript, exit 0 and no surviving process',
-        reopenObserved
-          ? `reopen transcript ${reopenRun.transcript.length} bytes, exit ${String(exitCode)}, no survivors`
-          : reopenRun.ok
-            ? `exit=${String(exitCode)} transcript=${reopenRun.transcript.length} survivors=${reopenRun.survivors.join(',')}`
-            : reopenRun.reason,
-        reopenObserved ? 'pass' : reopenRun.ok ? 'fail' : 'not-run',
-      ))
-      addEvent('dsh-tui-runtime', 'reopen', 'real TUI reopens with paired transcript and exit record', JSON.stringify({
-        transcriptBytes: reopenRun.transcript.length,
-        exitStatus: reopenRun.exitStatus,
-        closeCode: reopenRun.closeCode,
-        survivors: reopenRun.survivors,
-        tarballSha256: identity.tarballSha256,
-      }), reopenObserved ? 'pass' : 'not-run', reopenRun.transcript.slice(-1000))
+      const pair = tuiPtyPair({ ...mainSession, graceful: exitedGracefully, survivors: stoppedMain.survivors },
+        reopenRun, registered, canonicalAdditional)
+      const paths = [scratchBase, context.scratchRoot, homedir(), tmpdir()]
+      const archive = archivePtyPair(mainSession, reopenRun, ptyEnvBase, paths)
+      const archived = archive.length > 0
+      events.push(...archive)
+      const observation = tuiReopenObservation(pair, archived, reopenRun, identity.tarballSha256)
+      checks.push(observation.check)
+      events.push(observation.event)
       const before = (await pathDigest(profileDir)).digest
       const probes = await probeTuiSubstitutes(context, stagedTui.path, stagedPlugin.path, scratchBase)
       const after = (await pathDigest(profileDir)).digest
@@ -4048,7 +4341,7 @@ export async function runCase(context = {}) {
         'all substitute inputs refused at preflight with unchanged profile metadata',
         JSON.stringify({ probes, before, after }),
         substituteRejected ? 'pass' : 'fail',
-        substituteRejected ? { denialCode: 'runtime-substitute-rejected', zeroSideEffect: true } : {},
+        substituteRejected || before !== after ? { denialCode: 'runtime-substitute-rejected', zeroSideEffect: before === after } : {},
       ))
     }
 
@@ -4076,7 +4369,7 @@ export async function runCase(context = {}) {
       const secondClass = classifyTuiTranscript(secondText, { primaryPath: canonicalSecondary, additionalPath: canonicalAdditional })
       const viewBound = secondRun.ok && secondResponse.shapeOk
         && !secondClass.hasCrash
-        && (secondClass.hasWorkspaceFolders || secondClass.hasPluginMarker || secondClass.hasPrimaryPath || secondClass.hasSettings)
+        && observedInitialList(secondRun.outputs?.list, canonicalSecondary)
       checks.push(check(
         'tui-view-binding-secondary',
         'allow',
@@ -4091,7 +4384,8 @@ export async function runCase(context = {}) {
       ))
       const crossLeak = screenText(secondText).includes(canonicalPrimary)
       const unchangedProfile = profileBefore !== undefined && profileAfter !== undefined && profileBefore === profileAfter
-      const crossDenied = secondRun.ok && !crossLeak && unchangedProfile && secondRun.survivors.length === 0
+      const profileChanged = profileBefore !== undefined && profileAfter !== undefined && !unchangedProfile
+      const crossDenied = viewBound && !crossLeak && unchangedProfile && secondRun.survivors.length === 0
       checks.push(check(
         'tui-cross-instance-ready-not-reused',
         'deny',
@@ -4100,15 +4394,15 @@ export async function runCase(context = {}) {
         crossDenied
           ? 'second instance has no first-instance primary or profile side effect'
           : `crossLeak=${String(crossLeak)} profileUnchanged=${String(unchangedProfile)} survivors=${secondRun.survivors.join(',')}`,
-        crossDenied ? 'pass' : secondRun.ok ? 'not-run' : 'not-run',
-        crossDenied ? { denialCode: 'cross-instance-state-reuse', zeroSideEffect: true } : {},
+        crossDenied ? 'pass' : profileChanged ? 'fail' : 'not-run',
+        crossDenied || profileChanged ? { denialCode: 'cross-instance-state-reuse', zeroSideEffect: !profileChanged } : {},
       ))
       addEvent('dsh-tui-pty', 'binding', 'second TUI instance does not reuse first-instance view state', JSON.stringify({
         secondOk: secondRun.ok,
         crossLeak,
         profileUnchanged: unchangedProfile,
         survivors: secondRun.survivors,
-      }), crossDenied ? 'pass' : 'not-run', secondClass.redactedSample)
+      }), crossDenied ? 'pass' : profileChanged ? 'fail' : 'not-run', secondClass.redactedSample)
     }
 
     if (PLATFORM_CASES.includes(caseId)) {
@@ -4125,174 +4419,18 @@ export async function runCase(context = {}) {
       for (const item of platformProbe.events) events.push(item)
     }
 
-    const tuiDenyProof = invalidObserved || endpointDenied || extraArgDenied
-    const tuiAllowProof = checks.some(item => item.kind === 'allow' && item.result === 'pass')
-    const privateStore = isolatedStorePrivate(scratchBase, dshHome)
-    const tuiListBound = listClass.hasPrimaryPath || listClass.hasWorkspaceFolders
-    checks.push(...mandatoryCapabilityChecks({
-      'identity.origin': tuiListBound && listObserved,
-      'composition.guard': listObserved && addObserved && tuiDenyProof,
-      'authority.live': listObserved && tuiAllowProof,
-      'store.private': privateStore,
-      'admission.ordered': listObserved && addObserved && tuiDenyProof,
-      'dispatch.bound': tuiDenyProof,
-    }, {
-      'identity.origin': { listObserved, hasPrimaryPath: listClass.hasPrimaryPath, hasWorkspaceFolders: listClass.hasWorkspaceFolders },
-      'composition.guard': { listObserved, addObserved, tuiDenyProof },
-      'authority.live': { listObserved, tuiAllowProof },
-      'store.private': { isolatedStore: privateStore, dshHome, scratchBase },
-      'admission.ordered': { listObserved, addObserved, tuiDenyProof },
-      'dispatch.bound': { invalidObserved, endpointDenied, tuiDenyProof },
+    checks.push(...tuiCapabilityChecks({
+      listObserved, listClass, registered, invalidEvidence, privateStore: isolatedStorePrivate(scratchBase, dshHome),
+      invalidObserved, endpointDenied, extraArgDenied,
     }))
     checks.push(sourceDeny)
-    const commonChecks = [
-      'tui-package-identity',
-      'tui-dsh-backend',
-      'tui-artifact-staged-copy',
-      'tui-package-extracted',
-      'tui-plugin-installed',
-      'tui-runtime-dependencies-installed',
-      'tui-source-provenance-record',
-      'tui-source-provenance-verified',
-      'tui-cleanup-exit',
-      'tui-source-mapping-unverified',
-      'capability-identity-origin',
-      'capability-composition-guard',
-      'capability-authority-live',
-      'capability-store-private',
-      'capability-admission-ordered',
-      'capability-dispatch-bound',
-    ]
-    const requiredByCase = {
-      'ACC-HOST-003': [
-        'tui-command-list', 'tui-command-help', 'tui-invalid-command-denied',
-        'tui-command-response-shape', 'tui-invalid-endpoint-denied', 'tui-invalid-argv-denied',
-        'tui-shared-application-view',
-      ],
-      'ACC-HOST-004': [
-        'tui-command-list', 'tui-command-help', 'tui-command-response-shape',
-        'tui-invalid-endpoint-denied', 'tui-invalid-argv-denied',
-      ],
-      'ACC-HOST-006': [
-        'tui-command-list', 'tui-command-help', 'tui-settings-surface',
-        'tui-shared-application-view', 'tui-confirm-requires-interaction',
-      ],
-      'ACC-HOST-007': [
-        'tui-command-list', 'tui-command-help', 'tui-command-add-root',
-        'tui-invalid-command-denied', 'tui-command-full-table', 'tui-command-response-shape',
-      ],
-      'ACC-HOST-008': [
-        'tui-command-list', 'tui-command-help', 'tui-settings-surface', 'tui-managed-dialog',
-        'tui-confirm-requires-interaction', 'tui-invalid-command-denied', 'tui-empty-state-safe',
-      ],
-      'ACC-HOST-009': [
-        'tui-command-list', 'tui-command-help', 'tui-non-dsh-kernel-absent',
-      ],
-      'ACC-HOST-017': [
-        'tui-command-list', 'tui-command-add-root',
-        'tui-invalid-command-denied', 'tui-command-response-shape',
-      ],
-      'ACC-HOST-018': [
-        'tui-command-list', 'tui-command-help', 'tui-settings-surface',
-        'tui-activation-entry', 'tui-confirm-requires-interaction',
-      ],
-      'ACC-HOST-021': [
-        'tui-command-list', 'tui-command-response-shape', 'tui-empty-state-safe',
-        'tui-locale-command-diagnostic-english', 'tui-locale-fallback-diagnostic',
-        ...TUI_LOCALES.map(locale => `tui-locale-${locale}-copy`),
-      ],
-      'ACC-HOST-023': [
-        'tui-command-list', 'tui-command-help', 'tui-runtime-compat-reopen',
-        'tui-runtime-substitute-rejected',
-      ],
-      'ACC-HOST-024': [
-        'tui-command-list', 'tui-command-help', 'tui-view-binding-secondary',
-        'tui-cross-instance-ready-not-reused',
-      ],
-      'ACC-PLAT-009': [
-        'tui-command-list', 'tui-command-help',
-        'platform-darwin-audit-token-peer', 'platform-darwin-restricted-peer-rejected',
-        'platform-darwin-native-availability-honest',
-      ],
-      'ACC-PLAT-010': [
-        'tui-command-list', 'tui-command-help',
-        'platform-darwin-seatbelt-write-grant', 'platform-darwin-seatbelt-write-deny',
-        'platform-darwin-capability-honesty',
-      ],
-      'ACC-PLAT-001': [
-        'tui-command-list', 'tui-command-help',
-        'platform-linux-bwrap-grant-deny', 'platform-linux-bwrap-readonly-denied',
-        'platform-linux-landlock-grant-deny', 'platform-linux-unknown-dialect-fail-closed',
-        'platform-linux-dialect-grant-matrix',
-      ],
-      'ACC-PLAT-002': [
-        'tui-command-list', 'tui-command-help',
-        'platform-linux-private-lease-creation', 'platform-linux-lease-contention-refused',
-        'platform-linux-reopen-consistency',
-      ],
-      'ACC-PLAT-003': [
-        'tui-command-list', 'tui-command-help',
-        'platform-linux-process-fence-writes', 'platform-linux-process-fence-denied',
-        'platform-linux-process-entry-equivalence',
-      ],
-      'ACC-PLAT-004': [
-        'tui-command-list', 'tui-command-help',
-        'platform-windows-acl-root-set', 'platform-windows-network-device-root-rejected',
-      ],
-      'ACC-PLAT-005': [
-        'tui-command-list', 'tui-command-help',
-        'platform-windows-ambient-deny-positive', 'platform-windows-ambient-deny-fail-closed',
-        'platform-windows-job-reclaim',
-      ],
-      'ACC-PLAT-006': [
-        'tui-command-list', 'tui-command-help',
-        'platform-windows-private-creation', 'platform-windows-lease-contention-refused',
-        'platform-windows-dacl-sidecar',
-      ],
-      'ACC-PLAT-007': [
-        'tui-command-list', 'tui-command-help',
-        'platform-windows-named-pipe-peer', 'platform-windows-restricted-peer-rejected',
-        'platform-windows-human-terminal-path',
-      ],
-      'ACC-PLAT-008': [
-        'tui-command-list', 'tui-command-help',
-        'platform-linux-socket-peer-auth', 'platform-linux-restricted-peer-rejected',
-        'platform-linux-human-vs-helper',
-      ],
-      'ACC-PLAT-011': [
-        'tui-command-list', 'tui-command-help',
-        'platform-linux-bwrap-landlock-distinct', 'platform-linux-landlock-deny-subtraction-refused',
-        'platform-linux-capability-honesty',
-      ],
-      'ACC-PLAT-012': [
-        'tui-command-list', 'tui-command-help',
-        'platform-windows-capability-honesty', 'platform-windows-known-boundary-rejected',
-        'platform-windows-write-only-boundary',
-      ],
-    }
-    const required = caseId === undefined ? undefined : requiredByCase[caseId]
-    if (required !== undefined) {
-      const common = new Set(commonChecks)
-      const wanted = new Set(required)
-      const selected = checks.filter(item => common.has(item.id) || wanted.has(item.id))
-      for (const id of required) {
-        if (!selected.some(item => item.id === id)) {
-          selected.push(check(
-            `${id}-missing`,
-            'state',
-            `required check ${id} produced evidence`,
-            'executed',
-            'missing',
-            'not-run',
-          ))
-        }
-      }
-      checks.length = 0
-      checks.push(...selected)
-    }
+    const selected = selectTuiChecks(checks, caseId)
+    checks.length = 0
+    checks.push(...selected)
     const cleanupResult = removeOwnedPaths(createdPaths)
     cleanup = { ok: cleanupResult.ok, removed: cleanupResult.removed, failures: cleanupResult.failures }
     addEvent('tui-driver', 'cleanup', 'all TUI scratch directories are cleaned up', cleanup.ok ? 'clean' : 'incomplete', cleanup.ok ? 'pass' : 'fail')
+    checks.push(...ordinaryLaunchChecks('tui', context.mode))
     const failed = checks.filter(item => item.result === 'fail')
     const notRun = checks.filter(item => item.result === 'not-run')
     const observationText = failed.length > 0
@@ -4310,13 +4448,15 @@ export async function runCase(context = {}) {
       events,
     })
   } catch (error) {
-    addEvent('tui-driver', 'error', 'TUI probe completes without error', error instanceof Error ? error.message : String(error), 'fail')
-    checks.push(check('tui-probe', 'state', 'TUI certification probe completes', 'no unexpected error', error instanceof Error ? error.message : String(error), 'fail'))
+    const diagnostic = context.caseId === 'ACC-HOST-023' ? 'unexpected PTY probe error' :
+      error instanceof Error ? error.message : String(error)
+    addEvent('tui-driver', 'error', 'TUI probe completes without error', diagnostic, 'fail')
+    checks.push(check('tui-probe', 'state', 'TUI certification probe completes', 'no unexpected error', diagnostic, 'fail'))
     checks.push(sourceDeny)
     addSessionEvents(mainSession, absenceSession)
     return summarizeTuiChecks({
       checks,
-      observation: `TUI probe failed: ${error instanceof Error ? error.message : String(error)}`,
+      observation: `TUI probe failed: ${diagnostic}`,
       environment,
       tui: identity,
       cleanup: { ok: true, removed: removeOwnedPaths(createdPaths).removed, failures: [] },
@@ -4371,4 +4511,147 @@ export async function probeTuiSubstitutes(context, official, plugin, scratch) {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+export function selectTuiChecks(checks, caseId) {
+  const commonChecks = [
+    'tui-package-identity',
+    'tui-dsh-backend',
+    'tui-artifact-staged-copy',
+    'tui-package-extracted',
+    'tui-plugin-installed',
+    'tui-runtime-dependencies-installed',
+    'tui-source-provenance-record',
+    'tui-source-provenance-verified',
+    'tui-cleanup-exit',
+    'tui-source-mapping-unverified',
+    'capability-identity-origin',
+    'capability-composition-guard',
+    'capability-authority-live',
+    'capability-store-private',
+    'capability-admission-ordered',
+    'capability-dispatch-bound',
+  ]
+  const requiredByCase = {
+    'ACC-HOST-003': [
+      'tui-command-list', 'tui-command-help', 'tui-invalid-command-denied',
+      'tui-command-response-shape', 'tui-invalid-endpoint-denied', 'tui-invalid-argv-denied',
+      'tui-shared-application-view',
+    ],
+    'ACC-HOST-004': [
+      'tui-command-list', 'tui-command-help', 'tui-command-response-shape',
+      'tui-invalid-endpoint-denied', 'tui-invalid-argv-denied',
+    ],
+    'ACC-HOST-006': [
+      'tui-command-list', 'tui-command-help', 'tui-settings-surface',
+      'tui-shared-application-view', 'tui-confirm-requires-interaction',
+    ],
+    'ACC-HOST-007': [
+      'tui-command-list', 'tui-command-help', 'tui-command-add-root',
+      'tui-invalid-command-denied', 'tui-command-full-table', 'tui-command-response-shape',
+    ],
+    'ACC-HOST-008': [
+      'tui-command-list', 'tui-command-help', 'tui-settings-surface', 'tui-managed-dialog',
+      'tui-confirm-requires-interaction', 'tui-invalid-command-denied', 'tui-empty-state-safe',
+    ],
+    'ACC-HOST-009': [
+      'tui-command-list', 'tui-command-help', 'tui-non-dsh-kernel-absent',
+    ],
+    'ACC-HOST-017': [
+      'tui-command-list', 'tui-command-add-root',
+      'tui-invalid-command-denied', 'tui-command-response-shape',
+    ],
+    'ACC-HOST-018': [
+      'tui-command-list', 'tui-command-help', 'tui-settings-surface',
+      'tui-activation-entry', 'tui-confirm-requires-interaction',
+    ],
+    'ACC-HOST-021': [
+      'tui-command-list', 'tui-command-response-shape', 'tui-empty-state-safe',
+      'tui-locale-command-diagnostic-english', 'tui-locale-fallback-diagnostic',
+      ...TUI_LOCALES.map(locale => `tui-locale-${locale}-copy`),
+    ],
+    'ACC-HOST-023': [
+      'tui-command-list', 'tui-command-help', 'tui-runtime-compat-reopen',
+      'tui-runtime-substitute-rejected',
+    ],
+    'ACC-HOST-024': [
+      'tui-command-list', 'tui-command-help', 'tui-view-binding-secondary',
+      'tui-cross-instance-ready-not-reused',
+    ],
+    'ACC-PLAT-009': [
+      'tui-command-list', 'tui-command-help',
+      'platform-darwin-audit-token-peer', 'platform-darwin-restricted-peer-rejected',
+      'platform-darwin-native-availability-honest',
+    ],
+    'ACC-PLAT-010': [
+      'tui-command-list', 'tui-command-help',
+      'platform-darwin-seatbelt-write-grant', 'platform-darwin-seatbelt-write-deny',
+      'platform-darwin-capability-honesty',
+    ],
+    'ACC-PLAT-001': [
+      'tui-command-list', 'tui-command-help',
+      'platform-linux-bwrap-grant-deny', 'platform-linux-bwrap-readonly-denied',
+      'platform-linux-landlock-grant-deny', 'platform-linux-unknown-dialect-fail-closed',
+      'platform-linux-dialect-grant-matrix',
+    ],
+    'ACC-PLAT-002': [
+      'tui-command-list', 'tui-command-help',
+      'platform-linux-private-lease-creation', 'platform-linux-lease-contention-refused',
+      'platform-linux-reopen-consistency',
+    ],
+    'ACC-PLAT-003': [
+      'tui-command-list', 'tui-command-help',
+      'platform-linux-process-fence-writes', 'platform-linux-process-fence-denied',
+      'platform-linux-process-entry-equivalence',
+    ],
+    'ACC-PLAT-004': [
+      'tui-command-list', 'tui-command-help',
+      'platform-windows-acl-root-set', 'platform-windows-network-device-root-rejected',
+    ],
+    'ACC-PLAT-005': [
+      'tui-command-list', 'tui-command-help',
+      'platform-windows-ambient-deny-positive', 'platform-windows-ambient-deny-fail-closed',
+      'platform-windows-job-reclaim',
+    ],
+    'ACC-PLAT-006': [
+      'tui-command-list', 'tui-command-help',
+      'platform-windows-private-creation', 'platform-windows-lease-contention-refused',
+      'platform-windows-dacl-sidecar',
+    ],
+    'ACC-PLAT-007': [
+      'tui-command-list', 'tui-command-help',
+      'platform-windows-named-pipe-peer', 'platform-windows-restricted-peer-rejected',
+      'platform-windows-human-terminal-path',
+    ],
+    'ACC-PLAT-008': [
+      'tui-command-list', 'tui-command-help',
+      'platform-linux-socket-peer-auth', 'platform-linux-restricted-peer-rejected',
+      'platform-linux-human-vs-helper',
+    ],
+    'ACC-PLAT-011': [
+      'tui-command-list', 'tui-command-help',
+      'platform-linux-bwrap-landlock-distinct', 'platform-linux-landlock-deny-subtraction-refused',
+      'platform-linux-capability-honesty',
+    ],
+    'ACC-PLAT-012': [
+      'tui-command-list', 'tui-command-help',
+      'platform-windows-capability-honesty', 'platform-windows-known-boundary-rejected',
+      'platform-windows-write-only-boundary',
+    ],
+  }
+  const required = caseId === undefined ? undefined : requiredByCase[caseId]
+  if (required === undefined) return [...checks]
+  const wanted = new Set([...commonChecks, ...required])
+  // Case selection limits positive claims. An observed side effect in
+  // this run remains a failure even when another case owns the probe.
+  const selected = checks.filter(item => wanted.has(item.id)
+    || (item.kind === 'deny' && item.result === 'fail' && item.zeroSideEffect === false))
+  for (const id of required) {
+    if (!selected.some(item => item.id === id)) {
+      selected.push(check(
+        `${id}-missing`, 'state', `required check ${id} produced evidence`, 'executed', 'missing', 'not-run',
+      ))
+    }
+  }
+  return selected
 }

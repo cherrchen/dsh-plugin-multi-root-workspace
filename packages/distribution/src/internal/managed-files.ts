@@ -111,6 +111,10 @@ export function supervisedReadGate(gate: FeatureGate, service: 'files' | 'skills
 }
 
 export type ManagedFileSource = Readonly<{
+  /** Private installed source only. Never accepted on an operation input. */
+  workspaceBinding?: string
+  directoryTurn?(phase: 'before' | 'read' | 'deliver', primary: string, member: string | undefined,
+    path: string, incarnation: string | undefined, components: readonly string[], stamp: ManagementView['version'], withheld: readonly string[]): Promise<boolean>
   observeRemote?(): Readonly<{ primary: string; signal: AbortSignal; current(): boolean }> | undefined
   namespace: Hash
   policy: Hash
@@ -138,7 +142,7 @@ export function managedFiles(
   resolve: (ref: OriginRef) => Result<ManagedFileSource>,
   observe: (frame: OperationView, budget: Budget) => Result<ManagedFileObservation>,
   remoteEpoch?: () => AbortSignal | undefined,
-): SupervisedFiles & Readonly<{ skills: SupervisedSkills; remote?: SupervisedRemoteFiles }> {
+): SupervisedFiles & Readonly<{ mountFiles: boolean; skills: SupervisedSkills; remote?: SupervisedRemoteFiles }> {
   const files = composition.files
   const skillsFeature = composition.skills
   const skillsList = skillsFeature.listCatalog
@@ -217,6 +221,7 @@ export function managedFiles(
       operation: expected.operation,
       root: selected.value,
       components: parts,
+      ...(source.workspaceBinding ? { workspaceBinding: source.workspaceBinding } : {}),
       ...span,
       ...(needle === undefined ? {} : { query: needle }),
     }))
@@ -226,7 +231,7 @@ export function managedFiles(
     }
     return deliver(origin, parent, source, need, targets, expected, args,
       () => composition.files === files && files[action] === method,
-      budget => method.call(files, input as I, budget))
+      budget => method.call(files, input as I, budget), undefined, undefined, parts)
   }
 
   const skill = async <T>(
@@ -307,6 +312,7 @@ export function managedFiles(
     invoke: (budget: Budget) => Promise<Result<T>>,
     view?: ManagementView,
     review?: SkillReview,
+    parts?: readonly string[],
   ): Promise<Result<T>> {
     const parentSignal = parent.signal
     const parentDeadline = parent.deadlineMonoMs
@@ -482,8 +488,21 @@ export function managedFiles(
           }
           const context = { origin, admission: structuredClone(frame.admission), scope,
             ...(review ? { managedSkillReview: review } : {}) }
+          const observer = Object.hasOwn(source, 'directoryTurn') ? source.directoryTurn : undefined
+          const verify = async (phase: 'before' | 'read' | 'deliver') => {
+            if (!observer || !['files.local.list', 'files.local.stat', 'files.local.read', 'files.local.readBytes'].includes(request.operation) ||
+              targets.length > 1 || !current() || !observed.value.current().ok) return false
+            const target = targets[0]
+            const row = execution.roots.find(item => item.id === target?.member)
+            if (target && !row) return false
+            return observer(phase, execution.primaryRoot, target?.member, row?.path ?? execution.primaryRoot,
+              row?.incarnation, parts ?? [], structuredClone(stamp),
+              registered.filter(item => item.state !== 'available').map(item => item.path))
+          }
+          if (observer && turns === 1 && expected.kind === 'read' && !await verify('before')) return stale()
           const result = await body(context)
           if (!result.ok) return result
+          if (observer && !await verify(turns === 1 ? 'read' : 'deliver')) return stale()
           const after = observed.value.current()
           if (!after.ok) return after
           return current() ? result : stale()
@@ -535,6 +554,8 @@ export function managedFiles(
       async () => stale(), review),
   )
   return Object.freeze({
+    // Absence is a composition decision, never a retry after failed admission.
+    mountFiles: filesNeed !== undefined,
     read: bind('read', files.read),
     list: bind('list', files.list),
     stat: bind('stat', files.stat),
@@ -544,5 +565,5 @@ export function managedFiles(
       found(origin, root, components, budget, undefined, query),
     skills,
     ...(remote ? { remote } : {}),
-  } satisfies SupervisedFiles & Readonly<{ skills: SupervisedSkills; remote?: SupervisedRemoteFiles }>)
+  } satisfies SupervisedFiles & Readonly<{ mountFiles: boolean; skills: SupervisedSkills; remote?: SupervisedRemoteFiles }>)
 }

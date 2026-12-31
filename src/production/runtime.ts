@@ -458,6 +458,7 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
       const state = managedHost.currentState()
       return active() && authorityConnectedNow() && state.ready && state.effective === 'enhanced' && enhanced.remoteCurrent()
     }) : undefined
+  const contextHome = root.get('multiRootScope')?.dshHomeConfig
   const compositionResult = await createFeatureComposition({
     ...(supervisedRemoteFiles && { supervisedRemoteFiles }),
     host: managedHost,
@@ -467,7 +468,10 @@ async function createProductionRuntime(root: Context, identity: ProductionIdenti
     settingsWriteUnavailable: SETTINGS_FIELD_KEYS.filter(key => key !== 'effectiveMode'),
     settingsWrite: writeVolatileSettings(root, settingsRevisions),
     ...(release === undefined ? {} : { release }),
-    context: { prebuilt: sharedContext.feature },
+    context: {
+      prebuilt: sharedContext.feature,
+      ...(contextHome?.kind === 'configured' ? { dshHome: contextHome.path } : {}),
+    },
     ops: { prebuilt: sharedOps.feature },
     review: { loader: reviewLoader, forkGate: reviewForkGate },
     worktrees: { settings: worktreeSettings },

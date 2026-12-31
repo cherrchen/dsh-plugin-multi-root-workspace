@@ -43,7 +43,7 @@ import { IconAccessInherit,
   IconTrash,
   IconWorkspaceTree,
 } from '../compat/client-icons.ts'
-import { errorKeyOf, PanelError, type PanelClient } from './panel-client.ts'
+import { changeMessage, errorKeyOf, PanelError, type PanelClient } from './panel-client.ts'
 import type { WorkspaceFoldersDialogController } from './workspace-folders-dialog.ts'
 import type { RemotesClient } from './remotes-client.ts'
 import type { SshClient } from './ssh-client.ts'
@@ -370,7 +370,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
     const observe = () => {
       const session = props.sessionId?.()
       const notice = pendingReceipt(panel, session)
-      if (session && notice?.state === 'committed') localReceipt.current = { panel, session, notice }
+      if (session && notice && notice.state !== 'unknown') localReceipt.current = { panel, session, notice }
       listener()
     }
     listeners.add(observe)
@@ -543,7 +543,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         return
       }
       // A list can refresh the display, but cannot prove a missing receipt.
-      if (pending?.state === 'committed') {
+      if (pending && pending.state !== 'unknown') {
         localReceipt.current = undefined
         if (pendingReceipt(panel, base.sessionId) === pending) updateReceipt(panel, base.sessionId)
       }
@@ -796,9 +796,13 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
       setState({ view: answer.roots, error: undefined, busy: false, noSession: false })
       clearCleanupIfCurrent(ids)
     } catch (error: unknown) {
-      if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
       const failure = asPanelError(error)
-      if (cleanupForRef.current === ids) {
+      if (failure.change && panel) updateReceipt(panel, base.sessionId, failure.change)
+      if (!mounted.current || epoch !== requestEpoch.current || props.sessionId?.() !== base.sessionId) return
+      if (failure.change && panel) {
+        clearCleanupIfCurrent(ids)
+        setState({ view: undefined, error: undefined, busy: false, noSession: false })
+      } else if (cleanupForRef.current === ids) {
         // The confirmation is still on screen: its own body owns the message,
         // and the panel's alert keeps whatever unrelated error it showed.
         setState(previous => ({ ...previous, busy: false }))
@@ -809,7 +813,7 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         setState(previous => ({ ...previous, error: failure, busy: false }))
       }
     }
-  }, [props.worktrees, props.sessionId, requestBase, clearCleanupIfCurrent, needsRefresh])
+  }, [panel, props.worktrees, props.sessionId, requestBase, clearCleanupIfCurrent, needsRefresh])
 
   /**
    * Open the composed picker and stage whatever it returns for the trust
@@ -953,8 +957,8 @@ export function WorkspaceFoldersDialog(props: WorkspaceFoldersActionProps & { on
         <div className="mrfw-body">
           {needsRefresh ? (
             <div className="mrfw-note" role="alert">
-              {t(needsRefresh.state === 'committed' ? 'panel.committed' : 'panel.unknownOutcome')}
-              {' '}<code>{needsRefresh.request}</code>{' '}
+              {changeMessage(needsRefresh, t)}
+              {needsRefresh.request && <> <code>{needsRefresh.request}</code></>}{' '}
               <Action pending={state.busy} onClick={() => { void refresh() }}>{t('panel.refreshRoots')}</Action>
             </div>
           ) : <PanelErrorToast error={state.error} t={t} />}

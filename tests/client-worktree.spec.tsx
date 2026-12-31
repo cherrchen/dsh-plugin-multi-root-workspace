@@ -125,6 +125,7 @@ async function openDialog(client: WorktreeClient, previewOnly = false): Promise<
 interface SessionHarness {
   readonly read: () => string | undefined
   readonly subscribe: (listener: () => void) => () => void
+  readonly notify: (session: string) => void
   readonly switchTo: (session: string | undefined) => void
 }
 
@@ -137,6 +138,7 @@ function sessionHarness(initial: string | undefined): SessionHarness {
       listener = next
       return () => { listener = undefined }
     },
+    notify: session => { current = session; listener?.() },
     switchTo: (session) => {
       current = session
       act(() => { listener?.() })
@@ -156,7 +158,7 @@ describe('worktree notice: the one automatic check', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(prompt).toHaveBeenCalledTimes(1)
     expect(prompt).toHaveBeenCalledWith('s1', { fresh: true }, expect.any(AbortSignal))
-    await waitFor(() => expect(seen).toHaveBeenCalledWith('s1', ['p1', 'm1']))
+    await waitFor(() => expect(seen).toHaveBeenCalledWith('s1', ['p1', 'm1'], expect.any(AbortSignal)))
     // The Dialog's long poll never runs before the operator asks to view.
     expect(wait).not.toHaveBeenCalled()
   })
@@ -189,8 +191,8 @@ describe('worktree notice: the one automatic check', () => {
     expect(screen.queryByText('worktree.toast')).toBeNull()
   })
 
-  it('never retries a failed automatic check', async () => {
-    const prompt = vi.fn(async () => { throw new PanelError('worktree/session-not-found', 'gone') })
+  it.each(['worktree/session-not-found', 'worktree/session-stale'])('never retries an automatic check after %s', async code => {
+    const prompt = vi.fn(async () => { throw new PanelError(code, 'gone') })
     renderPrompt(fakeClient({ prompt }))
     await new Promise(resolve => setTimeout(resolve, 40))
     expect(prompt).toHaveBeenCalledTimes(1)
@@ -241,7 +243,7 @@ describe('worktree notice: View opens the Dialog', () => {
     expect(prompt).toHaveBeenCalledTimes(2)
     expect(prompt.mock.calls[1]![0]).toBe('s1')
     expect(prompt.mock.calls[1]![1]).toBeUndefined()
-    expect(seen).toHaveBeenCalledWith('s1', ['p1', 'm1'])
+    expect(seen).toHaveBeenCalledWith('s1', ['p1', 'm1'], expect.any(AbortSignal))
     await waitFor(() => expect(wait).toHaveBeenCalledTimes(1))
     expect(wait.mock.calls[0]![0]).toBe('s1')
   })
@@ -285,7 +287,7 @@ describe('worktree notice: View opens the Dialog', () => {
     fireEvent.click(screen.getByText('worktree.addSelected'))
     await waitFor(() => expect(resolve).toHaveBeenCalledWith('s1', ['m1'], 'add', {
       accesses: [{ id: 'm1', access: 'inherit' }],
-    }))
+    }, expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
@@ -300,7 +302,7 @@ describe('worktree notice: View opens the Dialog', () => {
     fireEvent.click(screen.getByText('worktree.addSelected'))
     await waitFor(() => expect(resolve).toHaveBeenCalledWith('s1', ['p1'], 'add', {
       accesses: [{ id: 'p1', access: 'read-only' }],
-    }))
+    }, expect.any(AbortSignal)))
   })
 
   it('preserves an unchecked worktree across a branch update and a shrink to one row', async () => {
@@ -330,7 +332,7 @@ describe('worktree notice: View opens the Dialog', () => {
     fireEvent.click(add)
     await waitFor(() => expect(resolve).toHaveBeenCalledWith('s1', ['p1'], 'add', {
       accesses: [{ id: 'p1', access: 'read-only' }],
-    }))
+    }, expect.any(AbortSignal)))
   })
 
   it('renders the detected branch and drops the old description line', async () => {
@@ -442,7 +444,7 @@ describe('worktree notice: presentation and accessibility', () => {
     const snooze = vi.fn(async () => ({ viewRevision: 'v2', prompts: [], resolved: [], skipped: [] }))
     renderPrompt(fakeClient({ prompt: async () => answer([PROMPT]), snooze }))
     fireEvent.click(await screen.findByRole('button', { name: 'worktree.toastLater' }))
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: 'until-new-worktree' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: 'until-new-worktree' }, expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByText('worktree.snooze.7d')).toBeNull())
     await waitFor(() => expect(screen.queryByText('worktree.toast')).toBeNull())
   })
@@ -456,7 +458,7 @@ describe('worktree notice: presentation and accessibility', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(await screen.findByText('worktree.snooze.7d')).toBeDefined()
     fireEvent.click(screen.getByText('worktree.snooze.7d'))
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }, expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByText('worktree.snooze.7d')).toBeNull())
     await waitFor(() => expect(screen.queryByText('worktree.toast')).toBeNull())
   })
@@ -490,7 +492,7 @@ describe('worktree notice: the operator closes or delays it', () => {
     const resolve = vi.fn(async () => ({ viewRevision: 'v2', prompts: [], resolved: [], skipped: [] }))
     renderPrompt(fakeClient({ prompt, snooze, resolve }))
     await chooseSnooze('until-new-worktree')
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: 'until-new-worktree' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: 'until-new-worktree' }, expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByText('worktree.toast')).toBeNull())
     expect(resolve).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -501,7 +503,7 @@ describe('worktree notice: the operator closes or delays it', () => {
     const snooze = vi.fn(async () => ({ viewRevision: 'v2', prompts: [], resolved: [], skipped: [] }))
     renderPrompt(fakeClient({ prompt, snooze }))
     await chooseSnooze(mode)
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1', 'm1'], { mode }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1', 'm1'], { mode }, expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByText('worktree.toast')).toBeNull())
   })
 
@@ -526,7 +528,7 @@ describe('worktree notice: the operator closes or delays it', () => {
     render(<WorktreePrompt client={fakeClient({ prompt, snooze })} sessionId={session.read}
       subscribeSession={session.subscribe} t={tWithParams} previewOnly={false} />)
     await chooseSnooze('7d')
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }, expect.any(AbortSignal)))
     session.switchTo('s2')
     await screen.findByText('worktree.toast:2')
     // s1's request settles only after s2 has shown its own notice. It must not
@@ -547,7 +549,7 @@ describe('worktree notice: the operator closes or delays it', () => {
     render(<WorktreePrompt client={fakeClient({ prompt, snooze })} sessionId={session.read}
       subscribeSession={session.subscribe} t={tWithParams} previewOnly={false} />)
     await chooseSnooze('7d')
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }, expect.any(AbortSignal)))
     session.switchTo('s2')
     await waitFor(() => expect(prompt).toHaveBeenCalledTimes(2))
     prompt.mockImplementation(async (sessionId: string) => answer(sessionId === 's1' ? [MAIN, OTHER] : []))
@@ -570,7 +572,7 @@ describe('worktree notice: the operator closes or delays it', () => {
     const resolve = vi.fn(async () => ({ viewRevision: 'v2', prompts: [], resolved: [], skipped: [] }))
     renderPrompt(fakeClient({ prompt, seen, snooze, resolve }))
     await screen.findByText('worktree.toast')
-    await waitFor(() => expect(seen).toHaveBeenCalledWith('s1', ['p1']))
+    await waitFor(() => expect(seen).toHaveBeenCalledWith('s1', ['p1'], expect.any(AbortSignal)))
     fireEvent.click(screen.getByRole('button', { name: 'worktree.toastClose' }))
     await waitFor(() => expect(screen.queryByText('worktree.toast')).toBeNull())
     await new Promise(resolve => setTimeout(resolve, 20))
@@ -589,7 +591,7 @@ describe('worktree notice: the operator closes or delays it', () => {
     // The request starts from the split text half and stays in flight; the
     // notice only closes once the host answers.
     fireEvent.click(await screen.findByRole('button', { name: 'worktree.toastLater' }))
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: 'until-new-worktree' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: 'until-new-worktree' }, expect.any(AbortSignal)))
     fireEvent.click(screen.getByRole('button', { name: 'worktree.toastClose' }))
     await waitFor(() => expect(screen.queryByText('worktree.toast')).toBeNull())
     // A skipped row would normally keep the notice alive for a retry; the ×
@@ -635,7 +637,7 @@ describe('worktree Dialog: later / do not remind', () => {
     await openDialog(fakeClient({ prompt, resolve, snooze }))
     await chooseDialogSnooze('permanent')
     fireEvent.click(screen.getByText('worktree.notNow'))
-    await waitFor(() => expect(resolve).toHaveBeenCalledWith('s1', ['p1', 'm1'], 'dismiss', { dontRemind: true }))
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith('s1', ['p1', 'm1'], 'dismiss', { dontRemind: true }, expect.any(AbortSignal)))
     expect(snooze).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
@@ -647,9 +649,25 @@ describe('worktree Dialog: later / do not remind', () => {
     await openDialog(fakeClient({ prompt, resolve, snooze }))
     await chooseDialogSnooze('7d')
     fireEvent.click(screen.getByText('worktree.notNow'))
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1', 'm1'], { mode: '7d' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1', 'm1'], { mode: '7d' }, expect.any(AbortSignal)))
     expect(resolve).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('stops the dialog wait and prevents replay when an add outcome is unknown', async () => {
+    const request = 'b19e8244-d1cd-4cc8-97a8-66666a9b1fab'
+    const prompt = vi.fn(async () => answer([PROMPT]))
+    const resolve = vi.fn(async () => {
+      throw new PanelError('outcome-unknown', 'failed', undefined, { state: 'unknown', request })
+    })
+    const wait = vi.fn((_session, _seen, signal) => pendingWait(signal))
+    await openDialog(fakeClient({ prompt, resolve, wait }))
+    fireEvent.click(screen.getByText('worktree.add'))
+    expect(await screen.findByText(request)).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('panel.unknownOutcome')
+    expect(wait.mock.calls[0]?.[2].aborted).toBe(true)
+    expect(screen.queryByText('worktree.add')).toBeNull()
+    expect(resolve).toHaveBeenCalledTimes(1)
   })
 
   it('reports a failed later batch inside the Dialog and keeps it open', async () => {
@@ -674,7 +692,7 @@ describe('worktree Dialog: later / do not remind', () => {
     await openDialog(fakeClient({ prompt, snooze }))
     await chooseDialogSnooze('7d')
     fireEvent.click(screen.getByText('worktree.dismiss'))
-    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }))
+    await waitFor(() => expect(snooze).toHaveBeenCalledWith('s1', ['p1'], { mode: '7d' }, expect.any(AbortSignal)))
     // The row changed while the Dialog was open and the host applied no delay:
     // closing would lose the choice and keep the `seen` claim hiding the
     // candidate. Keep the refreshed row plus the failure for a retry.
@@ -695,7 +713,7 @@ describe('worktree Dialog: later / do not remind', () => {
     await openDialog(fakeClient({ prompt, resolve }))
     await chooseDialogSnooze('permanent')
     fireEvent.click(screen.getByText('worktree.notNow'))
-    await waitFor(() => expect(resolve).toHaveBeenCalledWith('s1', ['p1', 'm1'], 'dismiss', { dontRemind: true }))
+    await waitFor(() => expect(resolve).toHaveBeenCalledWith('s1', ['p1', 'm1'], 'dismiss', { dontRemind: true }, expect.any(AbortSignal)))
     await waitFor(() => expect(screen.getByText(/worktree.skipped/)).toBeDefined())
     expect(screen.getByRole('dialog')).toBeDefined()
   })
@@ -789,22 +807,102 @@ describe('worktree overlay: completion ownership', () => {
 })
 
 describe('worktree overlay: session and settings lifetime', () => {
-  it('aborts the old session check and runs a new one after a session switch', async () => {
+  it('bounds passive transport by the 20s budget and never adopts a late response or retries', async () => {
+    const expiry = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(expiry.signal)
+    const pending = Promise.withResolvers<Awaited<ReturnType<WorktreeClient['prompt']>>>()
+    const prompt = vi.fn<WorktreeClient['prompt']>(() => pending.promise)
+    const seen = vi.fn(fakeClient().seen)
+    renderPrompt(fakeClient({ prompt, seen }))
+    await act(async () => {})
+    expect(timeout).toHaveBeenCalledWith(20_000)
+    expiry.abort()
+    expect(prompt.mock.calls[0]![2]!.aborted).toBe(true)
+    await act(async () => pending.resolve(await answer([PROMPT])))
+    expect(prompt).toHaveBeenCalledTimes(1)
+    expect(seen).not.toHaveBeenCalled()
+    expect(screen.queryByText('worktree.toast')).toBeNull()
+  })
+
+  it.each(['disable', 'unmount', 'settle'])('releases pending fresh reads across sessions on %s', async end => {
+    const session = sessionHarness('s0')
+    const release = Promise.withResolvers<void>()
+    const signals = new Set<AbortSignal>()
+    const prompt = vi.fn<WorktreeClient['prompt']>(async (_id, _query, signal) => {
+      signals.add(signal!)
+      try {
+        await Promise.race([release.promise, pendingWait(signal)])
+        return answer([PROMPT])
+      } finally {
+        signals.delete(signal!)
+      }
+    })
+    const seen = vi.fn(fakeClient().seen)
+    let enabled = true
+    let notify = () => {}
+    const view = render(<WorktreePrompt client={fakeClient({ prompt, seen })} sessionId={session.read}
+      subscribeSession={session.subscribe} t={t} previewOnly={false} readEnabled={() => enabled}
+      subscribeEnabled={listener => { notify = listener; return () => {} }} />)
+    await act(async () => {})
+    for (let i = 1; i < 80; i++) await act(async () => session.notify('s' + String(i)))
+    for (let i = 0; i < 32; i++) await act(async () => session.notify('s' + String(i)))
+    expect(prompt).toHaveBeenCalledTimes(80)
+    expect(signals.size).toBe(80)
+    const active = [...signals]
+    await act(async () => {
+      if (end === 'disable') { enabled = false; notify() }
+      if (end === 'unmount') view.unmount()
+      if (end === 'settle') release.resolve()
+      else expect(active.every(signal => signal.aborted)).toBe(true)
+    })
+    expect(signals.size).toBe(0)
+    expect(prompt).toHaveBeenCalledTimes(end === 'settle' ? 81 : 80)
+    expect(seen.mock.calls.map(call => call[0])).toEqual(end === 'settle' ? ['s31'] : [])
+  })
+
+  it('aborts seen synchronously before a second batch even though fresh reads may drain', async () => {
+    const session = sessionHarness('s1')
+    const pending = Promise.withResolvers<unknown>()
+    const batches: { ids: string[]; signal: AbortSignal }[] = []
+    const client = createWorktreeClient({ rpc: {
+      async call(_channel: string, endpoint: string, payload: { sessionId: string; promptIds: string[] }, signal: AbortSignal) {
+        if (endpoint === 'worktreePrompt') return { ok: true, value: await answer(payload.sessionId === 's1' ? manyPrompts() : []) }
+        if (endpoint !== 'worktreePromptSeen') throw new Error(endpoint)
+        batches.push({ ids: payload.promptIds, signal })
+        return pending.promise
+      },
+    } } as unknown as ConnectionHandle)
+    render(<WorktreePrompt client={client} sessionId={session.read} subscribeSession={session.subscribe}
+      t={t} previewOnly={false} />)
+    await screen.findByText('worktree.toast')
+    expect(batches[0]!.ids).toHaveLength(64)
+    await act(async () => {
+      session.notify('s2')
+      expect(batches[0]!.signal.aborted).toBe(true)
+      pending.resolve({ ok: true, value: { seen: 64 } })
+    })
+    expect(batches).toHaveLength(1)
+    expect(screen.queryByText('worktree.toast')).toBeNull()
+  })
+
+  it('lets another session check independently and cancels outstanding reads on unmount', async () => {
     const session = sessionHarness('s1')
     const prompt = vi.fn((sessionId: string, _query?: { fresh?: boolean }, signal?: AbortSignal) => {
       if (sessionId === 's1') return pendingWait(signal)
       return answer([PROMPT])
     })
-    render(<WorktreePrompt client={fakeClient({ prompt })} sessionId={session.read}
+    const view = render(<WorktreePrompt client={fakeClient({ prompt })} sessionId={session.read}
       subscribeSession={session.subscribe} t={t} previewOnly={false} />)
     await waitFor(() => expect(prompt).toHaveBeenCalledTimes(1))
     const firstSignal = prompt.mock.calls[0]![2]
     session.switchTo('s2')
-    await waitFor(() => expect(firstSignal?.aborted).toBe(true))
+    expect(firstSignal?.aborted).toBe(false)
     expect(await screen.findByText('worktree.toast')).toBeDefined()
     await waitFor(() => expect(prompt).toHaveBeenCalledTimes(2))
     expect(prompt.mock.calls[1]![0]).toBe('s2')
     expect(prompt.mock.calls[1]![1]).toEqual({ fresh: true })
+    view.unmount()
+    expect(firstSignal?.aborted).toBe(true)
   })
 
   it('closes the notice when the session switches away', async () => {
@@ -891,6 +989,39 @@ describe('worktree overlay: session and settings lifetime', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it.each(['stay', 'leave', 'disable', 'unmount'])('rechecks ownership after a retired fresh settles: %s', async next => {
+    const session = sessionHarness('s1')
+    const first = Promise.withResolvers<Awaited<ReturnType<WorktreeClient['prompt']>>>()
+    const prompt = vi.fn<WorktreeClient['prompt']>(id => answer(id === 's1' ? [OTHER] : []))
+      .mockReturnValueOnce(first.promise)
+    const seen = vi.fn(fakeClient().seen)
+    let enabled = true
+    let notify = () => {}
+    const view = render(<WorktreePrompt client={fakeClient({ prompt, seen })} sessionId={session.read}
+      subscribeSession={session.subscribe} t={t} previewOnly={false} readEnabled={() => enabled}
+      subscribeEnabled={listener => { notify = listener; return () => {} }} />)
+    await act(async () => {})
+    expect(prompt).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      session.notify('s2')
+      expect(prompt.mock.calls[0]![2]!.aborted).toBe(false)
+      session.notify('s1')
+    })
+    expect(prompt).toHaveBeenCalledTimes(1)
+    if (next === 'unmount') view.unmount()
+    if (next === 'disable') act(() => { enabled = false; notify(); enabled = true; notify() })
+    if (next === 'leave') {
+      await act(async () => session.notify('s2'))
+      expect(prompt.mock.calls.map(call => call[0])).toEqual(['s1', 's2'])
+    }
+    expect(prompt.mock.calls[0]![2]!.aborted).toBe(next === 'disable' || next === 'unmount')
+    await act(async () => first.resolve(await answer([PROMPT])))
+    expect(prompt.mock.calls.map(call => call[0])).toEqual(next === 'stay' ? ['s1', 's1']
+      : next === 'leave' ? ['s1', 's2'] : ['s1'])
+    expect(seen.mock.calls.map(call => call[1])).toEqual(next === 'stay' ? [[OTHER.id]] : [])
+    expect(!!screen.queryByText('worktree.toast')).toBe(next === 'stay')
+  })
+
   it('keeps a single notice under React StrictMode', async () => {
     const prompt = vi.fn(async () => answer([PROMPT]))
     const seen = vi.fn(async () => ({ seen: 1 }))
@@ -901,7 +1032,7 @@ describe('worktree overlay: session and settings lifetime', () => {
     await screen.findByText('worktree.toast')
     expect(screen.getAllByText('worktree.toast').length).toBe(1)
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(prompt.mock.calls.length).toBeLessThanOrEqual(2)
+    expect(prompt).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(seen).toHaveBeenCalled())
   })
 })
@@ -1143,6 +1274,21 @@ describe('panel cleanup controls', () => {
     const dialog = cleanupDialog()
     expect(within(dialog).getByText('worktree.pathReuseMany')).toBeTruthy()
     expect(within(dialog).queryByText('worktree.pathReuse')).toBeNull()
+  })
+
+  it('retires the cleanup confirmation and shows the committed receipt on refresh loss', async () => {
+    const request = 'b19e8244-d1cd-4cc8-97a8-66666a9b1fab'
+    const cleanup = vi.fn(async () => {
+      throw new PanelError('storage-unavailable', 'failed', undefined, { state: 'committed', request })
+    })
+    renderManager(cleanableView([deletedRoot(1, 'r1')]), fakeClient({ cleanup }))
+    fireEvent.click(await screen.findByText('worktree.cleanupBatch'))
+    fireEvent.click(within(cleanupDialog()).getByText('worktree.cleanupDo'))
+    expect(await screen.findByText(request)).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('panel.committed')
+    expect(screen.queryByRole('dialog', { name: CLEANUP_TITLE })).toBeNull()
+    expect(screen.queryByText('worktree.cleanupBatch')).toBeNull()
+    expect(cleanup).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the confirmation open and localizes a failed cleanup', async () => {
@@ -1522,5 +1668,257 @@ describe('Files manager worktree entry', () => {
     fireEvent.click(await screen.findByText('switcher.manage'))
     await screen.findByRole('dialog')
     expect(screen.queryByRole('button', { name: 'worktree.panelOpen' })).toBeNull()
+  })
+})
+
+describe('managed Worktree batch receipts', () => {
+  const request = 'b19e8244-d1cd-4cc8-97a8-66666a9b1fab'
+  const cancelled = { ok: false, error: { code: 'cancelled', message: 'stopped', details: { committed: true, correlation: request } } }
+  const unknown = { ok: false, error: { code: 'outcome-unknown', message: 'failed', details: { committed: true, correlation: request } } }
+  function rpc(operation: () => Promise<unknown>, rows = [PROMPT, OTHER]) {
+    const waits = vi.fn(fakeClient().wait)
+    const requests: { ids: string[]; signal: AbortSignal; session: string }[] = []
+    const client = createWorktreeClient({ rpc: {
+      async call(_channel: string, endpoint: string, payload: { sessionId: string; promptIds: string[]; seenViewRevision?: string }, signal: AbortSignal) {
+        if (endpoint === 'worktreePrompt') return { ok: true, value: await answer(payload.sessionId === 's1' ? rows : []) }
+        if (endpoint === 'worktreePromptSeen') return { ok: true, value: { seen: payload.promptIds.length } }
+        if (endpoint === 'worktreePromptWait') return { ok: true, value: await waits(payload.sessionId, payload.seenViewRevision ? { seenViewRevision: payload.seenViewRevision } : {}, signal) }
+        if (endpoint === 'worktreePromptResolve' || endpoint === 'worktreeRootsCleanup') {
+          requests.push({ ids: payload.promptIds, signal, session: payload.sessionId })
+          return operation()
+        }
+        throw new Error(endpoint)
+      },
+    } } as unknown as ConnectionHandle)
+    return { client, waits, requests }
+  }
+
+  it.each(['add', 'cleanup'])('reports an earlier commit and later cancellation separately for %s', async action => {
+    const submit = vi.fn(async () => cancelled)
+    const { client } = rpc(submit)
+    if (action === 'add') {
+      await openDialog(client)
+      fireEvent.click(screen.getByText('worktree.addSelected'))
+    } else {
+      renderManager(cleanableView([deletedRoot(1, 'a'), deletedRoot(2, 'b')]), client)
+      fireEvent.click(await screen.findByText('worktree.cleanupBatch'))
+      fireEvent.click(within(cleanupDialog()).getByText('worktree.cleanupDo'))
+    }
+    expect(await screen.findByText(request)).toBeTruthy()
+    const alert = screen.getByRole('alert').textContent
+    expect(alert).toContain('worktree.priorCommit')
+    expect(alert).toContain('worktree.itemCancelled')
+    expect(alert).not.toContain('panel.committed')
+    expect(screen.queryByText('worktree.addSelected')).toBeNull()
+    expect(screen.queryByText('worktree.cleanupDo')).toBeNull()
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the receipt when a ten-second wait expires during a long confirmation', async () => {
+    const pending = Promise.withResolvers<typeof unknown>()
+    const submit = vi.fn(() => pending.promise)
+    const { client, waits } = rpc(submit)
+    const poll = Promise.withResolvers<Awaited<ReturnType<WorktreeClient['wait']>>>()
+    waits.mockReturnValueOnce(poll.promise).mockRejectedValueOnce(new PanelError('worktree/session-stale', 'busy'))
+    await openDialog(client)
+    fireEvent.click(screen.getByText('worktree.addSelected'))
+    await act(async () => poll.resolve({ status: 'timeout', viewRevision: 'v1' }))
+    expect(waits).toHaveBeenCalledTimes(1)
+    await act(async () => pending.resolve(unknown))
+    const alert = screen.getByRole('alert').textContent
+    expect(alert).toContain('worktree.priorCommit')
+    expect(alert).toContain('panel.unknownOutcome')
+    expect(alert).toContain(request)
+    expect(waits).toHaveBeenCalledTimes(1)
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('rearms from the add revision only after a successful long confirmation', async () => {
+    const pending = Promise.withResolvers<Awaited<ReturnType<WorktreeClient['resolve']>>>()
+    const poll = Promise.withResolvers<Awaited<ReturnType<WorktreeClient['wait']>>>()
+    const wait = vi.fn(fakeClient().wait).mockReturnValueOnce(poll.promise)
+    const resolve = vi.fn(() => pending.promise)
+    await openDialog(fakeClient({ prompt: () => answer([PROMPT, OTHER]), wait, resolve }))
+    fireEvent.click(screen.getAllByRole('checkbox')[1]!)
+    fireEvent.click(screen.getByText('worktree.addSelected'))
+    await act(async () => poll.resolve({ status: 'timeout', viewRevision: 'v1' }))
+    expect(wait).toHaveBeenCalledTimes(1)
+    await act(async () => pending.resolve({
+      viewRevision: 'v2', prompts: [OTHER], skipped: [],
+      resolved: [{ id: PROMPT.id, key: PROMPT.key, path: PROMPT.path, rootId: 'member' }],
+    }))
+    expect(wait).toHaveBeenCalledTimes(2)
+    expect(wait.mock.calls[1]![1]).toEqual({ seenViewRevision: 'v2' })
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('worktree.add')).toBeTruthy()
+  })
+
+  for (const order of ['poll-first', 'add-first']) {
+    it.each(['prompt', 'prompts', 'stale'] as const)('ignores an obsolete %s after add (' + order + ')', async status => {
+      const pending = Promise.withResolvers<unknown>()
+      const poll = Promise.withResolvers<Awaited<ReturnType<WorktreeClient['wait']>>>()
+      const submit = vi.fn(() => pending.promise)
+      const { client, waits } = rpc(submit, [PROMPT])
+      const seen = vi.spyOn(client, 'seen')
+      waits.mockReturnValueOnce(poll.promise)
+      await openDialog(client)
+      seen.mockClear()
+      fireEvent.click(screen.getByText('worktree.add'))
+      const old = () => poll.resolve(status === 'prompt' ? { status, prompt: PROMPT, viewRevision: 'z' }
+        : status === 'prompts' ? { status, prompts: [PROMPT, OTHER], viewRevision: 'z' }
+          : { status, reason: 'empty', viewRevision: 'z' })
+      const success = () => pending.resolve({ ok: true, value: {
+        viewRevision: 'a', prompts: [OTHER], skipped: [],
+        resolved: [{ id: PROMPT.id, key: PROMPT.key, path: PROMPT.path, rootId: 'member' }],
+      } })
+      await act(async () => order === 'poll-first' ? old() : success())
+      expect(waits).toHaveBeenCalledTimes(1)
+      await act(async () => order === 'poll-first' ? success() : old())
+      expect(screen.queryByText(PROMPT.path)).toBeNull()
+      expect(screen.getByText(OTHER.path)).toBeTruthy()
+      expect(waits.mock.calls.map(call => call[1])).toEqual([{ seenViewRevision: 'v1' }, { seenViewRevision: 'a' }])
+      expect(seen).not.toHaveBeenCalled()
+      expect(submit).toHaveBeenCalledTimes(1)
+    })
+  }
+
+  for (const roundTrip of [false, true]) {
+    it.each(['add', 'dismiss', 'snooze', 'notice'])('stops %s at notification before React flush, round trip ' + String(roundTrip), async action => {
+      const rows = manyPrompts()
+      const session = sessionHarness('s1')
+      const pending = Promise.withResolvers<unknown>()
+      const submit = vi.fn(() => pending.promise)
+      const { client, requests } = rpc(submit, rows)
+      render(<WorktreePrompt client={client} sessionId={session.read} subscribeSession={session.subscribe}
+        t={t} previewOnly={false} />)
+      if (action === 'notice') await chooseSnooze('7d')
+      else {
+        fireEvent.click(await screen.findByText('worktree.toastView'))
+        await screen.findByRole('dialog')
+        if (action === 'dismiss') await chooseDialogSnooze('permanent')
+        fireEvent.click(screen.getByText(action === 'add' ? 'worktree.addSelected' : 'worktree.notNow'))
+      }
+      expect(submit).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        expect(requests[0]!.ids).toEqual(rows.slice(0, 64).map(row => row.id))
+        expect(requests[0]!.signal.aborted).toBe(false)
+        session.notify('s2')
+        expect(requests[0]!.signal.aborted).toBe(true)
+        if (roundTrip) session.notify('s1')
+        pending.resolve({ ok: true, value: {
+          viewRevision: 'v2', prompts: [rows[64]], skipped: [],
+          resolved: rows.slice(0, 64).map(({ id, key, path }) => ({ id, key, path, rootId: id })),
+        } })
+      })
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(!!screen.queryByText('worktree.toastView')).toBe(roundTrip)
+    })
+  }
+
+  it.each(['dismiss', 'snooze'])('retains the acknowledged %s batch on manual retry', async action => {
+    const rows = manyPrompts()
+    const submit = vi.fn().mockResolvedValueOnce({ ok: true, value: {
+      viewRevision: 'accepted', prompts: [rows[64]], skipped: [],
+      resolved: rows.slice(0, 64).map(({ id, key, path }) => ({ id, key, path })),
+    } }).mockResolvedValueOnce(cancelled).mockResolvedValueOnce({ ok: true, value: {
+      viewRevision: 'done', prompts: [], skipped: [], resolved: [],
+    } })
+    const { client, requests } = rpc(submit, rows)
+    await openDialog(client)
+    if (action === 'dismiss') await chooseDialogSnooze('permanent')
+    fireEvent.click(screen.getByText('worktree.notNow'))
+    await screen.findByText('worktree.dismiss')
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1)
+    expect(screen.getByText(rows[64]!.path)).toBeTruthy()
+    expect(submit).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByText('worktree.dismiss'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(requests.map(row => row.ids)).toEqual([rows.slice(0, 64).map(row => row.id), ['p64'], ['p64']])
+  })
+
+  it('does not deliver a late first batch or submit row 65 after switching sessions', async () => {
+    const rows = manyPrompts()
+    const session = sessionHarness('s1')
+    const pending = Promise.withResolvers<unknown>()
+    const submit = vi.fn(() => pending.promise)
+    const { client } = rpc(submit, rows)
+    render(<WorktreePrompt client={client} sessionId={session.read} subscribeSession={session.subscribe}
+      t={t} previewOnly={false} />)
+    fireEvent.click(await screen.findByText('worktree.toastView'))
+    fireEvent.click(await screen.findByText('worktree.addSelected'))
+    session.switchTo('s2')
+    await act(async () => pending.resolve({ ok: true, value: {
+      viewRevision: 'v2', prompts: [rows[64]], skipped: [],
+      resolved: rows.slice(0, 64).map(({ id, key, path }) => ({ id, key, path, rootId: id })),
+    } }))
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('does not lose the first successful add when the second request in a 65-row batch is cancelled', async () => {
+    const submit = vi.fn().mockResolvedValueOnce({ ok: true, value: {
+      prompts: [], viewRevision: 'v2', resolved: [{ id: 'p0', key: 'k', path: '/first', rootId: 'r' }],
+      skipped: manyPrompts(64).slice(1).map(({ id }) => ({ id, code: 'worktree/prompt-stale' })),
+    } }).mockResolvedValueOnce({ ...cancelled, error: { ...cancelled.error, details: {} } })
+    const { client } = rpc(submit, manyPrompts())
+    await openDialog(client)
+    fireEvent.click(screen.getByText('worktree.addSelected'))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('worktree.priorCommit')
+    expect(alert.textContent).toContain('worktree.itemCancelled')
+    expect(alert.querySelector('code')).toBeNull()
+    expect(screen.queryByText('worktree.addSelected')).toBeNull()
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['switch', 'disable'])('drops an old add receipt after %s while waiting', async reason => {
+    const session = sessionHarness('s1')
+    const pending = Promise.withResolvers<typeof unknown>()
+    const { client, waits } = rpc(() => pending.promise)
+    let enabled = true
+    let notify = () => {}
+    render(<WorktreePrompt client={client} sessionId={session.read} subscribeSession={session.subscribe}
+      t={t} previewOnly={false} readEnabled={() => enabled} subscribeEnabled={listener => { notify = listener; return () => {} }} />)
+    fireEvent.click(await screen.findByText('worktree.toastView'))
+    fireEvent.click(await screen.findByText('worktree.addSelected'))
+    if (reason === 'switch') session.switchTo('s2')
+    else act(() => { enabled = false; notify() })
+    await act(async () => pending.resolve(unknown))
+    expect(waits.mock.calls[0]![2]!.aborted).toBe(true)
+    expect(screen.queryByText(request)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([false, true])('keeps late cleanup uncertainty on its original session after refresh, round trip %s', async roundTrip => {
+    const session = sessionHarness('s1')
+    const pending = Promise.withResolvers<typeof unknown>()
+    const submit = vi.fn(() => pending.promise)
+    const { client, requests } = rpc(submit)
+    const view = cleanableView([deletedRoot(1, 'a'), deletedRoot(2, 'b')])
+    const panel = { call: async () => view } as unknown as PanelClient
+    render(<WorkspaceFoldersDialog panel={panel} pickDirectory={undefined} t={t} sessionId={session.read}
+      subscribeSession={session.subscribe} onClose={() => {}} worktrees={client} />)
+    fireEvent.click(await screen.findByText('worktree.cleanupBatch'))
+    fireEvent.click(within(cleanupDialog()).getByText('worktree.cleanupDo'))
+    await act(async () => {
+      session.notify('s2')
+      expect(requests[0]!.session).toBe('s1')
+      expect(requests[0]!.signal.aborted).toBe(true)
+      if (roundTrip) session.notify('s1')
+      pending.resolve(unknown)
+    })
+    if (roundTrip) {
+      expect(await screen.findByText(request)).toBeTruthy()
+      session.switchTo('s2')
+    }
+    expect(screen.queryByText(request)).toBeNull()
+    session.switchTo('s1')
+    expect(await screen.findByText(request)).toBeTruthy()
+    await act(async () => fireEvent.click(screen.getByText('panel.refreshRoots')))
+    expect(screen.getByRole('alert').textContent).toContain('panel.unknownOutcome')
+    expect(submit).toHaveBeenCalledTimes(1)
   })
 })

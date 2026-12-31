@@ -54,6 +54,10 @@ Stage 6-R 迭代按[临时开发检查](./stage-6-remediation-ci.md)选择专项
 
 [原生 Authority 作业](../../.github/workflows/authority-runtime.yml)除核对原有登记项，还[逐项检查](../../scripts/ci/check-authority-runtime.mjs)三进程撤权与接管。一个 Follower 撤权后，旁观的 Follower 不刷新列表即再次请求准入。检查首个拒绝、换代前后的风险域、提交与消费记录、回执、高水位及选择性恢复。旧连接不能恢复准入，原撤权请求在接管后只查询一次回执。
 
+Darwin 在同一作业中用独立短目录和 `DSH_NATIVE_AUTHORITY=1` 运行四项补充回归。[重开测试](../../tests/engineering/authority-recovery/reopen.e2e.ts)覆盖 Owner 正常停机和强制终止。[WAL 测试](../../tests/engineering/authority-recovery/wal.e2e.ts)分别在业务库和身份库提交后、回执送达前终止 Owner，核对目标帧尚未回填及原请求的唯一回执。`runtime-results/darwin-recovery.json` 中每个文件必须出现一次，四个完整标题在各自文件中必须各有且仅有一次 `passed`。缺项、重复或跳过均阻断作业。补充结果不改变冻结的原生观察登记或认证状态。
+
+扩展这四项前，Linux 需在独立 ext4 卷上复验短套接字路径、终止信号、租约释放和 WAL 回读。Windows 需在私有 NTFS 目录验证进程退出状态、命名管道关闭顺序、SQLite 文件路径匹配和 WAL/SHM 共享句柄清退。两平台均需独立核实提交时点及恢复结果，不能由 Darwin 的 `SIGKILL` 结果推定。
+
 Linux 完整覆盖率车道为 Authority 夹具单独挂载具有唯一 UUID 的临时 ext4 卷，运行真实 Owner、Facade 和物理身份用例。在 CI 的 `/var/tmp` 下为该卷创建独立挂载点，避免经过账户主目录的继承 ACL，受管 Native 的主根与附加根都使用此卷，且附加根必须位于 DSH 自动临时写权限之外。该子进程只预加载 tsx/esm，避免 CommonJS 转译器为同一 Provider 建立不同构造器。其他测试沿用原临时目录。Windows CI 的受管写入夹具将主根和附加根放到同一专用目录，避免把工作区临时盘当作具备连续 USN 日志的卷。两者仍须独立通过物理身份核验。Windows 夹具先拒绝默认组所有者生成的 sidecar，再以隔离测试进程的实际用户作为新对象默认所有者验证正例，结束时恢复。工程资源测试的 Git 夹具准备使用与用例相同的 30 秒预算，进程回收和超时断言保持原值。Windows [进程回收](../../scripts/lib/process-supervisor.mjs)在根 PID 探测明确返回 ESRCH 时直接结束，避免对已退出的根重新枚举进程树。权限不足或探测结果不明仍走原有进程快照核验。
 
 覆盖率阈值（唯一 owner：`scripts/lib/coverage-thresholds.mjs`；直接单进程 Vitest 与合并门禁读取同一对象）：

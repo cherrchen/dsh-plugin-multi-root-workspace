@@ -14,6 +14,23 @@
  * @module @dsh-electron/dsh-plugin-multi-root-workspace/client/files-tree/resource-path
  */
 
+/**
+ * Whether a root is a Windows drive or UNC path, in either separator
+ * spelling, where names compare regardless of case.
+ * @param root - the tree's root, or a prefix built from it.
+ * @returns `true` for a drive letter followed by a separator, or a leading
+ *   pair of slashes or backslashes. Classify before normalizing: a single
+ *   leading slash can be followed by a POSIX name beginning with a backslash.
+ */
+export function windowsRoot(root: string): boolean {
+  return /^[A-Za-z]:[/\\]/.test(root) || root.startsWith('//') || root.startsWith('\\\\')
+}
+
+/** Drop only separators of the original spelling, preserving POSIX name bytes. */
+export function trimLocalSeparators(path: string): string {
+  return path.replace(windowsRoot(path) ? /[/\\]+$/ : /\/+$/, '')
+}
+
 /** Derive one child row's tree key from its parent's. */
 export type JoinTreeChild = (parent: string, name: string) => string
 
@@ -27,5 +44,5 @@ export type JoinTreeChild = (parent: string, name: string) => string
  * @returns the child's absolute path.
  */
 export function childPath(parent: string, name: string): string {
-  return `${parent.replace(/[/\\]+$/, '')}/${name}`
+  return `${trimLocalSeparators(parent)}/${name}`
 }

@@ -431,20 +431,8 @@ async function taskCommands005(ctx, agentHandle) {
 async function taskCommands022(ctx, agentHandle) {
   const run = await commandsRunner(ctx, agentHandle)
   if (!run) throw Object.assign(new Error('commands service is unavailable'), { code: 'COMMANDS_UNAVAILABLE' })
-  const observations = {}
-  const emptyBefore = snapshot(input.storeDir)
-  observations.listEmpty = await run('/workspace-folders list')
-  const emptyAfter = snapshot(input.storeDir)
-  observations.emptyReadSideEffectFree = JSON.stringify(emptyBefore) === JSON.stringify(emptyAfter)
-  observations.add = await run('/workspace-folders add ' + input.extraRoot)
-  observations.listWithRoot = await run('/workspace-folders list')
-  const readBefore = snapshot(input.storeDir)
-  observations.unknown = await run('/workspace-folders no-such-verb')
-  const readAfter = snapshot(input.storeDir)
-  observations.readSideEffectFree = observations.emptyReadSideEffectFree
-    && JSON.stringify(readBefore) === JSON.stringify(readAfter)
-  observations.home = input.home
-  return observations
+  const { observeOrdinaryCommands } = await import(${JSON.stringify(new URL('./cli-command.mjs', import.meta.url).href)})
+  return observeOrdinaryCommands(run, input.home, input.workspace, input.extraRoot)
 }
 
 async function taskCompat(ctx, agentHandle) {
@@ -678,7 +666,10 @@ async function main() {
 }
 
 main().catch(error => {
-  output = { ...output, ok: false, stage: output.stage === 'start' ? 'boot' : output.stage, error: errInfo(error) }
+  output = { ...output, ok: false, stage: output.stage === 'start' ? 'boot' : output.stage, error: input.task === 'commands-022'
+    ? { code: ['AGENTS_UNAVAILABLE', 'COMMANDS_UNAVAILABLE', 'APP_BOOT_UNSUPPORTED', 'MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND']
+      .includes(error?.code) ? error.code : 'COMMAND_PROBE_FAILED' }
+    : errInfo(error) }
   try { writeOut() } catch {}
   process.exitCode = 1
 })
@@ -709,6 +700,13 @@ async function runProbe(context, runtimeEntry, task, extraInput, env, policy) {
     let parsed
     if (existsSync(outputPath)) {
       try { parsed = JSON.parse(readFileSync(outputPath, 'utf8')) } catch { parsed = undefined }
+    }
+    if (task === 'commands-022') {
+      // The Host may log command input or a thrown diagnostic. Do not forward
+      // stdout, stderr, tails or arbitrary error messages even on failure.
+      const { code, signal, timedOut, interrupted, overflow } = run
+      return { ok: parsed?.ok === true && code === 0 && !signal && !timedOut && !interrupted && !overflow,
+        run: { code, signal, timedOut, interrupted, overflow }, output: parsed }
     }
     return { ok: parsed?.ok === true, run, output: parsed }
   } finally {

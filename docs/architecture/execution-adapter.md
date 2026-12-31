@@ -70,17 +70,17 @@ Native 和 Enhanced 文件调用同时服从调用方与预算的取消信号，
 
 Agent PTY 在异步限制返回后复核原 Session、标记和预算，关闭时先移除句柄双向关联，再等待传输关闭。旧退出通知不能删除复用编号的新终端。持久 PTC 从首次准入前到调用结束占用原 owner，等待期间不得重提或释放。启动前复核预算与原接收者，取消不创建缓存。释放失败保留不确定状态，成功后等待原 owner 的状态丢失通知结束才允许重绑。
 
-[部署入口](../../src/production/managed-boot.ts)将原部署核验固定到本次启动。[业务就绪检查](../../src/production/runtime.ts)在部署方启动回调尚未返回时也核验原绑定。失效、替换、异常或递归核验后，本次启动持续拒绝业务，保留退役清理路径。
+[部署入口](../../src/production/managed-boot.ts)只从原批准对象接收可选的 [toolAccess](../reference/configuration.md)，固定配置及 Scope 实例。[运行期](../../src/production/runtime.ts)从启动回调起持续复核，失证、替换、异常或递归核验即锁定，仍可退役。工具上限只约束附加写，配置非法时全部附加写封顶。主根文件仍须验证路径和拒写边界。
 
 ### 受管前台执行
 
-[受管适配器](../../src/production/managed-bash.ts)仅在 macOS、DSH `0.2.3-alpha.4` 和 workspace-write 主工作区启用前台 Bash。部署方须提供原管理控制器的持续核验，并在监督启动后装配同版本的本地 subprocess、shell-env、沙箱 Bash 执行器及关闭后台功能的官方 Bash 工具，另须提供对应能力证明。工具参数仅接受命令与描述。未绑定的定义、服务替换、额外根、工具上限、后台、提权、远程、PowerShell、Agent PTY 和持久 PTC 均不通过此入口。普通终端不变。
+[前台 Bash](../../src/production/managed-bash.ts)限 macOS、DSH `0.2.3-alpha.4`、workspace-write 原目录和无额外 Session 写根。须有持续部署核验、能力证明及同版原装 subprocess、shell-env、沙箱 Bash 与禁用后台的官方工具。只接受命令和描述，拒绝替换、提权、远程、PowerShell、Agent PTY 和持久 PTC。普通终端不变。
 
-[派发](../../packages/distribution/src/internal/managed-dispatch.ts)按原会话、策略、命令和预算取得一次有序准入，并保留 OPS 检查。启动前再次核验原执行对象、服务和冻结范围。Native 核对原生沙箱产出的完整命令行，Enhanced 经同代品牌实例使用本次调用的基础配置。两者只接受同版默认 Seatbelt 完整限制，复用本次准入的同步 spawn 围栏。旧释放只撤销自有包装，不能覆盖替代方法。
+[派发](../../packages/distribution/src/internal/managed-dispatch.ts)绑定原调用、会话、策略和预算，保留 OPS 与同步 spawn 围栏。Native 核验零目标和完整原生 Seatbelt 命令。有效准入含附加边界时，启动前返回 `native-contract-unsupported`，不表示内核拒写。Enhanced 从管理视图选可用、已恢复且未封顶的显式读写成员。一次准入核对版本、成员及有序写权。品牌实例将该帧写集与拒绝集应用于同版默认配置，启动前核对完整命令行。退役保留替代方法。
 
 [退役](../../packages/distribution/src/bootstrap.ts)先停新。在途 Bash 保留拒绝钩子并请求取消，等到原 DSH 批次按调用顺序交付成功或错误结果、真实子进程报告结算且所管理的进程范围确认退出，再撤销包装。只有工具体返回或主进程退出，均不足以证明排空。结果缺失、归属不符、终止失败、退出不可确认或等待超过前台预算时，清理失败，不出具干净退役证明。
 
-[私有启动回归](../../tests/integration/managed-boot.integration.spec.ts)用隔离的部署和能力夹具验证真实 DSH 工具、允许的写入、越界写入拒绝和替代方法保留。准入次数由[派发专测](../../tests/contracts/managed-dispatch-stage6.spec.ts)的内存 Authority 观察。
+[私有启动回归](../../tests/integration/managed-boot.integration.spec.ts)和[封顶回归](../../tests/integration/managed-tool-limits.integration.spec.ts)以部署及能力夹具验证真实工具和落盘。准入次数由[派发专测](../../tests/contracts/managed-dispatch-stage6.spec.ts)的内存 Authority 观察。
 
 ## 失败与安全边界
 

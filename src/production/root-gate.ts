@@ -12,6 +12,8 @@
  * - uninstalled contexts retain the compatibility Registry operation path.
  */
 
+import { bindDelivery, holdDelivery } from './managed-delivery.ts'
+import { invalidateDisplays, observeDisplay, watchRevision } from './managed-display.ts'
 import { disposeInstalledAuthority, installedAuthority } from './installed-authority.ts'
 import { installedSessionRef, isSessionSource, removeInstalledSession, sessionProposalSource, sessionProposalRef } from './managed-session-ids.ts'
 import { randomUUID } from 'node:crypto'
@@ -534,6 +536,7 @@ export async function readInstalledRoots(
   if (result.value.key.store !== origin.key.store ||
     result.value.key.primarySpelling !== origin.key.primarySpelling || result.value.version.gen !== host.generation ||
     result.value.version.hostRun !== origin.hostRun) return fail('authority-changed', 'the managed view belongs to a different origin')
+  if (controller) invalidateDisplays(controller.host, result.value)
   if (method === 'management' && controller && 'kind' in result.value && result.value.kind === 'management') {
     const view = result.value
     const original = structuredClone(view)
@@ -1044,10 +1047,28 @@ export interface RootAuthorityFacade extends AuthorityControlFacade {
 /** Materialize only authority-issued boundaries, narrowed by this live dispatch. */
 function installedExecutionScope(ctx: Context, live: RootLiveSession, projection: ExecutionProjection): Result<ExecutionScope> {
   const service = scopeServiceOf(ctx)
-  if (!service || service.toolAccessInvalid || service.dshHomeConfig.kind === 'invalid') {
+  if (!service || service.dshHomeConfig.kind === 'invalid') {
     return fail('authority-unavailable', 'the Host restriction set is unavailable')
   }
   const { admission, invocation, origin, mode } = projection
+  // Invalid limits cap every additional write. Only these verified, local,
+  // primary-only dispatches retain their existing workspace permission.
+  if (service.toolAccessInvalid) {
+    const primaryOnly = live.policy.mode === 'workspace-write' && invocation.env.kind === 'local' &&
+      !invocation.targets.length && !admission.rights.length
+    const file = invocation.kind === 'write' && ['write', 'edit', 'apply_patch'].includes(invocation.tool)
+    const bash = invocation.kind === 'process' && invocation.tool === 'bash'
+    // The verified projection proves live Authority. A targetless Native
+    // shell cannot prove enforcement of the cap on registered roots.
+    if (primaryOnly && bash && mode === 'native' && projection.rows.length) {
+      return fail('native-contract-unsupported', 'Native Bash cannot enforce the additional-root cap', {
+        contract: 'TGT-LOCAL-AUTH', scope: 'tool', missing: ['grant.cap'],
+      })
+    }
+    if (!primaryOnly || !(file || (bash && (mode === 'enhanced' || mode === 'native')))) {
+      return fail('authority-unavailable', 'the Host restriction set is unavailable')
+    }
+  }
   const granted = new Map(admission.rights.map(right => [right.target.member, right.access]))
   const registered = projection.rows.map(row => ({
     id: row.member, path: row.canonical, recordedPath: row.canonical, access: row.access,
@@ -1321,6 +1342,9 @@ function prepareInstalledSsh(
 type OpsObservation = {
   effectiveCwd: string
   readonly rows: readonly ExecutionRow[]
+  readonly presentation?: FeatureScope
+  holdDelivery?(): Promise<boolean>
+  bindDelivery?(check: () => Promise<boolean>): void
   current(): Result<true>
   review(expected?: ManagementView): Promise<Result<true>>
 }
@@ -1527,7 +1551,10 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
         installedOps.set(admission, (owner, frame, budget) => {
           if (!stamp || stamps.length !== 1 || frame.invocation !== invocation || captured.budget !== budget ||
             owner.authority !== control || !isDeepStrictEqual(frame.scope, result.value)) return changedOps()
+          const display = observeDisplay(root, owner, live.value, projection, stamp, budget)
+          if (display && !display.initial.ok) return display.initial
           const current = (): Result<true> => {
+            if (display && !display.current()) return changedOps()
             const present = captured.currentHost()
             if (!present.ok) return present
             const fresh = recheckLiveSession(root, captured.live)
@@ -1547,16 +1574,27 @@ export function createRootAuthorityFacade(ctx: Context, guard?: AuthorityGuard):
           return ok({
             current, effectiveCwd: live.value.effectiveCwd,
             rows: structuredClone(projection.rows),
+            ...(invocation.tool === 'instructions' ? {
+              holdDelivery: () => holdDelivery(budget, frame.scope.roots.map(row => row.path)),
+              bindDelivery: (check: () => Promise<boolean>) => bindDelivery(budget.signal, () => {
+                let valid = true
+                const release = watchRevision(owner, { key: origin.key, version: stamp }, budget.signal, () => { valid = false })
+                return { check, current: () => valid && current().ok, release }
+              }) } : {}),
+            ...(display?.initial.ok && invocation.tool === 'instructions' ? { presentation: display.initial.value } : {}),
             async review(expected?: ManagementView) {
               if (reviewed || !read || activeOperationFrame()?.handle !== frame.handle) return changedOps()
               reviewed = true
+              if (display && !await display.hold()) return changedOps()
               const before = current()
               if (!before.ok) return before
               const response = await read.call(facade, structuredClone(origin), budget)
               const after = current()
               if (!after.ok) return after
               return response.ok && (expected === undefined || isDeepStrictEqual(expected, response.value)) &&
-                matchesOpsReview(response.value, projection, stamp) ? ok(true) : changedOps()
+                matchesOpsReview(response.value, projection, stamp) &&
+                (!display || (!response.value.rows.some(row => row.restoreRequired && row.member.state === 'available') &&
+                  display.accept(current))) ? ok(true) : changedOps()
             },
           })
         })

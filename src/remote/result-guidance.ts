@@ -36,6 +36,8 @@ export interface CopyGuidanceContext {
   destinationCandidates?: readonly string[]
   /** Local root ids usable as a copy endpoint (`primary` plus aliasIds). */
   localRootIds?: readonly string[]
+  /** The result's staging field once known; hints must never claim cleanup a `residual`/`unknown` staging does not prove. */
+  staging?: 'none' | 'removed' | 'residual' | 'unknown'
 }
 
 /** Exec-result fields the guidance may safely use. */
@@ -209,8 +211,14 @@ export function copyFailureGuidance(
     case 'source-unreadable':
     case 'source-open-failed':
       return guidance('The source file could not be opened for reading.', `Check the relativePath under the source root and its permissions. ${context.from}`)
-    case 'source-connection-lost':
-      return guidance('The source connection was lost during the copy.', 'No target is assumed published and this operation cleaned up its staging. Verify the source and destination state before retrying.')
+    case 'source-connection-lost': {
+      // 'residual' covers a remove that may already have landed (lost reply)
+      // as well as a remove that never ran — never claim the entry remains.
+      const staging = context.staging === 'removed' ? 'this operation removed its staging entry.'
+        : context.staging === 'none' ? 'no staging entry was created.'
+        : 'a ".dsh-staging-" entry for this operation may still exist at the destination; verify it is this operation\'s leftover before removing it.'
+      return guidance('The source connection was lost during the copy.', `No target is assumed published and ${staging} Verify the source and destination state before retrying.`)
+    }
     case 'target-exists':
       return guidance('The destination file already exists; remote_copy never overwrites.', 'Choose another relativePath or remove the existing file explicitly.')
     case 'target-escapes-root':

@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
 
 const git = rev => execFileSync('git', ['rev-parse', rev], { encoding: 'utf8' }).trim()
 const [commit, tree, runtime] = readFileSync('runtime-results/identity.txt', 'utf8').trim().split(/\r?\n/u)
@@ -36,6 +37,30 @@ for (const { obligation, testFile, title } of required) {
   assert.equal(suites.length, 1, testFile)
   const results = suites[0].assertionResults.filter(test => test.title === title)
   assert.deepEqual(results.map(test => test.status), ['passed'], title)
+}
+
+// These are supplemental regressions. Keep the frozen observations unchanged.
+if (process.platform === 'darwin') {
+  assert.equal(process.env.DSH_NATIVE_AUTHORITY, '1', 'Darwin recovery requires strict native IPC')
+  const supplemental = JSON.parse(readFileSync('runtime-results/darwin-recovery.json', 'utf8'))
+  assert.equal(supplemental.success, true)
+  const expected = {
+    reopen: ['stop', 'kill'].map(end => `recovers a Follower after Owner ${end} without replaying the pending operation`),
+    wal: ['store', 'identity'].map(phase =>
+      `recovers the original request after ${phase} COMMIT before delivery, with unbackfilled WAL frames and no retry`),
+  }
+  for (const [name, titles] of Object.entries(expected)) {
+    const file = resolve('tests/engineering/authority-recovery', name + '.e2e.ts')
+    const suites = supplemental.testResults.filter(suite => resolve(suite.name) === file)
+    assert.equal(suites.length, 1, name)
+    assert.equal(suites[0].status, 'passed', name)
+    for (const title of titles) {
+      const results = supplemental.testResults.flatMap(suite => suite.assertionResults
+        .filter(test => test.title === title)
+        .map(test => [resolve(suite.name), test.status]))
+      assert.deepEqual(results, [[file, 'passed']], title)
+    }
+  }
 }
 
 // An observation can support one clause without satisfying the full case.

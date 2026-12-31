@@ -20,6 +20,7 @@ import { liveBoots } from './internal/boot.ts'
 import { childExitPort } from './internal/managed-exit.ts'
 import { sshHostPlatform, supervisedSshSource } from './internal/managed-ssh.ts'
 import { dispatchCallId, fileBoundary } from './internal/managed-call-ids.ts'
+import { attachContextReads } from './internal/managed-context.ts'
 import { dispatchHandlers, type InstalledDispatch } from './internal/managed-dispatch.ts'
 import type { FeatureComposition } from './internal/feature-composition.ts'
 import { managedFiles } from './internal/managed-files.ts'
@@ -1865,6 +1866,7 @@ export function supervisedFiles(
     dispatch.withdrawRemote?.()
     return undefined
   })
+  attachContextReads(host, composition, certified, serving, resolve, observe)
   return managedFiles(host, composition, certified, serving, resolve, observe, remoteEpoch)
 }
 

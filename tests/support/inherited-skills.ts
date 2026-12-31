@@ -55,6 +55,25 @@ export async function mountSkills(ctx: Context, enhanced: boolean) {
         throw new Error('ordinary budget upgraded')
       }
       const restricted = catalog.value.skills.find(row => row.name === other)
+      // A model may have retained the internal ID without listing this turn.
+      const direct = await ctx.skills.get(first.value.internalId, { scope: agent })
+      if (direct?.content !== first.value.content) throw new Error('direct model read')
+      const originalSkill = readFileSync(first.value.skillPath)
+      const replacement = join(dirname(second), 'review.md')
+      rmSync(first.value.skillPath)
+      try {
+        writeFileSync(replacement, '---\nname: review\ndescription: updated\n---\nreplacement body\n', { flag: 'wx' })
+        const next = await ctx.skills.get(first.value.internalId, { scope: agent })
+        if (next?.content !== 'replacement body\n' ||
+          (await step('')).split('previous instructions: ' + name).length !== 2) throw new Error('direct model replacement')
+        rmSync(replacement)
+        const withdrawn = await step('')
+        if (withdrawn.split('previous instructions: ' + name).length !== 2 ||
+          (await step('')).includes('no longer available')) throw new Error('direct model withdrawal')
+      } finally {
+        rmSync(replacement, { force: true })
+        writeFileSync(first.value.skillPath, originalSkill)
+      }
       const snapshot = await ctx.skills.snapshot({ scope: agent })
       if (!restricted || restricted.modelInvocable || !snapshot.skills.some(row => row.name === first.value.internalId) ||
         (await ctx.skills.get(first.value.internalId, { scope: agent }))?.content !== first.value.content ||

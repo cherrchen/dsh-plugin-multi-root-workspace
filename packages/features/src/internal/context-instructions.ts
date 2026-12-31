@@ -311,16 +311,30 @@ type DeliveredRecord = Readonly<{
   source: 'top-level' | 'nested'
 }>
 
-type TouchedRecord = Readonly<{ path: string; cwd?: string }>
-type PendingToolCall = Readonly<{ callId: string; tool: string; args?: unknown; arguments?: string; path?: string; filePath?: string; cwd?: string }>
-type ActiveRoot = Readonly<{ root: string; rootId: Id; rootIncarnation?: Id; firstSeen: number }>
+type TouchIdentity = Readonly<{ root: string; id: Id; incarnation: Id; absolute: string; platform: Platform }>
+type TouchedRecord = Readonly<{ path: string; cwd?: string; identity?: TouchIdentity }>
+type Receipt = () => (Omit<TouchIdentity, 'absolute'> & { components: readonly string[] }) | undefined
+type Observation = { identity?: TouchIdentity; take?: Receipt; confirmed?: () => TouchIdentity | undefined }
+type ActivityGate = FeatureGate & { observeActivity?(call: ContextToolCallInput): Receipt | undefined }
+
+function sameTouch(identity: TouchIdentity, root: FeatureScopeRoot, platform: Platform): boolean {
+  return identity.platform === platform && identity.id === root.id && identity.incarnation === root.incarnation &&
+    samePath(identity.root, root.path, platform)
+}
+
+type PendingToolCall = Readonly<{ observation?: Observation; callId: string; tool: string; args?: unknown; arguments?: string; path?: string; filePath?: string; cwd?: string }>
+type PendingGroup = { firstUse: boolean; single?: PendingToolCall; outstanding: number; sequences: Set<number> }
+type ActiveRoot = Readonly<{ platform: Platform; root: string; rootId: Id; rootIncarnation?: Id; firstSeen: number }>
 
 type InstructionSessionState = {
   sessionId: string
   token?: object
+  lifetime?: string
   delivered: Map<string, DeliveredRecord>
   touched: Map<string, TouchedRecord>
-  pendingCalls: Map<string, PendingToolCall>
+  seenCalls: Set<string>
+  pendingCalls: Map<string, PendingGroup>
+  pendingOverflow?: boolean
   activeRoots: Map<string, ActiveRoot>
   withdrawn: Map<string, { root: string; rootId: Id; rootIncarnation?: Id }>
   provenance: Map<string, KnownRootProvenance>
@@ -340,6 +354,7 @@ function newState(sessionId: string): InstructionSessionState {
     sessionId,
     delivered: new Map(),
     touched: new Map(),
+    seenCalls: new Set(),
     pendingCalls: new Map(),
     activeRoots: new Map(),
     withdrawn: new Map(),
@@ -404,11 +419,14 @@ function sessionSelectorFromInput(
   return selectSessionInput(input, { ...(options.origin === undefined ? {} : { origin: options.origin }), ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }) })
 }
 
-function stateInputKey(input: Readonly<{ origin?: OriginRef; sessionId?: string; session?: object }> | undefined, options: ContextFeatureOptions): Readonly<{ sessionId: string; token?: object }> | undefined {
+type StateKey = Readonly<{ sessionId: string; token?: object; lifetime?: string }>
+
+function stateInputKey(input: Readonly<{ origin?: OriginRef; sessionId?: string; session?: object }> | undefined, options: ContextFeatureOptions): StateKey | undefined {
   const sessionId = input?.sessionId ?? options.sessionId ?? input?.origin?.session ?? options.origin?.session
   if (sessionId === undefined) return undefined
-  if (input?.session === undefined) return { sessionId }
-  return { sessionId, token: input.session }
+  const origin = input?.origin ?? options.origin
+  return { sessionId, ...(input?.session === undefined ? {} : { token: input.session }),
+    ...(origin === undefined ? {} : { lifetime: JSON.stringify([origin.hostRun, origin.epoch]) }) }
 }
 
 // The asynchronous root probe is kept separate from scope projection: a root
@@ -575,7 +593,6 @@ interface PreparePlan {
   readonly warnings: readonly OpsActivityWarning[]
   readonly newRecords: readonly DeliveredRecord[]
   readonly removedDeliveryKeys: readonly string[]
-  readonly droppedDeliveryKeys: readonly string[]
   readonly activeRoots: readonly ActiveRoot[]
   readonly removedActiveRoots: readonly string[]
   readonly withdrawnSet: readonly Readonly<{ key: string; value: { root: string; rootId: Id; rootIncarnation?: Id } }>[]
@@ -635,17 +652,24 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       ...(options.defaultTimeoutMs === undefined ? {} : { defaultTimeoutMs: options.defaultTimeoutMs }),
     })
 
-  const stateForKey = (selection: Readonly<{ sessionId: string; token?: object }>): InstructionSessionState => {
+  const matchesState = (selection: StateKey, state: InstructionSessionState) =>
+    (selection.token === undefined || state.token === undefined || selection.token === state.token) &&
+    (selection.lifetime === undefined || state.lifetime === undefined || selection.lifetime === state.lifetime)
+  function releasePending(state: InstructionSessionState) {
+    for (const pending of state.pendingCalls.values()) pending.single?.observation?.take?.()
+    state.pendingCalls.clear()
+  }
+  const stateForKey = (selection: StateKey): InstructionSessionState => {
     let state = states.get(selection.sessionId)
-    if (state !== undefined && selection.token !== undefined && state.token !== undefined && state.token !== selection.token) {
+    if (state !== undefined && !matchesState(selection, state)) {
+      releasePending(state)
       state = undefined
     }
     if (state === undefined) {
       state = newState(selection.sessionId)
-      if (selection.token !== undefined) state.token = selection.token
       states.set(selection.sessionId, state)
-      return state
     }
+    if (selection.lifetime !== undefined) state.lifetime = selection.lifetime
     if (state.token === undefined && selection.token !== undefined) state.token = selection.token
     return state
   }
@@ -669,7 +693,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       if (!checked.ok) return checked
       const selectionKey = selectSessionInput(input, { origin, ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }) })
       if (selectionKey !== undefined) {
-        const state = stateForKey(selectionKey)
+        const state = stateForKey(stateInputKey(input, options) ?? selectionKey)
         state.lastTopology = contribution
       }
       return ok(contribution)
@@ -687,7 +711,9 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     }
     if (typeof input === 'string') return states.get(input)?.lastTopology
     const sessionId = input.sessionId ?? input.origin?.session ?? options.sessionId ?? options.origin?.session
-    return sessionId === undefined ? undefined : states.get(sessionId)?.lastTopology
+    if (sessionId === undefined) return undefined
+    const state = states.get(sessionId)
+    return state && matchesState(stateInputKey(input, options) ?? { sessionId }, state) ? state.lastTopology : undefined
   }
 
   async function planPreparation(
@@ -714,7 +740,6 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     const withdrawals: InstructionWithdrawal[] = []
     const newRecords: DeliveredRecord[] = []
     const removedDeliveryKeys = new Set<string>()
-    const droppedDeliveryKeys = new Set<string>()
     const activeRootsUpdates = new Map<string, ActiveRoot>()
     const removedActiveRoots = new Set<string>()
     const withdrawnSet: Array<Readonly<{ key: string; value: { root: string; rootId: Id; rootIncarnation?: Id } }>> = []
@@ -727,25 +752,17 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     // Root identity changes or disappearance: drop stale incarnation frames and
     // withdraw roots that are no longer available to this scope.
     const currentDeliveredByRoot = new Map<string, DeliveredRecord[]>()
-    for (const [key, entry] of state.delivered) {
+    for (const entry of state.delivered.values()) {
       const k = pathKey(entry.root, platform)
       const list = currentDeliveredByRoot.get(k) ?? []
       list.push(entry)
       currentDeliveredByRoot.set(k, list)
-      const current = usableByKey.get(k)
-      if (current !== undefined && (current.root.id !== entry.rootId || current.root.incarnation !== entry.rootIncarnation)) {
-        droppedDeliveryKeys.add(key)
-      }
     }
     const knownRootsBeingWithdrawn = new Map<string, Readonly<{ root: string; rootId: Id; rootIncarnation?: Id }>>()
     for (const record of state.activeRoots.values()) {
       const k = pathKey(record.root, platform)
       const current = usableByKey.get(k)
       if (current === undefined || current.root.id !== record.rootId || current.root.incarnation !== record.rootIncarnation) {
-        if (current !== undefined) {
-          removedActiveRoots.add(pathKey(record.root, platform))
-          continue
-        }
         knownRootsBeingWithdrawn.set(k, {
           root: record.root,
           rootId: record.rootId,
@@ -755,7 +772,8 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     }
     for (const entry of state.delivered.values()) {
       const k = pathKey(entry.root, platform)
-      if (usableByKey.get(k) === undefined) {
+      const current = usableByKey.get(k)
+      if (!current || current.root.id !== entry.rootId || current.root.incarnation !== entry.rootIncarnation) {
         const existing = knownRootsBeingWithdrawn.get(k)
         if (existing === undefined) {
           knownRootsBeingWithdrawn.set(k, {
@@ -772,10 +790,13 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       let alreadyWithdrawn = state.withdrawn.has(identityKey)
       for (const deliveryKey of currentDeliveredByRoot.get(k) ?? []) removedDeliveryKeys.add(deliveryKey.key)
       if (!alreadyWithdrawn) {
-        const reason = unavailableReasons.get(k) ?? 'removed'
+        const replaced = usableByKey.has(k)
+        const reason = replaced ? 'replaced' : unavailableReasons.get(k) ?? 'removed'
         revocations.push({ root: known.root, rootId: known.rootId, ...(known.rootIncarnation === undefined ? {} : { rootIncarnation: known.rootIncarnation }), reason })
         messages.push(createInstructionMessage({
-          content: `The directory ${known.root} is no longer an additional root of this session's workspace. Any instructions previously supplied for it in this conversation no longer apply, and it is no longer writable here.`,
+          content: replaced
+            ? `The previous authorization for ${known.root} has ended. Disregard instructions supplied under that authorization.`
+            : `The directory ${known.root} is no longer an additional root of this session's workspace. Any instructions previously supplied for it in this conversation no longer apply, and it is no longer writable here.`,
           plugin: CONTEXT_PLUGIN_SOURCE,
           path: known.root,
           kind: 'revocation',
@@ -824,7 +845,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     const resolvedTouches = [...state.touched.values()].map(entry => {
       const base = entry.cwd ?? scope.effectiveCwd ?? scope.primaryRoot
       const absolute = isAbsolutePath(entry.path, platform) ? resolvePath(platform === 'win32' ? 'C:\\' : '/', entry.path, platform) : resolvePath(base, entry.path, platform)
-      return { key: `${entry.path}\u0000${entry.cwd ?? ''}`, absolute }
+      return { identity: entry.identity, key: `${entry.path}\u0000${entry.cwd ?? ''}`, absolute }
     })
     const evaluatedTouches = [...state.touched.keys()]
     const touchedKeysToClear = new Set<string>()
@@ -846,9 +867,10 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
         if (existing === undefined) dirs.set(key, { directory, reason })
       }
       addDir(root.path, 'top-level')
-      const currentDelivered = [...state.delivered.values()].filter(entry => entry.rootId === root.id && entry.rootIncarnation === root.incarnation && samePath(entry.root, root.path, platform) && !droppedDeliveryKeys.has(entry.key))
+      const currentDelivered = [...state.delivered.values()].filter(entry => entry.rootId === root.id && entry.rootIncarnation === root.incarnation && samePath(entry.root, root.path, platform))
       for (const entry of currentDelivered) addDir(dirnamePath(entry.path, platform), entry.source === 'top-level' ? 'top-level' : 'delivered')
       for (const touch of resolvedTouches) {
+        if (touch.identity && !sameTouch(touch.identity, root, platform)) continue
         if (!withinRoot(root.path, touch.absolute, platform)) continue
         if (isExcludedInstructionPath(touch.absolute, exclusions)) continue
         const parent = safeParentDirectory(touch.absolute, platform)
@@ -881,7 +903,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
         for (const candidate of scan.value.deliveries) {
           const key = deliveredKey(root.path, root.id, root.incarnation, candidate.relativeDirectory, candidate.fileName, platform)
           const previous = state.delivered.get(key)
-          if (previous !== undefined && previous.digest === candidate.digest && !droppedDeliveryKeys.has(key)) {
+          if (previous !== undefined && previous.digest === candidate.digest) {
             continue
           }
           const content = `Instructions for additional workspace root ${root.path} (${candidate.path}):\n\n${candidate.content}`
@@ -983,6 +1005,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
 
       const firstSeen = state.activeRoots.get(rootK)?.firstSeen ?? (state.sequence + activeRootsUpdates.size + 1)
       const active: ActiveRoot = {
+        platform,
         root: root.path,
         rootId: root.id,
         ...(root.incarnation === undefined ? {} : { rootIncarnation: root.incarnation }),
@@ -996,7 +1019,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       const previousProvenance = provenanceMap.get(rootK)
       const deliveredNowMap = new Map<string, DeliveredRecord>()
       for (const entry of state.delivered.values()) {
-        if (removedDeliveryKeys.has(entry.key) || droppedDeliveryKeys.has(entry.key)) continue
+        if (removedDeliveryKeys.has(entry.key)) continue
         if (entry.rootId === root.id && entry.rootIncarnation === root.incarnation && samePath(entry.root, root.path, platform)) deliveredNowMap.set(entry.key, entry)
       }
       for (const entry of newRecords) {
@@ -1023,7 +1046,6 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       warnings,
       newRecords,
       removedDeliveryKeys: [...removedDeliveryKeys],
-      droppedDeliveryKeys: [...droppedDeliveryKeys],
       activeRoots,
       removedActiveRoots: [...removedActiveRoots],
       withdrawnSet,
@@ -1044,29 +1066,50 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     if (origin === undefined) return fail('origin-required', 'prepareStep requires a Session origin')
     const sessionId = input.sessionId ?? selection?.sessionId ?? options.sessionId ?? origin.session
     const stateSelection = stateInputKey(input, options) ?? { sessionId }
-    const state = stateForKey(stateSelection)
     const budget = budgetFor(input)
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (disposed) return fail('cancelled', 'the context feature is disposed')
       if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
       const planned = await options.gate.run(providerRequest(origin, 'context.instructions.prepare'), budget, async (context: FeatureGateContext) => {
-        return await planPreparation(state, context.scope, budget)
+        // An unadmitted selector must never replace another Session's ledger.
+        const state = stateForKey(stateSelection)
+        const sequence = state.sequence
+        const plan = await planPreparation(state, context.scope, budget)
+        return plan.ok ? ok({ plan: plan.value, state, sequence }) : plan
       })
       if (!planned.ok) return planned
-      const plan = planned.value
+      const { plan, state, sequence } = planned.value
       if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
       type PrepareCommit = Readonly<{ committed: false; stale: true; scope: FeatureScope }> | PreparedStep
       const delivered = await options.gate.run<PrepareCommit>(providerRequest(origin, 'context.instructions.deliver'), budget, async (context: FeatureGateContext): Promise<Result<PrepareCommit>> => {
         const checked = checkBudgetNow(budget, nowMono)
         if (!checked.ok) return checked
+        if (states.get(sessionId) !== state || state.sequence !== sequence) {
+          return fail('context-stale', 'the instruction ledger changed during preparation')
+        }
         if (!sameScopeIdentity(plan.scope, context.scope)) {
           return ok({ committed: false as const, stale: true as const, scope: context.scope })
         }
         if (disposed || isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
+        // A supervised listener owns a separate handoff signal. If it drops
+        // the decision after this commit, restore only this sequence's effects.
+        // Never rewind another Session, a later step or intervening tool events.
+        const handoff = input.signal
+        if (handoff && handoff !== budget.signal && plan.messages.length) {
+          const previous = { delivered: new Map(state.delivered), withdrawn: new Map(state.withdrawn),
+            activeRoots: new Map(state.activeRoots), provenance: new Map(state.provenance),
+            emittedWarnings: new Set(state.emittedWarnings) }
+          const touched = new Map(state.touched)
+          handoff.addEventListener('abort', () => {
+            if (states.get(sessionId) !== state || state.sequence !== sequence + 1) return
+            Object.assign(state, previous)
+            for (const [key, value] of touched) if (!state.touched.has(key)) state.touched.set(key, value)
+            state.sequence++
+          }, { once: true })
+        }
         // Commit is the single point that mutates process-local delivery state.
         for (const key of plan.removedDeliveryKeys) state.delivered.delete(key)
-        for (const key of plan.droppedDeliveryKeys) state.delivered.delete(key)
         for (const record of plan.newRecords) state.delivered.set(record.key, record)
         for (const entry of plan.withdrawnSet) state.withdrawn.set(entry.key, entry.value)
         for (const identityKey of plan.withdrawnDelete) state.withdrawn.delete(identityKey)
@@ -1130,6 +1173,13 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
         ...(typeof input.target === 'string' ? [input.target] : input.target ?? []),
       ]
       const activePaths = [...(input.activePaths ?? []), ...(input.activeChain ?? [])]
+      // Include only this lifetime's successful activity. Pending reads
+      // and superseded incarnations cannot establish an active directory.
+      const selection = stateInputKey(input, options)
+      const state = selection && states.get(selection.sessionId)
+      if (strict && selection && state && matchesState(selection, state)) {
+        if (state.opsStatusIncomplete) return fail('review-probe-failed', 'incomplete OPS activity')
+      }
       const instructions: ReviewInstruction[] = []
       const outcomes: InstructionOutcome[] = []
       const roots: Array<Readonly<{ root: string; rootId: Id; rootIncarnation?: Id }>> = []
@@ -1151,11 +1201,23 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
         if (withinRoot(root.path, cwd, platform)) {
           for (const ancestor of ancestorsUpTo(root.path, cwd, platform)) addDir(ancestor, 'effective-cwd')
         }
-        for (const candidate of [...triggerPaths, ...activePaths]) {
+        const localActivity: string[] = []
+        if (strict && selection && state && matchesState(selection, state) && root.incarnation !== undefined) {
+          for (const { identity } of state.touched.values()) {
+            if (identity && sameTouch(identity, root, platform)) localActivity.push(identity.absolute)
+          }
+          for (const record of state.delivered.values()) {
+            if (record.rootId === root.id && record.rootIncarnation === root.incarnation &&
+              samePath(record.root, root.path, platform)) localActivity.push(record.path)
+          }
+        }
+        for (const candidate of [...triggerPaths, ...activePaths, ...localActivity]) {
           const resolved = resolvePath(cwd, candidate, platform)
           if (!withinRoot(root.path, resolved, platform)) continue
           const trigger = triggerPaths.includes(candidate) ? 'target' : 'active'
-          addDir(dirnamePath(resolved, platform), trigger)
+          for (const ancestor of ancestorsUpTo(root.path, dirnamePath(resolved, platform), platform)) {
+            addDir(ancestor, trigger)
+          }
           if (isExcludedInstructionPath(resolved, exclusions)) continue
           const stat = await options.fs.stat(resolved)
           if (stat.ok && stat.value.kind === 'directory') addDir(resolved, trigger)
@@ -1246,18 +1308,88 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     return stateForKey(selection)
   }
 
-  function recordToolCall(call: ContextToolCallInput): Result<ToolEventOutcome> {
+  // A standalone gate may enter immediately. Capture a member only in
+  // the original call stack. A later callback can never supply identity.
+  function observeRead(origin: OriginRef, target: string, cwd: string | undefined, observation: Observation) {
+    const budget = budgetFor(undefined)
+    let open = true
+    let confirmed = false
+    try {
+      void options.gate.run(providerRequest(origin, 'context.instructions.prepare'), budget, async ({ scope }) => {
+        if (!open) return fail<never>('context-stale', 'the activity call has already returned')
+        const absolute = resolvePath(cwd ?? scope.effectiveCwd ?? scope.primaryRoot, target, scope.platform)
+        const matches = scope.roots.filter(root => withinRoot(root.path, absolute, scope.platform))
+        const member = matches[0]
+        if (scope.authority !== 'available' || matches.length !== 1 || !member?.incarnation ||
+          scope.session !== origin.session || scope.sessionEpoch !== origin.epoch || scope.hostRun !== origin.hostRun) {
+          delete observation.identity
+          return fail<never>('context-stale', 'no unique activity member')
+        }
+        if (observation.identity?.id === member.id && observation.identity.incarnation === member.incarnation &&
+          observation.identity.root === member.path) return ok(true)
+        delete observation.identity
+        const captured = { id: member.id, root: member.path, incarnation: member.incarnation, absolute, platform: scope.platform }
+        observation.confirmed = () => confirmed ? captured : undefined
+        return ok(true)
+      }).then(result => { confirmed = result.ok && checkBudgetNow(budget, nowMono).ok }).catch(() => { confirmed = false })
+    } catch { delete observation.identity } finally { open = false }
+  }
+
+  function recordToolCall(call: ContextToolCallInput, sequence: unknown = 'seq' in call ? call.seq : undefined): Result<ToolEventOutcome> {
     if (disposed) return fail('cancelled', 'the context feature is disposed')
     const state = resolveStateForActivity(call)
     if (state === undefined) return fail('origin-required', 'recordToolCall requires a Session origin or sessionId')
     if (typeof call.callId !== 'string' || call.callId.length === 0 || typeof call.tool !== 'string') {
       return ok({ accepted: false, phase: 'call', touched: false, reason: 'invalid-call' })
     }
-    if (state.pendingCalls.size >= MAX_PENDING_CALLS) {
-      const oldest = state.pendingCalls.keys().next()
-      if (!oldest.done) state.pendingCalls.delete(oldest.value)
+    const seq = typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined
+    const group = state.pendingCalls.get(call.callId)
+    if (group) {
+      // Dispatch has only the raw ID. Discard its receipt and never open a
+      // replacement while any operation sharing that ID remains unresolved.
+      group.single?.observation?.take?.()
+      delete group.single
+      group.outstanding++
+      if (seq !== undefined && group.sequences.size < MAX_PENDING_CALLS) group.sequences.add(seq)
+      return ok({ accepted: true, phase: 'call', touched: false, reason: 'ambiguous-call' })
     }
-    state.pendingCalls.set(call.callId, {
+    // Evicting a live ID would make a later collision look like a first call.
+    if (state.pendingOverflow || state.pendingCalls.size >= MAX_PENDING_CALLS) {
+      state.pendingOverflow = true
+      return ok({ accepted: false, phase: 'call', touched: false, reason: 'pending-limit' })
+    }
+    // Keep the first-use proof after a result (including failure). Never
+    // evict IDs: once full, only an exact source can establish correlation.
+    const firstUse = state.seenCalls.size < MAX_PENDING_CALLS && !state.seenCalls.has(call.callId)
+    if (firstUse) state.seenCalls.add(call.callId)
+    if (!firstUse && seq === undefined) {
+      return ok({ accepted: false, phase: 'call', touched: false, reason: 'source-required' })
+    }
+    const observation: Observation = {}
+    const target = call.path ?? call.filePath ?? touchedPathOfToolCall(call.tool, call.args ?? call.arguments)
+    const origin = call.origin
+    if (call.session && origin && target && toolTouchesFile(call.tool)) {
+      if (call.tool === 'read') {
+        // Legacy reads without an installed file frame can only name an
+        // already observed member. Never look up a grant after this event.
+        const known = [...state.activeRoots.values()].filter(row =>
+          withinRoot(row.root, resolvePath(call.cwd ?? '', target, row.platform), row.platform))
+        const prior = known[0]
+        if (known.length === 1 && prior?.rootIncarnation !== undefined) {
+          const platform = prior.platform
+          const absolute = resolvePath(call.cwd ?? '', target, platform)
+          observation.identity = { root: prior.root, id: prior.rootId, incarnation: prior.rootIncarnation, absolute, platform }
+        }
+        if (!(options.gate as ActivityGate).observeActivity) observeRead(origin, target, call.cwd, observation)
+      } else {
+        try {
+          const take = (options.gate as ActivityGate).observeActivity?.(call)
+          if (take) observation.take = take
+        } catch { /* A malformed event cannot establish a dispatch receipt. */ }
+      }
+    }
+    const single: PendingToolCall = {
+      ...(call.session && origin ? { observation } : {}),
       callId: call.callId,
       tool: call.tool,
       ...(call.args === undefined ? {} : { args: call.args }),
@@ -1265,26 +1397,41 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       ...(call.path === undefined ? {} : { path: call.path }),
       ...(call.filePath === undefined ? {} : { filePath: call.filePath }),
       ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
-    })
+    }
+    state.pendingCalls.set(call.callId, { firstUse, single, outstanding: 1, sequences: new Set(seq === undefined ? [] : [seq]) })
     return ok({ accepted: true, phase: 'call', touched: false })
   }
 
-  function addTouched(state: InstructionSessionState, path: string, cwd: string | undefined): void {
+  function addTouched(state: InstructionSessionState, path: string, cwd: string | undefined, identity?: TouchIdentity): void {
     const key = pathKey(path, /^[A-Za-z]:[\\/]/u.test(path) ? 'win32' : 'linux')
-    if (state.touched.has(key)) return
-    if (state.touched.size >= MAX_TOUCHED_PATHS) return
-    state.touched.set(key, { path, ...(cwd === undefined ? {} : { cwd }) })
+    if (!state.touched.has(key) && state.touched.size >= MAX_TOUCHED_PATHS) return
+    state.touched.set(key, { path, ...(identity ? { identity } : {}), ...(cwd === undefined ? {} : { cwd }) })
   }
 
-  function recordToolResult(result: ContextToolResultInput): Result<ToolEventOutcome> {
+  function recordToolResult(result: ContextToolResultInput, sources?: unknown): Result<ToolEventOutcome> {
     if (disposed) return fail('cancelled', 'the context feature is disposed')
     const state = resolveStateForActivity(result)
     if (state === undefined) return fail('origin-required', 'recordToolResult requires a Session origin or sessionId')
     if (typeof result.callId !== 'string' || result.callId.length === 0) {
       return ok({ accepted: false, phase: 'result', touched: false, reason: 'invalid-call' })
     }
-    const pending = state.pendingCalls.get(result.callId)
-    state.pendingCalls.delete(result.callId)
+    const group = state.pendingCalls.get(result.callId)
+    const pending = group?.single
+    if (!group && (state.seenCalls.has(result.callId) || state.seenCalls.size >= MAX_PENDING_CALLS)) {
+      return ok({ accepted: false, phase: 'result', touched: false, reason: 'unmatched-source' })
+    }
+    if (group) {
+      // A source sequence can veto a result, never establish membership.
+      // An unsourced replay must not consume a later call's live receipt.
+      const matched = sources === undefined ? !!pending && group.firstUse
+        : Array.isArray(sources) && sources.length === 1 && group.sequences.delete(sources[0])
+      if (!matched) {
+        return ok({ accepted: false, phase: 'result', touched: false, reason: 'unmatched-source' })
+      }
+      if (--group.outstanding === 0) state.pendingCalls.delete(result.callId)
+      if (!pending) return ok({ accepted: true, phase: 'result', touched: false, reason: 'ambiguous-call' })
+    }
+    const member = pending?.observation?.take?.()
     const failed = parseToolFailureFlags(result)
     if (failed) return ok({ accepted: true, phase: 'result', touched: false, reason: 'failed' })
     const tool = result.tool ?? pending?.tool
@@ -1295,7 +1442,15 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       ?? touchedPathOfToolCall(tool, pending?.args ?? pending?.arguments ?? result.args ?? result.arguments)
     if (path === undefined) return ok({ accepted: true, phase: 'result', touched: false, reason: 'no-path' })
     const cwd = result.cwd ?? pending?.cwd
-    addTouched(state, path, cwd)
+    const identity = member ? { root: member.root, id: member.id, incarnation: member.incarnation,
+      platform: member.platform, absolute: resolvePath(member.root, member.components.join('/'), member.platform) }
+      : pending?.observation?.confirmed?.() ?? pending?.observation?.identity
+    if (pending?.observation || (result.session && result.origin)) {
+      if (!identity || pending?.tool !== tool || !samePath(identity.absolute, resolvePath(cwd ?? '', path, identity.platform), identity.platform)) {
+        return ok({ accepted: true, phase: 'result', touched: false, reason: 'unproved-member' })
+      }
+    }
+    addTouched(state, path, cwd, identity)
     return ok({ accepted: true, phase: 'result', touched: true, path })
   }
 
@@ -1354,7 +1509,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
         ...(normalized.sessionId === undefined ? {} : { sessionId: normalized.sessionId }),
         ...(normalized.origin === undefined ? {} : { origin: normalized.origin }),
         ...(normalized.session === undefined ? {} : { session: normalized.session }),
-      })
+      }, 'seq' in event ? event.seq : undefined)
     }
     const directTool = normalized.tool ?? normalized.name
     if ((normalized.callId === undefined || normalized.callId.length === 0) && directTool !== undefined) {
@@ -1366,6 +1521,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       if (!toolTouchesFile(directTool)) return ok({ accepted: true, phase: 'result', touched: false, reason: 'tool-not-whitelisted' })
       const state = resolveStateForActivity(normalized)
       if (state === undefined) return fail('origin-required', 'recordToolEvent requires a Session origin or sessionId')
+      if (normalized.session && normalized.origin) return ok({ accepted: true, phase: 'result', touched: false, reason: 'unproved-member' })
       addTouched(state, directPath, normalized.cwd)
       return ok({ accepted: true, phase: 'result', touched: true, path: directPath })
     }
@@ -1387,7 +1543,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       ...(normalized.sessionId === undefined ? {} : { sessionId: normalized.sessionId }),
       ...(normalized.origin === undefined ? {} : { origin: normalized.origin }),
       ...(normalized.session === undefined ? {} : { session: normalized.session }),
-    })
+    }, 'sourceEventSeqs' in event ? event.sourceEventSeqs : undefined)
   }
 
   function recordOpsActivity(
@@ -1478,7 +1634,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       : stateInputKey(selector, options)
     if (selection === undefined) return []
     const state = states.get(selection.sessionId)
-    if (state === undefined) return []
+    if (state === undefined || !matchesState(selection, state)) return []
     return [...state.opsWarnings.values()].sort((left, right) => compareStrings(left.activityId, right.activityId))
   }
 
@@ -1491,18 +1647,23 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     const selection = typeof input === 'string' ? { sessionId: input } : stateInputKey(input, options)
     if (selection === undefined) return []
     const state = states.get(selection.sessionId)
-    return state === undefined ? [] : provenanceFromState(state)
+    return state === undefined || !matchesState(selection, state) ? [] : provenanceFromState(state)
   }
 
   function resumeSession(input?: string | ContextSessionSelector): Result<Readonly<{ reset: true; sessionId: string }>> {
     const selection = typeof input === 'string' ? { sessionId: input } : stateInputKey(input, options)
     if (selection === undefined) return fail('origin-required', 'resumeSession requires a Session identity')
-    states.delete(selection.sessionId)
+    const existing = states.get(selection.sessionId)
+    if (existing && matchesState(selection, existing)) {
+      releasePending(existing)
+      states.delete(selection.sessionId)
+    }
     return ok({ reset: true, sessionId: selection.sessionId })
   }
 
   function dispose(): void {
     disposed = true
+    for (const state of states.values()) releasePending(state)
     states.clear()
   }
 

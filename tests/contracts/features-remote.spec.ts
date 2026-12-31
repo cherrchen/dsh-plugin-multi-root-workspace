@@ -2752,6 +2752,180 @@ describe('Windows initiator manager (B/C independent two-phase switch)', () => {
     expect(store.state.active).toBe(true)
     expect(store.state.generation).toBe(confirmed.value.generation)
   })
+
+  it('fails closed on probe and store faults without touching the deploy port', async () => {
+    const probeDown = createWindowsPorts({ probe: async () => fail('outcome-unknown', 'probe lost') as never })
+    const openssh = createWindowsInitiatorManager({
+      ports: probeDown.ports as never,
+      store: createWindowsStore().store as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'win32',
+    })
+    const denied = await openssh.prepare({ kind: 'windows-openssh' })
+    expect(denied.ok).toBe(false)
+    if (!denied.ok) expect(denied.error.code).toBe('windows-initiator-unavailable')
+
+    const wslPorts = createWindowsPorts({ probe: async () => fail('outcome-unknown', 'probe lost') as never })
+    const wsl = createWindowsInitiatorManager({
+      ports: wslPorts.ports as never,
+      store: createWindowsStore().store as never,
+      trusted: [{ kind: 'wsl-bridge', distribution: 'Ubuntu' }],
+      platform: 'win32',
+      wslEnabled: true,
+      wslDeploymentAcked: true,
+      bridgeSupported: true,
+    })
+    const wslDenied = await wsl.prepare({ kind: 'wsl-bridge', distribution: 'Ubuntu' })
+    expect(wslDenied.ok).toBe(false)
+    if (!wslDenied.ok) expect(wslDenied.error.code).toBe('windows-initiator-unavailable')
+    expect(probeDown.calls.deploy).toHaveLength(0)
+    expect(wslPorts.calls.deploy).toHaveLength(0)
+
+    const downPorts = createWindowsPorts()
+    const storeDown = {
+      async load() { return fail('io-error', 'store read failed') as never },
+      async compareAndSwap() { return fail('io-error', 'unreachable') as never },
+    }
+    const broken = createWindowsInitiatorManager({
+      ports: downPorts.ports as never,
+      store: storeDown as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'win32',
+    })
+    const prepared = await broken.prepare({ kind: 'windows-openssh' })
+    expect(prepared.ok).toBe(false)
+    if (!prepared.ok) expect(prepared.error.code).toBe('storage-failed')
+    const status = await broken.status()
+    expect(status.ok).toBe(false)
+    if (!status.ok) expect(status.error.code).toBe('storage-failed')
+    expect(downPorts.calls.deploy).toHaveLength(0)
+    expect(downPorts.calls.prove).toHaveLength(0)
+    expect(downPorts.calls.record).toBe(0)
+  })
+
+  it('bounds the pending switch queue and fails closed after dispose', async () => {
+    const ports = createWindowsPorts()
+    const manager = createWindowsInitiatorManager({
+      ports: ports.ports as never,
+      store: createWindowsStore().store as never,
+      trusted: [{ kind: 'windows-openssh' }],
+      platform: 'win32',
+    })
+    for (let i = 0; i < 64; i++) {
+      const prepared = await manager.prepare({ kind: 'windows-openssh' })
+      expect(prepared.ok).toBe(true)
+    }
+    expect(ports.calls.deploy).toHaveLength(64)
+    const overflowing = await manager.prepare({ kind: 'windows-openssh' })
+    expect(overflowing.ok).toBe(false)
+    if (!overflowing.ok) expect(overflowing.error.code).toBe('resource-budget')
+    expect(ports.calls.deploy).toHaveLength(64)
+
+    await manager.dispose()
+    const disposed = await manager.prepare({ kind: 'windows-openssh' })
+    expect(disposed.ok).toBe(false)
+    if (!disposed.ok) expect(disposed.error.code).toBe('windows-initiator-unavailable')
+    const status = await manager.status()
+    expect(status.ok).toBe(false)
+    if (!status.ok) expect(status.error.code).toBe('windows-initiator-unavailable')
+    const resolved = await manager.resolveSelection({ kind: 'windows-openssh' })
+    expect(resolved.ok).toBe(false)
+    if (!resolved.ok) expect(resolved.error.code).toBe('windows-initiator-unavailable')
+  })
+
+  it('keeps the retired old generation when the B→C unavailable write-back loses the CAS race', async () => {
+    const config: WindowsProbeConfig = {}
+    const ports = createWindowsPorts(config)
+    type StoreState = {
+      version: number
+      selection: { kind: 'windows-openssh' } | { kind: 'wsl-bridge'; distribution?: string } | null
+      backend: 'windows-openssh' | 'wsl-bridge' | null
+      stage: 'unset' | 'prepared' | 'switching' | 'active' | 'unavailable' | 'failed'
+      active: boolean
+      generation: string | null
+      selectionId: string | null
+      retired: string[]
+      evidenceDigest?: string
+      failureCode?: string
+    }
+    let state: StoreState = {
+      version: 0,
+      selection: null,
+      backend: null,
+      stage: 'unset',
+      active: false,
+      generation: null,
+      selectionId: null,
+      retired: [],
+    }
+    const casAttempts: Array<{ expectedVersion: number; next: StoreState }> = []
+    const store = {
+      async load() { return ok(state) as never },
+      async compareAndSwap(expectedVersion: number, next: StoreState) {
+        casAttempts.push({ expectedVersion, next })
+        // The unavailable write-back after the B→C switch CAS loses the race.
+        if (casAttempts.length === 4 || state.version !== expectedVersion) {
+          return { ok: false as const, error: { code: 'revision-conflict', message: 'cas conflict' } }
+        }
+        state = { ...next, version: expectedVersion + 1 }
+        return ok(state) as never
+      },
+    }
+    const manager = createWindowsInitiatorManager({
+      ports: ports.ports as never,
+      store: store as never,
+      trusted: [{ kind: 'windows-openssh' }, { kind: 'wsl-bridge', distribution: 'Ubuntu' }],
+      platform: 'win32',
+      wslEnabled: true,
+      wslDeploymentAcked: true,
+      bridgeSupported: true,
+    })
+    const first = await manager.prepare({ kind: 'windows-openssh' })
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    const confirmed = await manager.confirmSwitch(first.value.selectionId as never, true)
+    expect(confirmed.ok && confirmed.value.active).toBe(true)
+    if (!confirmed.ok) return
+    const oldGeneration = confirmed.value.generation!
+
+    config.prove = async (phase, selectionId) => phase === 'prepare'
+      ? { ok: true, value: { selectionId, proofDigest: digestValue('prep'), proven: true } }
+      : { ok: false, error: { code: 'proof-failed', message: 'raw post-confirm' } }
+    const second = await manager.prepare({ kind: 'wsl-bridge', distribution: 'Ubuntu' })
+    expect(second.ok).toBe(true)
+    if (!second.ok) return
+    const switched = await manager.confirmSwitch(second.value.selectionId as never, true)
+    expect(switched.ok).toBe(false)
+    if (!switched.ok) expect(switched.error.code).toBe('revision-conflict')
+
+    // The unavailable write-back was actually attempted, carrying the B→C
+    // switch state: C backend selected, old generation retired, nothing active.
+    expect(casAttempts).toHaveLength(4)
+    const writeBack = casAttempts[3]!
+    expect(writeBack.expectedVersion).toBe(confirmed.value.version + 1)
+    expect(writeBack.next).toMatchObject({
+      stage: 'unavailable',
+      backend: 'wsl-bridge',
+      active: false,
+      generation: null,
+      selectionId: second.value.selectionId,
+      failureCode: 'proof-failed',
+    })
+    expect(writeBack.next.retired).toContain(oldGeneration)
+
+    // After the lost race the persisted state is the B→C switching write with
+    // the retired old generation and no active generation.
+    expect(state).toMatchObject({
+      stage: 'switching',
+      backend: 'wsl-bridge',
+      active: false,
+      generation: null,
+      selectionId: second.value.selectionId,
+    })
+    expect(state.retired).toContain(oldGeneration)
+    expect(state.version).toBe(confirmed.value.version + 1)
+    expect(ports.calls.record).toBe(1)
+  })
 })
 
 describe('cross-subsystem independence (VOR-17)', () => {

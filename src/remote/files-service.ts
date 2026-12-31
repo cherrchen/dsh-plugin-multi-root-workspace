@@ -133,6 +133,8 @@ interface DownloadTransfer {
   hash: Hash | undefined
   readySettled: boolean
   settled: boolean
+  /** The run's revocation domain — aborted when re-admission drift kills the transfer. */
+  revocation?: AbortSignal
 }
 
 /** RemoteAdmissionError code → vocabulary entry; everything else degrades. */
@@ -349,11 +351,14 @@ export class RemoteFilesService {
     // a state the idle budget reaps.
     this.downloads.set(transferId, state)
     const onStartAbort = (): void => {
-      state.controller.abort(callerSignal?.reason instanceof Error ? callerSignal.reason : new RemoteFilesError('cancelled'))
+      // The controller's abort domain is internal: the first cause reaching
+      // it must be a service-minted reason, never the caller's raw reason.
+      state.controller.abort(new RemoteFilesError('cancelled'))
     }
     callerSignal?.addEventListener('abort', onStartAbort, { once: true })
     const run = this.execute('download', parsed.data, state.controller.signal, (client, admitted, signal) =>
-      this.runDownload(state, client, admitted, signal))
+      this.runDownload(state, client, admitted, signal), state.controller.signal,
+      revocation => { state.revocation = revocation })
     // Settle EVERY awaiter from the run's own terminal state — the consume
     // loop only answers pulls while it runs.
     void run.then(
@@ -394,13 +399,23 @@ export class RemoteFilesService {
     if (data.offset !== state.nextOffset || state.pending !== undefined || state.finalPull !== undefined) {
       throw new RemoteFilesError('invalid-transfer')
     }
+    // A pre-aborted caller never parks a pull nor consumes the offset —
+    // same "not started" rule as a pre-aborted `downloadStart`.
+    if (callerSignal?.aborted) throw new RemoteFilesError('cancelled')
     const pull: DownloadPull = { offset: data.offset, reply: Promise.withResolvers<RemoteFilesDownloadChunk>() }
     state.pending = pull
     const waiter = state.waiter
     state.waiter = undefined
     waiter?.resolve(pull)
     const onAbort = (): void => {
-      pull.reply.reject(callerSignal?.reason instanceof Error ? callerSignal.reason : new RemoteFilesError('cancelled'))
+      // An internal first cause already recorded — the transfer controller's
+      // (timeout/cancel) or the run's revocation domain's (admission drift) —
+      // owns this pull's settlement: the unwind rejects it via
+      // `finishDownload` with that cause. A late caller abort may not
+      // overwrite `timeout` or a recorded revocation with `cancelled`; the
+      // reverse order still cancels normally.
+      if (state.controller.signal.aborted || state.revocation?.aborted === true) return
+      pull.reply.reject(new RemoteFilesError('cancelled'))
       state.controller.abort(new RemoteFilesError('cancelled'))
     }
     callerSignal?.addEventListener('abort', onAbort, { once: true })
@@ -579,6 +594,8 @@ export class RemoteFilesService {
     request: RemoteFilesListRequest,
     callerSignal: AbortSignal | undefined,
     consume: (client: SftpClient, admitted: AdmittedGrant, signal: AbortSignal) => Promise<T>,
+    internalAbort?: AbortSignal,
+    exposeStateAbort?: (signal: AbortSignal) => void,
   ): Promise<T> {
     const limits = purpose === 'read' ? REMOTE_FILE_PREVIEW_LIMITS
       : purpose === 'search' ? REMOTE_FILES_SEARCH_LIMITS
@@ -588,6 +605,9 @@ export class RemoteFilesService {
     if (this.active[purpose] >= limits.concurrent) throw new RemoteFilesError('resource-budget')
     const deadline = new AbortController()
     const stateAbort = new AbortController()
+    // The download transfer records this domain so a parked pull's caller
+    // abort defers to an already-recorded revocation instead of overwriting it.
+    exposeStateAbort?.(stateAbort.signal)
     const signal = AbortSignal.any(
       callerSignal === undefined
         ? [this.shutdown.signal, deadline.signal, stateAbort.signal]
@@ -600,7 +620,7 @@ export class RemoteFilesService {
       aborted.reject(signal.reason instanceof Error ? signal.reason : new RemoteFilesError('cancelled'))
     }
     // A pre-aborted request never claims a slot nor reaches admission.
-    if (signal.aborted) throw this.normalize(signal.reason, deadline, stateAbort, callerSignal)
+    if (signal.aborted) throw this.normalize(signal.reason, deadline, stateAbort, callerSignal, internalAbort)
     this.active[purpose]++
     const job = Promise.withResolvers<void>()
     this.jobs.add(job.promise)
@@ -608,7 +628,7 @@ export class RemoteFilesService {
     timer.unref()
     try {
       signal.addEventListener('abort', onAbort, { once: true })
-      const run = this.run(request, signal, stateAbort, callerSignal, deadline, purpose, consume).finally(() => {
+      const run = this.run(request, signal, stateAbort, callerSignal, deadline, purpose, consume, internalAbort).finally(() => {
         // The slot, job record and timer are released only when the task
         // ACTUALLY unwound — never when the race merely returned early.
         clearTimeout(timer)
@@ -623,7 +643,7 @@ export class RemoteFilesService {
         signal.throwIfAborted()
         return value
       } catch (error) {
-        throw this.normalize(error, deadline, stateAbort, callerSignal)
+        throw this.normalize(error, deadline, stateAbort, callerSignal, internalAbort)
       }
     } finally {
       // The race already consumed any abort; removing the listener keeps a
@@ -819,6 +839,7 @@ export class RemoteFilesService {
     deadline: AbortController,
     purpose: 'list' | 'read' | 'search' | 'download',
     consume: (client: SftpClient, admitted: AdmittedGrant, signal: AbortSignal) => Promise<T>,
+    internalAbort?: AbortSignal,
   ): Promise<T> {
     signal.throwIfAborted()
     // Cancel only when THIS endpoint's facts stop matching; an unrelated
@@ -889,7 +910,7 @@ export class RemoteFilesService {
             return acquired
           }, (error: unknown) => {
             envReady.resolve()
-            throw this.normalize(error, deadline, stateAbort, callerSignal)
+            throw this.normalize(error, deadline, stateAbort, callerSignal, internalAbort)
           })
         // The open may have resolved after the abort fired: the listener
         // already scheduled disposal; never proceed on a dead signal.
@@ -1226,7 +1247,7 @@ export class RemoteFilesService {
   }
 
   /** Everything leaving this service is a vocabulary entry — never raw error text. */
-  private normalize(error: unknown, deadline: AbortController | undefined, stateAbort: AbortController, callerSignal: AbortSignal | undefined): RemoteFilesError {
+  private normalize(error: unknown, deadline: AbortController | undefined, stateAbort: AbortController, callerSignal: AbortSignal | undefined, internalAbort?: AbortSignal): RemoteFilesError {
     // Abort-state checks come FIRST: an abort racing a coded failure reports
     // the abort's own classification, not whichever error landed alongside.
     if (stateAbort.signal.aborted) {
@@ -1239,6 +1260,12 @@ export class RemoteFilesService {
       }
       return new RemoteFilesError('root-identity-changed')
     }
+    // An abort domain this service mints (the download transfer controller)
+    // reports ITS typed reason — timeout vs cancelled stays distinguishable.
+    // External callers never reach it: every forwarder aborts the controller
+    // with a service-minted `cancelled`, so an arbitrary caller reason can
+    // never rewrite this classification.
+    if (internalAbort?.aborted && internalAbort.reason instanceof RemoteFilesError) return internalAbort.reason
     if (callerSignal?.aborted) return new RemoteFilesError('cancelled')
     if (deadline?.signal.aborted === true) return new RemoteFilesError('timeout')
     if (this.shutdown.signal.aborted || !this.live) return new RemoteFilesError('provider-unavailable')

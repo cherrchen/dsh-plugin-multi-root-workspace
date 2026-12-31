@@ -571,6 +571,8 @@ export async function buildReviewContext(input: ReviewContextBuildInput): Promis
   const fingerprint = digestValue({
     payload,
     nativeInstructionFingerprint,
+    scopeIncarnation: scope.incarnation,
+    revision: scope.revision,
     opsToken: opsTokenAfter,
     opsEpoch: opsEpochAfter ?? null,
     effectiveCwd,

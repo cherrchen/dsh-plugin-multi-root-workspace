@@ -32,12 +32,18 @@ export async function inheritedEnhancedFixture(base: string) {
     const continuity = process.argv[5] === 'continuity-mode'
     const session = createTestSession(ctx, (continuity ? randomUUID() : 'session-live') as never, { meta: { cwd: primary } })
     await mountCompat(ctx)
-    await ctx.plugin(Scope)
+    const joint = process.argv[5] === 'context-joint-mode'
+    const contextHome = process.argv[5] === 'context-home-mode'
+    const contextTest = joint || contextHome || process.argv[5] === 'context-mode'
+    if (contextHome) mkdirSync(join(base, 'context-home'), { mode: 0o700 })
+    await ctx.plugin(Scope, contextHome ? { dshHome: join(base, 'context-home'), toolAccess: { bash: 'read-only' } } : {})
     ctx.provide('profileContext', { dir: primary } as never)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(Tools)
     await installToolExecutor(ctx)
-    ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary } as never)
+    ctx.provide('workingDirectory', { get: () => primary, ensure: async () => primary, ...(joint ? { environment: () => undefined } : {}) } as never)
+    if (contextTest) await ctx.plugin((await import('@deepseek-ai/dsh-agent')).default)
+    if (joint) await ctx.plugin((await import('@deepseek-ai/dsh-skill')).default)
     const exerciseSkills = process.argv[5] === 'skills-mode'
       ? await (await import('./inherited-skills.ts')).mountSkills(ctx, true) : undefined
     await ctx.plugin(Commands)
@@ -186,13 +192,23 @@ export async function inheritedEnhancedFixture(base: string) {
         if (!managedView.ok || managedRow?.member.id !== member || managedRow.aliasId !== 'extra-root' ||
           managedRow.skillsEnabled !== false || managedRow.member.access !== 'read-write') throw new Error('management view missed the edits')
       }
+      const afterRemoval = joint ? await (await import('./inherited-joint.ts')).jointContext(
+        ctx, ref.value, extra, files, skills, async input => (await command(input))?.kind === 'success',
+        async target => !!(await write('denied', target)).isError) : undefined
+      const checkContext = contextTest || process.argv[5] === 'skills-mode'
+        ? await (await import('./inherited-context.ts')).exerciseContext(ctx, session, ref.value, extra, contextTest, contextHome ? join(base, 'context-home') : undefined, joint) : undefined
       let checkRevoked: Awaited<ReturnType<typeof checkEdits>> | undefined
       if (process.argv[5] === 'switch-mode') {
         await checkWriteParents(ctx, extra, (file, content) => write(content, file))
         checkRevoked = await checkEdits(ctx, extra, session, (file, content) => write(content, file))
       }
-      if ((await command('remove 1'))?.kind !== 'success' || !(await write('revoked')).isError ||
+      const remove = async () => (await command('remove 1'))?.kind === 'success'
+      if (joint) await (await import('./inherited-joint.ts')).revokeDuringDiscovery(ctx, primary, remove)
+      else if (!await remove()) throw new Error('revoke')
+      if (!(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')
+      await checkContext?.()
+      await afterRemoval?.()
       if (continuity) {
         const empty = await readInstalledRoots(ctx, ref.value, fileBudget(), 'management')
         const denied = await readFile(ref.value, { kind: 'additional', rootId: member }, ['native.txt'], fileBudget())
@@ -223,7 +239,10 @@ export async function inheritedEnhancedFixture(base: string) {
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files, skills: Skills) {
       try { await exercise(host, originOf, files, skills) }
       catch (error) {
-        const known = ['restart effects', 'stale Files delivery', 'execution projection', 'session reuse', 'locked grant', 'restore', 'restored grant', 'Native read', 'revoked grant',
+        const known = ['context-epoch', 'context-abort', 'context-request', 'context-loop', 'context-log', 'context-host', 'context-probe', 'context-missing', 'context-copy', 'context-cancel',
+          'context-review', 'context-content', 'context-duplicate', 'context-touch', 'context-home', 'context-route',
+          'context-withdraw', 'context-reapply', 'context-revoke', 'context-old-route', 'context-last',
+          'restart effects', 'stale Files delivery', 'execution projection', 'session reuse', 'locked grant', 'restore', 'restored grant', 'Native read', 'revoked grant',
           'pair', 'before', 'unexpected sandbox capability', 'add', 'direct', 'write', 'revoke',
           'alias-id change failed', 'supervised skills catalog failed', 'skills management failed',
           'disabled skills were still served', 'management view missed the edits',
@@ -237,7 +256,7 @@ export async function inheritedEnhancedFixture(base: string) {
           'a copied origin reached search', 'an empty search query was accepted',
           'parent publication failed', 'parent replacement not refused', 'exclusive write contention',
           'edit setup', 'unsupported edit', 'ambiguous edit', 'stale edit', 'replace-all', 'revoked edit']
-        const phase = error instanceof Error && known.includes(error.message) ? error.message : 'unexpected-error'
+        const phase = error instanceof Error && (known.includes(error.message) || /^joint-[a-z-]+$/.test(error.message)) ? error.message : 'unexpected-error'
         writeFileSync(join(base, 'enhanced-phase'), phase, { flag: 'wx' })
         throw error
       }

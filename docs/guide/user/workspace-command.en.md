@@ -5,7 +5,7 @@ type: guide
 status: current
 lang: en
 date: 2026-12-23
-source_sha256: 6e31d5d0d45ed1ee89963b2dd68ce9e13f18f9787938c86e515cacfc688d2540
+source_sha256: 124221a1e74479801645b778da34dc05a5ebcd779633dc2743a634701e2cc390
 ---
 
 # Command: managing additional roots
@@ -64,7 +64,10 @@ source_sha256: 6e31d5d0d45ed1ee89963b2dd68ce9e13f18f9787938c86e515cacfc688d2540
 
 ## Troubleshooting
 
-- `Root registry unavailable`: another DSH process holds the registry store; close it, then run the command again or choose **Retry**.
+- If you see `invalid-ref: unknown subcommand`, run `/workspace-folders help` to list available subcommands. Ordinary and managed command errors omit input paths, arguments, and exception text. Ordinary commands may include fixed instructions in English. Normal root lists still show registered paths.
+- `duplicate` means the root is already registered. Run `/workspace-folders list` to check. After `authority-disconnected`, reconnect and verify the result before retrying to avoid submitting the change twice.
+
+- If you see `Root registry unavailable`, check the installation status, registry configuration, and storage availability. If you confirm that another DSH process holds the registry store, close that process. Once the issue is resolved, run the command again or choose **Retry**.
 - A root shows `missing` / `redirected`: only restoring the original registered canonical target recovers on a later `list`; to authorize a new target, `remove` and `add` again — `refresh`/`list` never transfers authorization. The registration is not deleted automatically.
 - Widening is refused: the root is not available right now, or the change needs confirmation; restore the root and retry.
 - `isolate-profiles` reports INCOMPLETE: some directories/files could not be inspected, so the verdict is invalid and not a clean pass; eliminate or fix the uninspectable items, then rerun.

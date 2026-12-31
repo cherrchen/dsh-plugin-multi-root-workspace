@@ -670,10 +670,17 @@ class RemoteSource {
    */
   async assertStable(bytes: number): Promise<void> {
     const parent = posixParent(this.target)
+    // A real status answer reads as drift; a lost transport or an interrupted
+    // request must reach the caller's EndpointLoss / RemoteCopyError
+    // classification, never 'source-changed'.
+    const drift = (error: unknown): undefined => {
+      if (error instanceof SftpStatusError) return undefined
+      throw error
+    }
     const [parentReal, targetReal, after] = await Promise.all([
-      this.endpoint.client.realpath(parent).catch(() => undefined),
-      this.endpoint.client.realpath(this.target).catch(() => undefined),
-      this.endpoint.client.lstat(this.target).catch(() => undefined),
+      this.endpoint.client.realpath(parent).catch(drift),
+      this.endpoint.client.realpath(this.target).catch(drift),
+      this.endpoint.client.lstat(this.target).catch(drift),
     ])
     if (parentReal !== parent || targetReal !== this.target || after === undefined
       || !isRegular(after.permissions) || after.size !== this.size || after.mtime !== this.mtime || bytes !== this.size) {
@@ -1208,7 +1215,7 @@ async function runRemoteCopyOnce(
     const extra = revoked ? { ...extraInput, status: 'cancelled' as const } : extraInput
     const status = extra.status === undefined || extra.status === 'committed' ? 'failed' : extra.status
     if (code === 'local-root-unavailable') guidance.localRootIds ??= localRootCandidates(registry, request.session.header.cwd)
-    const text = copyFailureGuidance(code, status, guidance)
+    const text = copyFailureGuidance(code, status, { ...guidance, staging: extra.staging ?? 'none' })
     return result(status, {
       ...base(), code, bytes: 0, sha256: '', stage: stageName, staging: 'none', ...extra,
       message: extra.message ?? text.message,

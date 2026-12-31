@@ -69,6 +69,10 @@ type Panel = (endpoint: string, payload: unknown, signal: AbortSignal) =>
   Promise<{ ok: true; value: unknown } | { ok: false; error: { code: string } }>
 const panels = new Map<string, Panel>()
 let active: object | undefined
+const [, targetMode, stage, field] = /^approval-(native|enhanced)-(prepare|live|current)-(patch|home|append|content)$/.exec(variant ?? '') ?? []
+let changeApproval: (() => () => void) | undefined
+let duringCurrent = false
+let restoreApproval: (() => void) | undefined
 let session: ReturnType<typeof createTestSession>
 let record: ReceiptLookup | undefined
 const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
@@ -77,14 +81,59 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
     if (loaded) writeFileSync(join(base, 'loaded-' + binding.mode), loaded, { flag: 'wx' })
     if (variant === 'missing') return undefined
     active = binding
-    return {
+    const targeted = binding.mode === targetMode
+    const overlays: ReturnType<typeof host.readProfilePatches> = []
+    const overlayPaths: string[] = []
+    const parsed = host.getDshRuntimeVersion() === '0.2.2-rc.5'
+    const emptyPath = join(base, 'empty.yml')
+    if (targeted && (field === 'append' || field === 'content')) {
+      writeFileSync(emptyPath, '[]')
+      if (field === 'content') {
+        if (parsed) overlays.push({ insert: [] })
+        else overlayPaths.push(emptyPath)
+      }
+    }
+    const approval = {
       profile: { name: 'managed', dir, home: base, startedBundles, patchPath: join(dir, 'cordis.patch.yml'),
-        installAnchor, cwd: base, overlays: [], overlayPaths: [], telemetryDisabledEnv: undefined },
+        installAnchor, cwd: base, overlays, overlayPaths, telemetryDisabledEnv: undefined },
       approved: { dir, installAnchor, packageName, packageDir, patchPath: variant === 'foreign' ? installAnchor : patchPath },
       legacyRoot: join(base, 'legacy'),
     }
+    if (targeted) changeApproval = () => {
+      const { profile, approved } = approval
+      writeFileSync(join(base, 'approval-changed'), host.getDshRuntimeVersion(), { flag: 'wx' })
+      if (field === 'patch') {
+        approved.patchPath = installAnchor
+        return () => { approved.patchPath = patchPath }
+      }
+      if (field === 'home') {
+        profile.home = dir
+        return () => { profile.home = base }
+      }
+      if (field === 'append') {
+        if (parsed) overlays.push({ insert: [] })
+        else overlayPaths.push(emptyPath)
+        return () => { overlays.length = overlayPaths.length = 0 }
+      }
+      if (parsed) {
+        const insert = overlays[0]!.insert!
+        insert.push({ id: 'changed', name: 'cordis:settings' })
+        return () => { insert.pop() }
+      }
+      overlayPaths[0] = patchPath
+      return () => { overlayPaths[0] = emptyPath }
+    }
+    return approval
   },
-  current: binding => binding === active,
+  current(binding) {
+    if (duringCurrent) {
+      duringCurrent = false
+      restoreApproval = changeApproval!()
+    } else if (changeApproval && existsSync(join(base, 'approval-changed'))) {
+      writeFileSync(join(base, 'rechecked-changed'), 'yes')
+    }
+    return binding === active
+  },
   async prepare(ctx, binding) {
     void ctx.effect(function* () {
       yield () => { writeFileSync(join(base, 'released-' + binding.mode), 'yes', { flag: 'wx' }) }
@@ -100,6 +149,7 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
     await installToolExecutor(ctx)
     ctx.provide('workingDirectory', { get: () => cwd, ensure: async () => cwd } as never)
     await ctx.plugin(Commands)
+    if (stage === 'prepare') changeApproval?.()
     if (variant === 'grant-restart') {
       // Capture the installed handler without starting a Web server.
       ctx.provide('webServer', {} as never)
@@ -119,7 +169,8 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
       const { checkManagedFileDispatch } = await import('./managed-file-dispatch.ts')
       await checkManagedFileDispatch(ctx, session, base, binding.mode, variant, execute)
     }
-    if (variant === 'revoked' || variant === 'success' || variant === 'grant-restart') {
+    const withdraw = variant === 'revoked' || (changeApproval && stage !== 'prepare')
+    if (withdraw || variant === 'success' || variant === 'grant-restart') {
       await ctx.plugin(await import(pathToFileURL(fromHost.resolve('@deepseek-ai/dsh-tool-fs')).href) as never, {
         write: true, read: false, readImage: false, edit: false, applyPatch: false,
       } as never)
@@ -327,10 +378,13 @@ const deployment: Parameters<typeof launcher.serveInstalledHost>[0] = {
         }, 'verify process method ownership after Host cleanup')
       }
     }
-    if (variant === 'revoked') {
+    if (withdraw) {
       if (!managed.currentState().ready) throw new Error('missing deployment control')
-      active = undefined
+      if (stage === 'current') duringCurrent = true
+      else restoreApproval = changeApproval?.()
+      if (variant === 'revoked') active = undefined
       if (managed.currentState().ready) throw new Error('deployment withdrawal ignored')
+      restoreApproval?.()
       active = binding
       if (managed.currentState().ready) throw new Error('retired deployment revived')
       const target = join(dir, 'after-withdrawal')

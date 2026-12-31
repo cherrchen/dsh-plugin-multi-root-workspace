@@ -97,7 +97,8 @@ describe('private managed remote deployment', () => {
     class Settings {}
     class Editor {}
     const selected = { dir: '/fixture', installAnchor: '/fixture/anchor' }
-    ctx.provide('profileContext', selected as never)
+    ctx.provide('loader', { builtins: {} } as never)
+    ctx.provide('sandboxPolicy', { workspaceRoot: selected.dir } as never)
     ctx.provide('settings', new Settings() as never)
     ctx.provide('configEditor', new Editor() as never)
     const { source } = fixture()
@@ -109,7 +110,12 @@ describe('private managed remote deployment', () => {
       prepare: async () => {}, start: async () => {}, ...(variant === 'absent' ? {} : source),
     }
     const load = managedBoot(deployment as never)
-    const world = await load(variant === 'native' ? 'native' : 'enhanced', { boot: async () => ctx } as never)
+    const world = await load(variant === 'native' ? 'native' : 'enhanced', {
+      async boot(_host: unknown, _profile: unknown, _options: unknown, install: (root: Context) => Promise<void>) {
+        await install(ctx)
+        return ctx
+      },
+    } as never)
     stageAuthorityLaunch(ctx, { profile, install, supervisedEntry: true, ticket: { supervised: () => true },
       enhanced: {} } as never)
     bindInstalledRemote(ctx, { ...world })

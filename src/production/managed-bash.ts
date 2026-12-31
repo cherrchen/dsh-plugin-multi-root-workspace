@@ -5,12 +5,13 @@ import { isDeepStrictEqual } from 'node:util'
 import { Context, symbols } from '@deepseek-ai/cordis'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import { fail, ok, type Budget, type Id, type Invocation } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { fail, ok, type Budget, type Id, type Invocation, type ManagementView } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { DispatchExecution, ManagedEnhancedOptions, ManagedHost } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { activeOperationFrame, rememberProfile, type ConfinedArgvLike, type ProcessSpec } from '@dsh-plugin-multi-root-workspace/execution/runtime'
+import { denyProfileArgs, ExecutionError, splitConfined, widenProfileArgs } from '@dsh-plugin-multi-root-workspace/execution/enhanced'
 import Scope from '../scope.ts'
 import { wrapMethod } from '../method-wrapper.ts'
-import { resolveRootLiveSession, rootOriginOf, type RootLiveSession } from './root-gate.ts'
+import { readInstalledRoots, resolveRootLiveSession, rootOriginOf, type RootLiveSession } from './root-gate.ts'
 
 type BatchInput = { calls: readonly { name: string; id: string }[] }
 type BatchResult = { results: readonly { callId: string; result: { isError: boolean } }[] }
@@ -104,9 +105,10 @@ export function createBashDrain(): {
   }
 }
 
-type Prepared = { live: RootLiveSession; invocation: Invocation; budget: Budget; command: string }
+type Prepared = { live: RootLiveSession; invocation: Invocation; budget: Budget; command: string; capped: boolean; view?: ManagementView }
 type Launch = Prepared & {
   current: () => boolean
+  expected: readonly string[]
   profile: ConfinedArgvLike
   phase: 'tool' | 'shell' | 'spawn' | 'closed'
   env?: unknown
@@ -223,7 +225,7 @@ export function managedBash(ctx: Context, release: string, requireHost: NodeJS.R
             if (!launch) return spawn.call(this, spec)
             if (launch.phase !== 'shell' || !launch.current() ||
               spec.cwd !== launch.live.primaryRoot || !spec.signal || spec.signal.aborted ||
-              !isDeepStrictEqual(spec.env, launch.env) || !isDeepStrictEqual(spec.argv, launch.profile.argv)) stale()
+              !isDeepStrictEqual(spec.env, launch.env) || !isDeepStrictEqual(spec.argv, launch.expected)) stale()
             launch.phase = 'spawn'
             if (!host.enhanced) rememberProfile(launch.profile.argv, false)
             return fence.spawnWithFence(next => drain.spawn(() => spawn.call(this, next) as Range), spec)
@@ -274,28 +276,40 @@ export function managedBash(ctx: Context, release: string, requireHost: NodeJS.R
       const limits = ctx.multiRootScope
       if (raw(session) !== raw(live.session) || live.primaryRoot !== live.effectiveCwd || live.primaryRoot !== live.sessionCwd ||
         live.policy.mode !== 'workspace-write' || live.primaryRoot !== live.policy.workspaceRoot ||
-        live.policy.additionalWritableRoots?.length || limits.toolAccessInvalid || limits.capsTool(exec.name) ||
-        limits.dshHomeConfig.kind === 'invalid') return unavailable()
+        live.policy.additionalWritableRoots?.length || limits.dshHomeConfig.kind === 'invalid') return unavailable()
       const invocation: Invocation = {
         call: exec.callId as Id, tool: 'bash', kind: 'process', origin: ref.value, targets: [],
         env: { kind: 'local', namespace: sha256Hex(canonicalJson([host.profile.store, live.sessionCwd])) },
         args: sha256Hex(canonicalJson(args)), policy: sha256Hex(canonicalJson(live.policy)),
         limits: sha256Hex(canonicalJson([exec.name, live.effectiveCwd, limits.dshHomeConfig])),
       }
+      const capped = limits.toolAccessInvalid || limits.capsTool(exec.name)
       const prior = prepared.get(exec)
-      if (prior && (prior.live.session !== live.session || !isDeepStrictEqual(prior.invocation, invocation))) return unavailable()
+      if (prior && (prior.live.session !== live.session || prior.capped !== capped ||
+        !isDeepStrictEqual({ ...prior.invocation, targets: [] }, invocation))) return unavailable()
       if (prior) return ok(prior)
-      const input = { live, invocation, command: args.command, budget: { signal, deadlineMonoMs: performance.now() + foregroundLimit } }
+      const input: Prepared = { live, invocation, capped, command: args.command, budget: { signal, deadlineMonoMs: performance.now() + foregroundLimit } }
       prepared.set(exec, input)
       return ok(input)
     }
     return {
       stop: drain.stop,
       bound: (exec: DispatchExecution) => bound(exec),
-      prepare(exec: DispatchExecution) {
+      async prepare(exec: DispatchExecution) {
         const input = inspect(exec)
         if (!input.ok) throw new Error(input.error.code)
         if (prepared.get(exec) !== input.value) stale()
+        if (!host.enhanced) return
+        const call = input.value
+        const view = await readInstalledRoots(ctx, call.live.origin, call.budget, 'management')
+        if (!view.ok) throw new Error(view.error.code)
+        if (call.view || prepared.get(exec) !== call || !inspect(exec).ok) stale()
+        // Management selects candidates only. The single ordered operation
+        // below must independently return every right at this exact version.
+        call.view = structuredClone(view.value)
+        call.invocation.targets = call.capped ? [] : call.view.rows.flatMap(({ member, restoreRequired }) =>
+          member.state === 'available' && member.access === 'read-write' && restoreRequired === false
+            ? [{ member: member.id, components: [] }] : [])
       },
       resolve(exec: DispatchExecution) {
         const input = inspect(exec)
@@ -308,8 +322,34 @@ export function managedBash(ctx: Context, release: string, requireHost: NodeJS.R
         const input = prepared.get(exec)
         const frame = activeOperationFrame()
         if (!input || !frame || frame.invocation.kind !== 'process' || frame.scope.authority !== 'available' ||
-          frame.scope.primaryRoot !== input.live.primaryRoot || frame.scope.roots.length || frame.scope.writableRoots.length ||
-          frame.scope.deniedRoots.length || !current()) stale()
+          frame.scope.primaryRoot !== input.live.primaryRoot || !current()) stale()
+        const { scope, admission } = frame
+        if (host.enhanced) {
+          const targets = input.invocation.targets
+          const view = input.view
+          const stamps = admission.stamps.filter(stamp => stamp.hostRun === input.live.origin.hostRun)
+          if (!view || stamps.length !== 1 || !isDeepStrictEqual(stamps[0], view.version) ||
+            view.rows.length !== view.version.incarnations.length ||
+            view.rows.some(({ member, path, incarnation }, index) => {
+              const row = scope.roots.find(root => root.id === member.id)
+              return incarnation !== view.version.incarnations[index] ||
+                (row ? row.incarnation !== incarnation || row.path !== path : !scope.deniedRoots.includes(path))
+            }) ||
+            scope.mode !== 'enhanced' || scope.sessionMode !== 'workspace-write' || scope.protectedHome ||
+            !isDeepStrictEqual(frame.invocation.targets, targets) ||
+            !isDeepStrictEqual(admission.rights, targets.map(target => ({ target, access: 'write' }))) ||
+            scope.roots.length !== targets.length || scope.writableRoots.length !== targets.length ||
+            (input.capped && targets.length) || scope.roots.some((row, index) =>
+              row.id !== targets[index]?.member || row.path !== scope.writableRoots[index] ||
+              row.access !== 'read-write' || row.effective !== 'read-write')) stale()
+        } else if (scope.roots.length || scope.writableRoots.length) stale()
+        else if (scope.deniedRoots.length) {
+          // A current, targetless Native call cannot prove the additional
+          // boundaries. No command has reached the shell or kernel here.
+          if (scope.mode !== 'native' || scope.sessionMode !== 'workspace-write' || scope.protectedHome ||
+            frame.invocation.targets.length || admission.rights.length) stale()
+          throw new ExecutionError('native-contract-unsupported', 'Native Bash requires an empty additional boundary set')
+        }
         // Compare the actual launch to the release's default Seatbelt invocation.
         // No temporary service is published into either Host's provider graph.
         const isolated = new Context()
@@ -319,7 +359,14 @@ export function managedBash(ctx: Context, release: string, requireHost: NodeJS.R
           const profile = await isolated.sandbox.confine(['bash', '-c', input.command],
             { ...input.live.policy, mode: 'workspace-write' }, input.budget.signal)
           if (profile.enforcement !== 'full' || profile.argv[0] !== 'sandbox-exec' || profile.argv[1] !== '-p' || !current()) stale()
-          const launch: Launch = { ...input, current, profile: { ...profile }, phase: 'tool' }
+          // The branded provider transforms the unmodified baseline itself.
+          // Independently compare its spawn to this same admission's scope.
+          const command = ['bash', '-c', input.command]
+          const shape = splitConfined(profile.argv, command)
+          if (shape.dialect !== 'seatbelt') stale()
+          const widened = widenProfileArgs(shape.dialect, shape.profileArgs, input.live.policy, scope.writableRoots)
+          const expected = [...denyProfileArgs(shape.dialect, widened, scope.deniedRoots), '--', ...command]
+          const launch: Launch = { ...input, current, profile: { ...profile }, expected, phase: 'tool' }
           try {
             const result = await active.run(launch, body)
             if (launch.phase !== 'spawn') stale()

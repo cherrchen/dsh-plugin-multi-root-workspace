@@ -11,10 +11,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createNodeAtomicJsonStore,
   createNodeContextFsPort,
@@ -94,6 +95,57 @@ describe('node local files port', () => {
     }
     const missing = await port.stat(join(root, 'missing'))
     expect(missing).toMatchObject({ ok: false, error: { code: LOCAL_FS_ERROR_CODES.notFound } })
+  })
+
+  it('decodes only file bytes and returns independent exact-sized byte buffers', async () => {
+    const file = join(makeBase(), 'text.txt')
+    const port = createNodeLocalFilesPort()
+    for (const content of ['', '\uFEFF界😀', 'a'.repeat(8192)]) {
+      writeFileSync(file, content)
+      const size = Buffer.byteLength(content)
+      const limit = Math.max(1, size)
+      expect(await port.readText(file, limit)).toMatchObject({ ok: true, value: { content, size } })
+      const direct = await port.read(file, limit)
+      const bytes = await port.readBytes(file, limit)
+      expect(direct.ok && bytes.ok).toBe(true)
+      if (direct.ok && bytes.ok) {
+        expect(direct.value.buffer.byteLength).toBe(size)
+        expect(direct.value.buffer).not.toBe(bytes.value.buffer)
+        expect(direct.value).toEqual(bytes.value)
+        direct.value.fill(0)
+        expect(bytes.value.buffer.byteLength).toBe(size)
+        expect(Buffer.from(bytes.value).toString('utf8')).toBe(content)
+      }
+    }
+    expect(await port.readText(file, 8191)).toMatchObject({ ok: false, error: { code: LOCAL_FS_ERROR_CODES.fileTooLarge } })
+    expect(await port.readText(file, 8192, AbortSignal.abort())).toMatchObject({ ok: false, error: { code: LOCAL_FS_ERROR_CODES.cancelled } })
+  })
+
+  it('discards text when cancelled after the first file read', async () => {
+    const file = join(makeBase(), 'cancel.txt')
+    writeFileSync(file, 'ready')
+    const port = createNodeLocalFilesPort()
+    const controller = new AbortController()
+    const probe = await open(file, 'r')
+    const prototype: typeof probe = Object.getPrototypeOf(probe)
+    await probe.close()
+    const read = vi.spyOn(prototype, 'read')
+    try {
+      const aborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!
+      Object.defineProperty(controller.signal, 'aborted', {
+        get() {
+          if (read.mock.calls.length) controller.abort()
+          return aborted.call(controller.signal)
+        },
+      })
+      expect(await port.readText(file, 5, controller.signal)).toMatchObject({
+        ok: false, error: { code: LOCAL_FS_ERROR_CODES.cancelled },
+      })
+      expect(read).toHaveBeenCalledOnce()
+    } finally {
+      read.mockRestore()
+    }
+    expect(await port.readText(file, 5)).toMatchObject({ ok: true, value: { content: 'ready' } })
   })
 
   it('reads bounded bytes and strict UTF-8 text, rejecting over-cap files, directories and invalid encodings', async () => {

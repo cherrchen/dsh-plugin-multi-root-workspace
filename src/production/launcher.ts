@@ -7,6 +7,7 @@ import { serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution
 export { inspectHostProgram, verifyInstalledModes, verifyLaunchEvidence, openLaunchSupervisor, serveManagedChild } from '@dsh-plugin-multi-root-workspace/distribution/launcher'
 export { planProfileInstallation } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import { fail } from '@dsh-plugin-multi-root-workspace/application/ports'
+import { installDirectory } from './managed-directory.ts'
 import { managedBoot } from './managed-boot.ts'
 import { productionRootContext } from './root-context.ts'
 import type { Context } from '@deepseek-ai/cordis'
@@ -100,6 +101,7 @@ export async function serveInheritedHost(load: LoadWorld) {
       try { worktreeSettings?.release() } finally { await world.release() }
       throw error
     }
+    let releaseDirectory: (() => Promise<void>) | undefined
     let releaseSkills: (() => Promise<void>) | undefined
     return {
       host: instance.host,
@@ -141,12 +143,15 @@ export async function serveInheritedHost(load: LoadWorld) {
               ref => sessionProposalRef(peer, ref))) throw new Error('invalid-composition')
           }
         }
+        if (instance.mountFiles) releaseDirectory = installDirectory(world.ctx, instance.files)
         await world.start(instance.host, instance.originOf, instance.files, instance.skills)
       },
       async release() {
         revokeInstalledRemote(world.ctx)
         try { worktreeSettings.release() } finally {
-          try { await releaseSkills?.() } finally {
+          try {
+            try { await releaseDirectory?.() } finally { await releaseSkills?.() }
+          } finally {
             try { await instance.release() } finally { await world.release() }
           }
         }

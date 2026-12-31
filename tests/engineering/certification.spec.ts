@@ -2,9 +2,9 @@ import { spawnSync } from 'node:child_process'
 import { parse } from 'yaml'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { release, tmpdir, type as osType } from 'node:os'
 import { join, resolve } from 'node:path'
-import { aggregateSealedEvidence, writeAggregateReport } from '../../scripts/ci/verify-s66-evidence.mjs'
+import { aggregateSealedEvidence, assertCliProbe, currentRunnerEnvironment, writeAggregateReport } from '../../scripts/ci/verify-s66-evidence.mjs'
 import { normalizeTarball, rowsDigest } from '../../scripts/lib/certification-artifact.mjs'
 import { archiveFixture, dualFixture } from '../support/certification-artifact.ts'
 import { certificationFlagsDigest, gitIdentity, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
@@ -161,6 +161,21 @@ function checkFailurePublication(root: string, rejected: string, sha: string, wo
   const report = publish(aggregate)
   expect(report).toMatch(/^report=.*s66-coverage\.json$/u)
   expect(readFileSync(join(root, report.slice(7)))).toEqual(readFileSync(rejected))
+  // The same failed diagnostic can be retained by ordinary CI, but a
+  // management process must never fall back to that path on a missing port.
+  const replay = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { verifyAggregateUpload } from './scripts/ci/verify-s66-evidence.mjs'
+    const file = process.argv[1]
+    const directory = 's66-evidence'
+    if (!await verifyAggregateUpload(file, directory)) process.exit(1)
+    for (const management of [{}, { managedSource: null }, { managedSource: {} }]) {
+      if (await verifyAggregateUpload(file, directory, management)) process.exit(2)
+    }
+  `, rejected], { cwd: root, env: {
+    PATH: process.env.PATH, GITHUB_SHA: sha, GITHUB_RUN_ID: workflow.runId,
+    GITHUB_RUN_ATTEMPT: String(workflow.attempt), DSH_CERT_MATRIX_PROFILE: aggregate.profile,
+  } })
+  expect(replay.status).toBe(0)
   if (aggregate.profile !== 'full') return
   for (const patch of [{ GITHUB_SHA: 'a'.repeat(40) }, { GITHUB_RUN_ID: '123457' }, { GITHUB_RUN_ATTEMPT: '4' },
     { DSH_CERT_MATRIX_PROFILE: 'dsh-0.2.2-rc.5' }]) expect(publish(aggregate, patch)).toBe('')
@@ -174,6 +189,13 @@ function checkFailurePublication(root: string, rejected: string, sha: string, wo
 }
 
 describe('certification records', () => {
+  it('measures the CLI runner using the Node version and platform metadata fields', () => {
+    expect(currentRunnerEnvironment()).toEqual({
+      platform: process.platform, arch: process.arch, osBuild: osType() + ' ' + release(),
+      node: process.versions.node, abi: process.versions.modules,
+    })
+  })
+
   it('recomputes cross-platform coverage and rejects changed archives and unsupported claims', async () => {
     const root = mkdtempSync(join(tmpdir(), 'shards-'))
     // A real checkout identity anchors the upload comparison. These isolated
@@ -183,6 +205,7 @@ describe('certification records', () => {
     const plan = buildCertificationRequirements(undefined, { profile: 'full' })
     const digest = (text: string) => createHash('sha256').update(text).digest('hex')
     const row = input()
+    const runnerChanges = [{ arch: 'x64' }, { node: '24.22.2' }, { abi: '140' }, { osBuild: 'Darwin 24.5.0' }]
     const workflow = { runId: '123456', attempt: 3 }
     const packages = [row.artifact.name, 'dsh-plugin-multi-root-workspace' as const].map((name, i) => {
       const tarball = i ? 'alias.tgz' : 'scoped.tgz'
@@ -201,7 +224,8 @@ describe('certification records', () => {
       const aliasRows = await normalizeTarball(join(root, 'alias.tgz'))
       const core = rowsDigest(scopedRows.filter(entry => entry.path === 'package/lib/core.js'))
       let archive = ''
-      for (const platform of ['darwin', 'linux', 'win32'] as const) {
+      // Write Darwin last so every probe mutation sees all three original shards.
+      for (const platform of ['linux', 'win32', 'darwin'] as const) {
         const dir = join(root, 's66-evidence', 's66-evidence-' + platform)
         dirs.set(platform, dir)
         const runs = join(dir, 'certification/runs')
@@ -212,7 +236,12 @@ describe('certification records', () => {
           libDigest: row.build.libDigest, inputDigest: row.build.inputDigest, lockfileSha256: row.build.lockfileSha256,
         })
         save('dual-manifest.json', pair)
-        const { arch, osBuild, node, abi } = row.environment
+        // The aggregator cannot use its own CPU or Node version for any shard.
+        const runner = {
+          platform, arch: platform === 'darwin' ? 'arm64' : 'x64',
+          osBuild: { darwin: 'Darwin 24.6.0', linux: 'Linux 6.8.0-101-azure', win32: 'Windows_NT 10.0.26100' }[platform],
+          node: platform === 'linux' ? '24.22.2' : '24.22.3', abi: '137',
+        }
         const records = [false, true].flatMap(registry => packages.map(pkg => {
           writeFileSync(join(dir, pkg.tarball), readFileSync(join(root, pkg.tarball)))
           const runId = randomUUID()
@@ -220,8 +249,8 @@ describe('certification records', () => {
             runId, specCommit: COMMIT, testedCommit: COMMIT, testedTree: TREE, targetId: 'CT-cli-' + platform + '-rc5',
             obligations: registry || platform === 'darwin' ? [] : [platform === 'linux' ? 'VOR-06' : 'VOR-07'],
             caseId: registry ? 'ACC-HOST-005' : { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform],
-            environment: { ...row.environment, host: 'cli', platform, backend: { darwin: 'seatbelt', linux: 'bwrap', win32: 'windows-acl' }[platform] },
-            build: { ...row.build, flagsDigest: certificationFlagsDigest(pair.build, { ...row.environment, platform }) },
+            environment: { ...row.environment, ...runner, host: 'cli', backend: { darwin: 'seatbelt', linux: 'bwrap', win32: 'windows-acl' }[platform] },
+            build: { ...row.build, flagsDigest: certificationFlagsDigest(pair.build, runner) },
             artifact: { ...row.artifact, sourceCommit: COMMIT, sourceTree: TREE, coreDigest: core, name: pkg.name, bytes: pkg.bytes, tarballSha256: pkg.sha256,
               packageDigest: pkg.name === row.artifact.name ? pair.normalized.scopedDigest : pair.normalized.aliasDigest },
             archive: { path: `.engineering/certification/runs/${runId}.jsonl`, sha256: digest('{}\n'), bytes: 3 },
@@ -234,11 +263,44 @@ describe('certification records', () => {
         save('certification-lanes.json', { results: [{ targetId: 'CT-cli-' + platform + '-rc5', records: records.slice(2) }] })
         save('certification/index.json', { schema: 1, records })
         save('s66-meta.json', {
-          schema: 1, sha: COMMIT, tree: TREE, platform, arch, osBuild, node, abi, ...workflow,
+          schema: 1, sha: COMMIT, tree: TREE, ...runner, ...workflow,
           manifestSha256: digest(JSON.stringify(pair)), registrySha256: digest(JSON.stringify({ schema: 1, records })),
         })
-        save('cli-rc5.json', { records: records.slice(0, 2) })
-        const verdicts = assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: normalizeDualManifest(dir, pair) })
+        const references = records.slice(0, 2).map(record => ({
+          runId: record.runId, targetId: record.targetId, caseId: record.caseId, digest: record.digest, status: record.status,
+          artifactName: record.artifact.name, artifactVersion: record.artifact.version, archive: record.archive.path,
+          dshVersion: record.environment.dshVersion, mode: record.environment.mode, backend: record.environment.backend,
+          sourceMapping: record.sourceMapping,
+        }))
+        const version = '0.2.2-rc.5'
+        const runtime = {
+          platform, arch: runner.arch, nodeVersion: runner.node,
+          matrix: false, dshVersion: version, versions: { [version]: { version } },
+        }
+        const manifest = normalizeDualManifest(dir, pair)
+        const probe = {
+          schema: 1, targetId: 'CT-cli-' + platform + '-rc5', host: 'cli', platform, status: 'BLOCKED',
+          preflight: { ok: true, reasons: [], details: {
+            testedCommit: COMMIT, testedTree: TREE, dirty: false, runtime, baseRuntime: structuredClone(runtime),
+            artifacts: packages.map(({ name, version, sha256, bytes }) => ({ name, version, tarballSha256: sha256, bytes })),
+          } },
+          records: references, executions: references.map(({ caseId, artifactName, mode, backend, runId }) =>
+            ({ caseId, artifactName, mode, backend, runId, version, envVersion: version, sealed: true, status: 'pass' })),
+        }
+        save('cli-rc5.json', probe)
+        expect(() => assertCliProbe(platform, probe, records, manifest, runner)).not.toThrow()
+        for (const field of ['records', 'executions'] as const) {
+          for (const change of [{ backend: 'other' }, { caseId: 'ACC-HOST-005' }, { runId: records[2]!.runId },
+            { artifactName: references[1]!.artifactName }, { mode: 'enhanced' }]) {
+            const altered = structuredClone(probe)
+            Object.assign(altered[field][0]!, change)
+            expect(() => assertCliProbe(platform, altered, records, manifest, runner)).toThrow('missing sealed CLI probe')
+          }
+        }
+        expect(() => assertCliProbe(platform, probe, records.map(record => ({
+          ...record, environment: { ...record.environment, backend: 'other' },
+        })), manifest, runner)).toThrow('missing sealed CLI probe')
+        const verdicts = assessCertificationCoverage(records, plan.targets, { ...plan, artifactManifest: manifest })
         const check = {
           schema: 1, status: 'NOT_RUN', staleRecords: 0, currentRecords: 4, records: 4, testedCommit: COMMIT, testedTree: TREE,
           profile: plan.profile, targets: verdicts.length, requirements: plan.requirements.length,
@@ -251,15 +313,65 @@ describe('certification records', () => {
           ok: false, errors: ['formal certification failed'], testedCommit: COMMIT, testedTree: TREE, certification: check,
           capability: { ok: false, gates, managedIndexSha256: null, errors: ['missing independent management approval and observations'] },
         })
+        if (platform === 'darwin') {
+          for (const change of runnerChanges) {
+            const altered = structuredClone(probe)
+            for (const view of [altered.preflight.details.baseRuntime, altered.preflight.details.runtime]) {
+              view.arch = change.arch ?? runner.arch
+              view.nodeVersion = change.node ?? runner.node
+            }
+            // Even matching runtime views and metadata cannot replace the sealed environment.
+            expect(() => assertCliProbe(platform, altered, records, manifest, { ...runner, ...change }))
+              .toThrow('missing sealed CLI probe')
+          }
+          const alpha = '0.2.3-alpha.4'
+          const mutations: ((report: typeof probe) => void)[] = [
+            report => { report.executions[1]!.version = alpha },
+            report => { report.executions[1]!.envVersion = alpha },
+            report => { report.preflight.details.dirty = true },
+            report => { report.preflight.details.testedCommit = 'a'.repeat(40) },
+            report => { report.preflight.details.testedTree = 'b'.repeat(40) },
+            report => { report.preflight.details.runtime.arch = 'x64' },
+            report => { report.preflight.details.baseRuntime.arch = 'x64' },
+            report => { report.preflight.details.runtime.nodeVersion = '24.22.2' },
+            report => { report.preflight.details.baseRuntime.nodeVersion = '24.22.2' },
+            report => { Reflect.deleteProperty(report.preflight.details.runtime, 'arch') },
+            report => { Reflect.deleteProperty(report.preflight.details.baseRuntime, 'nodeVersion') },
+            report => {
+              for (const view of [report.preflight.details.baseRuntime, report.preflight.details.runtime]) {
+                view.arch = 'x64'
+                view.nodeVersion = '24.22.2'
+              }
+            },
+            report => { report.preflight.details.runtime.dshVersion = alpha },
+            report => { report.preflight.details.baseRuntime.versions[version]!.version = alpha },
+            report => { report.preflight.details.artifacts = [] },
+            report => { report.preflight.details.artifacts[1] = report.preflight.details.artifacts[0]! },
+            report => { report.preflight.details.artifacts[1]!.bytes++ },
+            report => { report.preflight.details.artifacts[1]!.version = '0.0.0' },
+            report => { report.preflight.details.artifacts[1]!.tarballSha256 = HASH('a') },
+          ]
+          for (const mutate of mutations) {
+            const altered = structuredClone(probe)
+            mutate(altered)
+            expect(() => assertCliProbe(platform, altered, records, manifest, runner)).toThrow(/CLI probe/u)
+            save('cli-rc5.json', altered)
+            await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+              .rejects.toThrow(/CLI probe/u)
+          }
+          save('cli-rc5.json', probe)
+        }
       }
       const aggregate = await aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow })
       await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow, attempt: 1 }))
         .rejects.toThrow('meta attempt mismatch')
       const runnerFile = join(dirs.get('darwin')!, 's66-meta.json')
       const runner = readFileSync(runnerFile, 'utf8')
-      writeFileSync(runnerFile, JSON.stringify({ ...JSON.parse(runner), abi: '140' }))
-      await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
-        .rejects.toThrow('sealed record identity mismatch')
+      for (const change of runnerChanges) {
+        writeFileSync(runnerFile, JSON.stringify({ ...JSON.parse(runner), ...change }))
+        await expect(aggregateSealedEvidence(dirs, COMMIT, TREE, { profile: 'full', ...workflow }))
+          .rejects.toThrow('sealed record identity mismatch')
+      }
       writeFileSync(runnerFile, runner)
       expect(aggregate).toMatchObject({ ...workflow, profile: 'full', records: 12, certified: 0, targets: 19, covered: 18 })
       expect(aggregate.formal).toMatchObject({ ok: false, certified: 0, targets: 19 })

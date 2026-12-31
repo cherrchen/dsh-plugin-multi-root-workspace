@@ -4,7 +4,7 @@ id: arch-file-browsing-providers
 type: architecture
 status: current
 lang: zh
-date: 2026-12-30
+date: 2026-12-31
 ---
 
 # 架构：Files 浏览提供方（本地 + SSH 远端）
@@ -51,6 +51,18 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 **身份。** 节点身份是 `RootRef`（`primary` / `additional` / `remote`）+ 根相对路径，再按 Session、页签/面板与授权代次键控。显示路径、远端拼写与 `user@host:port/path` 只是元数据；`providerKey` 由 ref + incarnation + sessionId 导出，同一 environmentId/rootId 的两次授权产生不同 key。
 
 **本地附加根。** 选择 `kind:'additional'` → local 工厂 → 接管 FilesPane → `workspaceFiles.list`；watch 通过 `workspaceFiles.changes` 推送到目录节点。切回主根恢复原生视图。
+
+**受监督 Web 的目录。** 只有安装要求包含 `files` 时才挂载[目录适配器](../../src/production/managed-directory.ts)，包装已安装的 `workspaceFiles.list` 和 `changes`。缺少该要求时保留上游入口。挂载后准入失败即拒绝。管理视图只选择成员，原会话与相对分量再经本组合的 Files 读取及交付准入。每次调用限定到该根和目录对象，上游服务在独立只读上下文中生成列表与监听帧。登记版本变化会终止订阅，空闲时另做定期复核。缺少准入、路径含歧义或对象身份无法核实时拒绝。详情见[本地 Files 边界](../contracts/files-browsing.md)与[隔离回环对照](../../tests/engineering/host-worktree/directory.mjs)。
+
+**监听与限额。** 目录链接的拼写与规范目标都要通过边界检查。文件监听在同一会话与登记代次内按原对象身份复核，允许原地写入，替换对象或撤根终止订阅。上游目录展示的截断与私有端口的枚举预算分别生效，枚举超限返回 `workspace-file/too-large`。见[原生与受管对照](../../tests/engineering/host-worktree/watch.mjs)。
+
+**受监督 Web 的文件。** `stat`、`read` 和 `readBytes` 通过相同的会话与根选择流程。原服务解释页码、字节窗口与关联文件，授权范围内的正文和字节仅来自受管 Files 端口。上游只读上下文使用已准入的数据，不再次按路径打开正文。文件身份与范围进入操作摘要。关联读取先核对基准文件，解析出的目标独立准入。基准文件与目标须保持同根、同登记代次。上游完成最终定位后，两者再次分别准入，并在返回前同步核对原始根、文件身份与版本。该复核只能否决交付，不能提供跨文件原子快照。见[晚失效对照](../../tests/engineering/host-worktree/late-related.mjs)。撤根、换物或退役时拒绝交付，见[预览对照](../../tests/engineering/host-worktree/preview.mjs)。
+
+**本地文件错误。** 已准入的普通目录经两轮属性核验后返回 `workspace-file/not-regular-file`。直接读取的编码错误、整份文本超过端口上限、字节窗口终点超过端口上限，分别按确切原因返回 `workspace-file/not-text` 或 `workspace-file/too-large`。文本先由端口限量读取整份，再由上游分页，短页不能绕过整份预算。路径未解析时，端口的 `not-found` 也可能来自指向边界外的悬空链接，文件接口仍以 `workspace-file/outside-workspace` 拒绝，不补读。见[三方对照](../../tests/engineering/host-worktree/errors.mjs)。
+
+[本地 provider](../../src/client/files-tree/providers/local.ts) 与[预览定位](../../src/client/files-tree/locate.ts)先判断原始前缀。盘符后接分隔符、双正斜杠或双反斜杠开头的 Windows 路径允许后续混合分隔符并忽略大小写。单个正斜杠后的反斜杠属于 POSIX 首段名称。子项、搜索结果、偏好键、行菜单和外部打开保留这些字符，参见[客户端回归](../../tests/client-files-provider.spec.ts)。
+
+[本地 Files 引擎](../../packages/features/src/internal/files-local.ts)按会话平台拼接根和解析关联路径。当前宿主的 `fileAddressFor` 把反斜杠统一转为正斜杠。遇到含反斜杠的 POSIX 路径，客户端禁用该行的 Viewer 打开，引擎的 `openTarget` 返回 `capability-missing`，避免向 Viewer 传递其他文件的地址。其他路径仍以省略 cwd 的宿主地址查询 Viewer。见[真实目录回归](../../tests/integration/features-files.integration.spec.ts)。
 
 **本地附加根搜索。** Files 页与预览导航器的本地搜索走插件自己的 `search` 面板端点，而不是原生搜索面：请求携带 Registry `rootId`；Host 从 live Session 派生主根（`resolvePanelPrimaryRoot`），刷新 Registry 后按 `rootId` 找到当前 `available` 根，再在该次操作的有序准入内调用 `workspaceFiles.search`，返回 `truncated` / `incomplete`。搜索状态按 `(tab, root)`（Files）与 `(pane, root)`（预览导航器）分别归属；同一路径但不同 rootId 的搜索不共享状态。
 

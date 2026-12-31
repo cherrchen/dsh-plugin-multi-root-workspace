@@ -41,7 +41,7 @@ import {
   type WorktreeSkippedView,
   type WorktreeSnoozeChoice,
 } from '../contract.ts'
-import { PanelError } from './panel-client.ts'
+import { changeNotice, PanelError, stoppedBatch } from './panel-client.ts'
 
 type ChannelResult =
   | { readonly ok: true; readonly value: unknown }
@@ -100,6 +100,7 @@ export function createWorktreeClient(connection: ConnectionHandle): WorktreeClie
     async seen(sessionId, promptIds, signal) {
       let seen = 0
       for (const batch of promptBatches(promptIds)) {
+        if (signal?.aborted) break
         const answer = parse(worktreeSeenAnswerSchema, await call(connection, 'worktreePromptSeen', {
           sessionId, promptIds: batch,
         }, signal), 'the worktree seen answer')
@@ -142,6 +143,23 @@ function promptBatches(promptIds: readonly string[]): readonly (readonly string[
   return batches
 }
 
+// Keep only answers already received and decoded. Never reconstruct a
+// request id for a successful batch, or count skipped rows as commits.
+export class InterruptedResolve extends PanelError {
+  constructor(
+    failure: PanelError,
+    action: 'add' | 'dismiss' | 'snooze',
+    readonly viewRevision: string,
+    readonly resolved: readonly WorktreeResolvedView[],
+    readonly skipped: readonly WorktreeSkippedView[],
+  ) {
+    const notice = failure.change
+    super(failure.code, failure.message, failure.ssh,
+      action !== 'add' || !resolved.length ? notice : notice?.state === 'unknown' ? { ...notice, prior: true }
+        : notice ?? stoppedBatch(failure.code))
+  }
+}
+
 /**
  * Send one resolve operation in request-sized batches.
  *
@@ -164,21 +182,29 @@ async function resolveBatched(
   const skipped: WorktreeSkippedView[] = []
   let viewRevision = ''
   let prompts: readonly WorktreePromptView[] = []
-  for (const batch of promptBatches(promptIds)) {
-    const batchIds = new Set(batch)
-    const accesses = options?.accesses?.filter(entry => batchIds.has(entry.id)) ?? []
-    const answer = parse(worktreeResolveAnswerSchema, await call(connection, 'worktreePromptResolve', {
-      sessionId,
-      promptIds: batch,
-      action,
-      ...(options?.dontRemind === undefined ? {} : { dontRemind: options.dontRemind }),
-      ...(options?.snooze === undefined ? {} : { snooze: options.snooze }),
-      ...(accesses.length === 0 ? {} : { accesses }),
-    }, signal), 'the worktree resolve answer')
-    viewRevision = answer.viewRevision
-    prompts = answer.prompts
-    resolved.push(...answer.resolved)
-    skipped.push(...answer.skipped)
+  try {
+    for (const batch of promptBatches(promptIds)) {
+      if (signal?.aborted) throw new PanelError('cancelled', 'the worktree request was cancelled')
+      const batchIds = new Set(batch)
+      const accesses = options?.accesses?.filter(entry => batchIds.has(entry.id)) ?? []
+      const answer = parse(worktreeResolveAnswerSchema, await call(connection, 'worktreePromptResolve', {
+        sessionId,
+        promptIds: batch,
+        action,
+        ...(options?.dontRemind === undefined ? {} : { dontRemind: options.dontRemind }),
+        ...(options?.snooze === undefined ? {} : { snooze: options.snooze }),
+        ...(accesses.length === 0 ? {} : { accesses }),
+      }, signal), 'the worktree resolve answer')
+      viewRevision = answer.viewRevision
+      prompts = answer.prompts
+      resolved.push(...answer.resolved)
+      skipped.push(...answer.skipped)
+    }
+  } catch (error) {
+    if ((resolved.length || skipped.length) && error instanceof PanelError) {
+      throw new InterruptedResolve(error, action, viewRevision, resolved, skipped)
+    }
+    throw error
   }
   return { viewRevision, prompts, resolved, skipped }
 }
@@ -192,9 +218,13 @@ async function call(connection: ConnectionHandle, endpoint: string, payload: unk
   }
   if (!result.ok) {
     const failure = parseErrorView(result.error)
+    const mutation = endpoint === 'worktreeRootsCleanup' ? endpoint
+      : endpoint === 'worktreePromptResolve' && payload && typeof payload === 'object' &&
+        'action' in payload && payload.action === 'add' ? 'worktreeAdd' : undefined
     throw failure === undefined
       ? new PanelError('unavailable', 'the host answered with an unreadable failure')
-      : new PanelError(failure.code, failure.message)
+      : new PanelError(failure.code, failure.message, undefined,
+        mutation && changeNotice(mutation, failure.code, result.error))
   }
   return result.value
 }

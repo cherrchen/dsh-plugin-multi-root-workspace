@@ -172,7 +172,19 @@ interface SessionState {
 }
 
 /** Unanswered `tool/call` records, by call id, so a result can name its tool. */
-type PendingCalls = Map<string, { readonly name: string; readonly arguments: string; readonly cwd: string | undefined; observedPath?: string }>
+type PtcReceipt = {
+  token?: symbol
+  success?: boolean
+}
+type PendingCalls = Map<string | PtcReceipt, {
+  readonly name: string
+  readonly arguments: string
+  readonly cwd: string | undefined
+  readonly sourceRequired?: boolean
+  readonly ptcIdentity?: string
+  outstanding: number
+  observedPath?: string
+}>
 
 /** One root's freshly rendered instruction text. */
 export interface RenderedRoot {
@@ -256,6 +268,13 @@ let scopeCapWarned = false
  * live Session object keeps the shared state.
  */
 const sessionObjectsByRoot = new WeakMap<Context, Map<string, WeakRef<object>>>()
+
+// Event-only producers cannot prove reuse. A closed fallback never reopens
+// when the row reloads over a live Session.
+const MAX_EVENT_ONLY_PTC_IDS = 512
+const legacyPtc = new WeakMap<object, Set<string> | null>()
+// A call dropped at the shared pending limit cannot be proven unseen later.
+const sourceRequiredAfterDrop = new WeakSet<object>()
 
 /**
  * Compose the model-facing message body for one batch of changes.
@@ -446,7 +465,65 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     recordOpsEvidence(call.session, key ?? `ops-incomplete:${call.kind}:${call.callId}`, false, [])
   }
-  aroundTool(ctx, (exec, next) => executions.run(exec, () => runLive(exec, next)))
+  // Both PTC log events run inside the parent waterfall. Its execution
+  // token identifies a single dispatch, unlike the model-supplied call ID.
+  const parents = new WeakMap<ToolCaller, {
+    session: object
+    token: symbol
+    calls: PendingCalls
+    children: Map<string, PtcReceipt>
+  }>()
+  const receipts = new WeakMap<ToolCaller, PtcReceipt>()
+  const parentToken = (child: ToolCaller) => record(child.parent) ? child.parent['token'] : child.parent
+  const tokenOf = (exec: ToolCaller): unknown => exec.token
+  const sameArguments = (exec: ToolCaller, logged: string) => {
+    try { return JSON.stringify(exec.arguments) === logged } catch { return false }
+  }
+  const requireLivePtc = (session: object, calls: PendingCalls) => {
+    if (legacyPtc.get(session) === null) return
+    legacyPtc.set(session, null)
+    for (const key of calls.keys()) {
+      if (typeof key === 'string' && key.startsWith('ptc:')) calls.delete(key)
+    }
+  }
+  const rootId = (exec: ToolCaller) => 'rootCallId' in exec ? exec.rootCallId : undefined
+
+  aroundTool(ctx, async (exec, next) => {
+    const outer = executions.getStore()
+    const session = exec.agent?.session
+    const token = tokenOf(exec)
+    if (outer && exec.parent !== undefined) {
+      const frame = parents.get(outer)
+      const receipt = frame?.children.get('ptc:' + exec.callId)
+      const call = receipt && frame?.calls.get(receipt)
+      if (frame && receipt && call) {
+        if (receipt.token !== undefined || session !== frame.session || exec.agent !== outer.agent ||
+          parentToken(exec) !== frame.token || typeof token !== 'symbol' || token === frame.token ||
+          rootId(exec) !== rootId(outer) || call.name !== exec.name || !sameArguments(exec, call.arguments)) {
+          frame.calls.delete(receipt)
+        } else {
+          receipt.token = token
+          receipts.set(exec, receipt)
+        }
+      }
+    }
+    const dispatch = () => executions.run(exec, () => runLive(exec, next))
+    if (!session || exec.name !== 'run_code') return await dispatch()
+    const calls: PendingCalls = callsBySession.get(session) ?? new Map()
+    callsBySession.set(session, calls)
+    // Never reinterpret detached log events as an event-only first use.
+    requireLivePtc(session, calls)
+    if (typeof token !== 'symbol') return await dispatch()
+    const children = new Map<string, PtcReceipt>()
+    parents.set(exec, { session, token, calls, children })
+    try {
+      return await dispatch()
+    } finally {
+      parents.delete(exec)
+      for (const receipt of children.values()) calls.delete(receipt)
+      children.clear()
+    }
+  })
   const runLive = async (exec: ToolCaller, next: () => Promise<unknown>): Promise<unknown> => {
     const agent = exec.agent
     const bare = exec.name.startsWith('ops_') ? exec.name.slice(4) : ''
@@ -500,6 +577,17 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
   const onResult = ctx.on as unknown as (name: string, callback: (exec: ToolCaller, result: unknown) => void, options: { global: boolean }) => unknown
   onResult.call(ctx, 'tools/result', (exec, result) => {
+    const receipt = receipts.get(exec)
+    if (receipt) {
+      const outer = executions.getStore()
+      const frame = outer && parents.get(outer)
+      const pending = frame?.calls.get(receipt)
+      receipt.success = !!frame && !!pending && receipt.success === undefined && frame.token === parentToken(exec) &&
+        receipt.token === tokenOf(exec) && frame.session === exec.agent?.session && exec.agent === outer?.agent &&
+        frame.children.get('ptc:' + exec.callId) === receipt && !exec.signal?.aborted &&
+        pending.name === exec.name && sameArguments(exec, pending.arguments) && record(result) && result['isError'] === false
+      if (!receipt.success) frame?.calls.delete(receipt)
+    }
     const call = removeEntry(keyOf(exec))
     if (call === undefined) return
     if (call.mode !== opsCompatibilityToken(ctx)) return
@@ -577,8 +665,16 @@ export function apply(ctx: Context, config: Config = {}): void {
   }, { global: true })
   onDispose.call(ctx, 'session/disposed', (session: object) => {
     for (const [key, call] of [...opsLive]) if (call.session === session) removeEntry(key)
-    knownSessionObjects.delete(instructionActivitySessionId(session))
-    activityFeature.resumeSession(instructionActivitySessionId(session))
+    callsBySession.delete(session)
+    legacyPtc.delete(session)
+    sourceRequiredAfterDrop.delete(session)
+    states.delete(session)
+    liveEventCounts.delete(session)
+    const id = instructionActivitySessionId(session)
+    if (knownSessionObjects.get(id)?.deref() === session) {
+      knownSessionObjects.delete(id)
+      activityFeature.resumeSession(id)
+    }
   }, { global: true })
   ctx.effect(() => () => {
     disposed = true
@@ -587,10 +683,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     // not dispose activity/evidence state still used by the root or other rows.
   })
   const stateOf = (session: object): SessionState => {
+    // A pre-step can create delivery state before the first tool event.
+    // Register activity ownership independently of that delivery state.
     const existing = states.get(session)
-    if (existing !== undefined) return existing
-    const created: SessionState = { scopes: new Map(), provenanceRoots: new Set(), touched: new Set(), worked: new Set(), liveOpsEvidence: new Map() }
-    states.set(session, created)
     // A fresh Session object is a fresh package activity lifetime even if its
     // id was reused after resume/disposal; reloading over the same live object
     // keeps the shared state.
@@ -599,8 +694,52 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (known !== undefined && known.deref() !== session) {
       activityFeature.resumeSession(sessionId)
     }
-    knownSessionObjects.set(sessionId, new WeakRef(session))
+    if (known?.deref() !== session) knownSessionObjects.set(sessionId, new WeakRef(session))
+    if (existing !== undefined) return existing
+    const created: SessionState = { scopes: new Map(), provenanceRoots: new Set(), touched: new Set(), worked: new Set(), liveOpsEvidence: new Map() }
+    states.set(session, created)
     return created
+  }
+
+  const ptcIdentity = (data: unknown) => {
+    if (!record(data) || typeof data['rootCallId'] !== 'string' || typeof data['parentCallId'] !== 'string' ||
+      typeof data['name'] !== 'string' || !('arguments' in data)) return undefined
+    return JSON.stringify([data['rootCallId'], data['parentCallId'], data['name'], data['arguments']])
+  }
+
+  const ptcKey = (session: object, calls: PendingCalls, id: string, start: boolean, data: unknown) => {
+    const outer = executions.getStore()
+    if (!outer) {
+      const seen = legacyPtc.get(session)
+      if (seen === null) return
+      if (!start) return id
+      const history = seen ?? new Set<string>()
+      if (history.has(id)) {
+        calls.delete(id)
+        return
+      }
+      if (history.size >= MAX_EVENT_ONLY_PTC_IDS) {
+        requireLivePtc(session, calls)
+        ctx.logger.warn('multi-root instructions: event-only PTC history full; subsequent PTC activity requires a live parent')
+        return
+      }
+      history.add(id)
+      legacyPtc.set(session, history)
+      return id
+    }
+    const frame = parents.get(outer)
+    if (!frame || disposed || frame.calls !== calls || frame.session !== session || outer.agent?.session !== session ||
+      outer.signal?.aborted || frame.token !== tokenOf(outer) || !record(data) ||
+      outer.callId !== data['parentCallId'] || rootId(outer) !== data['rootCallId']) return
+    const prior = frame.children.get(id)
+    if (!start) return prior?.success === true && data['isError'] === false && data['error'] === undefined ? prior : undefined
+    if (prior) {
+      calls.delete(prior)
+      return
+    }
+    const receipt: PtcReceipt = {}
+    frame.children.set(id, receipt)
+    return receipt
   }
 
   // The session log is the only seam that carries tool activity without
@@ -609,57 +748,62 @@ export function apply(ctx: Context, config: Config = {}): void {
   // directory the session has worked in.
   ctx.on('session/event', (session, event) => {
     liveEventCounts.set(session, (liveEventCounts.get(session) ?? 0) + 1)
-    const pendingCalls = callsBySession.get(session) ?? new Map()
-    callsBySession.set(session, pendingCalls)
     const ptc = ptcFileActivity(event)
+    if (!ptc && event.type !== 'tool/call' && event.type !== 'tool/result') return
+    const pendingCalls: PendingCalls = callsBySession.get(session) ?? new Map()
+    callsBySession.set(session, pendingCalls)
+    const sessionId = instructionActivitySessionId(session)
     if (event.type === 'tool/call' || ptc?.kind === 'start') {
-      if (pendingCalls.size >= MAX_PENDING_CALLS) {
-        const oldest = pendingCalls.keys().next()
-        if (!oldest.done) pendingCalls.delete(oldest.value)
-      }
-      const call = ptc?.kind === 'start' ? {callId:ptc.id,name:ptc.name,arguments:ptc.arguments} : event.type === 'tool/call' ? event.data : undefined
-      if (call !== undefined && typeof call.callId === 'string' && typeof call.name === 'string') {
-        stateOf(session)
-        const cwd = effectiveDirectory(ctx, session)
-        pendingCalls.set(call.callId, { name: call.name, arguments: call.arguments, cwd })
-        activityFeature.recordToolCall({
-          callId: call.callId,
-          tool: call.name,
+      const call = ptc?.kind === 'start' ? { callId: ptc.id, name: ptc.name, arguments: ptc.arguments }
+        : event.type === 'tool/call' ? event.data : undefined
+      if (!call || typeof call.callId !== 'string' || typeof call.name !== 'string') return
+      const key = ptc ? ptcKey(session, pendingCalls, ptc.id, true, event.data) : 'tool:' + call.callId
+      if (key === undefined) return
+      stateOf(session)
+      const cwd = effectiveDirectory(ctx, session)
+      const prior = pendingCalls.get(key)
+      const identity = ptc ? ptcIdentity(event.data) : undefined
+      if (ptc) {
+        if (identity === undefined || pendingCalls.size >= MAX_PENDING_CALLS) return
+      } else {
+        if (!prior && pendingCalls.size >= MAX_PENDING_CALLS) {
+          sourceRequiredAfterDrop.add(session)
+          return
+        }
+        const input = {
+          callId: call.callId, tool: call.name, seq: event.seq, sessionId,
           ...(typeof call.arguments === 'string' ? { arguments: call.arguments } : { args: call.arguments }),
           ...(cwd === undefined ? {} : { cwd }),
-          sessionId: instructionActivitySessionId(session),
-        })
+        }
+        const recorded = activityFeature.recordToolCall(input)
+        if (!recorded.ok || !recorded.value.accepted) return
+        if (prior) {
+          prior.outstanding++
+          return
+        }
       }
+      pendingCalls.set(key, { name: call.name, arguments: call.arguments, cwd, outstanding: 1,
+        ...(identity === undefined ? { sourceRequired: sourceRequiredAfterDrop.has(session) } : { ptcIdentity: identity }) })
       return
     }
     if (event.type !== 'tool/result' && ptc?.kind !== 'end') return
-    const callId = ptc?.kind === 'end' ? ptc.id : event.type === 'tool/result' ? event.data.message.source.callId : ''
-    const call = pendingCalls.get(callId)
-    pendingCalls.delete(callId)
-    if (call === undefined) return
-    stateOf(session)
-    const sessionId = instructionActivitySessionId(session)
-    // The accepted ContextFeature decides failure and tool whitelist for both
-    // release failure spellings; failed or non-file tools never touch a path.
-    const outcome = ptc?.kind === 'end'
-      ? activityFeature.recordToolResult({
-          callId,
-          tool: call.name,
-          arguments: call.arguments,
-          isError: ptc.failed,
-          ...(call.observedPath === undefined ? {} : { path: call.observedPath }),
-          ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
-          sessionId,
-        })
-      : activityFeature.recordToolEvent({
-          ...event,
-          tool: call.name,
-          arguments: call.arguments,
-          ...(call.observedPath === undefined ? {} : { path: call.observedPath }),
-          ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
-          sessionId,
-        })
-    if (!outcome.ok || !outcome.value.touched || outcome.value.path === undefined) return
+    const key = ptc?.kind === 'end' ? ptcKey(session, pendingCalls, ptc.id, false, event.data)
+      : event.type === 'tool/result' ? 'tool:' + event.data.message.source.callId : undefined
+    if (key === undefined) return
+    const call = pendingCalls.get(key)
+    if (!call || (ptc && call.ptcIdentity !== ptcIdentity(event.data))) return
+    if (call.sourceRequired && event.sourceEventSeqs === undefined) return
+    // Only a unique, matched PTC pair enters the direct activity path.
+    // Ordinary results retain the Host's sourceEventSeqs for ContextFeature.
+    const outcome = activityFeature.recordToolEvent({
+      ...(ptc?.kind === 'end' ? { phase: 'result' as const, isError: ptc.failed } : event),
+      tool: call.name, arguments: call.arguments, sessionId,
+      ...(call.observedPath === undefined ? {} : { path: call.observedPath }),
+      ...(call.cwd === undefined ? {} : { cwd: call.cwd }),
+    })
+    if (!outcome.ok || (!ptc && !outcome.value.accepted)) return
+    if (--call.outstanding === 0) pendingCalls.delete(key)
+    if (!outcome.value.touched || outcome.value.path === undefined) return
     const path = outcome.value.path
     const state = stateOf(session)
     const absolute = isAbsolute(path) ? path : call.cwd === undefined ? undefined : resolve(call.cwd, path)
@@ -680,11 +824,19 @@ export function apply(ctx: Context, config: Config = {}): void {
       knownRoots(session) { return [...(states.get(session)?.provenanceRoots ?? [])] },
       async snapshot(agent, roots, target, signal, pending) {
         const modeToken = opsCompatibilityToken(scope)
+        // Disabled has no token. A complete off/on/off cycle still invalidates this read.
+        const generation = scope.get('multiRootOpsCompatibility')?.status().generation
+        const checkGeneration = () => {
+          if (opsCompatibilityToken(scope) !== modeToken ||
+            scope.get('multiRootOpsCompatibility')?.status().generation !== generation) {
+            throw new Error('review-context: OPS compatibility changed during the snapshot; retry')
+          }
+        }
         // Registry identity is the Session origin; the effective cwd is only
         // the relative base and must never re-key the root table (ADR-0012).
         const origin = originDirectory(scope, agent.session) ?? scope.sandboxPolicy.resolve({ session: agent.session }).workspaceRoot
         const snapshot = await withRegistryRead(scope, origin, 'instructions', async () => {
-        if (opsCompatibilityToken(scope) !== modeToken) throw new Error('review-context: OPS compatibility changed during the snapshot; retry')
+        checkGeneration()
         const allowed = new Set(scope.multiRootScope.scopeOf(origin))
         roots = roots.filter(root => allowed.has(root))
         signal.throwIfAborted()
@@ -752,10 +904,10 @@ export function apply(ctx: Context, config: Config = {}): void {
         signal.throwIfAborted()
         // Metadata counts too, and no partial constraint is ever returned.
         if (Buffer.byteLength(JSON.stringify(result), 'utf8') > maxBytes) throw new Error('review-context: instruction budget exceeded')
-        if (opsCompatibilityToken(scope) !== modeToken) throw new Error('review-context: OPS compatibility changed during the snapshot; retry')
+        checkGeneration()
         return result
         })
-        if (opsCompatibilityToken(scope) !== modeToken) throw new Error('review-context: OPS compatibility changed during the snapshot; retry')
+        checkGeneration()
         return snapshot
       },
     })
@@ -774,8 +926,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
       if (FILE_TOUCH_TOOL_NAMES[exec.name] !== true) return
       const calls = callsBySession.get(exec.agent.session)
-      const call = calls?.get(exec.callId) ?? calls?.get(`ptc:${exec.callId}`)
-      if (call !== undefined) call.observedPath = scope.fs.processPath(target)
+      const key = exec.parent === undefined ? 'tool:' + exec.callId : receipts.get(exec)
+      const call = key === undefined ? undefined : calls?.get(key)
+      if (call?.name === exec.name && call.outstanding === 1) call.observedPath = scope.fs.processPath(target)
     }, { global: true })
     scope.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
       const decision = await next()

@@ -76,7 +76,7 @@ it('initializes and pools real stdio servers independently for the primary and a
     if (repeat.kind !== 'hover') throw new Error('expected hover')
     expect(JSON.parse(repeat.hover!.contents).pid).toBe(second.pid)
     ctx.multiRootScope.setAdditionalRoots(fixture.workspace, [])
-    await expect(query('../out/same.ts')).rejects.toThrow('outside the workspace')
+    await expect(query('../out/same.ts')).rejects.toMatchObject({ code: 'lsp-workspace-unproven' })
   } finally { await ctx.fiber.dispose(); fixture.dispose() }
 })
 
@@ -177,7 +177,7 @@ describe('real stdio servers across session origins and edge roots', () => {
       // The scope reports redirected and withholds the grant: the old path must
       // not be routed to the replacement directory's server.
       await expect(ctx.lsp.query({ workspaceRoot: fixture.workspace, filePath: join(fixture.outside, 'same.ts'), operation: 'hover', position: { line: 0, character: 0 } }))
-        .rejects.toThrow('outside the workspace')
+        .rejects.toMatchObject({ code: 'lsp-workspace-unproven' })
     } finally { await ctx.fiber.dispose(); fixture.dispose() }
   })
 

@@ -32,6 +32,7 @@ import {
   samePath,
   sameScopeIdentity,
   selectSessionInput,
+  sessionKeyOf,
   withinRoot,
   type ContextFsPort,
 } from './context-shared.ts'
@@ -131,6 +132,7 @@ export type LspRouter = Readonly<{
   dispose(): void
 }>
 
+type Diagnostic = { readonly binding: LspBinding; readonly order: number }
 type PendingQuery = { readonly controller: AbortController }
 
 function requestOf(origin: OriginRef, operation: string): FeatureAdmissionRequest {
@@ -154,7 +156,10 @@ function routeKey(sessionKey: string, kind: 'primary' | 'additional', rootId: Id
 /** Create a gated LSP workspace router. */
 export function createLspRouter(options: LspRouterOptions): LspRouter {
   const nowMono = options.nowMonoMs ?? defaultNowMono
-  const bindingsMap = new Map<string, LspBinding>()
+  const successful = new Map<string, Diagnostic>()
+  const tentative = new Set<Diagnostic>()
+  const unpublished = new Set<Diagnostic>()
+  let sequence = 0
   const pending = new Set<PendingQuery>()
   let disposed = false
 
@@ -226,17 +231,17 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
     return row === undefined || row.state === 'available'
   }
 
-  function purgeBindings(scope: FeatureScope, sessionKey?: string): void {
-    for (const [key, binding] of bindingsMap) {
-      if (sessionKey !== undefined && binding.sessionKey !== sessionKey) continue
-      if (binding.kind === 'primary') {
-        if (!samePath(binding.workspaceRoot, scope.primaryRoot, scope.platform)) bindingsMap.delete(key)
-        continue
-      }
-      const root = scope.roots.find(entry => entry.id === binding.rootId && samePath(entry.path, binding.rootPath, scope.platform))
-      if (root === undefined || root.incarnation !== binding.rootIncarnation || !registeredAvailable(scope, root.id)) {
-        bindingsMap.delete(key)
-      }
+  // Capture identities before awaiting a projection. A delayed callback
+  // cannot revoke a replacement published while that read was pending.
+  function observed(session: string): Diagnostic[] {
+    return [...successful.values(), ...tentative, ...unpublished].filter(row => row.binding.sessionKey.startsWith(session + '\u0000'))
+  }
+
+  function purgeBindings(scope: FeatureScope, sessionKey: string, known: readonly Diagnostic[]): void {
+    for (const row of known) {
+      const { binding } = row
+      if (binding.sessionKey !== sessionKey || scope.authority !== 'available' ||
+        binding.scopeIncarnation !== scope.incarnation || !bindingStillCurrent(binding, scope)) forget(row)
     }
   }
 
@@ -247,6 +252,13 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
       && samePath(root.path, binding.workspaceRoot, scope.platform)
   }
 
+  function deliveryCurrent(initial: FeatureScope, current: FeatureScope, binding: LspBinding): boolean {
+    return current.authority === 'available' && binding.scopeIncarnation === current.incarnation &&
+      initial.revision === current.revision && initial.effectiveCwd === current.effectiveCwd &&
+      initial.mode === current.mode && initial.sessionMode === current.sessionMode &&
+      sameScopeIdentity(initial, current) && bindingStillCurrent(binding, current)
+  }
+
   interface ComputeRouteInput {
     readonly input: LspRouteInput
     readonly scope: FeatureScope
@@ -255,10 +267,9 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
     readonly budget: Budget
   }
 
-  async function computeRoute({ input, scope, sessionKey, origin, budget }: ComputeRouteInput): Promise<Result<LspWorkspaceRoute>> {
-    const checked = checkBudgetNow(budget, nowMono)
+  async function computeRoute({ input, scope, sessionKey, origin, budget }: ComputeRouteInput): Promise<Result<{ route: LspWorkspaceRoute; binding: LspBinding; lexicalAbsolute: string }>> {
+    const checked = available(input, budget)
     if (!checked.ok) return checked
-    purgeBindings(scope, sessionKey)
     if (typeof input.filePath !== 'string' || input.filePath.length === 0) {
       return fail(LSP_ROUTE_ERROR_CODES.workspaceUnproven, 'the LSP request has no file path to route')
     }
@@ -273,6 +284,8 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
       ? normalizeAbsolutePath(filePath, platform)
       : resolvePath(cwd, filePath, platform)
     const canonicalFile = await canon(lexicalAbsolute)
+    const canonicalFileBudget = available(input, budget)
+    if (!canonicalFileBudget.ok) return canonicalFileBudget
     if (canonicalFile === undefined) {
       return fail(LSP_ROUTE_ERROR_CODES.workspaceUnproven, `cannot prove the workspace for ${filePath}`)
     }
@@ -287,6 +300,8 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
     const matches: Match[] = []
     const unprovenRootDirs: string[] = []
     const canonicalPrimary = await canon(scope.primaryRoot)
+    const canonicalPrimaryBudget = available(input, budget)
+    if (!canonicalPrimaryBudget.ok) return canonicalPrimaryBudget
     if (canonicalPrimary === undefined) {
       if (withinRoot(scope.primaryRoot, lexicalAbsolute, platform) || withinRoot(scope.primaryRoot, canonicalFile, platform)) {
         unprovenRootDirs.push(scope.primaryRoot)
@@ -306,6 +321,8 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
     for (const root of scope.roots) {
       if (!registeredAvailable(scope, root.id)) continue
       const canonicalRoot = await canon(root.path)
+      const canonicalRootBudget = available(input, budget)
+      if (!canonicalRootBudget.ok) return canonicalRootBudget
       if (canonicalRoot === undefined || !samePath(canonicalRoot, root.path, platform)) {
         if (withinRoot(root.path, lexicalAbsolute, platform) || (canonicalRoot !== undefined && withinRoot(canonicalRoot, canonicalFile, platform))) {
           unprovenRootDirs.push(root.path)
@@ -387,8 +404,43 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
       absolutePath: canonicalFile,
       relativePath: relative,
     }
-    bindingsMap.set(routeKey(sessionKey, top.kind, top.rootId), binding)
-    return ok(route)
+    return ok({ route, binding, lexicalAbsolute })
+  }
+
+  function keyOf(binding: LspBinding) {
+    return routeKey(binding.sessionKey, binding.kind, binding.rootId)
+  }
+
+  function remember(binding: LspBinding, order: number): void {
+    const key = keyOf(binding)
+    const previous = successful.get(key)
+    if (!previous || previous.order < order) successful.set(key, { binding, order })
+  }
+
+  function forget(row: Diagnostic): void {
+    unpublished.delete(row)
+    tentative.delete(row)
+    const key = keyOf(row.binding)
+    if (successful.get(key) === row) successful.delete(key)
+  }
+
+  // A refusal before the callback (or after a successful callback) can
+  // withdraw an entire observation. Never remove a concurrent replacement.
+  async function admitRoute<T>(request: FeatureAdmissionRequest, budget: Budget,
+    body: (context: FeatureGateContext) => Promise<Result<T>>): Promise<Result<T>> {
+    const key = sessionKeyOf(request.origin)
+    const known = observed(request.origin.session)
+    let refusedByBody = false
+    const result = await options.gate.run(request, budget, async context => {
+      purgeBindings(context.scope, key, known)
+      const candidate = await body(context)
+      refusedByBody = !candidate.ok
+      return candidate
+    })
+    if (!result.ok && !refusedByBody && result.error.code !== 'timeout' && result.error.code !== 'cancelled') {
+      for (const row of known) if (row.binding.sessionKey === key && successful.get(keyOf(row.binding)) === row) forget(row)
+    }
+    return result
   }
 
   function selectOrigin(input: LspRouteInput): Readonly<{ origin: OriginRef; sessionKey: string; sessionId: string }> | undefined {
@@ -396,56 +448,105 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
     const origin = input.origin ?? selection?.origin ?? options.origin
     if (origin === undefined) return undefined
     const sessionId = input.sessionId ?? selection?.sessionId ?? options.sessionId ?? origin.session
-    return { origin, sessionId, sessionKey: `${origin.session}\u0000${origin.epoch}\u0000${origin.hostRun}` }
+    return { origin, sessionId, sessionKey: sessionKeyOf(origin) }
+  }
+
+  function available(input: LspRouteInput, budget: Budget) {
+    if (disposed || isSignalAborted(input.signal)) return fail<never>('cancelled', 'the LSP request was cancelled')
+    return checkBudgetNow(budget, nowMono)
   }
 
   async function route(input: LspRouteInput): Promise<Result<LspWorkspaceRoute>> {
     if (disposed) return fail('cancelled', 'the LSP router is disposed')
+    const order = ++sequence
+    const budget = budgetFor(input)
     if (!await configAvailable()) {
       return fail(LSP_ROUTE_ERROR_CODES.configMissing, 'no LSP configuration is available for this workspace')
     }
     const selected = selectOrigin(input)
     if (selected === undefined) return fail('origin-required', 'LSP routing requires a Session origin')
-    if (isSignalAborted(input.signal)) return fail('cancelled', 'the LSP route request was cancelled')
-    const budget = budgetFor(input)
-    return await options.gate.run(requestOf(selected.origin, 'lsp.route'), budget, async (context: FeatureGateContext) => {
-      if (disposed) return fail('cancelled', 'the LSP router is disposed')
-      const computed = await computeRoute({ input, scope: context.scope, sessionKey: selected.sessionKey, origin: selected.origin, budget })
+    const configured = available(input, budget)
+    if (!configured.ok) return configured
+    const admitted = await admitRoute(requestOf(selected.origin, 'lsp.route'), budget, async ({ scope }) => {
+      const computed = await computeRoute({ input, scope, sessionKey: selected.sessionKey, origin: selected.origin, budget })
       if (!computed.ok) return computed
-      if (isSignalAborted(input.signal)) return fail('cancelled', 'the LSP route request was cancelled')
-      return computed
+      return ok({ ...computed.value, scope })
     })
+    if (!admitted.ok) return admitted
+    const ready = available(input, budget)
+    if (!ready.ok) return ready
+    const { scope, binding, route } = admitted.value
+    // Managed routing has no generic probe. Re-enter the same read after
+    // path resolution and accept only the original candidate.
+    const row = { binding, order }
+    unpublished.add(row)
+    try {
+      const known = observed(selected.origin.session)
+      const checked = await options.gate.run(requestOf(selected.origin, 'lsp.route'), budget, async current => {
+        purgeBindings(current.scope, selected.sessionKey, known)
+        return ok(deliveryCurrent(scope, current.scope, binding))
+      })
+      const remaining = available(input, budget)
+      if (!remaining.ok) return remaining
+      if (!checked.ok) return checked
+      if (!checked.value || !unpublished.has(row)) return fail(LSP_ROUTE_ERROR_CODES.stale, 'the LSP route changed')
+      remember(binding, order)
+      return ok(route)
+    } finally { unpublished.delete(row) }
   }
 
   async function query(input: LspRouteInput): Promise<Result<LspQueryOutcome>> {
     if (disposed) return fail('cancelled', 'the LSP router is disposed')
+    const order = ++sequence
+    const budget = budgetFor(input)
     if (!await configAvailable()) {
       return fail(LSP_ROUTE_ERROR_CODES.configMissing, 'no LSP configuration is available for this workspace')
     }
+    const enabled = available(input, budget)
+    if (!enabled.ok) return enabled
     if (!await providerAvailable() || options.query === undefined) {
       return fail(LSP_ROUTE_ERROR_CODES.providerAbsent, 'no LSP query provider is available')
     }
     const selected = selectOrigin(input)
     if (selected === undefined) return fail('origin-required', 'LSP query requires a Session origin')
-    if (isSignalAborted(input.signal)) return fail('cancelled', 'the LSP query was cancelled')
-    const budget = budgetFor(input)
+    const configured = available(input, budget)
+    if (!configured.ok) return configured
     const lifecycle: PendingQuery = { controller: new AbortController() }
+    let diagnostic: Diagnostic | undefined
     pending.add(lifecycle)
     const merged = mergeSignals([budget.signal, input.signal, lifecycle.controller.signal])
     try {
+      const initialRows = observed(selected.origin.session)
       const admitted = await options.gate.run(requestOf(selected.origin, 'lsp.query'), budget, async (context: FeatureGateContext) => {
-        if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
-        const checked = checkBudgetNow(budget, nowMono)
-        if (!checked.ok) return checked
+        purgeBindings(context.scope, selected.sessionKey, initialRows)
         const computed = await computeRoute({ input, scope: context.scope, sessionKey: selected.sessionKey, origin: selected.origin, budget })
         if (!computed.ok) return computed
-        if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
+        const ready = available(input, budget)
+        if (!ready.ok) return ready
+        // Keep dispatch in the original query frame. The observation may
+        // veto it, never authorize a new target or publish a pending route.
+        const candidateRow = { binding: computed.value.binding, order }
+        diagnostic = candidateRow
+        unpublished.add(candidateRow)
+        const known = observed(selected.origin.session)
+        const current = await options.gate.probe(selected.origin)
+        if (current.ok) purgeBindings(current.value, selected.sessionKey, known)
+        const remaining = available(input, budget)
+        if (!remaining.ok) return remaining
+        if (!current.ok) return current
+        if (!unpublished.delete(candidateRow) || !deliveryCurrent(context.scope, current.value, candidateRow.binding)) {
+          return fail(LSP_ROUTE_ERROR_CODES.stale, 'the LSP workspace changed before dispatch')
+        }
         if (options.query === undefined) {
           return fail(LSP_ROUTE_ERROR_CODES.providerAbsent, 'no LSP query provider is available')
         }
+        // The visible mapping is a diagnostic, not the per-query receipt.
+        // Another file in the same workspace can be in flight concurrently.
+        const { binding, route, lexicalAbsolute } = computed.value
+        tentative.add(candidateRow)
         let rawResult: unknown
         try {
-          rawResult = await options.query(computed.value.request, merged.signal, computed.value)
+          rawResult = await options.query(route.request, merged.signal, route)
         } catch (error) {
           if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
           return fail('lsp-query-failed', errorMessage(error))
@@ -453,26 +554,33 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
         if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
         if (isResultLike(rawResult)) {
           if (!rawResult.ok) return fail(rawResult.error.code, rawResult.error.message)
-          return ok({ scope: context.scope, route: computed.value, request: computed.value.request, result: rawResult.value })
+          return ok({ scope: context.scope, route, binding, lexicalAbsolute, request: route.request, result: rawResult.value })
         }
-        return ok({ scope: context.scope, route: computed.value, request: computed.value.request, result: rawResult })
+        return ok({ scope: context.scope, route, binding, lexicalAbsolute, request: route.request, result: rawResult })
       })
       if (!admitted.ok) return admitted
+      const deliveryRows = observed(selected.origin.session)
       const delivered = await options.gate.run(requestOf(selected.origin, 'lsp.query.deliver'), budget, async (context: FeatureGateContext) => {
+        purgeBindings(context.scope, selected.sessionKey, deliveryRows)
         if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
         const checked = checkBudgetNow(budget, nowMono)
         if (!checked.ok) return checked
-        if (!sameScopeIdentity(admitted.value.scope, context.scope)) {
-          purgeBindings(context.scope, selected.sessionKey)
+        if (!deliveryCurrent(admitted.value.scope, context.scope, admitted.value.binding)) {
           return fail(LSP_ROUTE_ERROR_CODES.stale, 'the LSP result was dropped because the workspace scope changed')
         }
-        purgeBindings(context.scope, selected.sessionKey)
         const routeValue = admitted.value.route
-        const binding = bindingsMap.get(routeKey(selected.sessionKey, routeValue.kind, routeValue.rootId))
-        if (binding === undefined || !bindingStillCurrent(binding, context.scope)
-          || binding.scopeIncarnation !== context.scope.incarnation
-          || !samePath(binding.absolutePath, routeValue.absolutePath, context.scope.platform)) {
-          bindingsMap.delete(routeKey(selected.sessionKey, routeValue.kind, routeValue.rootId))
+        const { binding, lexicalAbsolute } = admitted.value
+        // A symlink may change workspaces without a membership revision.
+        // Re-resolve the original spelling, not just the provider's target.
+        const file = await canon(lexicalAbsolute)
+        const resolved = available(input, budget)
+        if (!resolved.ok) return resolved
+        const root = await canon(binding.rootPath)
+        if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
+        const remaining = checkBudgetNow(budget, nowMono)
+        if (!remaining.ok) return remaining
+        if (!root || !samePath(binding.rootPath, root, context.scope.platform) ||
+          !file || !samePath(binding.absolutePath, file, context.scope.platform)) {
           return fail(LSP_ROUTE_ERROR_CODES.stale, 'the LSP result was dropped because the workspace binding is no longer current')
         }
         return ok({
@@ -483,8 +591,25 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
         })
       })
       if (!delivered.ok) return delivered
+      if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
+      // Delivery admission precedes asynchronous path resolution. A final
+      // observation can veto that admission, never grant or refresh it.
+      const beforeProbe = checkBudgetNow(budget, nowMono)
+      if (!beforeProbe.ok) return beforeProbe
+      const finalRows = observed(selected.origin.session)
+      const current = await options.gate.probe(selected.origin)
+      if (current.ok) purgeBindings(current.value, selected.sessionKey, finalRows)
+      if (disposed || merged.signal.aborted) return fail('cancelled', 'the LSP query was cancelled')
+      const remaining = checkBudgetNow(budget, nowMono)
+      if (!remaining.ok) return remaining
+      if (!current.ok) return current
+      if (!diagnostic || !tentative.has(diagnostic) || !deliveryCurrent(admitted.value.scope, current.value, admitted.value.binding)) {
+        return fail(LSP_ROUTE_ERROR_CODES.stale, 'the LSP workspace changed during delivery')
+      }
+      remember(admitted.value.binding, order)
       return ok(delivered.value)
     } finally {
+      if (diagnostic) forget(diagnostic)
       pending.delete(lifecycle)
       merged.dispose()
     }
@@ -492,14 +617,27 @@ export function createLspRouter(options: LspRouterOptions): LspRouter {
 
   function bindings(input?: string | Readonly<{ sessionId?: string; origin?: OriginRef }>): readonly LspBinding[] {
     const sessionId = typeof input === 'string' ? input : input?.sessionId ?? input?.origin?.session
-    const result = [...bindingsMap.values()]
+    // A pending query is visible only when there is no successful mapping.
+    const visible = new Map(successful)
+    for (const row of tentative) {
+      const key = keyOf(row.binding)
+      if (!visible.has(key)) visible.set(key, row)
+    }
+    const result = [...visible.values()].map(row => row.binding)
+    if (typeof input === 'object' && input.origin) {
+      if (sessionId !== input.origin.session) return []
+      const key = sessionKeyOf(input.origin)
+      return result.filter(binding => binding.sessionKey === key)
+    }
     if (sessionId === undefined) return result
     return result.filter(binding => binding.sessionKey.startsWith(`${sessionId}\u0000`))
   }
 
   function dispose(): void {
     disposed = true
-    bindingsMap.clear()
+    successful.clear()
+    unpublished.clear()
+    tentative.clear()
     for (const entry of pending) entry.controller.abort()
     pending.clear()
   }

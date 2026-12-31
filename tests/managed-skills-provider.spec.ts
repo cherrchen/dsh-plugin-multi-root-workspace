@@ -140,6 +140,17 @@ describe.each(['native', 'enhanced'])('managed Skills on DSH (%s launch fixture)
     expect(port.consumeBatch).toHaveBeenCalledOnce()
   })
 
+  it('tracks same-name direct model reads across two grants until each is withdrawn', async () => {
+    const first = rows[0]!
+    expect((await stack.ctx.skills.get(first.internalId, { scope: agent }))?.content).toBe(first.content)
+    rows[0] = { ...first, content: 'replacement', rootIncarnation: 'next-grant' as Id }
+    expect((await stack.ctx.skills.get(first.internalId, { scope: agent }))?.content).toBe('replacement')
+    expect(JSON.stringify(await stack.preStep(agent))).toContain('previous instructions: left:review')
+    enabled = false
+    expect(JSON.stringify(await stack.preStep(agent))).toContain('previous instructions: left:review')
+    expect(JSON.stringify(await stack.preStep(agent))).not.toContain('no longer available')
+  })
+
   it('hands the decision to the waterfall before batch completion', async () => {
     rows = rows.map(row => ({ ...row, modelInvocable: false }))
     let finish!: () => void
@@ -384,6 +395,17 @@ describe.each(['native', 'enhanced'])('managed Skills on DSH (%s launch fixture)
     expect((await stack.snapshot(agent)).skills).toHaveLength(2)
     expect(changes).toHaveBeenCalledTimes(2)
     stop()
+  })
+
+  it('withdraws a direct model lookup even without a preceding catalog snapshot', async () => {
+    const row = rows[0]!
+    expect((await stack.ctx.skills.get(row.internalId, { scope: agent }))?.content).toBe('left BODY')
+    enabled = false
+    const notice = JSON.stringify(await stack.preStep(agent))
+    expect(notice).toContain('no longer available')
+    expect(notice).toContain(row.name)
+    expect(notice).not.toContain('right:review')
+    expect(JSON.stringify(await stack.preStep(agent))).not.toContain('no longer available')
   })
 
   it('drops a model result that arrives after release', async () => {

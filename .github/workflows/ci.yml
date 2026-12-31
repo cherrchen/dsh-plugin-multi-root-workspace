@@ -413,13 +413,17 @@ jobs:
             --case "$probe" --backend "$backend" --mode native --json > s66-evidence/cli-rc5.json
           node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs'
-          import { CERTIFICATION_ARTIFACTS } from './packages/distribution/src/internal/certification.ts'
+          import { assertCliProbe, currentRunnerEnvironment } from './scripts/ci/verify-s66-evidence.mjs'
+          import { activeManifestIssue, gitIdentity, manifestProvenanceIssue, readDualArtifactManifest, readSealedDirectory } from './scripts/lib/certification.mjs'
           const report = JSON.parse(readFileSync('s66-evidence/cli-rc5.json', 'utf8'))
-          for (const name of CERTIFICATION_ARTIFACTS) {
-            if (!report.records.some(r => r.artifactName === name && r.status === 'PASS' && r.runId)) {
-              throw new Error(`Missing sealed rc.5 probe for ${name}: ${report.reasons.join(', ')}`)
-            }
+          const root = process.cwd()
+          const identity = gitIdentity(root)
+          const pair = readDualArtifactManifest(root)
+          if (identity.testedCommit !== process.env.GITHUB_SHA || !pair ||
+            manifestProvenanceIssue(pair, identity) || activeManifestIssue(root, pair)) {
+            throw new Error('rc.5 CLI probe requires the active same-commit pair')
           }
+          assertCliProbe(process.platform, report, report.records?.length ? readSealedDirectory('.engineering/certification') : [], pair, currentRunnerEnvironment())
           JS
       - name: Run executable certification lanes honestly
         env:

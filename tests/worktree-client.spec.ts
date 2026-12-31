@@ -82,3 +82,94 @@ describe('worktree client request batching', () => {
     expect(calls[0]!.payload.promptIds).toEqual(['p0'])
   })
 })
+
+describe('managed Worktree receipts', () => {
+  const correlation = 'b19e8244-d1cd-4cc8-97a8-66666a9b1fab'
+  function failing(code: string, details: object) {
+    const connection = { rpc: { call: async () => ({ ok: false, error: { code, message: 'failed', details } }) } }
+    return createWorktreeClient(connection as unknown as ConnectionHandle)
+  }
+
+  it('preserves the original request for an unknown add or a committed cleanup', async () => {
+    await expect(failing('outcome-unknown', { correlation }).resolve('s', ['p'], 'add'))
+      .rejects.toMatchObject({ change: { state: 'unknown', request: correlation } })
+    await expect(failing('storage-unavailable', { correlation, committed: true }).cleanup('s', ['r']))
+      .rejects.toMatchObject({ change: { state: 'committed', request: correlation } })
+  })
+
+  it('keeps the current unknown request distinct from earlier commits in a batch', async () => {
+    const details = { correlation, committed: true }
+    await expect(failing('outcome-unknown', details).resolve('s', ['p', 'q'], 'add'))
+      .rejects.toMatchObject({ change: { state: 'unknown', request: correlation } })
+    await expect(failing('cancelled', details).cleanup('s', ['a', 'b']))
+      .rejects.toMatchObject({ change: { state: 'partial', reason: 'cancelled', request: correlation } })
+  })
+
+  it.each(['cancelled', 'outcome-unknown', 'unavailable', 'aborted'] as const)(
+    'retains confirmed and skipped rows across a 64+1 split on %s', async code => {
+      const controller = new AbortController()
+      const resolved = [{ id: 'p0', key: 'k', path: '/first', rootId: 'member' }]
+      const skipped = ids(64).slice(1).map(id => ({ id, code: 'worktree/prompt-stale' }))
+      const batches: number[] = []
+      const client = createWorktreeClient({ rpc: {
+        async call(_channel: string, _endpoint: string, payload: RecordedCall['payload']) {
+          batches.push(payload.promptIds.length)
+          if (batches.length === 1) {
+            if (code === 'aborted') controller.abort()
+            return { ok: true, value: { prompts: [], viewRevision: 'v2', resolved, skipped } }
+          }
+          if (code === 'unavailable') throw new Error('transport closed')
+          return { ok: false, error: { code, message: 'failed', details: code === 'outcome-unknown' ? { correlation } : {} } }
+        },
+      } } as unknown as ConnectionHandle)
+      const failure = await client.resolve('s', ids(65), 'add', {}, controller.signal).catch(error => error)
+      expect(batches).toEqual(code === 'aborted' ? [64] : [64, 1])
+      expect(failure).toMatchObject({ resolved, skipped })
+      expect(failure.change).toEqual(code === 'outcome-unknown'
+        ? { state: 'unknown', request: correlation, prior: true }
+        : { state: 'partial', reason: code === 'unavailable' ? 'unconfirmed' : 'cancelled' })
+    })
+
+  it.each(['dismiss', 'snooze'] as const)('keeps acknowledged %s rows without reporting a root grant on abort', async action => {
+    const controller = new AbortController()
+    const resolved = [{ id: 'p0', key: 'k', path: '/first' }]
+    const skipped = ids(64).slice(1).map(id => ({ id, code: 'worktree/prompt-stale' }))
+    const batches: number[] = []
+    const client = createWorktreeClient({ rpc: {
+      async call(_channel: string, _endpoint: string, payload: RecordedCall['payload']) {
+        batches.push(payload.promptIds.length)
+        controller.abort()
+        return { ok: true, value: { prompts: [], viewRevision: 'received', resolved, skipped } }
+      },
+    } } as unknown as ConnectionHandle)
+    await expect(client.resolve('s', ids(65), action, action === 'dismiss' ? { dontRemind: true }
+      : { snooze: { mode: '7d' } }, controller.signal)).rejects.toMatchObject({
+      code: 'cancelled', change: undefined, resolved, skipped, viewRevision: 'received',
+    })
+    expect(batches).toEqual([64])
+  })
+
+  it('does not infer a commit from a fully skipped earlier batch', async () => {
+    const skipped = ids(64).map(id => ({ id, code: 'worktree/prompt-stale' }))
+    const client = createWorktreeClient({ rpc: {
+      async call(_channel: string, _endpoint: string, payload: RecordedCall['payload']) {
+        return payload.promptIds.length === 64
+          ? { ok: true, value: { prompts: [], viewRevision: 'v2', resolved: [], skipped } }
+          : { ok: false, error: { code: 'cancelled', message: 'cancelled', details: {} } }
+      },
+    } } as unknown as ConnectionHandle)
+    await expect(client.resolve('s', ids(65), 'add')).rejects.toMatchObject({
+      code: 'cancelled', change: undefined, resolved: [], skipped,
+    })
+  })
+
+  it('does not treat reminders or malformed failures as management receipts', async () => {
+    const client = failing('outcome-unknown', { correlation })
+    await expect(client.resolve('s', ['p'], 'dismiss')).rejects.toMatchObject({ change: undefined })
+    await expect(client.prompt('s')).rejects.toMatchObject({ change: undefined })
+    await expect(failing('outcome-unknown', { correlation: 'invalid' }).cleanup('s', ['r']))
+      .rejects.toMatchObject({ change: undefined })
+    await expect(failing('storage-unavailable', { correlation, committed: true, path: 'unexpected' }).resolve('s', ['p'], 'add'))
+      .rejects.toMatchObject({ change: undefined })
+  })
+})

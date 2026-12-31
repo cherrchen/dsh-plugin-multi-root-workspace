@@ -1597,6 +1597,12 @@ export async function runCertifyHost(options = {}, overrides = {}) {
       status = 'blocked'
       invalidReason = 'independent managed CLI observations unavailable'
     }
+    if (host === 'cli' && status === 'blocked' &&
+      (invalidReason ?? observation) === 'independent managed CLI observations unavailable') {
+      // Report only frozen identifiers, never free-form driver labels.
+      const registered = hostCases.find(item => item.id === entry.caseId)
+      execution.missingManagedCapabilities = (registered?.capabilities ?? []).filter(needsNativeProof)
+    }
     const cleanupActual = host === 'cli' && !cleanupOk && !residue ? 'cleanup failed' : cleanupOk ? 'removed' : 'residue remains'
     events.push(eventFrom(observer, 'cleanup', 'scratch root removed after case', cleanupActual,
       cleanupOk ? 'pass' : 'fail', { residue, cleanupError, driverCleanup: inspected.cleanup ?? {} }, env))

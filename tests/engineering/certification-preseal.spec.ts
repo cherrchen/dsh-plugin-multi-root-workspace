@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest'
 import { MANDATORY_CAPABILITIES } from '../../scripts/lib/capability-catalog.mjs'
 import { CERTIFICATION_ARTIFACTS, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
 import * as cliDriver from '../../scripts/lib/certification-drivers/cli.mjs'
+import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import { runCertifyHost } from '../../scripts/lib/certification-execution.mjs'
 import { archiveFixture, dualFixture } from '../support/certification-artifact.ts'
 
@@ -63,6 +64,9 @@ const plain = ['allow', 'deny'].map(kind => ({
 async function exercise(host: string, result?: Record<string, unknown>, {
   caseId = 'ACC-HOST-019', treeDrift = false, dirty = false, attempt = '', driverThrows = false,
 } = {}) {
+  const probePlatform = caseId === 'ACC-PLAT-001' ? 'linux' : caseId === 'ACC-PLAT-004' ? 'win32' : undefined
+  const platform = probePlatform ?? process.platform
+  const backend = probePlatform === 'linux' ? 'bwrap' : probePlatform === 'win32' ? 'windows-acl' : 'seatbelt'
   const scratch = process.env.DSH_TEST_SCRATCH_ROOT || process.env.RUNNER_TEMP || tmpdir()
   const root = mkdtempSync(join(scratch, 'cert-preseal-'))
   try {
@@ -79,8 +83,8 @@ async function exercise(host: string, result?: Record<string, unknown>, {
     writeFileSync(cli, coldCli(entries[0]!.name, entries[0]!.version))
     writeFileSync(join(root, 'pnpm'), '')
     const target = {
-      id: 'CT-preseal', host, platform: process.platform, artifact: 'dsh', dshVersion: 'dsh-' + version,
-      modes: ['native', 'enhanced'], backends: ['seatbelt'],
+      id: probePlatform ? 'CT-cli-' + platform + '-rc5' : 'CT-preseal', host, platform, artifact: 'dsh', dshVersion: 'dsh-' + version,
+      modes: ['native', 'enhanced'], backends: [backend],
     }
     const untrusted = vi.fn(() => { throw new Error('unexpected observer access') })
     const managedSource = {
@@ -90,21 +94,22 @@ async function exercise(host: string, result?: Record<string, unknown>, {
     const persist = vi.fn((_input: unknown) => { throw new Error('intercept only') })
     let reads = 0
     const report = await runCertifyHost({
-      targetId: target.id, artifact: entries[0]!.name, managedSource,
+      targetId: target.id, managedSource,
+      ...(probePlatform ? { caseId, backend, profile: 'dsh-0.2.2-rc.5' } : { artifact: entries[0]!.name }),
       mode: result ? 'native' : undefined,
     }, {
-      root, scratchBase: root, env: { PATH: root }, managedSource,
+      root, platform, scratchBase: root, env: { PATH: root }, managedSource,
       gitIdentity: () => {
         if (++reads === 1) return identity
         if (dirty) return { ...identity, dirty: true }
         return treeDrift ? { ...identity, testedTree: '3'.repeat(40) } : identity
       },
-      buildRequirements: () => ({
+      buildRequirements: () => probePlatform ? buildCertificationRequirements(undefined, { profile: 'dsh-0.2.2-rc.5' }) : ({
         targets: [target], supportMatrix: [version], errors: [],
         requirements: [{ targetId: target.id, caseId, version, obligations: [] }],
       }),
       readDualArtifactManifest: () => manifest,
-      validateArtifact: () => manifest.artifacts[0],
+      validateArtifact: ({ artifactName }: { artifactName: string }) => manifest.artifacts.find((item: { name: string }) => item.name === artifactName),
       resolveHostRuntime: () => ({ versions: { [version]: { cli, version } } }),
       ...(result ? { loadDriver: () => ({
         HOST: host, SUPPORTED_CASES: [caseId], preflight: () => ({ ok: true }),
@@ -117,7 +122,7 @@ async function exercise(host: string, result?: Record<string, unknown>, {
       checkCertificationRegistry: () => ({ verdicts: [] }),
     })
     expect(report.preflight.ok, JSON.stringify(report.reasons)).toBe(true)
-    expect(report.executions).toHaveLength(result ? 1 : 2)
+    expect(report.executions).toHaveLength(result && !probePlatform ? 1 : 2)
     expect(report.certified).toBe(false)
     expect(report.records).toEqual([])
     for (const execution of report.executions) expect(execution.sealed).toBe(false)
@@ -166,6 +171,38 @@ it('does not turn a malformed managed tag into an ordinary check', async () => {
   expect(report.executions[0]).toMatchObject({
     infrastructureFailure: true, reason: 'invalid check from driver',
   })
+})
+
+it.each([
+  ['ACC-PLAT-001', 'linux', 'bwrap'],
+  ['ACC-PLAT-004', 'win32', 'windows-acl'],
+])('preserves the built-in blocked result and frozen gaps for both packages on %s', async (caseId, platform, backend) => {
+  const observation = 'independent managed CLI observations unavailable'
+  const report = await exercise('cli', {
+    status: 'blocked', observation, checks: plain, sourceMapping: 'verified',
+    environment: { platform, backend, host: 'cli', mode: 'native', dshVersion: version, hostArtifact: 'dsh' },
+    events: [{
+      observer: 'scripts/lib/certification-drivers/cli.mjs', time: new Date().toISOString(), kind: 'precondition',
+      expect: 'independent CLI case observations', actual: observation, result: 'not-run', output: observation,
+    }],
+  }, { caseId })
+  expect(report.status).toBe('BLOCKED')
+  expect(report.reasons).toContain('case ' + caseId + ' blocked: ' + observation)
+  expect(report.executions).toMatchObject(CERTIFICATION_ARTIFACTS.map(artifactName => ({
+    caseId, backend, mode: 'native', version, envVersion: version, artifactName,
+    status: 'blocked', sealed: false, observation, missingManagedCapabilities: ['grant.scoped', 'process.confine'],
+  })))
+  for (const execution of report.executions) expect(execution).not.toHaveProperty('reason')
+})
+
+it.each(['ACC-PLAT-001', 'ACC-PLAT-004'])('keeps the native CI probe %s unsealed without an independent collector', async caseId => {
+  for (const supplied of [plain, checks]) {
+    const report = await exercise('cli', { checks: supplied }, { caseId })
+    expect(report.executions[0]).toMatchObject({
+      status: 'blocked', sealed: false, reason: 'independent managed CLI observations unavailable',
+      missingManagedCapabilities: ['grant.scoped', 'process.confine'],
+    })
+  }
 })
 
 it.each(['ACC-HOST-005', 'ACC-HOST-019', 'ACC-HOST-022', 'ACC-HOST-025', 'ACC-PLAT-009'])(

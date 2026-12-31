@@ -67,7 +67,7 @@ export async function inheritedNativeFixture(base: string, descriptor?: Descript
   const originalEdit = (world.fs as typeof ctx.fs).editText
   const originalWrite = (world.fs as typeof ctx.fs).writeText
   const release = async () => {
-    if (['native-fixture', 'native-files', 'native-files-revocation', 'native-worktree', 'native-skills', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
+    if (['native-fixture', 'native-files', 'native-files-revocation', 'native-worktree', 'native-skills', 'native-context', 'native-context-home', 'index-fault', 'installed'].includes(process.argv[5]!) && phase !== 'complete') {
       writeFileSync(join(base, 'native-phase'), phase, { flag: 'wx' })
     }
     if (world.fs && originals.some(([key, method]) => Reflect.get(world.fs!, key) !== method)) throw new Error('patch delegate was not restored')
@@ -90,7 +90,10 @@ export async function inheritedNativeFixture(base: string, descriptor?: Descript
   }
   try {
     if (!managed) await mountCompat(ctx)
-    await ctx.plugin(Scope)
+    const contextHome = process.argv[5] === 'native-context-home'
+    const contextTest = contextHome || process.argv[5] === 'native-context'
+    if (contextHome) mkdirSync(join(base, 'context-home'), { mode: 0o700 })
+    await ctx.plugin(Scope, contextHome ? { dshHome: join(base, 'context-home'), toolAccess: { bash: 'read-only' } } : {})
     if (!managed) ctx.provide('profileContext', { dir: primary } as never)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(Tools)
@@ -102,6 +105,7 @@ export async function inheritedNativeFixture(base: string, descriptor?: Descript
     const fs = world.fs as typeof ctx.fs
     const original = fs.writeText
     const prototype = Object.getPrototypeOf(fs)
+    if (contextTest) await ctx.plugin((await import('@deepseek-ai/dsh-agent')).default)
     const exerciseSkills = process.argv[5] === 'native-skills'
       ? await (await import('./inherited-skills.ts')).mountSkills(ctx, false) : undefined
     await ctx.plugin(Commands)
@@ -782,6 +786,18 @@ export async function inheritedNativeFixture(base: string, descriptor?: Descript
       } finally { exclusive() }
       if (added.isError || readFileSync(file, 'utf8') !== 'one-shot') throw new Error('additional root write failed')
       if (policy.additionalWritableRoots?.length) throw new Error('policy escaped')
+      let checkContext: (() => Promise<void>) | undefined
+      if (contextTest || fault === 'native-skills') {
+        const origin = originOf(world.session.id)
+        if (!origin.ok) throw new Error('missing context origin')
+        phase = 'context-start'
+        try {
+          checkContext = await (await import('./inherited-context.ts')).exerciseContext(ctx, world.session, origin.value, extra, contextTest, contextHome ? join(base, 'context-home') : undefined)
+        } catch (error) {
+          if (error instanceof Error && /^context-[a-z-]+$/.test(error.message)) phase = error.message
+          throw error
+        }
+      }
       if (fault === 'native-files') {
         const origin = originOf(world.session.id)
         if (!origin.ok) throw new Error('missing supervised file origin')
@@ -1252,12 +1268,26 @@ export async function inheritedNativeFixture(base: string, descriptor?: Descript
         if (late.ok || 'value' in late || late.error.code !== 'admission-denied') {
           throw new Error('late member read delivered after removal')
         }
+      } else if (contextHome) {
+        phase = 'context-delivery'
+        let receipt: Awaited<ReturnType<typeof panel>> | undefined
+        await (await import('./inherited-request.ts')).revokeAtDelivery(ctx, primary, extra, async input => {
+          if (input !== 'remove 1' || receipt) throw new Error('unexpected mutation')
+          receipt = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
+          return receipt.ok
+        }, ['adapter'])
+        if (!receipt) throw new Error('missing removal')
+        removed = receipt
       } else {
         removed = await panel('remove', { sessionId: world.session.id, id: member }, requestSignal())
       }
       const expectedReviewed = fault === 'native-skills' ? 'add,add,add,add,access,alias-id,skills,skills,remove' : 'add,add,add,add,access,remove'
       if (!removed.ok || removed.value.count || reviewed.join() !== expectedReviewed) throw new Error('remove failed')
       await independent(retained)
+      if (checkContext) {
+        phase = 'context-revoked'
+        await checkContext()
+      }
       await checkRevoked?.()
       await patchRevoked?.()
       const revoked = await write(file, 'revoked')

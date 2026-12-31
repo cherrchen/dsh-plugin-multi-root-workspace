@@ -12,6 +12,7 @@ import type {} from './compat.ts'
 import type {} from './providers.ts'
 import type {} from './registry.ts'
 import type {} from './scope.ts'
+import { installedAuthority } from './production/installed-authority.ts'
 import { wrapMethod } from './method-wrapper.ts'
 import {
   createRootFeatureGate,
@@ -318,21 +319,16 @@ export function apply(ctx: Context): void {
           : session.header.cwd ?? scope.get('sandboxPolicy')?.resolve({ session }).workspaceRoot
         if (primary === undefined) throw new Error('multi-root workspace: LSP caller has no session origin or deployment policy')
         if (signal?.aborted) signal.throwIfAborted()
-        const serviceThis = this
+        // Even a pooled stdio provider can start or restart its child on
+        // query. An installed route must not fall back to the compact gate.
+        if (installedAuthority(scope)?.launch.supervisedEntry) {
+          throw failureError({ code: 'admission-required', message: 'LSP provider execution requires separate admission' })
+        }
+        const { operation, filePath, workspaceRoot: cwd } = request
+        const position = { line: request.position.line, character: request.position.character }
         const resolvedOrigin = resolveLspOrigin(scope, session, primary)
         const origin = resolvedOrigin.origin
         const queryState: { failed: boolean; error: unknown } = { failed: false, error: undefined }
-        const fallbackToPrimary = async (): Promise<LspQueryResult> => {
-          const target = await scope.fs.resolve(request.filePath, {
-            cwd: request.workspaceRoot,
-            ...(signal === undefined ? {} : { signal }),
-          })
-          return await original.call(serviceThis, {
-            ...request,
-            workspaceRoot: primary,
-            filePath: scope.fs.processPath(target),
-          }, signal)
-        }
         const router = createLspRouter({
           gate: resolvedOrigin.strict ? createRootFeatureGate(scope) : createRootScopeLspGate(scope, primary),
           canonicalizePath: async path => {
@@ -346,11 +342,17 @@ export function apply(ctx: Context): void {
           },
           query: async (routed: LspRoutedRequest, querySignal: AbortSignal, route: LspWorkspaceRoute) => {
             const workspaceRoot = route.kind === 'primary' ? primary : route.workspaceRoot
-            const upstream = session === undefined && route.kind === 'primary'
-              ? request
-              : { ...request, workspaceRoot, filePath: route.absolutePath }
+            if (installedAuthority(scope)?.launch.supervisedEntry) {
+              return fail('admission-required', 'the LSP Host changed during routing')
+            }
+            // Only the public DSH query fields cross into the provider.
+            const upstream = {
+              operation, position,
+              workspaceRoot,
+              filePath: session === undefined && route.kind === 'primary' ? filePath : route.absolutePath,
+            }
             try {
-              return await original.call(serviceThis, upstream, querySignal)
+              return await original.call(this, upstream, querySignal)
             } catch (error) {
               queryState.failed = true
               queryState.error = error
@@ -362,9 +364,7 @@ export function apply(ctx: Context): void {
         active.add(router)
         try {
           const outcome = await router.query({
-            filePath: request.filePath,
-            workspaceRoot: request.workspaceRoot,
-            cwd: request.workspaceRoot,
+            filePath, workspaceRoot: cwd, cwd,
             origin,
             sessionId: origin.session,
             ...(signal === undefined ? {} : { signal }),
@@ -373,9 +373,6 @@ export function apply(ctx: Context): void {
             if (signal?.aborted) signal.throwIfAborted()
             if (queryState.failed && (outcome.error.code === 'lsp-query-failed' || outcome.error.code === LSP_ROUTE_ERROR_CODES.cancelled)) {
               throw queryState.error
-            }
-            if (outcome.error.code === LSP_ROUTE_ERROR_CODES.workspaceUnproven) {
-              return await fallbackToPrimary()
             }
             throw failureError(outcome.error)
           }

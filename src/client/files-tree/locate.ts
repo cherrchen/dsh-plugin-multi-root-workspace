@@ -2,7 +2,7 @@
  * Path-location mechanics for the preview navigator's takeover and reveal,
  * ported from upstream's `ui-sidebar-files` navigator internals
  * (`0.2.2-alpha.3`; the package build is byte-identical at `0.2.2-rc.1`):
- * the same `windowsRoot`, `underRoot`, and `locateFile` the native
+ * adapted `windowsRoot`, `underRoot`, and `locateFile` the native
  * FileNavigator runs against its pane tree, spelled against this fork's
  * `FilesTabState` — the store shape is the same (`root`, `levels` keyed by
  * absolute path, `expanded`), only the `refreshing` flag is absent, so a
@@ -15,20 +15,10 @@
  */
 
 import type { RootView, RootsView } from '../../contract.ts'
-import { childPath, type JoinTreeChild } from './resource-path.ts'
+import { childPath, windowsRoot, type JoinTreeChild } from './resource-path.ts'
 import type { FilesTabState } from './store.ts'
 
-/**
- * Whether a root is a Windows drive or UNC path, in either separator
- * spelling, where names compare regardless of case.
- * @param root - the tree's root, or a prefix built from it.
- * @returns `true` for a drive letter followed by a separator, or a leading
- *   double separator.
- */
-export function windowsRoot(root: string): boolean {
-  const path = root.replace(/\\/g, '/')
-  return /^[A-Za-z]:\//.test(path) || path.startsWith('//')
-}
+export { windowsRoot } from './resource-path.ts'
 
 /**
  * An absolute `/`-separated path relative to a tree's root.
@@ -37,10 +27,12 @@ export function windowsRoot(root: string): boolean {
  * @returns the path under the root, or `undefined` outside it.
  */
 export function underRoot(path: string, root: string): string | undefined {
-  const normalized = path.replace(/\\/g, '/')
-  const prefix = `${root.replace(/\\/g, '/').replace(/\/+$/, '')}/`
+  const windows = windowsRoot(root)
+  if (windows !== windowsRoot(path)) return undefined
+  const normalized = windows ? path.replace(/\\/g, '/') : path
+  const prefix = `${normalizedRoot(root)}/`
   const head = normalized.slice(0, prefix.length)
-  return (windowsRoot(prefix) ? head.toLowerCase() === prefix.toLowerCase() : head === prefix)
+  return (windows ? head.toLowerCase() === prefix.toLowerCase() : head === prefix)
     ? normalized.slice(prefix.length)
     : undefined
 }
@@ -59,9 +51,9 @@ export function relativeUnderRoot(path: string, root: string): string | undefine
   return normalized.split('/').some(part => part === '' || part === '.' || part === '..') ? undefined : normalized
 }
 
-/** One path's comparison spelling: separators unified, trailing slashes dropped. */
-function normalized(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '')
+/** One path's comparison spelling: Windows separators unified, trailing slashes dropped. */
+export function normalizedRoot(path: string): string {
+  return (windowsRoot(path) ? path.replace(/\\/g, '/') : path).replace(/\/+$/, '')
 }
 
 /**
@@ -74,13 +66,13 @@ function normalized(path: string): string {
  */
 export function rootForPath(view: RootsView, path: string): RootView | undefined {
   let best: RootView | undefined
-  const primary = view.primaryRoot === undefined ? undefined : normalized(view.primaryRoot)
+  const primary = view.primaryRoot === undefined ? undefined : normalizedRoot(view.primaryRoot)
   for (const root of view.roots) {
     // A view that names the primary among its roots must never match it:
     // the primary's files are the native navigator's own job. The compare
     // is normalized — separator and trailing-slash spellings of the same
     // directory stay equal even where the registry keeps its own spelling.
-    if (root.state !== 'available' || (primary !== undefined && normalized(root.path) === primary)) continue
+    if (root.state !== 'available' || (primary !== undefined && normalizedRoot(root.path) === primary)) continue
     if (underRoot(path, root.path) === undefined) continue
     if (best === undefined || root.path.length > best.path.length) best = root
   }

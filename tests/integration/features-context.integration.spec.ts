@@ -569,6 +569,227 @@ describe('ACC-CTX-011 topology consistency across cwd and grants', () => {
 })
 
 describe('review snapshot API', () => {
+  it.each(['member', 'incarnation'])('does not transfer a pending touch across a changed %s', async change => {
+    const w = fixture()
+    const target = writeFile(w.a, 'sub/file.ts', 'file')
+    writeFile(w.a, 'sub/AGENTS.md', 'old')
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'one' })])
+    const gate = createTestFeatureGate(scope)
+    const feature = createContextFeature({ gate, fs: createTestPort().port })
+    const selector = { origin: scope.origin, session: {} }
+    const call = { ...selector, callId: 'read', tool: 'read', path: target, cwd: w.primary }
+    const result = { ...selector, callId: 'read', success: true }
+    const review = async () => must(await feature.reviewSnapshot({ ...selector, strict: true })).instructions.map(row => row.text)
+    must(await feature.prepareStep(selector))
+    must(feature.recordToolCall(call))
+    must(feature.recordToolResult(result))
+    expect(await review()).toEqual(['old'])
+    const inFlight = { ...call, type: 'tool/call', seq: 2 }
+    must(feature.recordToolEvent(inFlight))
+    gate.setScope(makeScope(w, [rootSpec(change === 'member' ? 'b' : 'a', w.a, {
+      incarnation: change === 'member' ? 'one' : 'two',
+    })], { origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-two' }))
+    writeFile(w.a, 'sub/AGENTS.md', 'replacement')
+    const completed = { ...result, type: 'tool/result', sourceEventSeqs: [inFlight.seq] }
+    must(feature.recordToolEvent(completed))
+    expect(await review()).toEqual([])
+    expect(must(await feature.prepareStep(selector)).deliveries).toEqual([])
+    expect(await review()).toEqual([])
+    const fresh = { ...inFlight, seq: 4 }
+    const confirmed = { ...completed, sourceEventSeqs: [fresh.seq] }
+    must(feature.recordToolEvent(fresh))
+    expect(must(feature.recordToolEvent(confirmed)).touched).toBe(true)
+    expect(await review()).toEqual(['replacement'])
+    expect(must(await feature.prepareStep(selector)).deliveries).toHaveLength(1)
+    gate.setScope(makeScope(w, [], { origin: scope.origin, key: scope.key, revision: '3', incarnation: 'removed' }))
+    expect(await review()).toEqual([])
+    expect(must(await feature.prepareStep(selector)).revocations).toHaveLength(1)
+  })
+
+  it.each(['ordered', 'reverse', 'no-source', 'reset'])('quarantines unresolved read IDs until drained (%s)', async order => {
+    const w = fixture()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'one' })])
+    const gate = createTestFeatureGate(scope)
+    const feature = createContextFeature({ gate, fs: createTestPort().port })
+    const selector = { origin: scope.origin, session: {} }
+    must(await feature.prepareStep(selector))
+    let seq = 0
+    const call = async (id: string, name: string, failed = false) => {
+      writeFile(w.a, name + '/AGENTS.md', name)
+      const path = join(w.a, name, 'file.ts')
+      if (!failed) writeFile(w.a, name + '/file.ts', 'read')
+      const event = { ...selector, seq: order === 'no-source' && name !== 'reuse' ? undefined : seq++, type: 'tool/call', cwd: w.primary,
+        data: { callId: id, name: 'read', arguments: JSON.stringify({ file_path: path }) } }
+      must(feature.recordToolEvent(event))
+      expect(await readFile(path, 'utf8').catch(() => 'missing')).toBe(failed ? 'missing' : 'read')
+      return () => {
+        const result = { ...selector, seq: seq++, type: 'tool/result',
+          ...(event.seq === undefined ? {} : { sourceEventSeqs: [event.seq] }),
+          data: { message: { source: { kind: 'tool', callId: id }, isError: failed, content: [] } } }
+        return must(feature.recordToolEvent(result)).touched
+      }
+    }
+    const first = await call('same', 'old')
+    const failed = await call('same', 'failed', true)
+    if (order === 'reset') {
+      must(feature.resumeSession(selector))
+      must(await feature.prepareStep(selector))
+    } else {
+      const other = await call('different', 'other')
+      expect(other()).toBe(true)
+      const finish = order === 'reverse' ? [failed, first] : [first, failed]
+      expect(finish[0]!()).toBe(false)
+      const third = await call('same', 'later')
+      expect(finish[0]!()).toBe(false)
+      expect(finish[1]!()).toBe(false)
+      expect(third()).toBe(false)
+      if (order === 'no-source') {
+        expect((await call('same', 'unproved'))()).toBe(false)
+        must(feature.resumeSession(selector))
+        must(await feature.prepareStep(selector))
+      }
+    }
+    const fresh = await call('same', 'fresh')
+    if (order !== 'no-source') expect(first()).toBe(false)
+    expect(fresh()).toBe(true)
+    const reuse = await call('same', 'reuse')
+    expect(reuse()).toBe(true)
+    const expected = order === 'reset' || order === 'no-source' ? ['fresh', 'reuse'] : ['fresh', 'other', 'reuse']
+    const review = must(await feature.reviewSnapshot({ ...selector, strict: true }))
+    expect(review.instructions.map(row => row.text).sort()).toEqual(expected)
+    expect(must(await feature.prepareStep(selector)).deliveries.map(row => row.path).sort())
+      .toEqual(expected.map(name => join(w.a, name, 'AGENTS.md')))
+  })
+
+  it.each(['legacy', 'sourced', 'capacity'])('requires a unique source after serial ID reuse (%s)', async variant => {
+    const w = fixture()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'one' })])
+    const feature = createContextFeature({ gate: createTestFeatureGate(scope), fs: createTestPort().port })
+    const selector = { origin: scope.origin, session: {} }
+    must(await feature.prepareStep(selector))
+    let seq = 0
+    const read = async (name: string, missing = false, callId = 'repeat') => {
+      writeFile(w.a, name + '/AGENTS.md', name)
+      const path = join(w.a, name, 'file.ts')
+      if (!missing) writeFile(w.a, name + '/file.ts', 'ok')
+      const call = { ...selector, seq: seq++, type: 'tool/call', data: {
+        name: 'read', callId, arguments: JSON.stringify({ file_path: path }),
+      } }
+      must(feature.recordToolEvent(call))
+      const text = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => error.code)
+      expect(text).toBe(missing ? 'ENOENT' : 'ok')
+      return (source: boolean) => {
+        const event = { ...selector, type: 'tool/result', seq: seq++, ...(source ? { sourceEventSeqs: [call.seq] } : {}),
+          data: { message: { source: { kind: 'tool', callId }, isError: text !== 'ok', content: [] } } }
+        return must(feature.recordToolEvent(event))
+      }
+    }
+    const first = await read('first')
+    expect(first(variant === 'sourced').touched).toBe(true)
+    if (variant === 'capacity') {
+      for (let i = 0; i < 130; i++) {
+        const id = 'other-' + i
+        must(feature.recordToolCall({ ...selector, callId: id, tool: 'read', path: join(w.a, 'other.ts') }))
+        must(feature.recordToolResult({ ...selector, callId: id, isError: true }))
+      }
+    }
+    const failed = await read('failed', true)
+    expect(first(false).touched).toBe(false)
+    expect(failed(true).reason).toBe('failed')
+    const next = await read('next')
+    expect(next(false).touched).toBe(false)
+    expect(first(false).touched).toBe(false)
+    expect(first(true).touched).toBe(false)
+    expect(next(true).touched).toBe(true)
+    const expected = ['first', 'next']
+    expect(must(await feature.reviewSnapshot({ ...selector, strict: true })).instructions.map(row => row.text).sort()).toEqual(expected)
+    expect(must(await feature.prepareStep(selector)).deliveries.map(row => row.path).sort())
+      .toEqual(expected.map(name => join(w.a, name, 'AGENTS.md')))
+    must(feature.resumeSession(selector))
+    must(await feature.prepareStep(selector))
+    expect((await read('reset'))(false).touched).toBe(true)
+  })
+
+  it('never evicts an unresolved ID into a fresh activity slot under pressure', async () => {
+    const w = fixture()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'one' })])
+    const feature = createContextFeature({ gate: createTestFeatureGate(scope), fs: createTestPort().port })
+    const selector = { origin: scope.origin, session: {} }
+    must(await feature.prepareStep(selector))
+    const call = (callId: string) => must(feature.recordToolCall({ ...selector, callId, tool: 'read', path: join(w.a, 'a.ts') }))
+    for (let i = 0; i < 128; i++) expect(call(String(i)).accepted).toBe(true)
+    expect(call('overflow').accepted).toBe(false)
+    call('0')
+    expect(must(feature.recordToolResult({ ...selector, callId: '0' })).touched).toBe(false)
+    expect(must(feature.recordToolResult({ ...selector, callId: '1' })).touched).toBe(true)
+    expect(call('overflow').accepted).toBe(false)
+    must(feature.resumeSession(selector))
+    expect(call('overflow').accepted).toBe(true)
+  })
+
+  it('binds a fresh read after regrant without preparing another step', async () => {
+    const w = fixture()
+    const file = writeFile(w.a, 'sub/new.ts', 'new')
+    writeFile(w.a, 'sub/AGENTS.md', 'new activity')
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'one' })])
+    const gate = createTestFeatureGate(scope)
+    const feature = createContextFeature({ fs: createTestPort().port, gate })
+    const selector = { origin: scope.origin, session: {} }
+    must(await feature.prepareStep(selector))
+    gate.setScope(makeScope(w, [rootSpec('a', w.a, { incarnation: 'two' })], {
+      origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-two',
+    }))
+    const call = { ...selector, callId: 'fresh', tool: 'read', path: file, cwd: w.primary }
+    must(feature.recordToolCall(call))
+    expect(await readFile(file, 'utf8')).toBe('new')
+    expect(must(feature.recordToolResult({ ...selector, callId: call.callId, success: true })).touched).toBe(true)
+    expect(must(await feature.reviewSnapshot({ ...selector, strict: true })).instructions.map(row => row.text)).toEqual(['new activity'])
+    expect(must(await feature.prepareStep(selector)).deliveries).toHaveLength(1)
+  })
+
+  it('cannot backfill a completed read from a delayed projection of a new grant', async () => {
+    const w = fixture()
+    const file = writeFile(w.a, 'sub/old.ts', 'old')
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'one' })])
+    const gate = createTestFeatureGate(scope)
+    const delay = Promise.withResolvers<void>()
+    const feature = createContextFeature({ fs: createTestPort().port, gate: {
+      probe: gate.probe,
+      async run(request, budget, body) {
+        await delay.promise
+        return await gate.run(request, budget, body)
+      },
+    } })
+    const selector = { origin: scope.origin, session: {} }
+    const call = { ...selector, callId: 'read', tool: 'read', path: file, cwd: w.primary }
+    must(feature.recordToolCall(call))
+    expect(await readFile(file, 'utf8')).toBe('old')
+    renameSync(join(w.a, 'sub'), join(w.a, 'retired'))
+    writeFile(w.a, 'sub/AGENTS.md', 'replacement')
+    gate.setScope(makeScope(w, [rootSpec('a', w.a, { incarnation: 'two' })], {
+      origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-two',
+    }))
+    delay.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    must(feature.recordToolResult({ ...selector, callId: call.callId, success: true }))
+    expect(must(await feature.reviewSnapshot({ ...selector, strict: true })).instructions).toEqual([])
+    expect(must(await feature.prepareStep(selector)).deliveries).toEqual([])
+  })
+
+  it('does not attach delayed membership evidence to an already completed call', async () => {
+    const w = fixture()
+    writeFile(w.a, 'sub/AGENTS.md', 'unproved')
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'one' })])
+    const gate = createTestFeatureGate(scope)
+    const feature = createContextFeature({ gate, fs: createTestPort().port })
+    const selector = { origin: scope.origin, session: {} }
+    const call = { ...selector, callId: 'early', tool: 'read', path: join(w.a, 'sub/file.ts') }
+    must(feature.recordToolCall(call))
+    expect(must(feature.recordToolResult({ ...selector, callId: call.callId, success: true })).touched).toBe(false)
+    expect(must(await feature.reviewSnapshot({ ...selector, strict: true })).instructions).toEqual([])
+    expect(must(await feature.prepareStep(selector)).deliveries).toEqual([])
+  })
+
   it('reviewSnapshot collects top-level, effective-cwd, active and target chains without mutating main delivery state', async () => {
     const w = fixture()
     writeFile(w.a, 'AGENTS.md', '# root rules')
@@ -988,6 +1209,7 @@ describe('ACC-CTX-009 and ACC-CTX-014 LSP workspace routing', () => {
     const calls: LspRoutedRequest[] = []
     let resolvePending: (() => void) | undefined
     let pendingMode: 'immediate' | 'deferred' = 'immediate'
+    let onDispatch: (() => void) | undefined
     const router = createLspRouter({
       gate,
       fs: port.port,
@@ -995,6 +1217,7 @@ describe('ACC-CTX-009 and ACC-CTX-014 LSP workspace routing', () => {
       origin: scope.origin,
       query: async (request) => {
         calls.push(request)
+        onDispatch?.()
         if (pendingMode === 'deferred') {
           await new Promise<void>(resolve => { resolvePending = resolve })
         }
@@ -1032,12 +1255,18 @@ describe('ACC-CTX-009 and ACC-CTX-014 LSP workspace routing', () => {
       lspAdmissions += 1
       if (lspAdmissions === 1) gate.state.scope = changedScope
     }
+    const beforeDispatch = await router.query({ filePath: join(w.a, 'same.ts'), origin: scope.origin })
+    expect(denialCode(beforeDispatch)).toBe(LSP_ROUTE_ERROR_CODES.stale)
+    expect(calls).toHaveLength(0)
+    gate.state.onAdmit = undefined
+    gate.setScope(scope)
+    onDispatch = () => gate.setScope(changedScope)
     const stale = await router.query({ filePath: join(w.a, 'same.ts'), origin: scope.origin })
     expect(stale.ok).toBe(false)
     expect(denialCode(stale)).toBe(LSP_ROUTE_ERROR_CODES.stale)
     expect(calls).toHaveLength(1)
     expect(calls[0]!.workspaceRoot).toBe(w.a)
-    gate.state.onAdmit = undefined
+    onDispatch = undefined
     gate.setScope(scope)
 
     // Dispose aborts pending queries and clears bindings.

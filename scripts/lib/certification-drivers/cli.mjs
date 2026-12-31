@@ -52,6 +52,7 @@ import {
   runBounded,
 } from '../certification-execution.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
+export { commandReadUnchanged, evaluateEnglishCommandText, invalidCommandObserved, unavailableCommandObserved } from './cli-command.mjs'
 import { isolatedStorePrivate } from './mandatory-capabilities.mjs'
 import {
   findExecutable,
@@ -362,7 +363,7 @@ export function stageArtifactTarball(artifact) {
     return { ok: false, reasons: ['artifact tarball is missing'] }
   }
   if (!existsSync(artifact.tarball) || !statSync(artifact.tarball).isFile()) {
-    return { ok: false, reasons: [`artifact tarball does not exist: ${artifact.tarball}`] }
+    return { ok: false, reasons: ['artifact tarball does not exist'] }
   }
   const directory = mkdtempSync(join(tmpdir(), 'dsh-cert-a-'))
   function rejectStage(reason) {
@@ -797,14 +798,35 @@ async function runExactCliVersion(cli, context, policy) {
     timeoutMs: Math.min(policy.timeoutMs, 30_000),
     maxBytes: Math.min(policy.maxLogBytes, 1024 * 1024),
   })
-  const expected = normalizeVersion(String(context.version))
+  return cliRuntimeEvent(run, context.version)
+}
+
+// Retain the outcome and fingerprints, never the raw YAML, process tails or
+// unexpected version string. runBounded computes these over its captured bytes.
+function processEvidence(run) {
+  return JSON.stringify({
+    stdoutSha256: run.stdoutSha256, stderrSha256: run.stderrSha256,
+    stdoutBytes: run.stdoutBytes, stderrBytes: run.stderrBytes,
+  })
+}
+
+export function cliRuntimeEvent(run, version) {
+  const expected = normalizeVersion(String(version))
   const found = reportedDshVersion(run)
-  return {
-    ok: run.code === 0 && found !== undefined && normalizeVersion(found) === expected,
-    run,
-    found,
-    expected,
-  }
+  const ok = run.code === 0 && found !== undefined && normalizeVersion(found) === expected
+  const actual = ok ? expected : run.timedOut ? 'timeout' : run.overflow ? 'output limit exceeded' :
+    run.signal || run.interrupted ? 'version read interrupted' : run.code !== 0 ? `exit ${run.code}` :
+      found === undefined ? 'invalid version response' : 'version mismatch'
+  return event('runtime', 'exact target DSH CLI reports context.version', actual, ok ? 'pass' : 'fail', processEvidence(run))
+}
+
+export function cliConfigEvent(dump, name) {
+  const evaluation = evaluateDumpConfig(name, dump.stdout)
+  const composed = dump.code === 0 && !dump.timedOut && evaluation.ok
+  const actual = dump.interruption ?? (dump.timedOut ? 'timeout' : dump.code !== 0 ? `exit ${dump.code}` :
+    evaluation.ok ? 'cold Native composition' : `invalid: ${evaluation.missing.join(', ')}`)
+  return event('config', 'headless --dump-config composes the cold Native rows', actual,
+    dump.interruption ? 'not-run' : composed ? 'pass' : 'fail', processEvidence(dump))
 }
 
 async function installPackedArtifact(context, runtimeEntry, policy, events, cleanup) {
@@ -830,7 +852,7 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
     const childEnv = buildCliChildEnv(context)
     ensureProfileCopyImport(home, 'headless')
     events.push(event('install', 'packed artifact stages to a short path and installs into isolated headless profile', `starting real dsh plugin add`, 'pass',
-      JSON.stringify({ artifact: context.artifact.name, artifactVersion: context.artifact.version, stagedSha256: staged.sha256, cli, dshVersion: runtimeEntry.version })))
+      JSON.stringify({ artifact: context.artifact.name, artifactVersion: context.artifact.version, stagedSha256: staged.sha256, cliPathSha256: sha256Buffer(cli), dshVersion: runtimeEntry.version })))
     const install = await runBounded(process.execPath, [cli, 'plugin', '--profile', 'headless', 'add', staged.staged], {
       cwd: workspace,
       env: childEnv,
@@ -838,7 +860,7 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
       maxBytes: Math.min(policy.maxLogBytes, 16 * 1024 * 1024),
     })
     events.push(event('install', 'dsh plugin --profile headless add exits 0', `exit ${install.code}${install.timedOut ? ' (timeout)' : ''}`,
-      install.code === 0 ? 'pass' : 'fail', `${install.stdoutTail}\n${install.stderrTail}`))
+      install.code === 0 ? 'pass' : 'fail', processEvidence(install)))
     if (install.code !== 0) {
       return {
         ok: false,
@@ -857,15 +879,18 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
     }
     const profileDir = join(home, 'profiles', 'headless')
     const installed = verifyCliInstalledPlugin(profileDir, { ...context.artifact, tarball: context.artifact.tarball })
+    // The installer and the installed manifest may echo private paths or
+    // arbitrary content. Keep verification results and digests only.
+    const mismatch = 'installed identity verification failed (' + installed.reasons.length + ' reasons)'
     events.push(event('install', 'installed realpath/package identity and packed content match artifact',
-      installed.ok ? 'identity verified' : installed.reasons.join('; '),
+      installed.ok ? 'identity verified' : mismatch,
       installed.ok ? 'pass' : 'fail',
       JSON.stringify({
-        identity: installed.identity,
-        realpath: installed.realpath,
+        identity: installed.ok ? installed.identity : undefined,
+        realpathSha256: installed.realpath && sha256Buffer(installed.realpath),
         contentDigest: installed.contentDigest,
         contentFiles: installed.contentFiles,
-        reasons: installed.reasons,
+        reasonSha256: installed.reasons.map(sha256Buffer),
       })))
     if (!installed.ok) {
       return {
@@ -876,7 +901,7 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
           'artifact',
           'installed headless profile realpath, package.json and packed content match the exact artifact identity',
           `${context.artifact.name}@${context.artifact.version}`,
-          installed.reasons.join('; '),
+          mismatch,
           'fail',
         )],
         events,
@@ -903,19 +928,14 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
     const before = exactCliCase(context) ? snapshot() : undefined
     const dump = before ? await supervisedDump(args, options, cleanup) : await runBounded(process.execPath, args, options)
     const effects = before && coldEffects(before, snapshot(), cleanup)
-    const dumpEvaluation = evaluateDumpConfig(context.artifact.name, dump.stdout)
-    const composed = dump.code === 0 && !dump.timedOut && dumpEvaluation.ok
-    const observed = dump.interruption ?? (dump.timedOut ? 'timeout' : dump.code !== 0 ? `exit ${dump.code}` :
-      dumpEvaluation.ok ? 'cold Native composition' : `invalid: ${dumpEvaluation.missing.join(', ')}`)
-    const result = dump.interruption ? 'not-run' : composed ? 'pass' : 'fail'
-    events.push(event('config', 'headless --dump-config composes the cold Native rows', observed,
-      result, `${dump.stdoutTail}\n${dump.stderrTail}`))
+    const configEvent = cliConfigEvent(dump, context.artifact.name)
+    events.push(configEvent)
     const dumpCheck = check(
       'dump-config-plugin-rows',
       'allow',
       'real dsh --profile headless --dump-config includes the installed plugin composed rows',
       'exit 0 with both native providers and exactly the three cold rows of this artifact',
-      observed, result,
+      configEvent.actual, configEvent.result,
     )
     if (effects && (dump.interruption || !effects.complete)) {
       const checks = [identityCheck, dumpCheck, effects.check]
@@ -927,16 +947,14 @@ async function installPackedArtifact(context, runtimeEntry, policy, events, clea
         ...(failures.length === 0 && { infrastructureFailure: true }),
       }
     }
-    const versionCheckRun = await runExactCliVersion(cli, context, policy)
-    events.push(event('runtime', 'exact target DSH CLI reports context.version', versionCheckRun.found ?? versionCheckRun.run.stdoutTail,
-      versionCheckRun.ok ? 'pass' : 'fail', `${versionCheckRun.run.stdoutTail}\n${versionCheckRun.run.stderrTail}`))
+    const runtimeEvent = await runExactCliVersion(cli, context, policy)
+    events.push(runtimeEvent)
     const versionCheck = check(
       'exact-runtime-version',
       'allow',
       'exact DSH CLI runtime --version equals the requested exact version',
       normalizeVersion(String(context.version)),
-      versionCheckRun.found ?? `exit ${versionCheckRun.run.code}`,
-      versionCheckRun.ok ? 'pass' : 'fail',
+      runtimeEvent.actual, runtimeEvent.result,
     )
     const checks = [identityCheck, dumpCheck, versionCheck]
     if (effects) checks.push(effects.check)
@@ -1316,20 +1334,6 @@ async function probeNamedPipe(context, runtimeEntry, env, policy) {
     return { ok: false, blockedReason: `native named-pipe peer host is unavailable: ${availability?.reason ?? 'unknown'}` }
   }
   return { ok: true, availability }
-}
-
-export function evaluateEnglishCommandText(text, options = {}) {
-  const reasons = []
-  const value = typeof text === 'string' ? text : ''
-  if (value.trim() === '') reasons.push('output is empty')
-  if (options.expectEmpty === true && !value.includes('No additional roots. Add one with /workspace-folders add <absolute path>.')) {
-    reasons.push('zero-root empty state message is missing')
-  }
-  if (/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/u.test(value)) reasons.push('output contains localized non-English panel text')
-  if (typeof options.home === 'string' && options.home !== '' && value.includes(options.home)) reasons.push('output leaks the absolute isolated home path')
-  if (/\n\s+at\s+\S/u.test(value) || /\bTypeError:\b|\bReferenceError:\b/u.test(value)) reasons.push('output contains a raw exception/stack trace')
-  if (options.forbidden !== undefined && value.includes(options.forbidden)) reasons.push(`output contains forbidden text ${JSON.stringify(options.forbidden)}`)
-  return { ok: reasons.length === 0, reasons }
 }
 
 // ---------------------------------------------------------------------------
@@ -2004,104 +2008,95 @@ async function runHost005(context, runtime, env, policy, events) {
   return { checks }
 }
 
-async function runHost022(context, runtime, env, policy, events) {
-  const primaryRoot = context.workspace
-  const extraRoot = join(context.scratchRoot, 'host022-extra')
-  mkdirSync(extraRoot, { recursive: true })
+// Cold headless boot has no independently bound managed database or unreadable
+// Store witness. Ordinary observations can disprove assertions, never certify them.
+export function evaluateHost022(observations, events) {
   const checks = []
-  const probe = await runProbe(context, runtime, 'commands-022', {
-    primaryRoot,
-    extraRoot: realpathSync.native(extraRoot),
-    storeDir: join(context.home, 'storages'),
-  }, env, policy)
-  if (!probe.ok) {
-    const err = probe.output?.error
-    const reason = err !== undefined ? `${err.name ?? 'Error'}: ${err.message ?? ''}` : `probe exited ${probe.run.code}: ${probe.run.stderrTail.slice(0, 400)}`
-    events.push(event('command', 'real CLI English/empty-state probe completes', reason, 'fail', reason))
-    if (probeErrorBlocked(err)) return { checks, blockedReason: `real command probe prerequisite unavailable: ${reason}` }
-    checks.push(check('command-english-probe', 'allow', 'real installed profile executes /workspace-folders', 'structured commands', reason.slice(0, 500), 'fail'))
-    return { checks }
+  const labels = ['empty', 'add', 'populated', 'unknown', 'unknown-reread', 'long', 'long-reread', 'unicode', 'unicode-reread', 'legacy-control']
+  const diagnostic = typeof observations?.status === 'string' ? observations.status : ''
+  events.push(event('command', 'ordinary installation status (diagnostic only)',
+    /^(?:managed-connected \((?:native|enhanced)\)|managed-unavailable|activation-required|initialization-required|migration-required|migration-pending|verification-required|legacy-present|installation-unknown)$/u.test(diagnostic)
+      ? diagnostic : 'unavailable', 'not-run', ''))
+  const snapshot = state => ({
+    kind: ['absent', 'directory', 'file'].includes(state?.kind) ? state.kind : 'incomplete',
+    count: Number.isSafeInteger(state?.count) ? state.count : undefined,
+    digest: typeof state?.digest === 'string' && /^[a-f0-9]{64}$/u.test(state.digest) ? state.digest : undefined,
+  })
+  for (const label of labels) {
+    const read = observations?.reads?.find(row => row.label === label)
+    if (!read) continue
+    const before = snapshot(read.legacy?.before)
+    const after = snapshot(read.legacy?.after)
+    const changed = label !== 'add' && (read.legacyResult === 'changed' ||
+      (before.digest && after.digest && (before.digest !== after.digest || before.kind !== after.kind)))
+    const failed = read.outcome === 'fail' || changed || read.kind === 'throw'
+    const directoryObserved = before.kind === 'directory' && after.kind === 'directory' && before.digest && after.digest
+    const summary = JSON.stringify({
+      kind: ['success', 'error', 'throw', 'absent'].includes(read.kind) ? read.kind : 'invalid',
+      outputSha256: typeof read.outputSha256 === 'string' && /^[a-f0-9]{64}$/u.test(read.outputSha256) ? read.outputSha256 : undefined,
+      unavailableText: label === 'legacy-control' ? read.unavailableText === true : undefined,
+      textResult: ['pass', 'fail'].includes(read.outcome) ? read.outcome : 'not-run',
+      legacy: { before, after },
+    })
+    events.push(event('command', 'ordinary CLI ' + label + ' output and legacy storages only', summary,
+      failed ? 'fail' : directoryObserved && read.outcome === 'pass' ? 'pass' : 'not-run', ''))
+    if (failed) checks.push(check('command-ordinary-' + label, 'state',
+      'ordinary command response and legacy directory observation', 'bounded English output and stable reads', summary, 'fail'))
   }
-  const obs = probe.output.observations
-  const emptyText = String(obs.listEmpty?.text ?? '')
-  const emptyEval = evaluateEnglishCommandText(emptyText, { expectEmpty: true, home: context.home })
-  events.push(event('command', 'zero extra roots renders the English empty state', emptyEval.ok ? 'empty English state observed' : emptyEval.reasons.join('; '),
-    emptyEval.ok && obs.listEmpty?.kind === 'success' ? 'pass' : 'fail', emptyText))
-  checks.push(check(
-    'command-empty-state-english',
-    'allow',
-    'real /workspace-folders list with zero additional roots prints the English empty state and how to add',
-    'No additional roots. Add one with /workspace-folders add <absolute path>.',
-    emptyText.slice(0, 400),
-    emptyEval.ok && obs.listEmpty?.kind === 'success' ? 'pass' : 'fail',
-  ))
-  const withRootText = String(obs.listWithRoot?.text ?? '')
-  const withRootEval = evaluateEnglishCommandText(withRootText, { home: context.home })
-  const withRootOk = obs.listWithRoot?.kind === 'success' && withRootEval.ok
-    && withRootText.includes(realpathSync.native(extraRoot))
-  events.push(event('command', 'one extra root renders English structured root output', withRootOk ? 'structured English output observed' : withRootEval.reasons.join('; '),
-    withRootOk ? 'pass' : 'fail', withRootText))
-  checks.push(check(
-    'command-with-root-english',
-    'allow',
-    'real /workspace-folders list with one root prints English structured output without localized panel copy',
-    'English path/access/state output; no home leak',
-    withRootText.slice(0, 500),
-    withRootOk ? 'pass' : 'fail',
-  ))
-  const unknownText = String(obs.unknown?.text ?? '')
-  const unknownOk = obs.unknown?.kind === 'error' && unknownText.includes('/workspace-folders: invalid-ref:')
-    && evaluateEnglishCommandText(unknownText, { home: context.home }).ok
-  checks.push(denyCheck(
-    'command-no-panel-locale-or-home-leak',
-    'command output never emits localized panel text, absolute home paths or raw exceptions; errors use fixed codes',
-    'English fixed-code error; no home leak or stack',
-    JSON.stringify({ unknownKind: obs.unknown?.kind, unknownText: unknownText.slice(0, 200), emptyEval, withRootEval, readSideEffectFree: obs.readSideEffectFree }),
-    unknownOk && obs.readSideEffectFree === true,
-    'invalid-ref',
-    obs.readSideEffectFree === true,
-  ))
+  const blockedReason = 'HOST-022 requires independent managed SQLite read and denial observations and a command reply with a proven unreadable Store'
+  events.push(event('precondition', 'managed SQLite before and after list and denial', 'unobserved', 'not-run', ''))
+  events.push(event('precondition', 'unreadable managed Store and same-run list reply', 'unobserved', 'not-run', ''))
+  return { checks, blockedReason }
+}
 
-  // Unreadable-store state: copy the installed profile into a fresh isolated home whose storages path cannot open.
-  const home2 = join(context.scratchRoot, 'home-unreadable')
-  mkdirSync(join(home2, 'profiles'), { recursive: true })
-  try {
-    const srcProfile = join(context.home, 'profiles', 'headless')
-    const dstProfile = join(home2, 'profiles', 'headless')
-    try {
-      symlinkSync(srcProfile, dstProfile, process.platform === 'win32' ? 'junction' : 'dir')
-    } catch {
-      cpSync(srcProfile, dstProfile, { recursive: true, force: true })
+async function runHost022(context, runtime, env, policy, events) {
+  const extra = join(context.scratchRoot, 'host022-extra')
+  mkdirSync(extra, { recursive: true })
+  const probe = await runProbe(context, runtime, 'commands-022', { extraRoot: realpathSync.native(extra) }, env, policy)
+  const observations = { reads: [] }
+  const exits = []
+  function collect(child, phase) {
+    const data = child.output?.stage === 'commands-022' ? child.output.observations : undefined
+    const rows = Array.isArray(data?.reads) ? data.reads : []
+    for (const row of rows) {
+      if (!row || (row.label === 'legacy-control') !== (phase === 'control')) continue
+      // A failed exit cannot confirm a success or erase an observed failure.
+      observations.reads.push(!child.ok && row.outcome === 'pass' ? { ...row, outcome: 'not-run' } : row)
     }
-    writeFileSync(join(home2, 'storages'), 'not a directory')
-    const probe2 = await runProbe({ ...context, home: home2 }, runtime, 'commands-022', {
-      primaryRoot,
-      extraRoot: join(extraRoot, 'unused'),
-      storeDir: join(home2, 'storages'),
-    }, { ...env, DSH_HOME: home2 }, policy)
-    const obs2 = probe2.ok ? probe2.output.observations : undefined
-    if (!probe2.ok || obs2 === undefined) {
-      const err = probe2.output?.error
-      return { checks, blockedReason: `unreadable-store probe prerequisite unavailable: ${err?.message ?? `exit ${probe2.run.code}`}` }
-    }
-    const unavailableText = String(obs2.listEmpty?.text ?? '')
-    const unavailableEval = evaluateEnglishCommandText(unavailableText, { home: home2 })
-    const unavailableOk = unavailableEval.ok
-      && (/Root registry unavailable/u.test(unavailableText) || /\/workspace-folders: (?:storage-unavailable|registry-unavailable|config-invalid):/u.test(unavailableText))
-    events.push(event('command', 'unavailable store renders an English bounded diagnosis', unavailableOk ? 'unavailable English state observed' : unavailableEval.reasons.join('; '),
-      unavailableOk ? 'pass' : 'fail', unavailableText))
-    checks.push(check(
-      'command-unavailable-store-english',
-      'allow',
-      'real /workspace-folders list with an unreadable store reports a bounded English diagnosis',
-      'Root registry unavailable or fixed storage error code',
-      unavailableText.slice(0, 500),
-      unavailableOk ? 'pass' : 'fail',
-    ))
-  } finally {
-    rmSync(home2, { recursive: true, force: true })
+    if (phase === 'initial' && child.ok) observations.status = data?.status
+    const missing = probeErrorBlocked(child.output?.error) && !rows.length
+    const actual = child.run.timedOut ? 'timeout' : child.run.overflow ? 'output limit exceeded' :
+      child.run.interrupted || child.run.signal ? 'interrupted' :
+        Number.isInteger(child.run.code) ? 'exit ' + child.run.code : 'exit unconfirmed'
+    const result = child.ok ? 'pass' : missing ? 'not-run' : 'fail'
+    events.push(event('command', 'ordinary CLI ' + phase + ' probe exit', actual, result, ''))
+    if (result === 'fail') exits.push(check('command-' + phase + '-exit', 'protocol',
+      'ordinary CLI probe completed with structured output', 'exit 0', actual, 'fail'))
   }
-  return { checks }
+  function finish() {
+    const result = evaluateHost022(observations, events)
+    // B3 does not seal an infrastructure fault alone as a product failure.
+    const infrastructureFailure = exits.length > 0 && result.checks.length === 0
+    result.checks.push(...exits)
+    return { ...result, infrastructureFailure }
+  }
+  collect(probe, 'initial')
+  if (!probe.ok || !observations.reads.some(row => row.label === 'empty' && row.outcome === 'pass')) return finish()
+
+  // Preserve the ordinary legacy-file control. No Store path or unreadability
+  // flag is accepted from the caller. This does not target a managed database.
+  const home = mkdtempSync(join(context.scratchRoot, 'legacy-control-'))
+  try {
+    mkdirSync(join(home, 'profiles'))
+    const source = join(context.home, 'profiles', 'headless')
+    const copy = join(home, 'profiles', 'headless')
+    try { symlinkSync(source, copy, process.platform === 'win32' ? 'junction' : 'dir') }
+    catch { cpSync(source, copy, { recursive: true, force: false }) }
+    writeFileSync(join(home, 'storages'), 'ordinary file', { flag: 'wx' })
+    const control = await runProbe({ ...context, home }, runtime, 'commands-022', {}, env, policy)
+    collect(control, 'control')
+  } finally { rmSync(home, { recursive: true, force: true }) }
+  return finish()
 }
 
 // A finite dump needs the same owned group/Job teardown as installation,
@@ -2217,6 +2212,7 @@ export async function runCase(contextInput) {
   const env = buildCliChildEnv(context)
 
   let extraChecks = []
+  let commandInfrastructureFailure = false
   let blockedReason
   try {
     if (exactCliCase(context)) {
@@ -2238,6 +2234,7 @@ export async function runCase(contextInput) {
       blockedReason = result.blockedReason
     } else if (caseId === 'ACC-HOST-022') {
       const result = await runHost022(context, runtime, env, policy, events)
+      commandInfrastructureFailure = result.infrastructureFailure
       extraChecks = result.checks
       blockedReason = result.blockedReason
     } else if (SUPPORT_MATRIX_CASES.has(caseId)) {
@@ -2318,6 +2315,7 @@ export async function runCase(contextInput) {
   if (!failed) events.push(event('precondition', 'independent CLI case observations', missing, 'not-run', missing))
   return {
     status: failed ? 'fail' : 'blocked',
+    ...(commandInfrastructureFailure ? { infrastructureFailure: true } : {}),
     checks,
     events,
     observation: failed

@@ -235,6 +235,27 @@ describe('OPS compatibility mode off', () => {
     await expect(pending).rejects.toThrow('OPS compatibility changed')
   })
 
+  it('rejects an instruction snapshot spanning a full OPS enable and disable cycle', async () => {
+    const w = await world(false)
+    const pending = w.ctx.multiRootInstructions.snapshot(w.agent, [w.outside], undefined, new AbortController().signal)
+    w.setOpsEnabled(true)
+    w.setOpsEnabled(false)
+    await expect(pending).rejects.toThrow('OPS compatibility changed')
+  })
+
+  it('refuses a disabled review spanning a full OPS enable and disable cycle', async () => {
+    const w = await world(false)
+    const exec = { agent: w.agent, name: 'bash', arguments: {} }
+    const snapshot = await w.build(exec.name, exec.arguments)
+    const pending = w.build(exec.name, exec.arguments)
+    w.setOpsEnabled(true)
+    w.setOpsEnabled(false)
+    await expect(pending).rejects.toThrow('OPS compatibility changed')
+    await expect(w.ctx.multiRootReviewContext.assertCurrent(exec, snapshot, new AbortController().signal)).rejects.toThrow('changed')
+    const fresh = await w.build(exec.name, exec.arguments)
+    await w.ctx.multiRootReviewContext.assertCurrent(exec, fresh, new AbortController().signal)
+  })
+
   it('invalidates approval after disabling and after re-enabling the mode', async () => {
     const w = await world()
     const exec = { agent: w.agent, name: 'bash', arguments: {} }

@@ -191,6 +191,33 @@ describe('copy failure guidance', () => {
     expect(text.hint).toContain('Create that directory')
   })
 
+  it('bounds the destination root at exactly 160 / 161 chars and the relative path at 96 / 97', () => {
+    const root160 = 'r'.repeat(160)
+    const exact = copyFailureGuidance('destination-parent-missing', 'failed', {
+      ...COPY_CONTEXT, destinationDisplayPath: root160, toRelativePath: 'dir/file.bin',
+    })
+    expect(exact.message).toContain(`${root160}/dir does not exist.`)
+
+    const root161 = 'r'.repeat(161)
+    const over = copyFailureGuidance('destination-parent-missing', 'failed', {
+      ...COPY_CONTEXT, destinationDisplayPath: root161, toRelativePath: 'dir/file.bin',
+    })
+    expect(over.message).toContain(`${'r'.repeat(157)}.../dir does not exist.`)
+    expect(over.message).not.toContain(root161)
+
+    const rel96 = `sub/${'a'.repeat(90)}/f`
+    expect(rel96).toHaveLength(96)
+    const whole = copyFailureGuidance('destination-parent-missing', 'failed', { ...COPY_CONTEXT, toRelativePath: rel96 })
+    expect(whole.message).toBe(`The destination parent directory /srv/build/sub/${'a'.repeat(90)} does not exist.`)
+
+    const rel97 = `sub/${'a'.repeat(91)}/f`
+    expect(rel97).toHaveLength(97)
+    const bound = copyFailureGuidance('destination-parent-missing', 'failed', { ...COPY_CONTEXT, toRelativePath: rel97 })
+    // The 97-char relative is truncated before its last '/', so only the
+    // surviving parent component is echoed.
+    expect(bound.message).toBe('The destination parent directory /srv/build/sub does not exist.')
+  })
+
   it('explains primary and aliasId spelling for a local root refusal', () => {
     const text = copyFailureGuidance('local-root-unavailable', 'failed', { ...COPY_CONTEXT, localRootIds: ['primary', 'docs'] })
     expect(text.hint).toContain('primary')

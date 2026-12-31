@@ -447,10 +447,9 @@ function portResult<T>(value: unknown, fallbackCode = 'operation-failed'): Resul
 function joinRoot(rootPath: string, components: readonly string[], platform: Platform): string {
   if (components.length === 0) return rootPath
   const separator = platform === 'win32' ? '\\' : '/'
-  const trimmed = rootPath.endsWith('/') || rootPath.endsWith('\\')
+  const base = rootPath.endsWith('/') || (platform === 'win32' && rootPath.endsWith('\\'))
     ? rootPath.slice(0, -1)
     : rootPath
-  const base = trimmed === '' && platform !== 'win32' ? '' : trimmed
   return `${base}${separator}${components.join(separator)}`
 }
 
@@ -608,13 +607,13 @@ export class LocalFilesEngine {
       return fail('invalid-ref', 'a related relative path is required')
     }
     const platform = scope.platform
-    const normalizedTail = tailString.replace(/\\/gu, '/')
+    const normalizedTail = platform === 'win32' ? tailString.replace(/\\/gu, '/') : tailString
     if (normalizedTail.startsWith('/') || /^[A-Za-z]:\//u.test(normalizedTail)) {
       return fail('invalid-ref', 'a related path must be relative')
     }
     const baseDir = dirnameOf(base.canonicalTarget, platform)
     const relativeStack = base.relative.length > 0 ? [...base.relative.slice(0, -1)] : []
-    const normalizedBase = baseDir.replace(/\\/gu, '/')
+    const normalizedBase = platform === 'win32' ? baseDir.replace(/\\/gu, '/') : baseDir
     const drivePrefix = /^[A-Za-z]:\//u.test(normalizedBase)
       ? normalizedBase.slice(0, 3)
       : normalizedBase.startsWith('/') ? '/' : ''
@@ -708,7 +707,7 @@ export class LocalFilesEngine {
     if (relative.length === 0 && rootInfo.value.path !== requestedPath) {
       // An absolute target below the root: derive its components for the port
       // and for node identity, without using a host path module.
-      const prefix = rootInfo.value.path.endsWith('/') || rootInfo.value.path.endsWith('\\')
+      const prefix = rootInfo.value.path.endsWith('/') || (platform === 'win32' && rootInfo.value.path.endsWith('\\'))
         ? rootInfo.value.path
         : `${rootInfo.value.path}${platform === 'win32' ? '\\' : '/'}`
       if (requestedPath.startsWith(prefix)) {
@@ -1021,7 +1020,7 @@ export class LocalFilesEngine {
             requestedPath: resolved.value.requestedPath,
             relative: resolved.value.relative,
             basePath: base.canonicalTarget,
-            relativePath: tailString.replace(/\\/gu, '/'),
+            relativePath: scope.platform === 'win32' ? tailString.replace(/\\/gu, '/') : tailString,
           }, budget)
           return portResult<LocalTextContent>(answer, 'invalid-content')
         } catch {
@@ -1091,6 +1090,11 @@ export class LocalFilesEngine {
         const sessionId = input.sessionId ?? input.session ?? scope.session
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
           return fail('invalid-ref', 'a sessionId is required to build a local open target')
+        }
+        // The Host file address codec would turn POSIX name bytes into
+        // separators. Keep the raw path available to non-Viewer operations.
+        if (scope.platform !== 'win32' && target.canonicalTarget.includes('\\')) {
+          return fail('capability-missing', 'the Viewer address cannot represent this local path')
         }
         const address = localOpenAddress({ sessionId, path: target.canonicalTarget })
         let verdict: Result<boolean>

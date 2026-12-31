@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual, types } from 'node:util'
 import { symbols, type Context } from '@deepseek-ai/cordis'
+import { directorySource } from './managed-directory.ts'
 import { createRequire } from 'node:module'
 import { LocalSandboxProvider } from '@deepseek-ai/dsh-sandbox-local'
 import * as dshFs from '@deepseek-ai/dsh-fs'
@@ -285,7 +286,8 @@ function writeDispatch(ctx: Context, release: string) {
       parentProof(frame.root, frame.path) === frame.parents &&
       (!(typeof frame.content === 'object' && 'moveTo' in frame.content && frame.content.moveTo) ||
         parentProof(frame.root, frame.content.moveTo) === frame.paths.get(frame.content.moveTo)) &&
-      !ctx.multiRootScope.toolAccessInvalid && !ctx.multiRootScope.capsTool(frame.invocation.tool)
+      (frame.root === fresh.value.primaryRoot ||
+        (!ctx.multiRootScope.toolAccessInvalid && !ctx.multiRootScope.capsTool(frame.invocation.tool)))
   }
   function dispatch(host: ManagedHost, current: () => ReturnType<typeof services>) {
     const foreground = bash.mount(host)
@@ -468,7 +470,8 @@ function writeDispatch(ctx: Context, release: string) {
         (live.policy.additionalWritableRoots?.length ?? 0) !== 0 || !isAbsolute(path) ||
         resolve(path) !== path) return unavailable()
       const limits = ctx.multiRootScope
-      if (limits.toolAccessInvalid || limits.capsTool(exec.name) || limits.dshHomeConfig.kind === 'invalid') return unavailable()
+      if (limits.dshHomeConfig.kind === 'invalid' ||
+        ((limits.toolAccessInvalid || limits.capsTool(exec.name)) && !parentProof(live.primaryRoot, path))) return unavailable()
       const invocation: Invocation = {
         call: exec.callId as Id, tool: exec.name, kind: 'write', origin: ref.value,
         env: { kind: 'local', namespace: sha256Hex(canonicalJson([host.profile.store, live.sessionCwd])) },
@@ -939,11 +942,11 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
     if (!host.currentState().ready) throw new Error('capability-missing')
     const supervised = supervisedFiles(
       startup.launch.ticket, host, result.value.composition,
-      ref => installedFileSource(ctx, ref),
+      ref => directorySource(ref, installedFileSource(ctx, ref)),
       (frame, budget) => takeInstalledOperation(host, frame, budget),
     )
     if (supervised === undefined) throw new Error('authority-unavailable')
-    const { skills: skillsPort, remote, ...fileMethods }: typeof supervised & { remote?: unknown } = supervised
+    const { skills: skillsPort, remote, mountFiles, ...fileMethods }: typeof supervised & { remote?: unknown } = supervised
     const skills: SupervisedSkills = skillsPort
     const files: SupervisedFiles = Object.freeze(fileMethods)
     const discoverWorktrees = supervisedWorktreeDiscovery(
@@ -954,6 +957,7 @@ export async function openSupervised(ctx: Context, legacyRoot: string) {
     return {
       host,
       files,
+      mountFiles,
       remoteFiles: Object.hasOwn(supervised, 'remote') ? managedRemoteSource(remote) : undefined,
       skills,
       ...(discoverWorktrees && { discoverWorktrees }),

@@ -26,6 +26,10 @@ import { canonicalPath } from '@deepseek-ai/dsh-sandbox'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import { type Session, SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import Tools from '@deepseek-ai/dsh-tools'
+import { installToolExecutor } from './support/tool-executor.ts'
+import { loadRuntimeModule } from '../scripts/lib/dsh-runtime.mjs'
 import { MultiRootFileSystem } from '../src/fs.ts'
 import * as Instructions from '../src/instructions.ts'
 import { instructionsApi } from '../src/compat/agent-instructions.ts'
@@ -219,6 +223,217 @@ function claimedMessage(text: string): UserMessage {
 function textOf(message: UserMessage | undefined): string {
   return (message?.content ?? []).map(block => (block.type === 'text' ? block.text : '')).join('')
 }
+
+describe('live instruction correlation', () => {
+  function nested(dir: string) {
+    mkdirSync(join(repoB, dir))
+    writeFileSync(join(repoB, dir, 'AGENTS.md'), 'rules-' + dir)
+    const path = join(repoB, dir, 'file.txt')
+    writeFileSync(path, 'physical read')
+    return path
+  }
+
+  async function batchReader({ ctx, session }: World) {
+    fibers.push(await ctx.plugin(SystemPrompt), await ctx.plugin(Tools))
+    await installToolExecutor(ctx)
+    ctx.provide('workingDirectory', { ensure: async () => fixture.workspace, get: () => fixture.workspace } as never)
+    fibers.push(await ctx.plugin(await loadRuntimeModule('@deepseek-ai/dsh-tool-fs') as never, {
+      read: true, write: false, readImage: false, edit: false, applyPatch: false,
+    } as never))
+    const agent = { session, ctx, id: session.id } as Agent
+    return async (id: string, path: string) => {
+      const batch = await ctx.tools.execute({
+        calls: [{ type: 'tool-call', id: id as never, name: 'read', arguments: JSON.stringify({ file_path: path }) }],
+        agent, log: { turn: 1, step: 1 }, signal: AbortSignal.timeout(5000),
+      })
+      expect(batch.results[0]?.result.isError).toBeFalsy()
+      expect(JSON.stringify(batch.results[0]?.result.content)).toContain('physical read')
+    }
+  }
+
+  function dispatch(session: Session, id: string, path: string) {
+    // Real Session events with the two installed PTC producers' durable fields.
+    // This exercises the listener, without executing a PTC program.
+    const append = session.append.bind(session) as (type: string, data: unknown) => unknown
+    const data = { rootCallId: 'root', parentCallId: 'root', subCallId: id, name: 'read', arguments: { file_path: path } }
+    append('tool/ptc-dispatch-start', data)
+    return (failed = false, parent = 'root') => append('tool/ptc-dispatch', { ...data, parentCallId: parent, isError: failed, content: [] })
+  }
+
+  it.each(['token', 'wrapped'])('binds PTC receipts to live parent executions (%s)', async shape => {
+    const world = await mountWorld({}, [repoB])
+    const { ctx, session } = world
+    const agent = { session } as Agent
+    const run = ctx.waterfall.bind(ctx) as unknown as (event: string, exec: object, next: () => Promise<void>) => Promise<void>
+    const result = ctx.emit.bind(ctx) as unknown as (event: string, exec: object, value: { isError: boolean }) => void
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const attempt = async (path: string, condition = 'ok') => {
+      const token = Symbol()
+      const controller = new AbortController()
+      const parent = { agent, name: 'run_code', token, rootCallId: 'root', callId: 'root', signal: controller.signal }
+      await run('tools/execute', parent, async () => {
+        const end = dispatch(session, 'root:ptc:1', path)
+        const proof = condition === 'foreign' ? Symbol() : token
+        const child = { agent, name: 'read', token: Symbol(), parent: shape === 'token' ? proof : { token: proof },
+          rootCallId: 'root', callId: 'root:ptc:1', arguments: { file_path: path } }
+        await run('tools/execute', child, async () => {})
+        if (condition === 'early') end()
+        if (condition === 'duplicate') dispatch(session, 'root:ptc:1', path)
+        if (condition === 'paused') {
+          entered.resolve()
+          await resume.promise
+        }
+        if (condition !== 'missing') result('tools/result', condition === 'copy' ? { ...child } : child, { isError: condition === 'failure' })
+        if (condition === 'aborted') controller.abort()
+        if (condition === 'disposed') ctx.emit('session/disposed', session)
+        end()
+      })
+    }
+    const a = attempt(nested('a'), 'paused')
+    await entered.promise
+    try { await attempt(nested('b')) } finally { resume.resolve() }
+    await a
+    const text = textOf(await world.step())
+    expect(text).toContain('rules-a')
+    expect(text).toContain('rules-b')
+    const shared = nested('same')
+    for (const condition of ['missing', 'failure', 'foreign', 'copy', 'duplicate', 'aborted']) {
+      await attempt(shared, condition)
+      expect(await world.step()).toBeUndefined()
+    }
+    await attempt(shared, 'early')
+    expect(textOf(await world.step())).toContain('rules-same')
+    const retry = nested('retry')
+    dispatch(session, 'root:ptc:1', retry)()
+    await attempt(retry, 'failure')
+    expect(await world.step()).toBeUndefined()
+    await attempt(retry)
+    expect(textOf(await world.step())).toContain('rules-retry')
+    await attempt(nested('disposed'), 'disposed')
+    expect(await world.step()).toBeUndefined()
+  })
+
+  it('refuses event-only PTC reuse after saturation without retiring the first identity', async () => {
+    const world = await mountWorld({}, [repoB])
+    const path = nested('legacy')
+    for (let i = 0; i < 512; i++) dispatch(world.session, 'id-' + i, path)(true)
+    dispatch(world.session, 'overflow', path)()
+    dispatch(world.session, 'id-0', path)()
+    expect(await world.step()).toBeUndefined()
+    world.touch(nested('ordinary'))
+    expect(textOf(await world.step())).toContain('rules-ordinary')
+  })
+
+  it.each(['ordinary', 'ptc'])('keeps mixed activity after 127–129 completed calls, starting with %s', async first => {
+    const world = await mountWorld({}, [repoB])
+    const events: { seq: number; sourceEventSeqs?: readonly number[] }[] = []
+    world.ctx.on('session/event', (session, event) => { if (session === world.session) events.push(event) })
+    const read = await batchReader(world)
+    const base = nested('initial')
+    const run = async (kind: string, i: number, path: string) => {
+      if (kind === 'ordinary') await read('read-' + i, path)
+      else dispatch(world.session, 'root:ptc:' + i, path)()
+    }
+    for (let i = 1; i <= 126; i++) await run(first, i, base)
+    expect(events[0]?.seq).toBe(0)
+    expect(events[1]?.sourceEventSeqs).toEqual(first === 'ordinary' ? [0] : undefined)
+    expect(textOf(await world.step())).toContain('rules-initial')
+    for (const i of [127, 128, 129]) {
+      await run(first, i, nested('boundary-' + i))
+      expect(textOf(await world.step())).toContain('rules-boundary-' + i)
+      if (i === 128) {
+        await run(first === 'ordinary' ? 'ptc' : 'ordinary', 0, nested('other'))
+        expect(textOf(await world.step())).toContain('rules-other')
+      }
+    }
+    await read('read-0', nested('repeat'))
+    expect(textOf(await world.step())).toContain('rules-repeat')
+  })
+
+  it('delivers the first logged batch read at sequence zero and subsequent sourced reuse', async () => {
+    const world = await mountWorld({}, [repoB])
+    const events: { seq: number; sourceEventSeqs?: readonly number[] }[] = []
+    world.ctx.on('session/event', (session, event) => { if (session === world.session) events.push(event) })
+    const read = await batchReader(world)
+    await read('same', nested('nested'))
+    expect(events[0]).toMatchObject({ type: 'tool/call', seq: 0 })
+    expect(events[1]).toMatchObject({ type: 'tool/result', sourceEventSeqs: [0] })
+    expect(textOf(await world.step())).toContain('rules-nested')
+    await read('same', nested('second'))
+    expect(textOf(await world.step())).toContain('rules-second')
+    expect(await world.step()).toBeUndefined()
+  })
+
+  it('keeps a later receipt after wrong sources, unsourced replay and a previous sourced result', async () => {
+    const world = await mountWorld({}, [repoB])
+    const { session } = world
+    const call = (dir: string) => {
+      const { seq } = session.append('tool/call', { turn: 1, step: 1, callId: 'reuse', name: 'read',
+        arguments: JSON.stringify({ file_path: nested(dir) }) })
+      return (source = true, failed = false) => session.append('tool/result', {
+        turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'reuse' }, content: [], isError: failed },
+      } as never, { surfaceOp: 'append', ...(source ? { sourceEventSeqs: [seq] } : {}) })
+    }
+    const old = call('old')
+    old(false)
+    expect(textOf(await world.step())).toContain('rules-old')
+    const current = call('current')
+    old()
+    old(false)
+    expect(await world.step()).toBeUndefined()
+    current()
+    expect(textOf(await world.step())).toContain('rules-current')
+    const failed = call('failed')
+    current()
+    failed(true, true)
+    expect(await world.step()).toBeUndefined()
+    const fresh = call('fresh')
+    fresh()
+    expect(textOf(await world.step())).toContain('rules-fresh')
+  })
+
+  it('preserves pending receipts at the mixed limit without treating a dropped ID as fresh', async () => {
+    const world = await mountWorld({}, [repoB])
+    const path = nested('limit')
+    const pending = Array.from({ length: 128 }, (_, i) => dispatch(world.session, 'held-' + i, path))
+    const replay = world.touch(nested('dropped'), { callId: 'lost', deferResult: true })
+    for (const finish of pending) finish()
+    expect(textOf(await world.step())).toContain('rules-limit')
+    const { seq } = world.session.append('tool/call', { turn: 1, step: 1, callId: 'lost', name: 'read',
+      arguments: JSON.stringify({ file_path: nested('recovered') }) })
+    replay()
+    expect(await world.step()).toBeUndefined()
+    world.session.append('tool/result', { turn: 1, step: 1,
+      message: { source: { kind: 'tool', callId: 'lost' }, content: [], isError: false },
+    } as never, { surfaceOp: 'append', sourceEventSeqs: [seq] })
+    expect(textOf(await world.step())).toContain('rules-recovered')
+  })
+
+  it('separates PTC and ordinary IDs, rejects replay and releases pending calls on disposal', async () => {
+    const world = await mountWorld({}, [repoB])
+    expect(await world.step()).toBeUndefined()
+    const done = dispatch(world.session, 'sub', nested('ptc'))
+    const ordinary = world.touch(nested('top'), { callId: 'ptc:sub', deferResult: true })
+    done(false, 'wrong')
+    expect(await world.step()).toBeUndefined()
+    done()
+    ordinary()
+    const text = textOf(await world.step())
+    expect(text).toContain('rules-top')
+    expect(text).toContain('rules-ptc')
+    const reused = dispatch(world.session, 'sub', nested('reused'))
+    done()
+    reused(true)
+    expect(await world.step()).toBeUndefined()
+    const stale = world.touch(nested('stale'), { callId: 'late', deferResult: true })
+    world.ctx.emit('session/disposed', world.session)
+    stale()
+    expect(await world.step()).toBeUndefined()
+    world.touch(nested('reset'), { callId: 'late' })
+    expect(textOf(await world.step())).toContain('rules-reset')
+  })
+})
 
 describe('with no additional root', () => {
   it('injects nothing at all, so the composition stays a passthrough', async () => {

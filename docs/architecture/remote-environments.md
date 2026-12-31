@@ -40,7 +40,7 @@ SSH 远端环境把已登记的远端目录接入同一 Session，提供两类�
 
 **连接与绑定。** 用户添加个人连接，验证主机密钥，安装/检测 Helper；随后把一个远端目录绑定为当前工作区的远端根。普通 Root 登记会实际连接并验证目录存在性与对象身份，执行前复验 `verifiedTarget`，变化即 `withheld`。只有 Files 的 `stable-path` 能力才是部署断言，不能推广到全部绑定；未登记或已撤销端点拒绝。Helper 安装分阶段记录：远端已安装/已校验与 Host 已登记分别记录；`config-commit` 失败表示远端成功但本地登记失败，不改变已保存连接；不确定结果不重发写操作。
 
-**工具调用。** 每次 `remote_copy` / `remote_bash` 在 Registry 排序准入；复制校验源/目的根、相对路径、大小、暂存与无覆盖发布；命令在已打开且通过最终准入的连接上 spawn，输出与超时有界。取消在最终发布/spawn 前复查；结果不明不重放。
+**工具调用。** 每次 `remote_copy` / `remote_bash` 在 Registry 排序准入；复制校验源/目的根、相对路径、大小、暂存与无覆盖发布；取流结束后三探测复核源对象（父 realpath、目标 realpath、目标 lstat），真实状态应答（不存在、改型、内容或时间漂移）记 `source-changed`，传输丢失或请求中断仍归 `source-connection-lost` / `cancelled` / `transfer-timeout` / `admission-changed`，不误报为漂移；失败提示按结果的 staging 字段有界表述，`residual`（含回执丢失而零残留）与 `unknown` 只提示可能残留并要求先核实归属，不宣称已清理或仍在位；命令在已打开且通过最终准入的连接上 spawn，输出与超时有界。取消在最终发布/spawn 前复查；结果不明不重放。
 
 **Files。** [Authority 的有序准入](../../packages/authority/src/admission.ts)在同一工作区和 SSH 环境内核对当前登记摘要、目标证明与部署。摘要须唯一匹配，请求不得携带本地目标。四种操作均需读取权限和 `directoryListing=stable-path`。内部标识只供受信调用方匹配意图，不能当作新增的公开工具或授权证明。
 

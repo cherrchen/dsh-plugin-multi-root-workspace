@@ -535,6 +535,32 @@ function featureWith(options: FilesFeatureOptions) {
 }
 
 describe('ACC-FILES-002 local open target contract', () => {
+  it.skipIf(process.platform === 'win32')('keeps a POSIX backslash root distinct from its sibling on disk', async () => {
+    const base = tempBase()
+    const primary = makeDir(join(base, 'primary'))
+    const active = makeDir(join(base, '\\dir\\'))
+    const sibling = makeDir(join(base, '\\dir'))
+    write(join(sibling, 'same.ts'), 'sibling')
+    write(join(active, 'same.ts'), 'active')
+    write(join(active, 'next.ts'), 'next')
+    write(join(active, '\\next.ts'), 'literal')
+    const gate = createTestFeatureGate(featureScope({ primaryRoot: primary, effectiveCwd: primary, ...rootSpecs({ active }) }))
+    const candidates = viewerCandidates(() => true)
+    const port = new NodeLocalPort()
+    const feature = featureWith({ gate, local: port, viewerCandidates: candidates })
+    const root = { sessionId: SESSION, root: { kind: 'additional' as const, rootId: 'active' } }
+    const file = { ...root, relativePath: 'same.ts' }
+    expect(must(await feature.search({ ...root, query: 'same' })).matches).toEqual([{ path: 'same.ts', type: 'file' }])
+    expect(must(await feature.read(file)).text).toBe('active')
+    expect(must(await feature.readRelated({ ...root, basePath: 'same.ts', relatedPath: 'next.ts' })).text).toBe('next')
+    expect(must(await feature.readRelated({ ...root, basePath: 'same.ts', relatedPath: '\\next.ts' })).text).toBe('literal')
+    const bytes = must(await feature.readBytes({ ...root, baseFile: 'same.ts', path: '\\next.ts' }))
+    expect(Buffer.from(bytes.bytes).toString()).toBe('literal')
+    expect(await feature.openTarget(file)).toMatchObject({ ok: false, error: { code: 'capability-missing' } })
+    expect(candidates.calls).toEqual([])
+    expect(port.calls).not.toContain('canonicalize:' + join(sibling, 'same.ts'))
+  })
+
   it('ACC-FILES-002 uses fileAddressFor shape with omitted cwd, Viewer candidates canOpen and ref-based targets, and never opens remote roots locally', async () => {
     const base = tempBase()
     const primary = makeDir(join(base, 'primary'))

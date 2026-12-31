@@ -37,6 +37,7 @@ import {
   startSupervisedProcess,
 } from '../certification-execution.mjs'
 import { resolveResourcePolicy } from '../resource-policy.mjs'
+import { ordinaryLaunchChecks } from './activation.mjs'
 import { isolatedStorePrivate, mandatoryCapabilityChecks } from './mandatory-capabilities.mjs'
 import {
   findExecutable,
@@ -1333,12 +1334,13 @@ async function handleHost001(state) {
     })
     const after = sideEffectSnapshot(context, obs.workspace, [extra.dir])
     const current = await panelCall(obs.base, obs.cookie, 'list', { sessionId })
-    const stable = before === after && parsed(current) && JSON.stringify(current.result.value.roots) === JSON.stringify(view?.roots)
+    const stable = before === after && parsed(current) && JSON.stringify(current.result.value) === JSON.stringify(view)
+    const digest = value => createHash('sha256').update(value).digest('hex')
     const code = denied.result?.error?.code
     checkResult(checks, 'registered-root-denial-' + key, 'deny',
       'a rejected list cannot disclose or change an existing root', 'invalid-arguments',
-      JSON.stringify({ code, stable, populated: !!row?.id }), !!row?.id && stable && frozenListDenial(denied) &&
-        code === 'invalid-arguments' && !JSON.stringify(denied.body).includes(row.id),
+      JSON.stringify({ code, stable, populated: !!row?.id, before: digest(before), after: digest(after) }), !!row?.id && stable && frozenListDenial(denied) &&
+        code === 'invalid-arguments' && !JSON.stringify(denied.body).includes(row.id) && !JSON.stringify(denied.body).includes(JSON.stringify(row.path).slice(1, -1)),
       { denialCode: code, zeroSideEffect: stable })
   }
   const command = await apiCall(obs.base, obs.cookie, 'commands/execute', {
@@ -1357,6 +1359,68 @@ async function handleHost001(state) {
   checkResult(checks, 'live-command-panel-list', 'allow',
     'the live command and panel agree on primary, ordinal, path, access and Skills for an added root',
     'same primary and one read-only root', JSON.stringify(facts), Object.values(facts).every(Boolean))
+  const status = await apiCall(obs.base, obs.cookie, 'commands/execute', {
+    agentId: sessionId, line: '/workspace-folders-status', submittedAttachments: [],
+  })
+  const diagnostic = /^installation-status: ([a-z-]+)(?: \((native|enhanced)\))?;/u.exec(status?.result?.text ?? '')
+  state.events.push(event('command', 'read-only installation status for the same session',
+    diagnostic?.[0] ?? 'unavailable', diagnostic ? 'pass' : 'not-run'))
+  await probeCrossedAnswers(state, installed.index, view, facts.row ? row : undefined, extra.dir)
+}
+
+// Inject only at the isolated browser boundary. Never send a real reveal to
+// the OS, and never use the injected exchange as a Host success observation.
+async function probeCrossedAnswers({ page, obs, checks }, api, view, row, path) {
+  const source = readFileSync(join(obs.packageDir, 'lib/client.js'), 'utf8')
+  const dictionary = extractClientDictionaries(source).dictionaries?.en
+  const message = dictionary?.['error.panel/bad-response']
+  const reveal = { revealed: path }
+  const dialog = page.locator('.mrfw-dialog')
+  const close = async () => {
+    await dialog.locator('.mrfw-close').first().click({ timeout: 5000 })
+    await dialog.waitFor({ state: 'hidden', timeout: 5000 })
+  }
+  const open = async () => {
+    if (!(await clickPanelTrigger(page, 10000)).ok) throw new Error('panel reopen failed')
+  }
+  for (const endpoint of ['reveal', 'list']) {
+    const isList = endpoint === 'list'
+    if (!isList && !row) {
+      checks.push({ id: 'web-crossed-reveal', kind: 'protocol', assertion: 'reject a list response on reveal',
+        expected: 'localized bad-response diagnostic', actual: 'no registered row for reveal', result: 'not-run' })
+      continue
+    }
+    const value = isList ? reveal : view
+    const wrong = isList ? api.parseRootsView(value) : api.parseRevealedView(value)
+    const right = isList ? api.parseRevealedView(value) : api.parseRootsView(value)
+    const url = new URL('/multi-root-workspace/' + endpoint, obs.base).href
+    let injected = false
+    const intercept = async route => {
+      const request = route.request().postDataJSON()
+      if (injected || request?.method !== endpoint || request.type !== 'client-request' ||
+        !request.rpcId || request.payload?.sessionId !== obs.liveSessionId ||
+        (!isList && request.payload.entry?.id !== row.id)) return route.abort()
+      injected = true
+      await route.fulfill({ json: { type: 'server-response', rpcId: request.rpcId, result: { ok: true, value } } })
+    }
+    let localized = false
+    await page.route(url, intercept)
+    try {
+      await close()
+      await open()
+      if (!isList) await dialog.getByRole('button', { name: dictionary['panel.reveal'], exact: true }).click({ timeout: 10000 })
+      if (message && !wrong.ok) {
+        const toast = page.getByText(message + ' (' + wrong.message + ')', { exact: true })
+        await toast.first().waitFor({ state: 'visible', timeout: 10000 })
+        localized = true
+      }
+    } catch { /* Missing UI observations fail this direction independently. */ }
+    finally { await page.unroute(url, intercept) }
+    const facts = { injected, localized, correctDecoder: right.ok, wrongDecoderRejected: !wrong.ok }
+    checkResult(checks, 'web-crossed-' + endpoint, 'protocol',
+      'served panel rejects the other endpoint response with the localized bad-response diagnostic',
+      'matching decoder only and localized error', JSON.stringify(facts), Object.values(facts).every(Boolean))
+  }
 }
 
 function handleHost010(state) {
@@ -1631,7 +1695,15 @@ export function inspectRuntimeLifecycle(lib) {
   const result = present => ({ runtimeChunks: [...visited], present })
   try {
     if (!lstatSync(lib).isDirectory()) return result(false)
-    const pending = readdirSync(lib).filter(name => /^runtime-[\w-]+\.js$/u.test(name))
+    // The execution package and production composition now both emit
+    // runtime-*.js. Only the latter owns the lifecycle graph.
+    const pending = readdirSync(lib).filter(name => /^runtime-[\w-]+\.js$/u.test(name)).filter(name => {
+      const path = join(lib, name)
+      if (!lstatSync(path).isFile()) throw new Error('invalid runtime chunk')
+      const file = ts.createSourceFile(name, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, false, ts.ScriptKind.JS)
+      if (file.parseDiagnostics.length) throw new Error('invalid runtime source')
+      return file.statements.some(node => ts.isFunctionDeclaration(node) && node.name?.text === 'getProductionRuntime' && node.body)
+    })
     if (pending.length !== 1) return result(false)
     while (pending.length) {
       const name = pending.pop()
@@ -1679,7 +1751,7 @@ async function handleHost018(state) {
   const { runtimeChunks, present: runtimeSurface } = inspectRuntimeLifecycle(join(obs.packageDir, 'lib'))
   const coldStart = parseWebEntryUrl(obs.hostStartOutput) !== undefined && obs.cookieMinted && obs.livePrimaryOk
   checkResult(checks, 'web-host-cold-start-activation-entry', 'allow',
-    'the installed Web Host cold-starts from the isolated profile through the controlled activation entry and serves the authenticated panel',
+    'the installed Web Host cold-starts from the isolated profile through dsh web and serves the authenticated panel',
     'cold start entry URL + cookie + live session', JSON.stringify({ entry: redactUrl(obs.authUrl), cookieMinted: obs.cookieMinted, livePrimaryOk: obs.livePrimaryOk }),
     coldStart)
   const desiredModeSurface = /desiredMode/u.test(clientSource) && /requestRestart|pendingRestart|restartGuidance/u.test(clientSource)
@@ -3622,15 +3694,16 @@ export async function runCase(contextInput) {
       'dispatch.bound': { forgedLiveCode: obs.forgedLiveCode, forgedLiveSideEffectFree: obs.forgedLiveSideEffectFree },
     }))
     const failed = checks.some(check => check.result !== 'pass')
+    checks.push(...ordinaryLaunchChecks('web', mode))
     const allowed = checks.some(check => check.kind === 'allow' && check.result === 'pass')
     const denied = checks.some(check => check.kind === 'deny' && check.result === 'pass'
       && typeof check.denialCode === 'string' && check.denialCode !== '' && check.zeroSideEffect === true)
-    const validPass = !failed && allowed && denied
+    const validPass = checks.every(check => check.result === 'pass') && allowed && denied
     return await finalize({
       status: validPass ? 'pass' : (failed ? 'fail' : 'blocked'),
       checks,
       events,
-      observation: `real Web Host on ${target.id} (${artifact.name}@${artifact.version}, ${mode}/${backend}) executed ${caseId}; trigger=${obs.triggerVisible}; liveSession=${obs.liveSessionId}`,
+      observation: `real Web Host on ${target.id} (${artifact.name}@${artifact.version}, ${mode}/${backend}) executed ${caseId}${mode === 'enhanced' ? ' without a supervised Enhanced successor' : ''}; trigger=${obs.triggerVisible}; liveSession=${obs.liveSessionId}`,
       sourceMapping: 'verified',
       environment: { backend },
     })

@@ -106,6 +106,7 @@ import {
   RootValidationError,
   resolveRootRef,
   type RootAccess,
+  type RootValidationCode,
   type RootRef,
   type RootStatus,
 } from './roots.ts'
@@ -126,6 +127,7 @@ export const COMMAND_NAME = 'workspace-folders'
 
 /** The shortcut for `/workspace-folders add`, without the leading slash. */
 const ADD_COMMAND_NAME = 'add-dirs'
+const unknownSubcommand = `unknown subcommand; try /${COMMAND_NAME} help`
 const nativeHint = '[list|add <absolute path> [--inherit|--read-only|--read-write]|remove <ref>|revoke <ref>|access <ref> <level>|alias-id <ref> <id>|skills <ref> on|off|restore <ref>|cancel <plan>|help]'
 
 /** One parsed command line. */
@@ -166,7 +168,7 @@ export function parseFoldersCommand(rawInput: string): FoldersCommand {
     case 'help':
       return { verb, rest }
     default:
-      throw new RootValidationError('invalid-ref', `unknown subcommand "${verb}"; try /${COMMAND_NAME} help`)
+      throw new RootValidationError('invalid-ref', unknownSubcommand)
   }
 }
 
@@ -205,7 +207,7 @@ function renderReport(
 ): string {
   const lines = [`Workspace root (primary; access follows the current sandbox mode): ${primaryRoot}`]
   if (unavailable !== undefined) {
-    lines.push(`Root registry unavailable: ${unavailable}`)
+    lines.push('Root registry unavailable: check installation status and recovery controls. If another DSH process owns the registry, close it before retrying.')
     return lines.join('\n')
   }
   if (statuses.length === 0) {
@@ -372,12 +374,9 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
       }
     }
     parsed = parseFoldersCommand(invocation.rawInput)
+    if (installedAuthority(ctx)?.launch.supervisedEntry) return await nativeCommand(ctx, invocation, parsed)
   } catch (error: unknown) {
     return { kind: 'error', text: failureText(error) }
-  }
-  if (installedAuthority(ctx)?.launch.supervisedEntry) {
-    try { return await nativeCommand(ctx, invocation, parsed) }
-    catch (error) { return { kind: 'error', text: failureText(error) } }
   }
   if (parsed.verb === 'help') return { kind: 'success', text: helpText() }
   if (parsed.verb === 'isolate-profiles') {
@@ -385,26 +384,25 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
       if (parsed.rest !== '' && parsed.rest !== '--apply') {
         throw new RootValidationError(
           'invalid-ref',
-          `isolate-profiles accepts only --apply or nothing, got "${parsed.rest}"`,
+          'isolate-profiles accepts only --apply or nothing',
         )
       }
       const home = isolateHome(config)
       const report = parsed.rest === '--apply' ? applyIsolateConfig(home) : isolateReport(home)
       return { kind: 'success', text: renderIsolateReport(report) }
     } catch (error: unknown) {
-      return { kind: 'error', text: failureText(error) }
+      return { kind: 'error', text: failureText(error, parsed.verb) }
     }
   }
-  const primaryRoot = invocation.agent.session.header?.cwd
-  if (typeof primaryRoot !== 'string' || !isAbsolute(primaryRoot)) {
-    return { kind: 'error', text: failureText(new RootValidationError('session-not-found', 'the session has no absolute original cwd')) }
-  }
-  const policy = ctx.sandboxPolicy.resolve({ session: invocation.agent.session })
-  // Every Registry call below acts on the Session origin: upstream's policy root
-  // follows the effective working directory and is not a key (ADR-0012).
-  const registry = ctx.multiRootRegistry
-
   try {
+    const primaryRoot = invocation.agent.session.header?.cwd
+    if (typeof primaryRoot !== 'string' || !isAbsolute(primaryRoot)) {
+      return { kind: 'error', text: failureText(new RootValidationError('session-not-found', 'the session has no absolute original cwd'), parsed.verb) }
+    }
+    const policy = ctx.sandboxPolicy.resolve({ session: invocation.agent.session })
+    // Every Registry call below acts on the Session origin: upstream's policy root
+    // follows the effective working directory and is not a key (ADR-0012).
+    const registry = ctx.multiRootRegistry
     switch (parsed.verb) {
       case 'list': {
         if (installedAuthority(ctx)) {
@@ -472,11 +470,11 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
           return { kind: 'error', text: `/${COMMAND_NAME}: missing: ${parsed.verb} requires a plan or selection reference` }
         }
         if (parsed.verb === 'cancel') {
-          return { kind: 'error', text: `/${COMMAND_NAME}: not-found: no pending workspace-folder plan matches ${JSON.stringify(reference)}` }
+          return { kind: 'error', text: `/${COMMAND_NAME}: not-found: no matching pending workspace-folder plan` }
         }
         return {
           kind: 'error',
-          text: `/${COMMAND_NAME}: confirmation-required: ${parsed.verb} requires a trusted local Host confirmation for ${JSON.stringify(reference)}`,
+          text: `/${COMMAND_NAME}: confirmation-required: ${parsed.verb} requires a trusted local Host confirmation`,
         }
       }
       case 'alias': {
@@ -533,7 +531,7 @@ async function runCommand(ctx: Context, invocation: CommandInvocation, config: C
       }
     }
   } catch (error: unknown) {
-    return { kind: 'error', text: failureText(error) }
+    return { kind: 'error', text: failureText(error, parsed.verb) }
   }
 }
 
@@ -547,10 +545,64 @@ async function report(registry: MultiRootRegistry, primaryRoot: string, mode?: S
   return renderRootsReport(canonicalRoot(primaryRoot), statuses, registry.unavailable, registry.limit, mode)
 }
 
-/** Render a failure the way the composer displays it. */
-function failureText(error: unknown): string {
-  if (error instanceof RootValidationError || error instanceof AuthorityRpcError) return `/${COMMAND_NAME}: ${error.code}: ${error.message}`
-  return `/${COMMAND_NAME}: ${error instanceof Error ? error.message : String(error)}`
+// Only local Registry protocol codes and domain validation codes are public.
+// RPC code and message fields can both contain arbitrary peer text.
+const validationHints = {
+  'not-absolute': 'pass an absolute directory path',
+  missing: 'check that the directory exists',
+  'not-a-directory': 'select a directory',
+  'equals-primary': 'choose a directory other than the primary root',
+  'primary-overlap': 'choose a directory outside the primary root',
+  duplicate: 'duplicate root',
+  nested: 'choose a non-overlapping directory',
+  'invalid-alias': 'check the display alias',
+  'invalid-alias-id': 'choose a unique kebab-case alias ID',
+  'not-found': 'run /workspace-folders list and check the root reference',
+  'invalid-ref': 'check the arguments with /workspace-folders help',
+  'ambiguous-target': 'use the root number shown by /workspace-folders list',
+  'storage-unavailable': 'use the trusted installation status and recovery controls; preserve legacy data',
+  'registry-contended': 'close the other DSH process, then retry',
+  'root-limit-reached': 'remove a root before adding another',
+  'config-invalid': 'check the root registry configuration',
+  'reveal-unavailable': 'open the directory manually',
+  'session-not-found': 'use a live session with an absolute original cwd',
+  'session-not-live': 'return to the live session',
+  'unsupported-path': 'choose a supported local directory',
+  'root-unavailable': 'restore the original directory and refresh the list',
+  'search-unavailable': 'check search availability',
+  'protected-path': 'choose a directory outside protected locations',
+  'protected-boundary-unknown': 'verify protected locations before retrying',
+  'revive-target-changed': 'verify the original directory before restoring access',
+} satisfies Record<RootValidationCode, string>
+
+const commandHints = {
+  ...validationHints,
+  'authority-disconnected': 'registry request result is unknown; resynchronize before another mutation',
+  'authority-cancelled': 'registry connection cancelled',
+  'authority-unavailable': 'check the registry connection',
+  'authority-config-mismatch': 'check the registry configuration across Hosts',
+  'authority-busy': 'registry is busy; request was not submitted',
+  'worktree/not-available': 'the registry peer does not support worktrees',
+  'registry-error': 'check registry status before another change',
+}
+
+/** Omit peer prose. Only ordinary commands add fixed troubleshooting hints. */
+function failureText(error: unknown, ordinaryVerb?: FoldersCommand['verb']): string {
+  const candidate = error instanceof RootValidationError || error instanceof AuthorityRpcError ? error.code : undefined
+  const code = typeof candidate === 'string' && Object.hasOwn(commandHints, candidate)
+    ? candidate as keyof typeof commandHints : ordinaryVerb ? 'registry-error' : 'authority-unavailable'
+  const prefix = `/${COMMAND_NAME}: ${code}`
+  if (!ordinaryVerb) {
+    return code === 'invalid-ref' && error instanceof RootValidationError && error.message === unknownSubcommand
+      ? `${prefix}: ${unknownSubcommand}` : prefix
+  }
+  if (ordinaryVerb === 'isolate-profiles') {
+    if (code === 'invalid-ref') return `${prefix}: isolate-profiles accepts only --apply or nothing`
+    if (code === 'config-invalid') return `${prefix}: configure dshHome as an absolute path`
+  }
+  if (code === 'invalid-ref' && ordinaryVerb === 'access') return `${prefix}: use a root reference and inherit, read-only, or read-write`
+  if (code === 'invalid-ref' && ordinaryVerb === 'skills') return `${prefix}: use a root reference and on or off`
+  return `${prefix}: ${commandHints[code]}`
 }
 
 /**
@@ -564,7 +616,7 @@ function isolateHome(config: CommandConfig): string {
   if (typeof home !== 'string' || !isAbsolute(home)) {
     throw new RootValidationError(
       'config-invalid',
-      `isolate-profiles needs this row's dshHome config to be an absolute path, got ${JSON.stringify(home)}`,
+      'isolate-profiles requires an absolute dshHome path',
     )
   }
   return home

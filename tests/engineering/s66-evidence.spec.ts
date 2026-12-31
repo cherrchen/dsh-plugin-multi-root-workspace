@@ -6,12 +6,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { artifactFlagsDigest, currentDualManifest } from '../../scripts/lib/artifact-parity.mjs'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
-import { certificationFlagsDigest } from '../../scripts/lib/certification.mjs'
+import { certificationFlagsDigest, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
 import { artifactKey } from '../../scripts/lib/artifact-store.mjs'
 import { dualFixture } from '../support/certification-artifact.ts'
 import { stagePair } from '../../scripts/ci/shared-pair.mjs'
 import { checkFormalCertification } from '../../scripts/check-formal-certification.mjs'
-import { certifyManagedStage6, reconcile } from '../../scripts/check-stage6-product.mjs'
+import { assertRestoredPair, certifyManagedStage6, reconcile } from '../../scripts/check-stage6-product.mjs'
 import { aggregateSealedEvidence, assertManagedCandidate, completeAggregateFile, verifyS66Evidence as verifyWorkflow, writeAggregateReport } from '../../scripts/ci/verify-s66-evidence.mjs'
 
 const workflow = { runId: '123456', attempt: 3 }
@@ -734,6 +734,42 @@ describe('S6-6 same-commit evidence gate', () => {
     }
   })
 
+  it('compares the restored pair with every platform before returning formal coverage', () => {
+    const root = fixture()
+    const raw = readFileSync(join(root, 's66-evidence-linux', 'dual-manifest.json'), 'utf8')
+    const manifest = JSON.parse(raw)
+    const dir = join(root, '.engineering/artifacts/dual', manifest.build.key)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'manifest.json'), raw)
+    writeFileSync(join(root, '.engineering/build.json'), JSON.stringify(manifest.build))
+    const { buildKey, inputDigest, libDigest, artifacts } = normalizeDualManifest(dir, manifest)
+    const shards = ['darwin', 'linux', 'win32'].map(platform => ({
+      platform, buildKey, inputDigest, libDigest,
+      artifacts: artifacts.map((item: Record<string, string | number>) =>
+        Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'tarball'))),
+    }))
+    const verify = () => assertRestoredPair(root, { sha: SHA, tree: TREE, shards })
+    expect(verify).not.toThrow()
+    for (const shard of shards) {
+      for (const field of ['buildKey', 'inputDigest', 'libDigest'] as const) {
+        const original = shard[field]
+        shard[field] = hash('other')
+        expect(verify).toThrow('restored dual artifacts')
+        shard[field] = original
+      }
+      for (const pkg of shard.artifacts) {
+        for (const field of ['tarballSha256', 'coreDigest', 'packageDigest']) {
+          const original = pkg[field]
+          pkg[field] = hash('other')
+          expect(verify).toThrow('restored dual artifacts')
+          pkg[field] = original
+        }
+      }
+    }
+    shards.pop()
+    expect(verify).toThrow('restored dual artifacts')
+  })
+
   it('requires the independent process and explicit attempt before opening the approved index', async () => {
     const evidenceDirectory = scratch()
     const request = { ...workflow, aggregate: join(scratch(), 'coverage.json') }
@@ -744,6 +780,8 @@ describe('S6-6 same-commit evidence gate', () => {
       await expect(certifyManagedStage6(process.cwd(), management, request)).rejects.toThrow('missing independent management source')
     }
     const management = { evidenceDirectory, managedSource: source }
+    await expect(certifyManagedStage6(process.cwd(), Object.assign(Object.create({ evidenceDirectory }),
+      { managedSource: source }), request)).rejects.toThrow('missing managed workflow inputs')
     for (const missing of ['runId', 'attempt', 'aggregate']) {
       await expect(certifyManagedStage6(process.cwd(), management, { ...request, [missing]: undefined }))
         .rejects.toThrow('missing managed workflow inputs')

@@ -77,6 +77,15 @@ jobs:
             export DSH_DUPLICATE_EXT4="$scratch/a"
           fi
           pnpm exec vitest run tests/engineering/process-lifecycle.spec.ts tests/e2e/authority-process.e2e.ts tests/integration/{authority-owner,authority-facade,platform-lease,platform-creation,physical-identity,ipc-peer-auth,ipc-protocol,migration,profile-identity}.spec.ts --reporter=default --reporter=json --outputFile.json=runtime-results/posix.json
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Keep the canonical Unix socket path below Darwin's 104-byte limit.
+            recovery_root=$(mktemp -d /tmp/mrw.XXXXXX)
+            trap 'rmdir "$recovery_root" || exit 1' EXIT
+            DSH_AUTHORITY_FIXTURE_ROOT="$recovery_root" pnpm exec vitest run --maxWorkers=1 \
+              tests/engineering/authority-recovery/reopen.e2e.ts \
+              tests/engineering/authority-recovery/wal.e2e.ts \
+              --reporter=default --reporter=json --outputFile.json=runtime-results/darwin-recovery.json
+          fi
           node scripts/ci/check-authority-runtime.mjs
       - name: Regress the accepted S6-3 execution suite
         if: runner.os == 'macOS'

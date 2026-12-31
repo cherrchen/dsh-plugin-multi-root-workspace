@@ -20,6 +20,7 @@ import { SshEnvironmentManager } from '../src/remote/ssh-environment.ts'
 import { sshExecBackend } from '../src/remote/ssh-exec-backend.ts'
 import { SshEndpointVerifier } from '../src/remote/ssh-verifier.ts'
 import type { DeploymentManifest } from '../src/remote/manifest.ts'
+import { relayBudget, relayMiB, relayTestTimeoutMs, withRelayEvidence } from './support/relay-fault-evidence.ts'
 import { mountRegistryStack, type RegistryStack } from './support/registry-stack.ts'
 import { SessionStore as Sessions, createTestSession } from './support/session.ts'
 const LIVE = process.env.DSH_MULTI_ROOT_SSH_LIVE
@@ -61,7 +62,7 @@ function manifest(overrides: (env: Record<string, unknown>) => Record<string, un
     namespace, transport: 'helper', helper: { sha256: live.helperSha256, protocol: 3 },
     connection: { host: live.buildHost, nodePath: live.nodePath, helperPath: live.helperPath, workspace: root },
     exec: { shell: ['/bin/bash', '-c'], env: { PATH: '/usr/bin:/bin' }, maxTimeoutMs: 60_000, stdoutLimit: 8 * 1024, stderrLimit: 4 * 1024, terminateGraceMs: 2_000 },
-    transfer: { maxBytes: 64 * 1024 * 1024, timeoutMs: 60_000 },
+    transfer: { ...relayBudget },
     credentialIsolation: 'unattested',
   })
   return {
@@ -71,7 +72,7 @@ function manifest(overrides: (env: Record<string, unknown>) => Record<string, un
       overrides({
         environmentId: 'vps-xfer', platform: 'linux', account: live.xferAccount ?? 'dshxfer',
         hostKey: live.hostKey, namespace: 'ns-xfer', transport: 'sftp', helper: null,
-        connection: { host: live.xferHost }, transfer: { maxBytes: 64 * 1024 * 1024, timeoutMs: 60_000 },
+        connection: { host: live.xferHost }, transfer: { ...relayBudget },
         credentialIsolation: 'unattested',
       }),
     ] as never,
@@ -100,13 +101,13 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-async function mount(overrides?: (env: Record<string, unknown>) => Record<string, unknown>) {
+async function mount(overrides?: (env: Record<string, unknown>) => Record<string, unknown>, log = logger) {
   const root = base(); dirs.push(root)
   const workspace = join(root, 'ws'); mkdirSync(workspace)
   const m = manifest(overrides)
   for (const binding of m.bindings) binding.primary = workspace
   const manifestPath = join(root, 'manifest.json'); writeFileSync(manifestPath, JSON.stringify(m)); chmodSync(manifestPath, 0o600)
-  const manager = new SshEnvironmentManager({ manifest: m, logger, allowUnattestedForTesting: true }); managers.push(manager)
+  const manager = new SshEnvironmentManager({ manifest: m, logger: log, allowUnattestedForTesting: true }); managers.push(manager)
   const stack = await mountRegistryStack(join(root, 'store'), {
     remoteEnvironments: { enabled: true, manifestPath },
   }, {
@@ -160,31 +161,45 @@ liveDescribe('real-stack fault injection and rollback', () => {
     expect(list.grants.some(g => g.environmentId === 'vps-app' && g.state === 'registered')).toBe(true)
   }, 120_000)
 
-  it('mid-transfer connection kill: never committed, stale generation replaced, no destination residue', async () => {
-    const m = await mount()
+  it('mid-transfer connection kill: never committed, stale generation replaced, no destination residue', () => withRelayEvidence(async trace => {
+    trace.step('mount')
+    const m = await mount(undefined, { debug() {}, warn() {} })
+    trace.step('registerSource')
     await m.stack.registry.addRemote(m.workspace, { environmentId: 'vps-app', rootId: 'app' })
+    trace.step('registerDestination')
     await m.stack.registry.addRemote(m.workspace, { environmentId: 'vps-xfer', rootId: 'import' })
+    trace.step('open')
     await m.openBackend('vps-app')
-    const seeded = await m.run({ command: 'head -c 24M /dev/urandom > big.bin && echo seeded' })
-    expect(seeded, JSON.stringify(seeded)).toMatchObject({ status: 'scope-exited', exitCode: 0 })
+    trace.step('seed')
+    const seeded = await m.run({ command: `head -c ${relayMiB}M /dev/urandom > big.bin && echo seeded` })
+    trace.step('checkSeed')
+    expect(seeded).toMatchObject({ status: 'scope-exited', exitCode: 0 })
 
     const generationBefore = m.manager.generationOf('vps-app')
     let interrupted = false
+    trace.step('copy')
     const killed = await m.copy({
       from: { environmentId: 'vps-app', rootId: 'app', relativePath: 'big.bin' },
       to: { environmentId: 'vps-xfer', rootId: 'import', relativePath: 'killed-relay.bin' },
     }, 2, stage => {
+      trace.callback(stage)
       if (stage !== 'staging') return
       killBuildSsh()
       interrupted = true
+      trace.interrupted()
     })
+    trace.returned(killed)
+    trace.step('checkInterrupt')
     expect(interrupted).toBe(true)
-    expect(killed.status, JSON.stringify(killed)).not.toBe('committed')
-    expect(['unknown', 'failed', 'cancelled'], JSON.stringify(killed)).toContain(killed.status)
+    trace.step('checkCommit')
+    expect(killed.status).not.toBe('committed')
+    trace.step('checkStatus')
+    expect(['unknown', 'failed', 'cancelled']).toContain(killed.status)
 
     // The killed connection is stale; the next open must be a fresh
     // generation. The upstream child-close event races our check — poll until
     // the corpse is detected rather than assuming a fixed latency.
+    trace.step('reopen')
     for (let i = 0; i < 100 && m.manager.generationOf('vps-app') === generationBefore; i++) {
       await m.manager.open('vps-app').catch(() => {})
       if (m.manager.generationOf('vps-app') !== generationBefore) break
@@ -192,11 +207,15 @@ liveDescribe('real-stack fault injection and rollback', () => {
     }
     expect(m.manager.generationOf('vps-app')).not.toBe(generationBefore)
     // The destination never published the killed name and left no staging file.
+    trace.step('list')
     const names = await m.listing('vps-xfer', '/import')
+    trace.step('checkTarget')
     expect(names).not.toContain('killed-relay.bin')
+    trace.step('checkResidue')
     expect(names.filter(name => name.startsWith('.dsh-staging-'))).toEqual([])
+    trace.step('cleanup')
     await m.run({ command: 'rm -f big.bin' }, 3)
-  }, 240_000)
+  }), relayTestTimeoutMs)
 
   it('in-flight abort: cancelling mid-transfer never commits and cleans staging', async () => {
     const m = await mount()

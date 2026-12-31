@@ -1,8 +1,19 @@
+// @vitest-environment jsdom
+import { createElement, StrictMode } from 'react'
+import { act, cleanup, render, screen } from '@testing-library/react'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createRequire } from 'node:module'
+import { duplexPair, type Duplex } from 'node:stream'
+import * as Connection from '@deepseek-ai/dsh-client-connection'
+import { PANEL_CHANNEL } from '../src/contract.ts'
+import { currentSessionIdOf, subscribeSessions } from '../src/compat/client-session.ts'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import { WorktreePrompt } from '../src/client/WorktreePrompt.tsx'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
-import type { Context } from '@deepseek-ai/cordis'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
 import type { AuthorityHost, SupervisedWorktreeDiscovery } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
 import type { ManagementView } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { GitWorktreeCandidate } from '@dsh-plugin-multi-root-workspace/adapters/git'
@@ -35,6 +46,7 @@ vi.mock('../src/production/managed-change.ts', () => ({
 
 const roots: string[] = []
 afterEach(() => {
+  cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -63,11 +75,16 @@ function fixture() {
     if (!answer) throw new Error('stale revision')
     return { ok: true, value: { ...answer, epoch: 'original' } }
   }
-  function mount(mode: 'workspace-write' | 'read-only', reminders: ReminderPort | null = port, local = false) {
+  function mount(mode: 'workspace-write' | 'read-only', reminders: ReminderPort | null = port, local = false,
+    pause?: (phase: 'discover' | 'snapshot') => Promise<void>, emptySession?: string) {
     let epoch = 1
     const sessions = new Map(['one', 'two'].map(id => [id, { session: { id }, sessionCwd: primary, primaryRoot: primary, policy: { mode } }]))
     const proof = { current: () => true, recheck: vi.fn(async () => ({ ok: true, value: true })) }
-    const discover = Object.assign(async () => ({ ok: true, value: candidates }), {
+    const discover = Object.assign(async (origin: { id: string }) => {
+      if (emptySession && origin.id === emptySession) return { ok: true, value: [] }
+      if (pause) await pause('discover')
+      return { ok: true, value: candidates }
+    }, {
       primary: async () => ({ ok: true, value: proof }),
       guard: () => ({ ok: true, value: proof }),
       current: () => true, samePrimary: () => true,
@@ -83,6 +100,7 @@ function fixture() {
       captureConnection: () => () => true, businessReady: true,
       async worktreeSnapshot(_origin: unknown, budget: unknown, verify: (b: unknown) => Promise<{ ok: boolean }>,
         consumeView: (value: ManagementView) => void) {
+        if (pause) await pause('snapshot')
         if (!(await verify(budget)).ok) return { ok: false }
         consumeView(view)
         return { ok: true, value: view }
@@ -94,6 +112,227 @@ function fixture() {
     return { panel, ctx, proof, discover, rotate: (value: number) => { epoch = value } }
   }
   return { mount, consume, port, candidates, refs, key, primary, directory, owner, view }
+}
+
+it.each(['normal', 'strict', 'round-trip', 'during-discovery'])('delivers one fresh notice through the managed panel on %s', async scenario => {
+  const { panel } = fixture().mount('workspace-write', null, true)
+  const events: string[] = []
+  const client = createWorktreeClient({ rpc: {
+    async call(_channel: string, endpoint: string, payload: { sessionId: string; fresh?: boolean; promptIds: string[] }, signal: AbortSignal) {
+      if (endpoint === 'worktreePromptSeen') {
+        const value = await panel.seen(payload.sessionId, payload.promptIds, signal)
+        events.push('seen-' + String(value.seen))
+        return { ok: true, value }
+      }
+      if (endpoint !== 'worktreePrompt' || !payload.fresh) throw new Error(endpoint)
+      events.push('start-' + payload.sessionId)
+      try {
+        const value = await panel.prompt(payload.sessionId, signal, payload.fresh)
+        events.push('ready')
+        return { ok: true, value }
+      } catch (error) {
+        events.push(signal.aborted ? 'cancelled' : 'rejected')
+        throw error
+      }
+    },
+  } } as unknown as ConnectionHandle)
+  let session = 'one'
+  let notify = () => {}
+  const overlay = createElement(WorktreePrompt, {
+    client, sessionId: () => session, t: key => key, previewOnly: false,
+    subscribeSession: listener => { notify = listener; return () => {} },
+  })
+  render(scenario === 'strict' ? createElement(StrictMode, null, overlay) : overlay)
+  if (scenario === 'during-discovery') {
+    await Promise.resolve()
+    expect(events).toEqual(['start-one'])
+  }
+  if (scenario === 'round-trip' || scenario === 'during-discovery') {
+    act(() => {
+      session = 'two'
+      notify()
+      session = 'one'
+      notify()
+    })
+  }
+  await act(async () => {})
+  expect(events).toEqual([
+    ...(scenario === 'during-discovery' ? ['start-one', 'ready'] : []),
+    'start-one', 'ready', 'seen-2',
+  ])
+  expect(screen.getAllByText('worktree.toast')).toHaveLength(1)
+})
+
+type WebTransport = { fetch(input: string | URL, init: RequestInit): Promise<Response> }
+type WebEntry = {
+  installConnection?: (ctx: Context, options: { transport: WebTransport }) => void
+  apply(ctx: Context): void
+}
+let webEntry: WebEntry
+
+// The earliest published client entry is a page bundle. Capture its public
+// registration during import; newer releases expose the same entry as ESM.
+beforeAll(async () => {
+  let page: WebEntry | undefined
+  vi.stubGlobal('__ModuleLoader__', {
+    load(entry: { id: string; factory(): WebEntry }) {
+      expect(entry.id).toBe('@deepseek-ai/dsh-client-connection')
+      page = entry.factory()
+    },
+  })
+  try {
+    const esm = await import('@deepseek-ai/dsh-client-connection/client')
+    webEntry = page ?? esm as unknown as WebEntry
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+function installWeb(ctx: Context, transport: WebTransport) {
+  if (typeof webEntry.installConnection === 'function') {
+    webEntry.installConnection(ctx, { transport })
+    return
+  }
+  vi.stubGlobal('__DSH_TRANSPORT__', transport)
+  try { webEntry.apply(ctx) } finally { vi.unstubAllGlobals() }
+}
+
+// Use the installed Web RPC transport and HTTP bridge. The dispatcher only
+// connects paired streams in memory, with no listener, DNS or network socket.
+for (const phase of ['discover', 'snapshot'] as const) {
+  it.each(['same-turn', 'separate-turns', 'empty-two', 'disable'])('drains a fresh Web RPC during ' + phase + ' on %s', async timing => {
+    const entered = Promise.withResolvers<void>()
+    const returned = Promise.withResolvers<void>()
+    const events: string[] = []
+    let first = true
+    const { panel } = fixture().mount('workspace-write', null, true, async point => {
+      if (point !== phase || !first) return
+      first = false
+      entered.resolve()
+      // Keep the initial read in flight even if the runner is heavily loaded.
+      await Promise.all([returned.promise, new Promise(resolve => setTimeout(resolve, 50))])
+    }, 'two')
+    const host = new Context()
+    const web = new Context()
+    type Route = { handler(req: IncomingMessage, res: ServerResponse, peer?: Connection.PeerScope): Promise<void> }
+    let route: Route
+    host.provide('webServer', {
+      host: '127.0.0.1', protocol: 'http:', port: 0,
+      register: (value: Route) => { route = value; return () => {} },
+    } as never)
+    // New routes take an admitted Peer. Older routes check the loopback
+    // authority and call the installed browser authentication port themselves.
+    const nested = typeof Connection.ConnectionAuthentication === 'function'
+    if (nested) new Connection.ConnectionAuthentication(host)
+    const connection: Connection.HostConnectionService = nested
+      ? new Connection.HostConnectionService(host, [])
+      : Reflect.construct(Connection.HostConnectionService, [host, [], {
+        isAuthenticated: (request: IncomingMessage) => request.headers.host === '127.0.0.1',
+      }])
+    const peer = nested ? connection.createPeer({ principal: { kind: 'owner' } }) : undefined
+    connection.rpc.handle(PANEL_CHANNEL, async (endpoint, payload, signal) => {
+      const parsed = parseWorktreeCall(endpoint, payload)
+      if (!parsed.ok) throw new Error(parsed.message)
+      const call = parsed.value
+      if (call.endpoint === 'worktreePromptSeen') {
+        const value = await panel.seen(call.sessionId, call.promptIds!, signal)
+        events.push('seen-' + String(value.seen))
+        return { ok: true, value }
+      }
+      if (call.endpoint !== 'worktreePrompt' || !call.fresh) throw new Error(endpoint)
+      events.push('start-' + call.sessionId)
+      signal.addEventListener('abort', () => events.push('host-abort'), { once: true })
+      try {
+        const value = await panel.prompt(call.sessionId, signal, call.fresh)
+        events.push('ready-' + call.sessionId)
+        return { ok: true, value }
+      } catch (error) {
+        const code = (error as { code: string }).code
+        events.push(code)
+        return { ok: false, error: { code, message: 'stale', details: {} } }
+      }
+    })
+    const server = createServer((req, res) => {
+      void route.handler(req, res, peer).catch(() => res.destroy())
+    })
+    // Resolve the same Undici used by the test environment, independent of
+    // the package manager's node_modules layout.
+    const require = createRequire(import.meta.url)
+    const { Agent } = createRequire(require.resolve('jsdom'))('undici')
+    const dispatcher = new Agent({
+      connect(_options: unknown, done: (error: null, socket: Duplex) => void) {
+        const [client, serverSide] = duplexPair()
+        // Node 22 does not propagate duplexPair destruction to the other end.
+        // Close the stream only; the HTTP bridge must abort its own request.
+        client.once('close', () => serverSide.destroy())
+        server.emit('connection', serverSide)
+        queueMicrotask(() => done(null, client))
+      },
+    })
+    try {
+      installWeb(web, {
+        fetch: async (input, init) => {
+          try {
+            const route = new URL(String(input), 'http://127.0.0.1/')
+            const url = new URL(route.pathname + route.search, 'http://127.0.0.1/')
+            return await fetch(url, { ...init, dispatcher } as RequestInit)
+          } catch (error) {
+            events.push('client-abort')
+            throw error
+          }
+        },
+      })
+      const client = createWorktreeClient(web.get('connection') as unknown as ConnectionHandle)
+      let current = 'one'
+      let enabled = true
+      let settingsChanged = () => {}
+      let notify = () => {}
+      const sessions = { list: {
+        getSnapshot: () => ({ current }),
+        subscribe: (listener: () => void) => { notify = listener; return () => {} },
+      } }
+      render(createElement(WorktreePrompt, {
+        client, sessionId: () => currentSessionIdOf(sessions), t: key => key, previewOnly: false,
+        subscribeSession: listener => subscribeSessions(sessions, listener),
+        readEnabled: () => enabled,
+        subscribeEnabled: listener => { settingsChanged = listener; return () => {} },
+      }))
+      await entered.promise
+      if (timing === 'disable') {
+        act(() => { enabled = false; settingsChanged() })
+        await vi.waitFor(() => expect(events).toContain('host-abort'))
+        returned.resolve()
+        await vi.waitFor(() => expect(events).toContain('worktree/session-stale'))
+        expect(events).toEqual(['start-one', 'client-abort', 'host-abort', 'worktree/session-stale'])
+        expect(screen.queryByText('worktree.toast')).toBeNull()
+        return
+      }
+      if (timing === 'same-turn') {
+        act(() => { current = 'two'; notify(); current = 'one'; notify() })
+      } else {
+        await act(async () => { current = timing === 'empty-two' ? 'two' : ''; notify() })
+        if (timing === 'empty-two') {
+          await vi.waitFor(() => expect(events).toContain('ready-two'), { interval: 1 })
+        }
+        act(() => { current = 'one'; notify() })
+      }
+      returned.resolve()
+      await act(async () => {
+        await vi.waitFor(() => expect(events).toContain('seen-2'))
+      })
+      expect(events).toEqual(['start-one', ...(timing === 'empty-two' ? ['start-two', 'ready-two'] : []),
+        'ready-one', 'start-one', 'ready-one', 'seen-2'])
+      expect(await screen.findByText('worktree.toast')).toBeTruthy()
+    } finally {
+      returned.resolve()
+      cleanup()
+      await dispatcher.destroy()
+      server.closeAllConnections()
+      await peer?.dispose()
+      await web.fiber.dispose()
+      await host.fiber.dispose()
+    }
+  }, 5000)
 }
 
 it('reads passively and rejects a follower without its trusted port', async () => {
@@ -481,4 +720,46 @@ it('does not block a dialog wait or publish a seen claim retired during its Owne
   resume.resolve()
   expect(await pending).toEqual({ seen: 0 })
   expect((await panel.prompt('two', undefined, true)).prompts).toHaveLength(1)
+})
+
+it.each(['cancelled', 'outcome-unknown'])('attributes the receipt after a 10s wait expires mid-add (%s)', async code => {
+  vi.useFakeTimers()
+  const { panel, ctx } = fixture().mount('workspace-write', null, true)
+  const prior = 'fb249431-1093-43a8-8bf9-079f6726b447'
+  const current = 'ae5c4436-f52b-44d9-9b88-807d53a15953'
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const add = vi.fn()
+    .mockImplementationOnce((...args: unknown[]) => {
+      const guard = args.at(-1) as { committed: (value: { memberId: string }) => void }
+      guard.committed({ memberId: 'first' })
+      return { ok: true, value: { request: prior } }
+    })
+    .mockImplementationOnce(async () => {
+      entered.resolve()
+      await release.promise
+      return { ok: false, error: { code, ...(code === 'outcome-unknown' && { correlation: current }) } }
+    })
+  Object.assign(ctx.management, { confirm: () => true })
+  Object.assign(ctx, { add, inject: () => ({}) })
+  installWorktreeSettings(ctx as unknown as Context, () => true, () => {})
+  const view = await panel.prompt('one')
+  const wait = panel.wait('one', view.viewRevision)
+  const client = createWorktreeClient({ rpc: {
+    call: async (_channel: string, endpoint: string, payload: unknown) => {
+      const parsed = parseWorktreeCall(endpoint, payload)
+      if (!parsed.ok) throw new Error(parsed.message)
+      return panel.add(parsed.value.sessionId, parsed.value.promptIds!, [])
+    },
+  } } as Parameters<typeof createWorktreeClient>[0])
+  const result = client.resolve('one', view.prompts.map(row => row.id), 'add')
+  await entered.promise
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(await wait).toMatchObject({ status: 'timeout' })
+  await expect(panel.wait('one', view.viewRevision)).rejects.toMatchObject({ code: 'worktree/session-stale' })
+  release.resolve()
+  await expect(result).rejects.toMatchObject({ code, change: code === 'cancelled'
+    ? { state: 'partial', request: prior, reason: 'cancelled' }
+    : { state: 'unknown', request: current, prior: true } })
+  expect(add).toHaveBeenCalledTimes(2)
 })

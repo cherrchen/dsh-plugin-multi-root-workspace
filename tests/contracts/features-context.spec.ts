@@ -21,7 +21,7 @@ import {
   skillInvocationName,
   type ContextFsPort,
 } from '../../packages/features/src/context.ts'
-import { createTestFeatureGate, denialCode, featureOrigin, featureScope, must } from '../support/feature-fixtures.ts'
+import { createTestFeatureGate, denied, denialCode, featureOrigin, featureScope, must } from '../support/feature-fixtures.ts'
 
 const PRIMARY = '/workspace/primary'
 const ROOT_A = '/repos/a'
@@ -293,5 +293,55 @@ describe('instruction message and Skills/LSP naming constants', () => {
   it('ACC-CTX-011 feature origin fixture keeps session identity stable across topology reads', () => {
     const origin = featureOrigin({ session: 'sess-ctx' })
     expect(origin.session).toBe('sess-ctx')
+  })
+})
+
+describe('instruction delivery ledger lifetime', () => {
+  it.each([false, true])('revokes the old grant before any same-path replacement (file retained: %s)', async retained => {
+    let present = true
+    const file = ROOT_A + '/AGENTS.md'
+    const scope = (incarnation: string) => featureScope({ primaryRoot: PRIMARY, incarnation,
+      roots: [{ id: 'a', path: ROOT_A, incarnation, access: 'read-only', effective: 'read-only' }] })
+    const gate = createTestFeatureGate(scope('first'))
+    const feature = createContextFeature({ gate, origin: gate.state.scope.origin, fs: {
+      ...unusedFs,
+      async canonicalize(path) {
+        return path === ROOT_A || path === PRIMARY || (present && path === file)
+          ? { ok: true, value: path } : denied('not-found')
+      },
+      async stat(path) {
+        if (path === ROOT_A || path === PRIMARY) return { ok: true, value: { kind: 'directory' } }
+        return present && path === file ? { ok: true, value: { kind: 'file', size: 4 } } : denied('not-found')
+      },
+      async readText() { return { ok: true, value: 'rule' } },
+    } })
+    expect(must(await feature.prepareStep()).deliveries).toHaveLength(1)
+    present = retained
+    gate.setScope(scope('next'))
+    const switched = must(await feature.prepareStep())
+    expect(switched.revocations).toMatchObject([{ rootIncarnation: 'first' }])
+    expect(switched.messages.map(row => row.kind)).toEqual(retained ? ['revocation', 'instruction'] : ['revocation'])
+    expect(switched.messages[0]?.content).not.toContain('no longer writable')
+    expect(must(await feature.prepareStep()).messages).toHaveLength(0)
+  })
+
+  it('does not publish a prepared result after the live ledger was reset', async () => {
+    const scope = featureScope({ primaryRoot: PRIMARY, roots: [] })
+    const gate = createTestFeatureGate(scope)
+    const feature = createContextFeature({ gate, fs: unusedFs, origin: scope.origin })
+    gate.state.onAdmit = request => {
+      if (request.operation === 'context.instructions.deliver') feature.resumeSession(scope.origin.session)
+    }
+    expect(denialCode(await feature.prepareStep())).toBe('context-stale')
+  })
+
+  it('commits at most one of two preparations made against the same ledger sequence', async () => {
+    const scope = featureScope({ primaryRoot: PRIMARY, roots: [] })
+    const gate = createTestFeatureGate(scope)
+    const feature = createContextFeature({ gate, fs: unusedFs, origin: scope.origin })
+    const results = await Promise.all([feature.prepareStep(), feature.prepareStep()])
+    expect(results.filter(row => row.ok)).toHaveLength(1)
+    expect(results.filter(row => !row.ok).map(denialCode)).toEqual(['context-stale'])
+    expect(must(await feature.prepareStep()).messages).toEqual([])
   })
 })

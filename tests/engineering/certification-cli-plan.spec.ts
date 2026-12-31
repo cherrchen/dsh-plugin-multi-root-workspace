@@ -1,9 +1,11 @@
-import { fork } from 'node:child_process'
+import { fork, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createCliPlanProbe, inspectRetiredCliStore } from '../../scripts/lib/certification-drivers/cli.mjs'
@@ -82,6 +84,28 @@ describe('CLI pending plan', () => {
       })
     }
   })
+
+  it.runIf(process.platform !== 'win32').each([rc, alpha])('interrupts the %s protocol fixture via foreground PTY Ctrl-C', async version => {
+    const file = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+    const bridge = spawn('python3', [file('../../scripts/lib/tui-registry-soak/bridge.py'), process.execPath,
+      file('./certification-cli-plan-terminal.mjs'), version, directory(), directory()], { timeout: 15_000 })
+    const closed = once(bridge, 'close')
+    let output = ''
+    let sent = false
+    let status
+    for await (const line of createInterface({ input: bridge.stdout })) {
+      const frame = JSON.parse(line)
+      if (frame.data) output += Buffer.from(frame.data, 'base64').toString()
+      if (!sent && output.includes('plan-pending')) {
+        sent = true
+        bridge.stdin.write(JSON.stringify({ write: '\x03' }) + '\n')
+      }
+      if (frame.exitStatus !== undefined) status = frame.exitStatus
+    }
+    expect(await closed).toEqual([0, null])
+    expect(status).toBe(0)
+    expect(output).toContain('cancelled-once')
+  }, 20_000)
 
   it.each(['late', 'never'])('rejects %s receipt replies within the cleanup budget', async variant => {
     vi.useFakeTimers()

@@ -1,6 +1,7 @@
 /** runRemoteCopy stage ordering and refusal codes across all three directions — in-memory SFTP, no network. */
 import { createHash } from 'node:crypto'
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runRemoteCopy, type RemoteCopyDeps, type RemoteCopyRequest } from '../src/remote/transfer.ts'
@@ -496,7 +497,41 @@ describe('runRemoteCopy remote(sftp) → local', () => {
       message: expect.stringContaining('parent'),
       hint: expect.stringContaining('Create that directory'),
     })
-    expect(result.message).toContain(`${fixture.workspace}/missing`)
+    // Bounded label: the root is echoed whole at <=160 chars; 161+ keeps the
+    // first 157 plus '...'. The relative part is bounded to 96.
+    const root = fixture.workspace.length <= 160 ? fixture.workspace : `${fixture.workspace.slice(0, 157)}...`
+    expect(result.message).toBe(`The destination parent directory ${root}/missing does not exist.`)
+  })
+
+  it.skipIf(process.platform === 'win32')('bounds the destination root by its actual length under an exclusive temp dir', async () => {
+    fixture = createFixtureWorkspace('remote-download')
+    // The exact 160/161 and 96/97 boundaries live in the pure result-guidance
+    // unit tests. This real-transfer case only exercises I/O inside a
+    // directory this test created and asserts the label rule against the
+    // actual path length, so it holds under any TMPDIR.
+    // realpath: on macOS /tmp resolves to /private/tmp, and the authority
+    // refuses a root whose canonical form differs from the granted spelling.
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'dsh-mr-dst-')))
+    try {
+      const labelOf = (path: string) => (path.length <= 160 ? path : `${path.slice(0, 157)}...`)
+      const copyTo = async (root: string) => {
+        const statuses = [{ aliasId: 'docs', path: root, state: 'available', access: 'inherit', id: 'inc-1' }]
+        const s = stack({ statuses: statuses as never })
+        s.mem.seed('/import/source.txt', 'x')
+        const result = await run(s, remoteToLocal({ to: { environmentId: 'local', rootId: 'docs', relativePath: 'missing/down.bin' } }))
+        expect(result).toMatchObject({ status: 'failed', code: 'destination-parent-missing' })
+        expect(result.message).toBe(`The destination parent directory ${labelOf(root)}/missing does not exist.`)
+      }
+      const shortDir = join(tmp, 's')
+      mkdirSync(shortDir)
+      await copyTo(shortDir)
+      // A target guaranteed >160 without re-creating an existing directory:
+      // when the temp dir itself already exceeds 160 it IS the long root.
+      const longDir = tmp.length > 160 ? tmp : join(tmp, 'd'.repeat(161 - tmp.length))
+      if (!existsSync(longDir)) mkdirSync(longDir)
+      expect(longDir.length).toBeGreaterThan(160)
+      await copyTo(longDir)
+    } finally { rmSync(tmp, { recursive: true, force: true }) }
   })
 
   it('explains primary and aliasId spelling when a local root is not registered', async () => {
@@ -803,15 +838,17 @@ describe('remote destination path safety', () => {
   it('refuses a staging object that is a symlink, a directory, or the wrong size', async () => {
     for (const permissions of [0o120777, 0o040755] as const) {
       const s = local()
-      const deps = {
-        ...s.deps,
-        onStage: async (stage: string) => {
-          if (stage === 'staging') s.mem.files.set('/import/.dsh-staging-op-1', { data: Buffer.alloc(0), mtime: 1, permissions })
-        },
-      }
-      const result = await run(s, localToRemote(), deps as RemoteCopyDeps)
-      expect(result).toMatchObject({ status: 'failed', code: 'staging-changed' })
-      expect(s.mem.hardlinkCalls).toBe(0)
+      try {
+        const deps = {
+          ...s.deps,
+          onStage: async (stage: string) => {
+            if (stage === 'staging') s.mem.files.set('/import/.dsh-staging-op-1', { data: Buffer.alloc(0), mtime: 1, permissions })
+          },
+        }
+        const result = await run(s, localToRemote(), deps as RemoteCopyDeps)
+        expect(result).toMatchObject({ status: 'failed', code: 'staging-changed' })
+        expect(s.mem.hardlinkCalls).toBe(0)
+      } finally { fixture.dispose() }
     }
     const s = local()
     const deps = {

@@ -4,7 +4,7 @@ id: arch-distribution-managed-observation
 type: architecture
 status: current
 lang: zh
-date: 2026-12-30
+date: 2026-12-31
 ---
 
 # 架构：受管观察核验
@@ -36,7 +36,11 @@ date: 2026-12-30
 
 ## 代码与验证入口
 
-封存前由独立观察者记录当次操作的允许、拒绝和副作用事实。[执行器](../../scripts/lib/certification-execution.mjs)核验事件格式并将观察与检查一起封存。封存后，独立管理进程通过以下入口交付只读来源。批准索引引用已封存的记录和事件摘要，不能补写先前缺失的观察或把阻塞改成通过。检查期间固定来源对象、两个方法及首次取得的批准。换源、换方法、批准漂移或拿分片元数据、双包清单、认证索引的摘要充当批准依据时拒绝。
+封存前须由独立观察者记录当次操作的允许、拒绝和副作用事实。[执行器](../../scripts/lib/certification-execution.mjs)拒收驱动自报的受管事件。当前未接入独立运行期采集端口。CLI 驱动直接报告缺少独立观察或执行器在封存前因同一原因阻断通过时，保留原拒绝说明。`missingManagedCapabilities` 只列冻结登记中需要原生证明的能力，空数组仍可能有命令或实测检查需要独立证明。Linux 与 Windows 的[手动 CI 首探针](./distribution-certification.md)均缺 `grant.scoped` 和 `process.confine` 的独立观察与核验，不能封存通过。
+
+首探针和聚合共用 [assertCliProbe](../../scripts/ci/verify-s66-evidence.mjs)。首探针重读当前尝试的暂存双包，按干净检出和运行器提交核验清单及包字节。聚合重读三个分片的同源双包。两处都按清单核对预检提交、树、干净状态和双包名称、版本、大小及摘要，要求基础与实际运行时、两包执行的 `version` 和 `envVersion` 均为精确 rc.5。首探针取当前运行器环境，聚合取各分片的 `s66-meta.json`。预检的 `baseRuntime` 和 `runtime` 均按 `platform`、`arch`、`nodeVersion` 匹配该平台、架构和 Node 版本。封存记录的 `node` 保存版本，预检的 `node` 是可执行文件路径。两包封存环境还须匹配原平台的 ABI 和系统构建号。逐包核对一次 Native 执行、封存引用和原记录的运行号、目标、用例、后端、版本、摘要与来源。单例未覆盖整个目标时允许目标仍为 BLOCKED，两个包的探针都须封存 PASS。
+
+封存后，独立管理进程通过以下入口交付只读来源。批准索引引用已封存的记录和事件摘要，不能补写先前缺失的观察或把阻塞改成通过。检查期间固定来源对象、两个方法及首次取得的批准。换源、换方法、批准漂移或拿分片元数据、双包清单、认证索引的摘要充当批准依据时拒绝。
 
 独立管理进程从[产品对账模块](../../scripts/check-stage6-product.mjs)导入 `certifyManagedStage6`。管理方对象 `management` 自身提供 `managedSource` 和 `evidenceDirectory`。原件目录仅含 `s66-evidence-darwin`、`s66-evidence-linux` 和 `s66-evidence-win32`。先在同一干净检出恢复封存记录、事件归档和双包，使用[能力命令](../../scripts/check-capabilities.mjs)的 `main(argv, root, management.managedSource)` 生成并核验 rc.5 目录。
 
@@ -46,9 +50,11 @@ const checked = await certifyManagedStage6(root, management, { runId, attempt, a
 const product = await checked.reconcileProduct(file, digest)
 ```
 
-管理进程必须从候选检出本身导入核验模块。两步都将候选根解析为真实目录，拒绝异根，检查工作树干净且提交和树与第一步一致。第一步要求显式运行号、尝试号及原件目录外的新聚合文件路径。[三平台聚合](../../scripts/ci/verify-s66-evidence.mjs)调用 `verifyS66Evidence` 且要求 `requireCertified: true`，核对分片目录、元数据与报告声明的 profile 和槽位数。[正式核验](../../scripts/check-formal-certification.mjs)调用 `checkFormalCertification`，拒绝调用方另传身份、目标、用例或记录集合。对齐独立批准、全部封存记录与能力结果后返回 `formal` 和 `coverageSha256`。
+管理进程必须从候选检出本身导入核验模块。两步都将候选根解析为真实目录，拒绝异根，检查工作树干净且提交和树与第一步一致。第一步要求显式运行号、尝试号及原件目录外的新聚合文件路径。[三平台聚合](../../scripts/ci/verify-s66-evidence.mjs)调用 `verifyS66Evidence` 且要求 `requireCertified: true`，核对分片目录、元数据与报告声明的 profile 和槽位数。[正式核验](../../scripts/check-formal-certification.mjs)调用 `checkFormalCertification`，拒绝调用方另传身份、目标、用例或记录集合。本机选中的双包须与三个分片逐一匹配构建键、输入和库摘要、包名、版本、字节数、原包摘要、Core 与各包指纹。对齐独立批准、全部封存记录与能力结果后返回 `formal` 和 `coverageSha256`。
 
 第二步要求复核文件的 `ci.coverageSha256` 等于第一步的聚合原件摘要。沿用同一来源和目录调用 `reconcile`，重算本机与三平台结果，另验同提交成功 gate 和独立复核。以 `product.status` 判定对账结果。两步之间如需重启管理进程，须重新取得批准，用新的输出路径对同次原件重算，不能从留存摘要恢复信任。
+
+在 GitHub Actions 中调用第一步时，管理进程还将已绑定的只读端口交给 `verifyAggregateUpload`。上传前按运行器的提交、树、运行号、尝试号和 profile 再读三平台原件，复算正式通过结果并比对完整字节。管理对象缺少端口时拒绝，不能回退到普通失败报告的上传路径。
 
 [正式 CI](../../.github/workflows/ci.yml) 直接启动命令行，未接入获授权的独立管理进程。重构门禁缺证仍失败。失败报告的公开字段和发布检查见[Stage 6 测试设施](../development/stage-6-testing.md)。归档和离线重算均不能补签 CI。
 

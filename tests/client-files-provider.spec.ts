@@ -27,6 +27,11 @@ import {
   type WorkspaceResourceRef,
   type WorkspaceRootRef,
 } from '../src/client/files-tree/provider.ts'
+import { parseFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
+import { buildSearchTree } from '../src/client/files-tree/search-tree.ts'
+import { workspaceKey } from '../src/client/files-tree/search-preferences.ts'
+import { childPath, windowsRoot } from '../src/client/files-tree/resource-path.ts'
+import { locateFile, relativeUnderRoot, rootForPath } from '../src/client/files-tree/locate.ts'
 import { createLocalWorkspaceProvider } from '../src/client/files-tree/providers/local.ts'
 import { createSshWorkspaceProvider } from '../src/client/files-tree/providers/ssh.ts'
 import { createRemotePreviewPort } from '../src/client/file-preview/open-port.ts'
@@ -333,6 +338,109 @@ describe('the local provider admission fence', () => {
       .toEqual({ root: { kind: 'additional', rootId: 'root-a' }, relativePath: 'src/inner.ts' })
     expect(provider.resource('/repos/docs/guide')).toBeUndefined()
     expect(provider.resource(`${ROOT}/../escape`)).toBeUndefined()
+  })
+
+  it('keeps a POSIX trailing backslash distinct across tree, navigation, opening and search', async () => {
+    const path = '/repos/payments\\'
+    const provider = createLocalWorkspaceProvider(
+      { ...id, root: { kind: 'additional', rootId: 'root-a' } }, path, {
+        list: vi.fn(), watch: vi.fn(), open: vi.fn(),
+        search: async () => ({ root: ROOT, matches: [], truncated: false, incomplete: false }),
+      })
+    const file = path + '/src\\/file'
+    expect(childPath(path, 'src\\')).toBe(path + '/src\\')
+    expect(relativeUnderRoot(file, path)).toBe('src\\/file')
+    expect(relativeUnderRoot(file, ROOT)).toBeUndefined()
+    expect(provider.resource(ROOT + '/file')).toBeUndefined()
+    expect(provider.openInApp?.(provider.resource(file)!)).toBe(file)
+    await expect(provider.search!({ query: 'file', excludedPaths: [], includeHidden: false, respectGitignore: true },
+      new AbortController().signal)).rejects.toMatchObject({ code: 'gateway/internal' })
+  })
+
+  it.each([
+    ['/\\dir\\', 'folder\\/file'],
+    ['/', '\\dir\\/file'],
+    ['/\\dir', 'child/file'],
+    ['/normal', '\\first\\/file'],
+  ])('preserves POSIX spelling through search, reveal and row ports (%s, %s)', async (path, relative) => {
+    const file = path === '/' ? '/' + relative : path + '/' + relative
+    const directory = file.slice(0, file.lastIndexOf('/'))
+    expect(windowsRoot(path)).toBe(false)
+    expect(childPath(directory, 'file')).toBe(file)
+    expect(workspaceKey(path)).toBe(path)
+    expect(relativeUnderRoot(file, path)).toBe(relative)
+    expect(rootForPath({ primaryRoot: '/main', limit: 16, count: 1, roots: [
+      { id: 'root-a', path, state: 'available', access: 'inherit', ordinal: 1, addedAt: 't' },
+    ] }, file)?.id).toBe('root-a')
+    const list = vi.fn(async () => ({ ok: true as const, value: { entries: [], truncated: false } }))
+    const open = vi.fn()
+    const canOpen = vi.fn(() => true)
+    const trigger = vi.fn()
+    const provider = createLocalWorkspaceProvider(
+      { ...id, root: { kind: 'additional', rootId: 'root-a' } }, path, {
+        list, watch: vi.fn(), open, canOpen, menu: { trigger },
+        search: async () => ({ root: path, matches: [{ path: relative, type: 'file' }], truncated: false, incomplete: false }),
+      })
+    const signal = new AbortController().signal
+    const result = await provider.search!({ query: 'file', excludedPaths: [], includeHidden: false, respectGitignore: true }, signal)
+    const tree = buildSearchTree(path, result.matches, provider.joinChild)
+    expect(locateFile(tree, relative).current).toBe(file)
+    expect(locateFile(tree, relative.toUpperCase()).current).toBeUndefined()
+    await provider.listDirectory(provider.resource(directory)!, signal)
+    expect(list).toHaveBeenCalledWith(SESSION, directory, signal)
+    const ref = provider.resource(file)!
+    expect(ref.relativePath).toBe(relative)
+    expect(provider.openInApp?.(ref)).toBe(file)
+    const rows = rowActions(provider, signal)
+    rows.menu?.trigger(file, 'file')
+    expect(trigger).toHaveBeenCalledWith(file, 'file')
+    // The pinned address encoder folds literal backslashes into separators.
+    // No Viewer may receive the resulting different file.
+    expect(rows.canOpen(file)).toBe(false)
+    rows.open?.(file)
+    provider.preview?.open(ref)
+    expect(canOpen).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('never maps a POSIX first component onto a UNC share or the reverse', async () => {
+    for (const [root, foreign] of [['/\\host/share', '//host/share'], ['//host/share', '/\\host/share']] as const) {
+      const provider = createLocalWorkspaceProvider(
+        { ...id, root: { kind: 'additional', rootId: 'root-a' } }, root,
+        { list: vi.fn(), watch: vi.fn(), open: vi.fn(),
+          search: async () => ({ root: foreign, matches: [], truncated: false, incomplete: false }) })
+      await expect(provider.search!({ query: 'file', excludedPaths: [], includeHidden: false, respectGitignore: true },
+        new AbortController().signal)).rejects.toMatchObject({ code: 'gateway/internal' })
+      expect(provider.resource(foreign + '/file')).toBeUndefined()
+      expect(relativeUnderRoot(foreign + '/file', root)).toBeUndefined()
+    }
+  })
+
+  it.each(['/', 'C:/', 'C:\\', '//Server/Share/', '\\\\Server\\Share\\'])(
+    'keeps the filesystem or share root when opening below %s', path => {
+      const open = vi.fn()
+      const provider = createLocalWorkspaceProvider(
+        { ...id, root: { kind: 'additional', rootId: 'root-a' } }, path,
+        { list: vi.fn(), watch: vi.fn(), open })
+      const file = childPath(path, 'file')
+      const expected = path.replaceAll('\\', '/') + 'file'
+      expect(relativeUnderRoot(expected, path)).toBe('file')
+      expect(provider.openInApp?.(provider.resource(path)!)).toBe(path)
+      expect(provider.resource('')).toBeUndefined()
+      expect(provider.resource('C:')).toBeUndefined()
+      rowActions(provider, new AbortController().signal).open?.(file)
+      expect(parseFileAddress(open.mock.calls[0]![0])).toEqual({ scope: 'session', sessionId: SESSION, path: expected })
+    })
+
+  it('still joins and matches Windows drive and UNC roots across separator spellings', () => {
+    for (const path of ['C:\\Repos\\', '\\\\Server\\Share\\']) {
+      const provider = createLocalWorkspaceProvider(
+        { ...id, root: { kind: 'additional', rootId: 'root-a' } }, path,
+        { list: vi.fn(), watch: vi.fn(), open: vi.fn() })
+      const file = childPath(path, 'file')
+      expect(file).toBe(path.slice(0, -1) + '/file')
+      expect(provider.resource(file.toLowerCase().replaceAll('\\', '/'))?.relativePath).toBe('file')
+    }
   })
 
   it('settles a cross-root listing without a wire call', async () => {

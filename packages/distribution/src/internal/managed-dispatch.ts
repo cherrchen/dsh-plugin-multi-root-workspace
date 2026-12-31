@@ -2,11 +2,12 @@
 import { isDeepStrictEqual } from 'node:util'
 import { fail, ok, type Budget, type Id, type Invocation, type Result } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { canonicalJson, sha256Hex } from '@dsh-plugin-multi-root-workspace/application/use-cases'
-import type { CapabilityNeed } from '@dsh-plugin-multi-root-workspace/domain'
+import { isValidUuid, type CapabilityNeed } from '@dsh-plugin-multi-root-workspace/domain'
 import { activeOperationFrame } from '@dsh-plugin-multi-root-workspace/execution/runtime'
 import { captureOps, inOpsProjection, runManagedOps, type ManagedOpsSource } from './managed-ops.ts'
 import { dispatchCallId, inFileDispatch, withFileDispatch } from './managed-call-ids.ts'
 import type { DispatchBinding, DispatchExecution, ManagedHost, ManagedHostCallOptions } from '../bootstrap.ts'
+import { captureActivity } from './managed-context.ts'
 
 type Facts = NonNullable<ManagedHostCallOptions['facts']>
 type Check = ManagedHostCallOptions & { need: CapabilityNeed; facts: Facts }
@@ -89,6 +90,13 @@ export function toolRequirements(
   requirements: readonly CapabilityNeed[], invocation: Invocation, facts: Facts,
   source: 'file' | 'bash' | 'ptc-resubmit' | 'pty-input',
 ): Result<readonly CapabilityNeed[]> {
+  return selectRequirements(requirements, invocation, facts, source, false)
+}
+
+function selectRequirements(
+  requirements: readonly CapabilityNeed[], invocation: Invocation, facts: Facts,
+  source: Parameters<typeof toolRequirements>[3], rootBatch: boolean,
+): Result<readonly CapabilityNeed[]> {
   const row = requirements.find(candidate => candidate.operation === invocation.tool)
   if (!row) return fail(missing, 'no installed requirement for this operation')
   if (source === 'ptc-resubmit' && invocation.tool === 'run_code') {
@@ -103,7 +111,7 @@ export function toolRequirements(
     return fail(missing, 'terminal input requires the live PTY owner and original snapshot, not a new root admission')
   }
   if (source === 'bash' && invocation.tool === 'bash' && invocation.kind === 'process' &&
-    !invocation.targets.length && facts['run.covered'] === false) return ok([row])
+    (!invocation.targets.length || rootBatch) && facts['run.covered'] === false) return ok([row])
   if (source !== 'file' || invocation.kind !== 'write' || !['write', 'edit', 'apply_patch'].includes(invocation.tool)) {
     return fail(missing, 'no live adapter for this operation')
   }
@@ -160,7 +168,14 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
       const bash = exec.name === 'bash' && installed.release === '0.2.3-alpha.4' &&
         definition?.name === 'bash' && typeof definition.execute === 'function' &&
         boundBash === port.boundBash && boundBash?.call(port, exec) === true
-      const selected = toolRequirements(installed.requirements, invocation, facts, bash ? 'bash' : 'file')
+      // Only the prepared, bound Enhanced adapter can select whole members.
+      // Keep the generic requirement selector closed to nonempty Bash targets.
+      const rootBatch = bash && invocation.targets.length > 0
+      if (rootBatch && (!host.enhanced || !guarded || guarded.source !== invocation ||
+        new Set(invocation.targets.map(target => target.member)).size !== invocation.targets.length ||
+        !invocation.targets.every(target => isValidUuid(target.member) && Reflect.ownKeys(target).length === 2 &&
+          isDeepStrictEqual(target, { member: target.member, components: [] })))) return changed()
+      const selected = selectRequirements(installed.requirements, invocation, facts, bash ? 'bash' : 'file', rootBatch)
       if (!selected.ok) return selected
       requirements = selected.value
       // Both released pipelines provide token and root. The parent is a token
@@ -301,7 +316,10 @@ export function dispatchHandlers(host: ManagedHost, port: DispatchBinding, insta
               const live = resolve(exec, initial.source, prepared)
               return live.ok && live.value.source === prepared.source && live.value.origin === prepared.origin &&
                 matches(prepared, live.value, false)
-            }, next, prepared.widths)
+            }, () => {
+              captureActivity(host, initial.source.session, prepared.invocation, accepted)
+              return next()
+            }, prepared.widths)
         }, () => current().ok))
       }
       if (capture?.enabled) {

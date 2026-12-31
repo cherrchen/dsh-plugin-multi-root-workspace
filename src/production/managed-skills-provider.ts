@@ -12,6 +12,7 @@ import { renderAdditionalSkill } from '../compat/skill-content.ts'
 import { hasSkillEnvironment, observedSkillOrigin, skillAgent } from '../compat/skills.ts'
 import { wrapMethod } from '../method-wrapper.ts'
 import { containsPath } from '../skills/reader.ts'
+import { mountManagedInstructions } from './managed-instructions.ts'
 import { installedAuthority } from './installed-authority.ts'
 import { readInstalledRoots, recheckLiveSession, resolveRootLiveSession, rootOriginOf, rootSessionEpoch } from './root-gate.ts'
 
@@ -26,6 +27,11 @@ function matches(entry: SkillCatalogEntry, body: SkillInvocation | SkillCatalogE
     entry.rootId === body.rootId && entry.rootIncarnation === body.rootIncarnation &&
     entry.skillPath === body.skillPath && entry.userInvocable === body.userInvocable &&
     entry.modelInvocable === body.modelInvocable
+}
+
+function visibilityKey(entry: SkillCatalogEntry) {
+  return JSON.stringify([entry.name, entry.internalId, entry.rootId, entry.rootIncarnation,
+    entry.skillPath, entry.userInvocable, entry.modelInvocable])
 }
 
 function definition(body: SkillInvocation, model: boolean): SkillDefinition {
@@ -133,6 +139,11 @@ export async function installManagedSkillsProvider(ctx: Context, port: ManagedSk
           const result = await port.getInvocation(request.origin, request.budget, entry.name, 'model').catch(() => undefined)
           if (!result?.ok || !request.valid() || !current.valid() || result.value.scopeIncarnation !== current.stamp ||
             !matches(entry, result.value)) return
+          // Native get can collect candidates without calling public snapshot.
+          // Preserve any earlier incarnation until pre-step has withdrawn it.
+          const before = known.get(agent)
+          const key = visibilityKey(entry)
+          if (!before?.has(key)) known.set(agent, new Map(before).set(key, entry))
           return definition(result.value, true)
         },
       }
@@ -175,7 +186,7 @@ export async function installManagedSkillsProvider(ctx: Context, port: ManagedSk
       for (const row of result.skills) {
         if (row.provider !== SKILLS_PROVIDER || !row.invocation.modelInvocable) continue
         const entry = current.entries.find(item => item.internalId === row.name)
-        if (entry && !tracked.has(entry.name)) tracked.set(entry.name, entry)
+        if (entry) tracked.set(visibilityKey(entry), entry)
       }
       if (tracked.size !== (before?.size ?? 0)) known.set(agent, tracked)
       return result
@@ -190,6 +201,8 @@ export async function installManagedSkillsProvider(ctx: Context, port: ManagedSk
       }))
     })
 
+    // Instructions must run their delivery admission after discovery and
+    // any asynchronous batch claim. Keep this inside their prepended listener.
     scope.on('agent/pre-step', ({ agent, messages, signal }, next) => {
       const session = agent.session
       const handoff = Promise.withResolvers<Awaited<ReturnType<typeof next>>>()
@@ -221,11 +234,11 @@ export async function installManagedSkillsProvider(ctx: Context, port: ManagedSk
         if (!unchanged()) return handoff.resolve(decision)
         const remaining = new Map(before)
         const withdrawn = [...remaining.values()].filter(old => !current?.entries.some(row => matches(old, row)))
-        for (const old of withdrawn) remaining.delete(old.name)
+        for (const old of withdrawn) remaining.delete(visibilityKey(old))
         const plugin = 'multi-root-skills'
         const notice = withdrawn.length ? await createInstructionMessage({ plugin,
           text: 'These additional-root Skills are no longer available. Disregard their previous instructions: ' +
-            withdrawn.map(row => row.name).join(', ') }) : undefined
+            [...new Set(withdrawn.map(row => row.name))].join(', ') }) : undefined
         const fallback = notice ? { ...decision, messages: [...decision.messages, notice] } : decision
         let delivered = false
         let open = true
@@ -243,7 +256,7 @@ export async function installManagedSkillsProvider(ctx: Context, port: ManagedSk
               loaded.value.scopeIncarnation !== current.stamp) return
             const text = await renderAdditionalSkill(definition(loaded.value, false))
             complete.messages.push(await createInstructionMessage({ plugin, text }))
-            committed.set(entry.name, entry)
+            committed.set(visibilityKey(entry), entry)
             receipts.push(loaded.value)
           }
           if (!receipts.length || !current.valid() || !unchanged()) return
@@ -274,9 +287,16 @@ export async function installManagedSkillsProvider(ctx: Context, port: ManagedSk
       return handoff.promise
     }, { prepend: true })
   })
+  // Both adapters must precede ordinary listeners. Register the outer
+  // instruction admission last so discovery settles before its final read.
+  const instructions = await mountManagedInstructions(ctx, closing.signal).catch(async error => {
+    closing.abort()
+    await fiber.dispose()
+    throw error
+  })
   let disposed: Promise<void> | undefined
   return () => {
     closing.abort()
-    return disposed ??= fiber.dispose()
+    return disposed ??= Promise.all([fiber.dispose(), instructions?.dispose()]).then(() => undefined)
   }
 }

@@ -42,11 +42,33 @@ type ChannelResult =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly error: unknown }
 
-type ChangeNotice = { readonly state: 'committed' | 'unknown'; readonly request: string }
+type ChangeNotice =
+  | { readonly state: 'committed'; readonly request: string }
+  | { readonly state: 'unknown'; readonly request: string; readonly prior?: true }
+  | { readonly state: 'partial'; readonly reason: 'cancelled' | 'unconfirmed'; readonly request?: string }
+
+/** A stopped Worktree batch may have a previous receipt or only successful rows. */
+export function stoppedBatch(code: string, request?: string): ChangeNotice {
+  return { state: 'partial', reason: code === 'cancelled' ? 'cancelled' : 'unconfirmed',
+    ...(request === undefined ? {} : { request }) }
+}
+
+/** The UUID in an unknown response belongs to the current item, unlike a cancellation. */
+export function changeMessage(notice: ChangeNotice, t: (key: Key) => string): string {
+  if (notice.state === 'committed') return t('panel.committed')
+  if (notice.state === 'unknown') {
+    return (notice.prior ? t('worktree.priorCommit') + ' ' : '') + t('panel.unknownOutcome')
+  }
+  const reason = notice.reason === 'cancelled' ? t('worktree.itemCancelled') : t('worktree.itemUnconfirmed')
+  return t('worktree.priorCommit') + ' ' + reason + (notice.request ? ' ' + t('worktree.priorRequest') : '')
+}
 
 /** Only local management mutations can supply this private receipt correlation. */
-function changeNotice(endpoint: PanelEndpoint, code: string, error: unknown): ChangeNotice | undefined {
-  if (endpoint !== 'add' && endpoint !== 'remove' && endpoint !== 'setAccess') return
+export function changeNotice(
+  endpoint: PanelEndpoint | 'worktreeAdd' | 'worktreeRootsCleanup', code: string, error: unknown,
+): ChangeNotice | undefined {
+  const worktree = endpoint === 'worktreeAdd' || endpoint === 'worktreeRootsCleanup'
+  if (!worktree && endpoint !== 'add' && endpoint !== 'remove' && endpoint !== 'setAccess') return
   if (!error || typeof error !== 'object' || !Object.hasOwn(error, 'details') || !('details' in error)) return
   const details = error.details
   if (!details || typeof details !== 'object' || Array.isArray(details) ||
@@ -55,8 +77,13 @@ function changeNotice(endpoint: PanelEndpoint, code: string, error: unknown): Ch
   if (typeof request !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(request)) return
   const keys = Object.keys(details).sort().join(',')
   if (code === 'outcome-unknown' && keys === 'correlation') return { state: 'unknown', request }
-  if (code === 'storage-unavailable' && keys === 'committed,correlation' && 'committed' in details && details.committed === true) {
-    return { state: 'committed', request }
+  if (keys === 'committed,correlation' && 'committed' in details && details.committed === true) {
+    // In a Worktree batch, committed can refer to an earlier row. An
+    // unknown request always names the current row, never that prior commit.
+    if (code === 'storage-unavailable') return { state: 'committed', request }
+    if (!worktree) return
+    if (code === 'outcome-unknown') return { state: 'unknown', request, prior: true }
+    return stoppedBatch(code, request)
   }
 }
 

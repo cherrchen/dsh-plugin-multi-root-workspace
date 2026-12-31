@@ -1243,6 +1243,22 @@ function workflowIdentity(options = {}) {
 const OS_BUILD = /^(?:(?:Darwin|Windows_NT|Linux) )?\d{1,5}\.\d{1,5}\.\d{1,6}(?:-\d{1,6}-(?:azure|generic|aws))?$/u
 const ARCHES = ['x64', 'arm64', 'ia32', 'arm', 'ppc64', 's390x', 'riscv64', 'loong64']
 
+// Only the platform job measures the current process. Aggregation uses its
+// retained metadata, even when the verifier runs on another architecture.
+export function currentRunnerEnvironment() {
+  return {
+    platform: process.platform, arch: process.arch, node: process.versions.node,
+    abi: process.versions.modules, osBuild: osType() + ' ' + osRelease(),
+  }
+}
+
+function matchesRunner(environment, runner) {
+  // Electron and TUI can run a different Node/ABI from the job process.
+  return ['platform', 'arch', 'osBuild'].every(key => environment[key] === runner[key]) &&
+    (!['cli', 'web'].includes(environment.host) ||
+      (environment.node === runner.node && environment.abi === runner.abi))
+}
+
 function checkRunnerMetadata(meta, platform, sha, tree, workflow, errors) {
   if (meta.schema !== 1) errors.push('s66-meta schema must be 1')
   if (!PLATFORMS.includes(meta.platform)) errors.push(`unknown meta platform ${String(meta.platform)}`)
@@ -1467,6 +1483,50 @@ function verifyPlatformArtifact(directory, platform, expectedSha, expectedTree, 
   return { platform: meta.platform, ok: errors.length === 0, errors }
 }
 
+// A partial target may still have a valid two-package probe. Bind the exact
+// executions to the immutable records instead of trusting the target verdict.
+export function assertCliProbe(platform, probe, shard, pair, runner) {
+  const version = '0.2.2-rc.5'
+  const details = probe?.preflight?.details
+  const source = pair?.provenance?.source
+  const targetId = 'CT-cli-' + platform + '-rc5'
+  const caseId = { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform]
+  const backend = { darwin: 'seatbelt', linux: 'bwrap', win32: 'windows-acl' }[platform]
+  if (!PLATFORMS.includes(platform) || runner?.platform !== platform || probe?.schema !== 1 || probe.host !== 'cli' ||
+    probe.platform !== platform || probe.targetId !== targetId || probe.preflight?.ok !== true ||
+    !isDeepStrictEqual(probe.preflight.reasons, []) || details?.dirty !== false ||
+    !source || details.testedCommit !== source.commit || details.testedTree !== source.tree ||
+    ![details.baseRuntime, details.runtime].every(runtime => runtime?.platform === platform &&
+      runtime.arch === runner.arch && runtime.nodeVersion === runner.node &&
+      runtime.matrix === false && runtime.dshVersion === version && runtime.versions?.[version]?.version === version &&
+      Object.keys(runtime.versions).length === 1) ||
+    !Array.isArray(details.artifacts) || details.artifacts.length !== EXPECTED_PACKAGES.length ||
+    !['PASS', 'BLOCKED'].includes(probe.status) || !Array.isArray(probe.records) || !Array.isArray(probe.executions) ||
+    probe.records.length !== EXPECTED_PACKAGES.length || probe.executions.length !== EXPECTED_PACKAGES.length) {
+    throw new Error('incomplete rc.5 CLI probe')
+  }
+  for (const { name } of EXPECTED_PACKAGES) {
+    const ref = probe.records.find(row => row.artifactName === name)
+    const execution = probe.executions.find(row => row.artifactName === name)
+    const record = shard.find(row => row.runId === ref?.runId)
+    const artifact = details.artifacts.find(item => item?.name === name)
+    if (!record || !recordArtifactMatchesManifest(record, pair) || !artifact ||
+      !['version', 'tarballSha256', 'bytes'].every(key => artifact[key] === record.artifact[key]) ||
+      record.targetId !== targetId || record.caseId !== caseId || record.artifact.name !== name ||
+      record.status !== 'PASS' || record.sourceMapping !== 'verified' || record.environment.host !== 'cli' ||
+      !matchesRunner(record.environment, runner) || record.environment.dshVersion !== version ||
+      execution?.version !== version || execution.envVersion !== version ||
+      record.environment.mode !== 'native' || record.environment.backend !== backend ||
+      ref.digest !== record.digest || ref.targetId !== targetId || ref.status !== 'PASS' ||
+      ref.dshVersion !== record.environment.dshVersion || ref.artifactVersion !== record.artifact.version ||
+      ref.sourceMapping !== record.sourceMapping || ref.archive !== record.archive.path ||
+      execution?.status !== 'pass' || execution.sealed !== true || execution.runId !== record.runId ||
+      ![ref, execution].every(row => row.caseId === caseId && row.mode === 'native' && row.backend === backend)) {
+      throw new Error(platform + ': missing sealed CLI probe for ' + name)
+    }
+  }
+}
+
 // A report reference alone cannot establish a target. Re-open the immutable
 // files and event archives, then evaluate the frozen requirements once across
 // the three shards. Cross-platform tarball equality is checked by the caller.
@@ -1543,11 +1603,7 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
         !matchesTuiBackend(record, plan.supportMatrix, dshBaseline)) {
         throw new Error(platform + ': sealed TUI backend mismatch ' + record.runId)
       }
-      // Electron and TUI can use a different Node/ABI from the job process.
-      // Their sealed runtime flags are checked against each record below.
-      const fields = ['platform', 'arch', 'osBuild']
-      if (['cli', 'web'].includes(record.environment.host)) fields.push('node', 'abi')
-      if (fields.some(key => record.environment[key] !== meta[key]) ||
+      if (!matchesRunner(record.environment, meta) ||
         record.specCommit !== sha || record.testedCommit !== sha || record.testedTree !== tree ||
         record.environment.platform !== platform || record.artifact.sourceCommit !== sha ||
         record.artifact.sourceTree !== tree || !recordArtifactMatchesManifest(record, pair)) {
@@ -1560,13 +1616,8 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
         && lane?.records?.some(ref => ref.runId === r.runId && ref.digest === r.digest && ref.status === 'PASS'))) {
         throw new Error(platform + ': missing sealed Registry lane execution for ' + name)
       }
-      const id = { darwin: 'ACC-PLAT-010', linux: 'ACC-PLAT-001', win32: 'ACC-PLAT-004' }[platform]
-      if (!shard.some(r => r.status === 'PASS' && r.caseId === id && r.targetId === 'CT-cli-' + platform + '-rc5'
-        && r.artifact.name === name && r.environment.dshVersion === '0.2.2-rc.5' && r.environment.mode === 'native'
-        && probe.records.some(ref => ref.runId === r.runId && ref.digest === r.digest && ref.status === 'PASS'))) {
-        throw new Error(platform + ': missing sealed CLI probe for ' + name)
-      }
     }
+    assertCliProbe(platform, probe, shard, pair, meta)
     const verdicts = assessCertificationCoverage(shard, plan.targets, { ...plan, artifactManifest: pair })
     for (const v of verdicts) {
       const claimed = report.verdicts.find(row => row.targetId === v.targetId)
@@ -1835,14 +1886,26 @@ export function completeAggregateFile(file) {
 }
 
 // Re-open this attempt's three originals and compare the exact bytes to what
-// the ordinary CI reader can independently reproduce. This grants no approval.
-export async function verifyAggregateUpload(file, directory) {
+// the reader can independently reproduce. Only the independent process can
+// pass its already bound ports. Never fall back to ordinary CI on a bad port.
+export async function verifyAggregateUpload(file, directory, management) {
   try {
+    const managedSource = management === undefined ? undefined : bindManagedSource(management)
+    if (management !== undefined && !managedSource) return false
     const checked = checkedUpload(file)
     if (!checked) return false
     const { identity, bytes } = checked
     const { sha, tree, profile, runId, attempt } = identity
-    const actual = await aggregateSealedEvidence(originalShards(directory), sha, tree, { root: checkout, profile, runId, attempt })
+    if (managedSource) assertManagedCandidate(checkout, sha, tree)
+    const pin = managedSource?.inspectManagedEvidence()
+    const actual = await aggregateSealedEvidence(originalShards(directory), sha, tree, {
+      root: checkout, profile, runId, attempt, managedSource,
+    })
+    if (managedSource) {
+      if (!actual.formal.ok || actual.capability.managedIndexSha256 !== pin.indexSha256 ||
+        !isDeepStrictEqual(managedSource.inspectManagedEvidence(), pin)) return false
+      assertManagedCandidate(checkout, sha, tree)
+    }
     return bytes.equals(Buffer.from(JSON.stringify(actual, null, 2) + '\n')) &&
       isDeepStrictEqual(identity, uploadIdentity()) && bytes.equals(readFileSyncChecked(file))
   } catch {
@@ -2013,8 +2076,7 @@ async function main(args) {
     const registrySha256 = sha256File(join(root, '.engineering', 'certification', 'index.json'))
     const meta = {
       manifestSha256, registrySha256,
-      schema: 1, sha, tree: identity.testedTree, ...workflowIdentity(), platform,
-      arch: process.arch, node: process.versions.node, abi: process.versions.modules, osBuild: osType() + ' ' + osRelease(),
+      schema: 1, sha, tree: identity.testedTree, ...workflowIdentity(), ...currentRunnerEnvironment(),
       source: 's66-evidence', generatedAt: new Date().toISOString(),
     }
     const errors = []

@@ -61,7 +61,10 @@ date: 2026-12-23
 
 ## 故障排查
 
-- `Root registry unavailable`：另一个 DSH 进程正持有登记存储；关闭该进程后再执行命令或点「重试」。
+- 看到 `invalid-ref: unknown subcommand` 时，请运行 `/workspace-folders help` 查看可用子命令。普通命令与受管命令的错误提示都不回显输入路径、参数或异常原文。普通命令可附带固定的英文操作指引，正常的根列表仍显示登记路径。
+- `duplicate` 表示该根已登记，可运行 `/workspace-folders list` 核对。遇到 `authority-disconnected` 时，先重新连接并核对变更结果，再决定是否重试，避免重复提交。
+
+- 出现 `Root registry unavailable` 时，请先检查安装状态、登记配置和存储可用性。若确认另一 DSH 进程占用登记存储，请关闭该进程。排除故障后再执行命令或点「重试」。
 - 根显示 `missing` / `redirected`：只有恢复登记时的原 canonical 目标才会在再次 `list` 后自动恢复；若要把授权改到新目标，必须先 `remove` 再 `add`，`refresh`/`list` 不会转移授权。登记不会被自动删除。
 - 扩权被拒：该根此刻不可用，或访问级别变更需要确认；先恢复根再重试。
 - `isolate-profiles` 报告 INCOMPLETE：存在无法检查的目录/文件，结论无效，不能视为干净通过；先消除或修复不可检查项，再重跑。

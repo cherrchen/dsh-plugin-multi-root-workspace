@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ordinaryLaunchChecks } from '../../scripts/lib/certification-drivers/activation.mjs'
 import * as supervisor from '../../scripts/lib/certification-execution.mjs'
 import { buildCertificationRequirements } from '../../scripts/lib/certification-requirements.mjs'
 import {
@@ -165,12 +166,22 @@ describe('installed Web runtime lifecycle', () => {
   `
   it('follows static imports and re-exports once, even across a cycle', () => {
     const root = scratch('web-runtime-')
-    writeFileSync(join(root, 'runtime-a.js'), 'import "./bridge.js"')
+    writeFileSync(join(root, 'runtime-a.js'), 'function getProductionRuntime() {} import "./bridge.js"')
+    writeFileSync(join(root, 'runtime-execution.js'), 'function createExecutionScope() {}')
     writeFileSync(join(root, 'bridge.js'), 'export * from "./owner.js"')
     writeFileSync(join(root, 'owner.js'), `import "./bridge.js"; ${implementation}`)
     expect(inspectRuntimeLifecycle(root)).toEqual({
       present: true, runtimeChunks: ['runtime-a.js', 'bridge.js', 'owner.js'],
     })
+  })
+
+  it('rejects disconnected or ambiguous lifecycle owners', () => {
+    const root = scratch('web-runtime-')
+    writeFileSync(join(root, 'runtime-a.js'), 'function getProductionRuntime() {}')
+    writeFileSync(join(root, 'runtime-b.js'), implementation)
+    expect(inspectRuntimeLifecycle(root).present).toBe(false)
+    writeFileSync(join(root, 'runtime-b.js'), 'function getProductionRuntime() {}' + implementation)
+    expect(inspectRuntimeLifecycle(root).present).toBe(false)
   })
 
   it.each([
@@ -180,7 +191,7 @@ describe('installed Web runtime lifecycle', () => {
     'import "./owner.js"; function (',
   ])('rejects incomplete or disconnected evidence in %s', source => {
     const root = scratch('web-runtime-')
-    writeFileSync(join(root, 'runtime-a.js'), source)
+    writeFileSync(join(root, 'runtime-a.js'), 'function getProductionRuntime() {}\n' + source)
     writeFileSync(join(root, 'owner.js'), implementation)
     expect(inspectRuntimeLifecycle(root).present).toBe(false)
   })
@@ -1294,4 +1305,11 @@ it('requires the frozen list denial code and absence of authority data in the en
   }
   expect(frozenListDenial(denied('panel/bad-request'))).toBe(false)
   expect(frozenListDenial({ status: 405 })).toBe(false)
+})
+
+it.each(['web', 'desktop', 'tui'])('keeps %s ordinary launch separate from Enhanced activation', host => {
+  expect(ordinaryLaunchChecks(host, 'native')).toEqual([])
+  expect(ordinaryLaunchChecks(host, 'enhanced')).toMatchObject([
+    { id: host + '-enhanced-effective', kind: 'sequence', result: 'not-run' },
+  ])
 })
