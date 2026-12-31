@@ -124,7 +124,6 @@ jobs:
               tests/integration/authority-owner.spec.ts
               tests/integration/ipc-peer-auth.spec.ts
               tests/integration/authority-workspace.spec.ts
-              tests/integration/lifecycle-activation.integration.spec.ts
               tests/integration/managed-boot.integration.spec.ts
               tests/integration/managed-file-dispatch.integration.spec.ts
               tests/contracts/managed-composition-stage6.spec.ts
@@ -136,6 +135,10 @@ jobs:
               tests/contracts/managed-ssh-stage6.spec.ts
               tests/contracts/managed-ops-stage6.spec.ts
               tests/ops-compat.spec.ts
+          - lane: activation-windows
+            os: windows-2025
+            files: >-
+              tests/integration/lifecycle-activation.integration.spec.ts
           - lane: management
             os: ubuntu-latest
             files: >-
@@ -180,7 +183,7 @@ jobs:
           cache: pnpm
       - run: node scripts/ci/install-runtime.mjs
       - name: Build the current checkout before verifying artifact reuse
-        if: contains(fromJSON('["drivers","native-linux","activation-macos","authority-windows"]'), matrix.lane)
+        if: contains(fromJSON('["drivers","native-linux","activation-macos","authority-windows","activation-windows"]'), matrix.lane)
         run: pnpm build
       - name: Run selected tests on an isolated runner
         shell: bash
@@ -192,10 +195,10 @@ jobs:
               export DSH_EXT4_ACCEPTANCE=1
             fi
           fi
-          if [[ "$LANE" == authority || "$LANE" == native-macos || "$LANE" == activation-macos || "$LANE" == authority-windows ]]; then
+          if [[ "$LANE" == authority || "$LANE" == native-macos || "$LANE" == activation-macos || "$LANE" == authority-windows || "$LANE" == activation-windows ]]; then
             export DSH_NATIVE_AUTHORITY=1
           fi
-          if [[ "$LANE" == authority-windows ]]; then
+          if [[ "$LANE" == authority-windows || "$LANE" == activation-windows ]]; then
             DSH_AUTHORITY_FIXTURE_ROOT=$(node -p "require('node:os').homedir()")
             export DSH_AUTHORITY_FIXTURE_ROOT
             export DSH_WORKTREE_TRACE=time
@@ -416,6 +419,8 @@ jobs:
             'binds the inspected catalog to the inherited Host (mixed-mode)',
             'binds the inspected catalog to the inherited Host (files-mode)',
             'binds the inspected catalog to the inherited Host (skills-mode)',
+            'binds the inspected catalog to the inherited Host (context-joint-mode)',
+            'binds the inspected catalog to the inherited Host (context-activity-mode)',
           ])
           const retirementContinuity = observe('tests/integration/lifecycle-activation.integration.spec.ts', [
             'binds the inspected catalog to the inherited Host (reinstall-restore)',
@@ -641,7 +646,7 @@ jobs:
             assert.equal(peer?.length, 2)
             for (const test of peer) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
-          if (['native-linux', 'activation-macos', 'authority-windows'].includes(LANE)) {
+          if (['native-linux', 'activation-macos', 'activation-windows'].includes(LANE)) {
             assert.equal(retirement?.length, 9)
             for (const test of retirement) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
@@ -666,12 +671,14 @@ jobs:
             assert.equal(fileCancellation?.length, 1)
             assert.deepEqual(fileCancellation[0].statuses, ['passed'], fileCancellation[0].title)
             for (const test of fileDispatch) assert.deepEqual(test.statuses, ['passed'], test.title)
+          }
+          if (['native-linux', 'activation-macos', 'activation-windows'].includes(LANE)) {
             assert.equal(retirementContinuity?.length, 14)
             for (const test of retirementContinuity) assert.deepEqual(test.statuses, ['passed'], test.title)
             const row = rows.find(test => test.file === 'tests/integration/lifecycle-activation.integration.spec.ts')
             assert.equal(nativeJourneys?.length, 5)
             for (const test of nativeJourneys) assert.deepEqual(test.statuses, ['passed'], test.title)
-            assert.equal(enhancedJourneys?.length, 6)
+            assert.equal(enhancedJourneys?.length, 8)
             for (const test of enhancedJourneys) assert.deepEqual(test.statuses, ['passed'], test.title)
             assert.ok(row && row.passed === row.total && row.passed >= 75, 'retirementContinuity')
           }
