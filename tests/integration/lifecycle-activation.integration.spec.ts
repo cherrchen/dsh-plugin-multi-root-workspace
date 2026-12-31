@@ -322,7 +322,7 @@ describe('S6-4 real activation and migration', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+  it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'context-activity-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-context', 'native-context-home', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
     const { base, cleanups } = activationFixture()
     const timingStart = performance.now()
@@ -334,7 +334,9 @@ describe('S6-4 real activation and migration', () => {
       }
     }
     markWorktree('setup')
-    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
+    const activity = variant === 'context-activity-mode'
+    const joint = variant === 'context-joint-mode' || activity
+    const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'context-activity-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
       'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli(base) : undefined
     const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli(base)
     // The Windows scratch disk can lack a USN journal. Keep both directories
@@ -365,7 +367,7 @@ describe('S6-4 real activation and migration', () => {
         (['native-fixture', 'native-files', 'native-files-revocation', 'continuity-mode', 'files-mode'].includes(variant) && ['files', 'search'].includes(r.operation)) ||
         (['native-skills', 'skills-mode'].includes(variant) && r.operation === 'skills') ||
         (['native-context', 'native-context-home', 'context-mode', 'context-home-mode'].includes(variant) && ['instructions', 'lsp', 'review'].includes(r.operation)) ||
-        (variant === 'context-joint-mode' && ['instructions', 'lsp', 'review', 'files', 'skills', 'ops'].includes(r.operation)) ||
+        (joint && ['instructions', 'lsp', 'review', 'files', 'skills', 'ops'].includes(r.operation)) ||
         (variant === 'native-worktree' && r.operation === 'worktree') ||
         (variant === 'peer-release-loss' && r.operation === 'files')) &&
       r.operation !== (variant === 'no-delete' ? 'delete' : variant === 'no-patch' ? 'apply_patch' : variant.replace('no-', 'write.')))
@@ -670,7 +672,7 @@ describe('S6-4 real activation and migration', () => {
         // Vitest can start cleanup while the timed-out body still awaits Ready.
         // Wait for the child before closing its supervisor and removing its files.
         // The successful journey independently requires a clean stop below.
-        if (variant === 'context-joint-mode') cleanups.push(async () => {
+        if (joint) cleanups.push(async () => {
           await successor.stop()
           await supervisor.close()
         })
@@ -755,7 +757,7 @@ describe('S6-4 real activation and migration', () => {
           return
         }
         // Review regrant adds two removals, two additions and explicit Skills enablement.
-        const committed = variant === 'context-joint-mode' ? 16 + 5 : variant === 'skills-mode' ? 4 : 2
+        const committed = activity ? 2 + 5 : joint ? 16 + 5 : variant === 'skills-mode' ? 4 : 2
         expect(observe().counts).toEqual({ rev: committed, grants: 0, receipts: committed })
         return
       }

@@ -32,7 +32,8 @@ export async function inheritedEnhancedFixture(base: string) {
     const continuity = process.argv[5] === 'continuity-mode'
     const session = createTestSession(ctx, (continuity ? randomUUID() : 'session-live') as never, { meta: { cwd: primary } })
     await mountCompat(ctx)
-    const joint = process.argv[5] === 'context-joint-mode'
+    const activity = process.argv[5] === 'context-activity-mode'
+    const joint = activity || process.argv[5] === 'context-joint-mode'
     const contextHome = process.argv[5] === 'context-home-mode'
     const contextTest = joint || contextHome || process.argv[5] === 'context-mode'
     if (contextHome) mkdirSync(join(base, 'context-home'), { mode: 0o700 })
@@ -194,8 +195,8 @@ export async function inheritedEnhancedFixture(base: string) {
       }
       const afterRemoval = joint ? await (await import('./inherited-joint.ts')).jointContext(
         ctx, ref.value, extra, files, skills, async input => (await command(input))?.kind === 'success',
-        async target => !!(await write('denied', target)).isError) : undefined
-      const checkContext = contextTest || process.argv[5] === 'skills-mode'
+        async target => !!(await write('denied', target)).isError, activity) : undefined
+      const checkContext = (contextTest && !activity) || process.argv[5] === 'skills-mode'
         ? await (await import('./inherited-context.ts')).exerciseContext(ctx, session, ref.value, extra, contextTest, contextHome ? join(base, 'context-home') : undefined, joint) : undefined
       let checkRevoked: Awaited<ReturnType<typeof checkEdits>> | undefined
       if (process.argv[5] === 'switch-mode') {
@@ -203,7 +204,7 @@ export async function inheritedEnhancedFixture(base: string) {
         checkRevoked = await checkEdits(ctx, extra, session, (file, content) => write(content, file))
       }
       const remove = async () => (await command('remove 1'))?.kind === 'success'
-      if (joint) await (await import('./inherited-joint.ts')).revokeDuringDiscovery(ctx, primary, remove)
+      if (joint && !activity) await (await import('./inherited-joint.ts')).revokeDuringDiscovery(ctx, primary, remove)
       else if (!await remove()) throw new Error('revoke')
       if (!(await write('revoked')).isError ||
         readFileSync(path, 'utf8') !== 'enhanced') throw new Error('revoke')

@@ -357,7 +357,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runtime=$(mktemp -d)
+          # Keep the CLI and intercepted profile off Windows 8.3 temp aliases.
+          if [ "$RUNNER_OS" = Windows ]; then
+            runtime=$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/rc5.XXXXXX")
+          else
+            runtime=$(mktemp -d)
+          fi
           npm install --prefix "$runtime" --no-audit --no-fund --save-exact \
             @deepseek-ai/dsh@0.2.2-rc.5 @deepseek-ai/dsh-ssh@0.2.2-rc.5 \
             @deepseek-ai/dsh-fs-ssh@0.2.2-rc.5 @deepseek-ai/dsh-subprocess-ssh@0.2.2-rc.5 \
@@ -377,6 +382,7 @@ jobs:
           node scripts/check-artifact-parity.mjs --json > s66-evidence/artifact-parity.json
           node scripts/check-production-isolation.mjs --json > s66-evidence/production-isolation.json
           node scripts/smoke-packed-dual.mjs --json > s66-evidence/packed-dual.json
+          if [ "$RUNNER_OS" = Windows ]; then export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"; fi
           node scripts/smoke-packed-dual-behavior.mjs --json > s66-evidence/packed-dual-behavior.json
           node scripts/verify-packed-lifecycle.mjs --json > s66-evidence/packed-lifecycle.json
           node scripts/run-certification.mjs --lane artifact --json > s66-evidence/certification-report.json

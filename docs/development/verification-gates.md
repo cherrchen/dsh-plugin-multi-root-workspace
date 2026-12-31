@@ -4,7 +4,7 @@ id: dev-verification-gates
 type: development
 status: current
 lang: zh
-date: 2026-12-31
+date: 2027-01-01
 ---
 
 # 验证门禁：覆盖率、依赖图与 Agent 输出
@@ -95,6 +95,8 @@ CI：
 - 最终 `gate` 重算分支计划，核对逐版本报告及 `releases`、`verify`、`node26`、`platform`、`authority`、`s66`。重构回归通过不产生全版本支持声明，发布仍须同提交 main 全量门禁。
 
 ## 检查与预期结果
+
+联合激活分两次独立安装运行。context-joint-mode 验证跨功能目录与撤销，context-activity-mode 在连续会话中验证 Review 重放、迟到结果与授权代次变化。两例各限 60 秒，分别核验 21 和 7 次变更，不合并为一次运行证据。Windows 双包冒烟使用运行器临时目录部署 CLI 和配置，避免短路径别名影响模块身份。CLI 缺少独立受管观察时，认证仍阻塞。
 
 - `pnpm test:coverage` 在四个分组全部通过后合并结果，打印全局与分组摘要。低于任一阈值、分组失败或原始文件缺失时退出 1，错误行点名具体 glob。
 - 合并门禁通过后执行 `coverage:denominator`。以当前检出的 `analyzeCoverageMap()` 生产文件清单为准，按开发 pin 的静态排除规则划分 `required` 和 `excluded`，两者之和须等于 `total`。每个必需文件都须在合并后的 Istanbul 报告中有记录，零命中也计入分母。静态排除项（独立进程入口、上游副本、当前 pin 非活跃的 Auto Review 代际）须对应真实生产文件，即使出现在报告中也不计入分母。缺少必需文件、出现清单外记录、排除项过期或临时豁免非空均失败。`vitest.config.ts` 与审计共用 [覆盖率分母规则](../../scripts/lib/coverage-denominator.mjs)。

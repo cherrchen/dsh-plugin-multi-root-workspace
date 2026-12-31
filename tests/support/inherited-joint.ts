@@ -12,7 +12,7 @@ import { getProductionRuntime } from '../../src/production/runtime.ts'
 type Ports = NonNullable<ReturnType<typeof supervisedFiles>>
 
 export async function jointContext(ctx: Context, origin: OriginRef, extra: string, files: Omit<Ports, 'skills'>,
-  skills: Ports['skills'], command: (input: string) => Promise<boolean>, refused: (path: string) => Promise<boolean>) {
+  skills: Ports['skills'], command: (input: string) => Promise<boolean>, refused: (path: string) => Promise<boolean>, activity: boolean) {
   const runtime = await getProductionRuntime(ctx)
   if (!runtime.ok) throw new Error('joint-host')
   const { context, ops, lsp } = runtime.value.composition
@@ -126,7 +126,16 @@ export async function jointContext(ctx: Context, origin: OriginRef, extra: strin
   update(true)
   update(false)
   if (await assertCurrent().then(() => true, () => false)) throw new Error('joint-review-generation')
-  await (await import('./inherited-review-ops.ts')).reviewWhileEnabled(ctx, session.header.cwd!, extra, update, command)
+  // Replay and late-result probes share the same live Agent sessions for
+  // their entire history. Keep the catalog journey on its own installation.
+  if (activity) {
+    await (await import('./inherited-review-ops.ts')).reviewWhileEnabled(ctx, session.header.cwd!, extra, update, command)
+  } else {
+    // Exercise both replacement generations here too. No simulated receipts.
+    if (!await command('remove 1') || !await command('add "' + extra + '" --read-only') ||
+      !await command('remove 1') || !await command('add "' + extra + '" --read-write') ||
+      !await command('skills 1 on')) throw new Error('joint-activity-restore')
+  }
   await select(false)
   if (presets.current(survivor) !== 'danger-full-access') throw new Error('joint-review-migration')
   if (await service.build(exec, budget().signal).then(() => true, () => false)) throw new Error('joint-review-closed')
@@ -140,6 +149,12 @@ export async function jointContext(ctx: Context, origin: OriginRef, extra: strin
   leave()
   process.stderr.write('context-loop review=fork,build,current,edited,aba,off,migrated,reopen,close\n')
   if ((await snapshot()).ok) throw new Error('joint-review-off')
+
+  if (activity) {
+    await fiber.dispose()
+    if (ops.captureToken() || ops.isEnabled()) throw new Error('joint-dispose')
+    return
+  }
 
   let enabled = true
   ctx.provide('multiRootSkills', { get enabled() { return enabled } } as never)

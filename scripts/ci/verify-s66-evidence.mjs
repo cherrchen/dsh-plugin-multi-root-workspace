@@ -1503,6 +1503,10 @@ export function assertCliProbe(platform, probe, shard, pair, runner) {
     !Array.isArray(details.artifacts) || details.artifacts.length !== EXPECTED_PACKAGES.length ||
     !['PASS', 'BLOCKED'].includes(probe.status) || !Array.isArray(probe.records) || !Array.isArray(probe.executions) ||
     probe.records.length !== EXPECTED_PACKAGES.length || probe.executions.length !== EXPECTED_PACKAGES.length) {
+    if (probe?.status === 'BLOCKED' && probe.records?.length === 0 && Array.isArray(probe.reasons) &&
+      probe.reasons.includes(`case ${caseId} blocked: independent managed CLI observations unavailable`)) {
+      throw new Error('incomplete rc.5 CLI probe: independent managed CLI observations unavailable')
+    }
     throw new Error('incomplete rc.5 CLI probe')
   }
   for (const { name } of EXPECTED_PACKAGES) {
