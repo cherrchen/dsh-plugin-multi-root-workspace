@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { runCommand } from '../../scripts/lib/spawn-child.mjs'
 import { ownedDescendants, rememberOwned, rememberRoot, superviseTermination, trackedSpawns } from '../../scripts/lib/process-supervisor.mjs'
+import procStatGone from '../../scripts/lib/proc-stat-gone.cjs'
 import { runMeasured } from '../../scripts/lib/process-metrics.mjs'
 
 function alive(pid: number) {
@@ -603,6 +604,22 @@ describe('owned process lifecycle', () => {
       if (child.exitCode === null && child.signalCode === null) child.kill()
       await exited
     }
+  })
+
+  it('requires a matching stat path and confirmed PID disappearance on Linux open races', () => {
+    const pid = process.pid
+    const failure = { code: 'ESRCH', syscall: 'open', path: '/proc/' + pid + '/stat' }
+    const probe = vi.spyOn(process, 'kill')
+    try {
+      expect(procStatGone(pid, { ...failure, path: '/proc/self/ns/pid' })).toBe(false)
+      expect(probe).not.toHaveBeenCalled()
+      expect(procStatGone(pid, failure)).toBe(false)
+      for (const code of ['EPERM', 'EINVAL', 'ESRCH']) {
+        probe.mockImplementationOnce(() => { throw Object.assign(new Error(), { code, syscall: 'kill' }) })
+        expect(procStatGone(pid, failure)).toBe(code === 'ESRCH')
+      }
+      expect(probe.mock.calls).toEqual(Array(4).fill([pid, 0]))
+    } finally { probe.mockRestore() }
   })
 
   it.skipIf(process.platform !== 'linux')('preserves Linux stat errors for live, reused or unconfirmed PIDs', async () => {

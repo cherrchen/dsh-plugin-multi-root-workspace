@@ -3,6 +3,7 @@
  * @module scripts/lib/process-supervisor
  */
 
+import procStatGone from './proc-stat-gone.cjs'
 import { execFile } from 'node:child_process'
 import { readFileSync, readlinkSync } from 'node:fs'
 import { resolveResourcePolicy } from './resource-policy.mjs'
@@ -41,15 +42,7 @@ function kernelBirth(pid, ppid) {
   try {
     stat = readFileSync('/proc/' + pid + '/stat', 'utf8')
   } catch (error) {
-    if (error?.code === 'ENOENT') return undefined
-    // A reaped process can disappear after procfs open but before read.
-    // A live (possibly reused) PID or an inconclusive probe must retain the
-    // original error. Never retry against a replacement process.
-    if (error?.code === 'ESRCH' && error.syscall === 'read') {
-      try { process.kill(pid, 0) } catch (probe) {
-        if (probe?.code === 'ESRCH' && probe.syscall === 'kill') return undefined
-      }
-    }
+    if (error?.code === 'ENOENT' || procStatGone(pid, error)) return undefined
     throw error
   }
   const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ')
