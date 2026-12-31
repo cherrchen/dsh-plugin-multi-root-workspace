@@ -288,10 +288,9 @@ export function assertStage6Scope(candidate, root = REPO_ROOT) {
 // Require actual test calls. In particular, text in a comment, helper name
 // or unrelated sibling test cannot stand in for a reviewed assertion. A
 // conditional suite or alias is part of the evidence boundary as well.
-function traceDeclarations(root, path) {
+function traceSource(path, source) {
   const ts = createRequire(import.meta.url)('typescript')
-  const source = readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n')
-  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
+  const file = ts.createSourceFile(path, source.replaceAll('\r\n', '\n'), ts.ScriptTarget.Latest, true)
   if (file.parseDiagnostics.length) throw new Error('syntax error ' + path)
   const aliases = new Map([['it', 'it'], ['test', 'test'], ['describe', 'describe']])
   const text = node => node.getText(file)
@@ -345,6 +344,10 @@ function traceDeclarations(root, path) {
   return rows
 }
 
+function traceDeclarations(root, path) {
+  return traceSource(path, readFileSync(join(root, path), 'utf8'))
+}
+
 function caseAssertion(cases, id, index) {
   const item = cases.get(id)
   const actual = item?.verification.assertions[index]
@@ -376,14 +379,118 @@ function observationKey(path, row) {
 // Pin the reviewed checks separately from the digest of the entire live
 // declaration. New adjacent checks can be added without relabelling a test.
 // Delegated cases without an inline assertion pin the exact invocation.
+// A rebind item pins the pinned current digest and compares the complete
+// ordered proof, so a subset, duplicate or reorder is rejected outright.
 export function assertStage6Declaration(observation, root = REPO_ROOT) {
   const { testFile, declarationSha256, conditions, proof } = observation
   check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
   const matches = traceDeclarations(root, testFile).filter(entry => sameDeclaration(entry, observation))
+  const rebind = rebinds.find(entry => entry.testFile === testFile && entry.title === observation.title &&
+    (entry.branch ?? undefined) === (observation.branch ?? undefined))
   check(matches.length === 1 && matches[0].digest === declarationSha256 &&
     isDeepStrictEqual(matches[0].conditions, conditions) && Array.isArray(proof) &&
     (proof.length > 0 || !matches[0].assertions.length) && proof.every(claim =>
-      matches[0].assertions.some(current => isDeepStrictEqual(current, claim))), 'declaration drift ' + testFile)
+      matches[0].assertions.some(current => isDeepStrictEqual(current, claim))) &&
+    (!rebind || (declarationSha256 === rebind.digest &&
+      isDeepStrictEqual(proof.map(claim => claim.hash), rebind.current))), 'declaration drift ' + testFile)
+}
+
+// Three frozen rows were reviewed against declarations a later commit
+// updated: the worktree confirmation gained an AbortSignal argument and two
+// LSP queries now surface a structured rejection code. The frozen inputs keep
+// the original checks untouched; each rebind below pins the file, title and
+// conditions plus the exact declaration digests and the complete assertion
+// groups on both sides of the change. The previous side is re-parsed from the
+// pinned commit, so a rejection-code rewrite is recorded textually and never
+// treated as an equivalent execution path.
+const rebinds = [
+  {
+    testFile: 'tests/client-worktree.spec.tsx',
+    title: 'sends the access chosen for each selected row',
+    conditions: [],
+    commit: '5304f484bf607af554eb7e8f5f345d2b9d213618',
+    previousDigest: 'a871d197c9d6d118705adf268bec274dcec5b8c7abc967183d12032e0c0747a2',
+    digest: 'c60c1445d30514c300a821980d4f2902abc8f77763f3e30a37b75a220afec9ea',
+    previous: [
+      'f7749f1489792ad7487900539af01109f750eda0fbec8a42231e90f485721918',
+      '2a0900e84bfc820000d0ac70f041330fccf1c44a96236482d5f0dd86efb12604',
+    ],
+    current: [
+      'f7749f1489792ad7487900539af01109f750eda0fbec8a42231e90f485721918',
+      'd9791b7515270033e6ce7c202de81f91039816e2e2dbee691322f07b9e926464',
+    ],
+  },
+  {
+    testFile: 'tests/lsp-workspaces.e2e.ts',
+    title: 'initializes and pools real stdio servers independently for the primary and additional roots',
+    conditions: [],
+    commit: '5304f484bf607af554eb7e8f5f345d2b9d213618',
+    previousDigest: 'a154ef9c768fdf5e3c87c6c696e972fda22441635cc7a138add901f53472c5fe',
+    digest: '7956768af9edd25baf5bfa5323902219384a1f4001178b29e6ff838d7fab95ea',
+    previous: [
+      '766822941f80faf1affe6de94509fc5cd679fb87e148868f22b94b74019e4e13',
+      'a155d3eab7542095e09a13ae91651c932c605080089c92d0579e0f609f281efd',
+    ],
+    current: [
+      '766822941f80faf1affe6de94509fc5cd679fb87e148868f22b94b74019e4e13',
+      '0b814d127163db25578cb4abc06c85113ec9ed76ff0fdd7972cbd9184b5c1abd',
+    ],
+  },
+  {
+    testFile: 'tests/lsp-workspaces.e2e.ts',
+    title: 'does not route a redirected root to its new target',
+    conditions: ["it.skipIf(process.platform !== 'win32' && symlinkUnsupportedReason() !== undefined)"],
+    commit: '5304f484bf607af554eb7e8f5f345d2b9d213618',
+    previousDigest: '2352d77fe45d79a43df1470891dc04d6faf961eb5ada8d4a474cd06e04fe9890',
+    digest: '5b8787a877fa31e1eda0f7fc56802b59cca182b8a9c1e52403decbb8e770662a',
+    previous: ['65c19e4237168c80e22b3c5568ddc78f8ec6cd789a165d1bb0424063d415aab0'],
+    current: ['4cd70d2bd14b528698da5fa9244cfdc080bb3f7b3296fb42274ba894e7cee307'],
+  },
+]
+
+// A frozen row keeps the reviewed checks of the previous declaration. A
+// registered rebind always runs for its row: the exact declaration digests
+// on both sides are approved first, then conditions and the complete
+// assertion groups. Anything else stays a failure, so a partial or drifted
+// group can never bind.
+function rebindGroup(root, testFile, row, current) {
+  const rebind = rebinds.find(entry => entry.testFile === testFile && entry.title === row.title &&
+    (entry.branch ?? undefined) === (row.branch ?? undefined))
+  if (!rebind) return undefined
+  const label = testFile + ' ' + row.title
+  check(current.digest === rebind.digest, 'unreviewed declaration revision ' + label)
+  const source = execFileSync('git', ['-C', root, 'show', rebind.commit + ':' + testFile],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  const previous = traceSource(testFile, source).filter(entry => sameDeclaration(entry, row))
+  check(previous.length === 1 && previous[0].digest === rebind.previousDigest,
+    'unproven previous declaration ' + label)
+  check(isDeepStrictEqual(current.conditions, rebind.conditions) &&
+    isDeepStrictEqual(previous[0].conditions, rebind.conditions), 'rebind conditions changed ' + label)
+  check(isDeepStrictEqual(row.checks, rebind.previous) &&
+    rebind.previous.every(hash => previous[0].assertions.some(assertion => assertion.hash === hash)),
+    'incomplete rebind group ' + label)
+  check(rebind.current.every(hash => current.assertions.some(assertion => assertion.hash === hash)),
+    'reviewed assertion changed ' + label)
+  return rebind.current
+}
+
+/** Re-validate one frozen row through its reviewed rebind: the same path,
+ * title and conditions must select exactly one live declaration, the stored
+ * checks must equal the complete previous group, and both declaration
+ * digests are proven — the previous side against the pinned commit. */
+export function assertStage6Rebind(row, root = REPO_ROOT) {
+  const { testFile, title } = row
+  check(/^tests\/[\w./-]+$/u.test(testFile) && !testFile.includes('..'), 'invalid test path')
+  const matches = traceDeclarations(root, testFile).filter(entry => sameDeclaration(entry, row))
+  check(matches.length === 1, 'missing or duplicate test ' + testFile + ' ' + title)
+  const [current] = matches
+  check(isDeepStrictEqual(row.conditions ?? [], current.conditions), 'test condition changed ' + testFile + ' ' + title)
+  const group = rebindGroup(root, testFile, row, current)
+  check(group, 'no reviewed rebind ' + testFile + ' ' + title)
+  return {
+    declarationSha256: current.digest, conditions: current.conditions,
+    proof: group.map(hash => current.assertions.find(assertion => assertion.hash === hash)),
+  }
 }
 
 function observations(root, table, cases, declarations, observed) {
@@ -410,7 +517,11 @@ function observations(root, table, cases, declarations, observed) {
           checks = [row.versions[current.digest]]
         }
         check(checks?.length && new Set(checks).size === checks.length, 'missing reviewed checks ' + label)
-        for (const hash of checks) {
+        // A registered rebind always runs: the exact declaration digests on
+        // both sides are approved before any assertion is looked up, so old
+        // assertion text lingering in an unreachable branch cannot stand in.
+        const resolved = rebindGroup(root, testFile, row, current) ?? checks
+        for (const hash of resolved) {
           const found = current.assertions.find(assertion => assertion.hash === hash)
           check(found, 'reviewed assertion changed ' + label)
           proof.push(found)

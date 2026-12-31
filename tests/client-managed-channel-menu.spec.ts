@@ -13,6 +13,7 @@
  * Test doubles, named: the installedAuthority / root-gate / live-session
  * seams (no live managed boot exists offline), the `authorizer` admission
  * port, the `webServer` route registry (the route itself is production), the
+ * legacy browser authentication port (loopback Host only), the
  * synthetic IncomingMessage/ServerResponse carrier (no sockets, but the real
  * bridge runs), the `contextMenus` host registry, clipboard, preview, download and `fileActions` ports. The
  * client-side rpc.call signal is NOT wired into the synthetic carrier — the
@@ -24,7 +25,7 @@ import { Readable } from 'node:stream'
 import { EventEmitter } from 'node:events'
 import type { IncomingMessage } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
-import { ConnectionAuthentication, HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fail, ok } from '@dsh-plugin-multi-root-workspace/application/ports'
 import type { RemoteEndpointView, RemotesView } from '../src/remote/panel-contract.ts'
@@ -65,6 +66,13 @@ interface WebRoute {
   readonly path: string
   readonly auth: string
   handler(req: IncomingMessage, res: unknown, peer: unknown): Promise<void>
+}
+
+function hasPeerAuth(api: typeof Connection): api is typeof Connection & {
+  ConnectionAuthentication: new (ctx: Context) => unknown
+  HostConnectionService: new (ctx: Context, trustedHosts: readonly string[]) => Connection.HostConnectionService
+} {
+  return 'ConnectionAuthentication' in api && typeof api.ConnectionAuthentication === 'function'
 }
 
 /** Bind the production route to the in-memory carrier. */
@@ -130,9 +138,17 @@ async function realChannel(overrides: { grant?: string } = {}) {
       return () => { routes.splice(routes.indexOf(route), 1) }
     },
   } as never)
-  new ConnectionAuthentication(connCtx)
-  const connection = new HostConnectionService(connCtx, [])
-  const peer = connection.browserPeer
+  // Older routes authenticate the HTTP request themselves. Newer routes
+  // receive the owner Peer admitted by the web server.
+  const api = Connection
+  const peerAuth = hasPeerAuth(api)
+  if (peerAuth) new api.ConnectionAuthentication(connCtx)
+  const connection: Connection.HostConnectionService = peerAuth
+    ? new api.HostConnectionService(connCtx, [])
+    : Reflect.construct(Connection.HostConnectionService, [connCtx, [], {
+      isAuthenticated: (request: IncomingMessage) => request.headers.host === '127.0.0.1',
+    }])
+  const peer = peerAuth ? connection.browserPeer : undefined
   await connection.rpc.handle(PANEL_CHANNEL, async (endpoint, payload, signal) =>
     panel.dispatch(endpoint, payload, signal))
   const route = routes.find(candidate => candidate.path === PANEL_CHANNEL)!
@@ -147,7 +163,7 @@ async function realChannel(overrides: { grant?: string } = {}) {
     const req = Readable.from([body]) as unknown as IncomingMessage
     req.method = 'POST'
     req.url = `${PANEL_CHANNEL}/${endpoint}`
-    req.headers = { 'content-type': 'application/json' }
+    req.headers = { host: '127.0.0.1', 'content-type': 'application/json' }
     const emitter = new EventEmitter()
     const chunks: Buffer[] = []
     const head = { status: 0, headers: {} as Record<string, string> }

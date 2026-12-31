@@ -1,7 +1,8 @@
+import { challengePinnedRoot } from './inherited-replacement.ts'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import type { Context } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
-import { mkdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import type { OriginRef } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { getProductionRuntime } from '../../src/production/runtime.ts'
 
@@ -31,16 +32,18 @@ export async function exerciseContext(ctx: Context, session: Agent['session'], o
   cancelPin.abort()
   if (pin.current()) throw new Error('context-cancel')
   pin.release()
-  const backup = extra + '-pinned'
-  renameSync(extra, backup)
-  mkdirSync(extra)
   try {
-    if (display.value.current()) throw new Error('context-stale-object')
-  } finally {
-    rmdirSync(extra)
-    renameSync(backup, extra)
-    display.value.release?.()
-  }
+    if (!display.value.current()) throw new Error('context-content')
+    const restore = challengePinnedRoot(extra, '-pinned')
+    if (!restore) {
+      if (!display.value.current()) throw new Error('context-pin-stale')
+      display.value.release?.()
+      process.stderr.write('context-display invalidation=release\n')
+    }
+    try {
+      if (display.value.current()) throw new Error('context-stale-object')
+    } finally { restore?.() }
+  } finally { display.value.release?.() }
   if ((await readDisplay(runtime.value.managedHost, context, { ...origin }, budget())).ok ||
     (await readDisplay(runtime.value.managedHost, context, origin, { ...budget(), signal: AbortSignal.abort() })).ok) {
     throw new Error('context-copy')

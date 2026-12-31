@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { loadRegistry, REPO_ROOT } from '../scripts/check-acceptance.mjs'
 import { decisionAxesValidator, MAX_EVIDENCE_BYTES, sha256 } from '../scripts/lib/acceptance-evidence.mjs'
-import { assertStage6Declaration, assertStage6Scope, stage6HistoryTrace, stage6ProductTrace, stage6ReferenceTrace, stage6SourceTrace } from '../scripts/lib/stage6-trace.mjs'
+import { assertStage6Declaration, assertStage6Rebind, assertStage6Scope, stage6HistoryTrace, stage6ProductTrace, stage6ReferenceTrace, stage6SourceTrace } from '../scripts/lib/stage6-trace.mjs'
 
 const { scope, design, receipts, assertions, obligations, exclusions, profiles } = stage6ProductTrace()
 const { cases } = loadRegistry()
@@ -412,4 +414,115 @@ test('T separates exact checks from neighboring API, platform and packaging beha
   assert.ok(removal.proof.length >= 7)
   assert.ok(history[1184].tests[0].proof.length >= 10)
   assert.equal(history[1184].tests[0].declarationSha256, history[1187].tests[0].declarationSha256)
+})
+
+test('T keeps the frozen inputs untouched and binds the three reviewed rows only through exact digests and complete groups', () => {
+  // The frozen history keeps the original reviewed checks. Each rebind is
+  // recorded textually with both declaration digests and both complete
+  // assertion groups; the LSP rejection-code rewrite is a different refusal
+  // surface, never an equivalent execution path.
+  const frozenPath = join(REPO_ROOT, 'scripts/stage6-trace/history.json')
+  assert.equal(sha256(readFileSync(frozenPath)), '797f64981dabe4d68886f87100171fdc254e8210864b605ffc78ee8eed03aae3')
+  assert.equal(sha256(readFileSync(join(REPO_ROOT, 'scripts/stage6-trace/observations.json'))),
+    'ce57bcf6b8623d20a408e7d2112ce2bda6a513a3e6d828722ffb65ca1e2bac1c')
+  assert.equal(sha256(readFileSync(join(REPO_ROOT, 'scripts/stage6-trace/sources.json'))),
+    'f32dea345e621257bc9063cc4e3e7df2b7df7b83828a4ed3a13e29ecc4fee513')
+  const lib = readFileSync(join(REPO_ROOT, 'scripts/lib/stage6-trace.mjs'), 'utf8')
+  for (const pin of [
+    '797f64981dabe4d68886f87100171fdc254e8210864b605ffc78ee8eed03aae3',
+    'ce57bcf6b8623d20a408e7d2112ce2bda6a513a3e6d828722ffb65ca1e2bac1c',
+    'f32dea345e621257bc9063cc4e3e7df2b7df7b83828a4ed3a13e29ecc4fee513',
+  ]) assert.ok(lib.includes(pin))
+  const frozen = JSON.parse(readFileSync(frozenPath, 'utf8'))
+  for (const [path, title, sibling, conditions, previousDigest, digest, previous, current] of [
+    ['tests/client-worktree.spec.tsx', 'sends the access chosen for each selected row',
+      'closes the Dialog on a stale long poll instead of remounting it', [],
+      'a871d197c9d6d118705adf268bec274dcec5b8c7abc967183d12032e0c0747a2',
+      'c60c1445d30514c300a821980d4f2902abc8f77763f3e30a37b75a220afec9ea',
+      ['f7749f1489792ad7487900539af01109f750eda0fbec8a42231e90f485721918',
+        '2a0900e84bfc820000d0ac70f041330fccf1c44a96236482d5f0dd86efb12604'],
+      ['f7749f1489792ad7487900539af01109f750eda0fbec8a42231e90f485721918',
+        'd9791b7515270033e6ce7c202de81f91039816e2e2dbee691322f07b9e926464']],
+    ['tests/lsp-workspaces.e2e.ts', 'initializes and pools real stdio servers independently for the primary and additional roots',
+      'serves two concurrent sessions by their own primary, and pools three same-named files apart', [],
+      'a154ef9c768fdf5e3c87c6c696e972fda22441635cc7a138add901f53472c5fe',
+      '7956768af9edd25baf5bfa5323902219384a1f4001178b29e6ff838d7fab95ea',
+      ['766822941f80faf1affe6de94509fc5cd679fb87e148868f22b94b74019e4e13',
+        'a155d3eab7542095e09a13ae91651c932c605080089c92d0579e0f609f281efd'],
+      ['766822941f80faf1affe6de94509fc5cd679fb87e148868f22b94b74019e4e13',
+        '0b814d127163db25578cb4abc06c85113ec9ed76ff0fdd7972cbd9184b5c1abd']],
+    ['tests/lsp-workspaces.e2e.ts', 'does not route a redirected root to its new target',
+      'serves two concurrent sessions by their own primary, and pools three same-named files apart',
+      ["it.skipIf(process.platform !== 'win32' && symlinkUnsupportedReason() !== undefined)"],
+      '2352d77fe45d79a43df1470891dc04d6faf961eb5ada8d4a474cd06e04fe9890',
+      '5b8787a877fa31e1eda0f7fc56802b59cca182b8a9c1e52403decbb8e770662a',
+      ['65c19e4237168c80e22b3c5568ddc78f8ec6cd789a165d1bb0424063d415aab0'],
+      ['4cd70d2bd14b528698da5fa9244cfdc080bb3f7b3296fb42274ba894e7cee307']],
+  ]) {
+    const frozenRow = frozen[path].observations.find(entry => entry.title === title)
+    // The frozen row still carries the complete original group verbatim.
+    assert.deepEqual(frozenRow.checks, previous)
+    assert.deepEqual(frozenRow.conditions ?? [], conditions)
+    const row = { testFile: path, title, conditions: frozenRow.conditions, checks: frozenRow.checks }
+    const rebound = assertStage6Rebind(row)
+    assert.equal(rebound.declarationSha256, digest)
+    assert.notEqual(digest, previousDigest)
+    assert.deepEqual(rebound.conditions, conditions)
+    assert.deepEqual(rebound.proof.map(claim => claim.hash), current)
+    // Removing any member of the frozen group loses the rebind entirely, and
+    // a reordered, duplicated or already-rewritten group is just as rejected.
+    const drifted = [previous.slice(0, -1), previous.slice(1), [...previous, previous[0]], current]
+    if (previous.length > 1) drifted.push([...previous].reverse())
+    for (const checks of drifted) {
+      assert.throws(() => assertStage6Rebind({ ...row, checks }), /incomplete rebind group/u)
+    }
+    // Wrong conditions or a wrong title never reach the rebind.
+    assert.throws(() => assertStage6Rebind({ ...row, conditions: ['it.each([0])'] }), /test condition changed/u)
+    assert.throws(() => assertStage6Rebind({ ...row, title: title + ' (drifted)' }), /missing or duplicate test/u)
+    // A same-file declaration without a reviewed rebind stays rejected.
+    assert.throws(() => assertStage6Rebind({ ...row, title: sibling, conditions: [] }), /no reviewed rebind/u)
+    // The observation produced through the trace keeps the original proof
+    // shape and NOT_RUN status while pinning the current declaration.
+    const traced = history.flatMap(entry => entry.tests ?? [])
+      .find(entry => entry.testFile === path && entry.title === title)
+    assert.equal(traced.status, 'NOT_RUN')
+    assert.deepEqual(traced.declarationSha256, digest)
+    assert.deepEqual(traced.proof.map(claim => claim.hash), current)
+    assert.ok(traced.focus.length)
+    assertStage6Declaration(traced)
+    const tampered = [
+      { ...traced, declarationSha256: '0'.repeat(64) },
+      { ...traced, declarationSha256: previousDigest },
+      { ...traced, conditions: ['it.each([0])'] },
+      { ...traced, title: title + ' (drifted)' },
+      { ...traced, proof: [{ line: traced.proof[0].line, hash: previous.at(-1) }] },
+      { ...traced, proof: traced.proof.slice(0, -1) },
+      { ...traced, proof: [...traced.proof, traced.proof[0]] },
+    ]
+    // The complete ordered proof is pinned: dropping either end, duplicating
+    // a member or reordering a multi-member group is drift.
+    if (traced.proof.length > 1) tampered.push({ ...traced, proof: [...traced.proof].reverse() })
+    for (const candidate of tampered) {
+      assert.throws(() => assertStage6Declaration(candidate), /declaration drift/u)
+    }
+    // Old assertion text in an unreachable branch still parses, so it must
+    // never let the row skip the digest approval. The doctored copy keeps
+    // the frozen group visible while the declaration itself drifts.
+    if (path === 'tests/lsp-workspaces.e2e.ts' && title.startsWith('initializes')) {
+      const tmp = mkdtempSync(join(REPO_ROOT, '.tmp-rebind-'))
+      try {
+        mkdirSync(join(tmp, 'tests'), { recursive: true })
+        const source = readFileSync(join(REPO_ROOT, path), 'utf8')
+        const doctored = source.replace(
+          ".rejects.toMatchObject({ code: 'lsp-workspace-unproven' })",
+          ".rejects.toMatchObject({ code: 'lsp-workspace-unproven' })\n" +
+          "    if (false) await expect(query('../out/same.ts')).rejects.toThrow('outside the workspace')")
+        assert.notEqual(doctored, source)
+        writeFileSync(join(tmp, path), doctored)
+        assert.throws(() => assertStage6Rebind(row, tmp), /unreviewed declaration revision/u)
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    }
+  }
 })

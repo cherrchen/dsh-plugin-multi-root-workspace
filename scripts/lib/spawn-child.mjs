@@ -16,7 +16,7 @@
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { readBounded } from './bounded-read.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -43,9 +43,10 @@ export function cleanupEnabled() {
  * @param graceMs - time between SIGTERM and SIGKILL.
  * @param descendants - previously observed descendants.
  * @param notBeforeMs - when ownership started; Windows filters older rows.
+ * @param refreshDescendants - newly observed records during POSIX teardown.
  */
-export async function terminateGroup(pid, graceMs = resolveResourcePolicy().cleanupGraceMs, descendants = [], notBeforeMs = 0) {
-  const result = await superviseTermination(pid, { graceMs, descendants, notBeforeMs })
+export async function terminateGroup(pid, graceMs = resolveResourcePolicy().cleanupGraceMs, descendants = [], notBeforeMs = 0, refreshDescendants) {
+  const result = await superviseTermination(pid, { graceMs, descendants, notBeforeMs, refreshDescendants })
   if (!result.ok) throw new Error(`[process] cleanup failed for pid ${pid}: ${result.survivors.join(', ') || result.reason}`)
   return result
 }
@@ -113,10 +114,35 @@ export async function runCommand(command, args, options = {}) {
   // generations each get a fresh pass inside this bounded window; a closed
   // window is failure, never a quiet success.
   const settleMs = Math.max(4 * graceMs, 2000)
+  let trackingSize
+  const recordTracked = (final = false, polling = false) => {
+    if (trackingFile === undefined) return
+    try {
+      // Only the extra in-grace polls may skip an unchanged append-only
+      // file. Normal samples and both strict final reads still parse it.
+      if (polling && statSync(trackingFile).size === trackingSize) return
+      const bytes = readBounded(trackingFile, resolveResourcePolicy().maxFileReadBytes)
+      for (const row of trackedSpawns(bytes.toString('utf8'), child.pid, final)) {
+        rememberOwned(observed, child.pid, row)
+      }
+      trackingSize = bytes.length
+    } catch (error) { if (error?.code !== 'ENOENT') samplingError = error }
+  }
   const cleanupObserved = async () => {
     seenByLastPass = observed.size
     try {
-      const result = await terminateGroup(child.pid, graceMs, [...observed.values()], startedAt)
+      // A slow sibling can outlive several TERM-spawned generations. Feed
+      // changes into this pass even after close stops the sampling timer.
+      const supplied = new Map(observed)
+      function* refreshDescendants() {
+        recordTracked(false, true)
+        for (const [pid, row] of observed) {
+          if (supplied.get(pid) === row) continue
+          supplied.set(pid, row)
+          yield row
+        }
+      }
+      const result = await terminateGroup(child.pid, graceMs, [...supplied.values()], startedAt, refreshDescendants)
       for (const pid of result.cleaned ?? []) cleaned.add(pid)
       return result
     } catch (error) {
@@ -127,22 +153,13 @@ export async function runCommand(command, args, options = {}) {
   }
   const recordDescendants = (final = false) => {
     if (!cleanup || child.pid === undefined) return Promise.resolve()
-    const recordTracked = () => {
-      if (trackingFile === undefined) return
-      try {
-        const bytes = readBounded(trackingFile, resolveResourcePolicy().maxFileReadBytes)
-        for (const row of trackedSpawns(bytes.toString('utf8'), child.pid, final)) {
-          rememberOwned(observed, child.pid, row)
-        }
-      } catch (error) { if (error?.code !== 'ENOENT') samplingError = error }
-    }
-    recordTracked()
+    recordTracked(final)
     const rootIdentity = observed.get(child.pid)
     if (!rootIdentity || child.exitCode !== null || child.signalCode !== null) return sampling ?? Promise.resolve()
     if (sampling === undefined) {
       sampling = ownedDescendants(child.pid, { notBeforeMs: startedAt, rootIdentity }).then(rows => {
         for (const row of rows) rememberOwned(observed, child.pid, row)
-        recordTracked()
+        recordTracked(final)
       }).catch(error => { samplingError = error }).finally(() => { sampling = undefined })
     }
     return sampling

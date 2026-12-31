@@ -765,8 +765,12 @@ jobs:
             assert.equal(priorProtocol.length, 30)
             assert.equal(caseDigest(priorProtocol),
               '1dbbcbcf75098388576b42254cf54f04fcbc125320c61ac49eba8c6c46675624', 'Authority protocol cases changed')
-            assert.equal(reminderPanel?.length, 28)
+            assert.equal(reminderPanel?.length, 42)
             assert.equal(caseDigest(reminderPanel),
+              '0941a302034dd4ceb7e3627f4c05d9b6a3cc5d158dc8d77029f1d9c75aaebe5a', 'complete reminderPanel cases changed')
+            const priorReminderPanel = reminderPanel.filter(test => !/^(delivers one fresh notice|drains a fresh Web RPC|attributes the receipt after a 10s wait)/.test(test.title))
+            assert.equal(priorReminderPanel.length, 28)
+            assert.equal(caseDigest(priorReminderPanel),
               '22321002dbdacb711dbfa82b9d9c36d865da824f297bf4d929176f426c50237e', 'reminderPanel cases changed')
             assert.equal(reminderAdmission?.length, 1)
             assert.equal(caseDigest(reminderAdmission),
@@ -869,11 +873,19 @@ jobs:
             for (const test of cleanup) assert.deepEqual(test.statuses, ['passed'], test.title)
           }
           if (LANE === 'drivers') {
-            assert.equal(cliCases?.length, 43)
+            assert.equal(cliCases?.length, 77)
             assert.equal(caseDigest(cliCases),
+              'b27d9ebe1331314a6f8c771bfdb46e949ec4f2bc11792eb3d3895ff426f81ba5', 'complete cliCases cases changed')
+            const priorCliCases = cliCases.filter(test => test.ancestorTitles[0]?.startsWith('CLI '))
+            assert.equal(priorCliCases.length, 43)
+            assert.equal(caseDigest(priorCliCases),
               '65f28751d383ca6e95d14e0fb1f0e6e957d6e9e28105bfecdb340853dbc86da8', 'CLI driver cases changed')
-            assert.equal(cliPlan?.length, 28)
+            assert.equal(cliPlan?.length, 30)
             assert.equal(caseDigest(cliPlan),
+              '47117587d94fc5b63f99e1968c4ad49f90e2de43e8f920d53406df68fa4ac373', 'complete cliPlan cases changed')
+            const priorCliPlan = cliPlan.filter(test => !test.title.startsWith('interrupts the '))
+            assert.equal(priorCliPlan.length, 28)
+            assert.equal(caseDigest(priorCliPlan),
               'c1a9a0e70af24507ce2ac3a8a85c0807df048846dc4f231efb04e404b9c4e65c', 'CLI pending plan cases changed')
             for (const [file, minimum] of [['capability-inputs', 29], ['certification-coverage', 17]]) {
               const suite = rows.find(row => row.file === 'tests/engineering/' + file + '.spec.ts')

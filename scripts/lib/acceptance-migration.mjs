@@ -913,12 +913,15 @@ function reportFailureDiagnostics(report) {
   if (lines.length > 0) console.error('[stage-report] failed tests:\n' + lines.slice(0, 24).join('\n'))
 }
 
-function runVitestReport(root, files, label = 'stage contract') {
+function runVitestReport(root, files, label = 'stage contract', testNamePattern) {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-stage-report-'))
   const output = join(directory, 'report.json')
   try {
-    const result = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', ...files, '--reporter=json', '--outputFile=' + output], { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
+    const args = ['node_modules/vitest/vitest.mjs', 'run', ...files, '--reporter=json', '--outputFile=' + output]
+    if (testNamePattern) args.push('--testNamePattern=' + testNamePattern)
+    const result = spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 })
     if (result.error) throw new Error(label + ' execution failed: ' + result.error.message)
+    if (result.signal) throw new Error(label + ' terminated by ' + result.signal)
     if (existsSync(output)) {
       const report = JSON.parse(readFileSync(output, 'utf8'))
       if (result.status !== 0) reportFailureDiagnostics(report)
@@ -953,14 +956,14 @@ function resolveExecutionStage(plan, explicitStage) {
   return { stage: target }
 }
 
-function executeReport({ root, files, kind, stage, options, label }) {
+function executeReport({ root, files, kind, stage, options, label, testNamePattern }) {
   if (options.report !== undefined) return { report: parseReport(options.report), status: 0 }
   if (typeof options.runTests === 'function') {
-    const result = options.runTests({ root, files, kind, stage })
+    const result = options.runTests({ root, files, kind, stage, testNamePattern })
     if (result && typeof result.then === 'function') throw new Error('runTests must return a report synchronously')
     return { report: parseReport(result), status: 0 }
   }
-  return runVitestReport(root, files, label)
+  return runVitestReport(root, files, label, testNamePattern)
 }
 
 /** Execute one stage's shared-logic due assertions and report counts without writing evidence. */
@@ -1120,7 +1123,12 @@ export function executeRuntimeObligations(root = process.cwd(), options = {}) {
   let executionStatus = 0
   let report
   try {
-    const output = executeReport({ root, files, kind: 'runtime-obligation', stage, options, label: 'stage ' + stage + ' runtime obligation' })
+    // Vitest prefixes nested titles with space-separated suite names. This filter
+    // only narrows execution. Evidence still requires one exact file/title below.
+    const testNamePattern = stage === 'S6-4'
+      ? '(?:^| )(?:' + expected.map(({ testName }) => testName.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|') + ')$'
+      : undefined
+    const output = executeReport({ root, files, kind: 'runtime-obligation', stage, options, testNamePattern, label: 'stage ' + stage + ' runtime obligation' })
     report = output.report
     executionStatus = output.status
   } catch (err) {

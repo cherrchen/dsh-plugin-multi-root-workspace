@@ -1,3 +1,4 @@
+import { challengePinnedRoot } from './inherited-replacement.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -6,7 +7,7 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { wrapMethod } from '../../src/method-wrapper.ts'
 import { join } from 'node:path'
-import { mkdirSync, renameSync, rmdirSync, writeSync, writeFileSync, rmSync } from 'node:fs'
+import { writeSync, writeFileSync, rmSync } from 'node:fs'
 
 /** Use DSH to append the messages and request records. Only the model is local. */
 export async function firstRequest(ctx: Context, primary: string, extra: string, catalog: boolean) {
@@ -27,45 +28,47 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
   await ctx.plugin(AgentLoop, { agents: [] })
   const tool = catalog ? await ctx.plugin(await import('@deepseek-ai/dsh-tool-skill')) : undefined
   const live = await ctx.agentLoop.create(SessionId('context-request'), { provider: 'context-test', model: 'local' }, { cwd: primary })
+  const encodedRoot = JSON.stringify(extra).slice(1, -1)
   const second = join(extra, 'CLAUDE.md')
   writeFileSync(second, 'second instruction marker', { flag: 'wx' })
   try {
     if (!catalog) {
       const probe = await ctx.agentLoop.create(SessionId('context-replaced'), { provider: 'context-test', model: 'local' }, { cwd: primary })
-      const backup = extra + '-original'
-      let replaced = false
-      let swapped = false
-      const restore = () => {
-        if (!replaced) return
-        rmdirSync(extra)
-        renameSync(backup, extra)
-        replaced = false
-      }
+      let invalidated = false
+      let restore: (() => void) | undefined
       const detach = ctx.on('session/event', (session, event) => {
         if (session !== probe.session) return
-        if (event.type === 'step/start' && !swapped) {
-          renameSync(extra, backup)
-          mkdirSync(extra)
-          swapped = replaced = true
-        } else if (event.type === 'request/header' || event.type === 'step/end') restore()
+        if (event.type === 'step/start' && !invalidated) {
+          restore = challengePinnedRoot(extra, '-original')
+          if (restore) invalidated = true
+          // Session.append cannot re-enter the step/start event dispatch.
+          else queueMicrotask(() => {
+            setSandboxMode(probe.session, 'read-only')
+            invalidated = true
+            writeSync(2, 'context-delivery invalidation=read-only\n')
+          })
+        } else if (event.type === 'request/header' || event.type === 'step/end') {
+          restore?.()
+          restore = undefined
+        }
       }, { global: true })
       try {
         probe.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'check replacement' }] }))
         await probe.whenIdle()
-      } finally { detach(); restore() }
+      } finally { detach(); restore?.() }
       const log = typeof probe.session.readEvents === 'function' ? await probe.session.readEvents() : probe.session.snapshotEvents()
       const staleLog = log.some(row => row.type === 'user/message' && /writable additional roots|candidate additional roots|fresh instructions/u.test(JSON.stringify(row.data)))
       const staleRequest = requests.some(row => /writable additional roots|candidate additional roots|fresh instructions/u.test(JSON.stringify(row.messages)))
-      writeSync(2, 'late-check ' + JSON.stringify({ swapped, staleLog, staleRequest }) + '\n')
-      if (!swapped || staleLog || staleRequest) throw new Error('context-log')
+      writeSync(2, 'late-check ' + JSON.stringify({ invalidated, staleLog, staleRequest }) + '\n')
+      if (!invalidated || staleLog || staleRequest) throw new Error('context-log')
       requests.splice(0)
     }
     if (!catalog) for (const suppressed of [false, true]) {
       const probe = await ctx.agentLoop.create(SessionId('context-unshown-' + suppressed), { provider: 'context-test', model: 'local' }, { cwd: primary })
       setSandboxMode(probe.session, 'read-only')
-      const backup = extra + '-hidden'
+      let restore: (() => void) | undefined
       const resume = suppressed ? ctx.systemPrompt.suppressRuntimeContext() : undefined
-      let swapped = false
+      let invalidated = false
       let prepared = false
       let topology = false
       const detach = ctx.on('agent/pre-step', async (payload, next) => {
@@ -79,10 +82,13 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
       }, { prepend: true })
       const unwrap = wrapMethod(ctx.llm, 'prepareCall', original => async function(this: typeof ctx.llm, ...args) {
         const result = await original.apply(this, args)
-        if (!swapped && prepared) {
-          renameSync(extra, backup)
-          swapped = true
-          mkdirSync(extra)
+        if (!invalidated && prepared) {
+          restore = challengePinnedRoot(extra, '-hidden')
+          if (!restore) {
+            setSandboxMode(probe.session, 'workspace-write')
+            writeSync(2, 'context-delivery invalidation=workspace-write\n')
+          }
+          invalidated = true
         }
         return result
       })
@@ -93,16 +99,14 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
         unwrap()
         detach()
         resume?.()
-        if (swapped) {
-          rmdirSync(extra)
-          renameSync(backup, extra)
-        }
+        restore?.()
+        if (process.platform === 'win32') setSandboxMode(probe.session, 'read-only')
       }
       const events = () => typeof probe.session.readEvents === 'function' ? probe.session.readEvents() : probe.session.snapshotEvents()
       const staleLog = (await events()).some(row => row.type === 'user/message' && JSON.stringify(row.data).includes('fresh instructions'))
       const staleRequest = requests.some(row => JSON.stringify(row.messages).includes('fresh instructions'))
-      writeSync(2, 'hidden-check ' + JSON.stringify({ suppressed, swapped, prepared, topology, staleLog, staleRequest }) + '\n')
-      if (!swapped || !prepared || topology || staleLog || staleRequest || requests.length) throw new Error('context-log')
+      writeSync(2, 'hidden-check ' + JSON.stringify({ suppressed, invalidated, prepared, topology, staleLog, staleRequest }) + '\n')
+      if (!invalidated || !prepared || topology || staleLog || staleRequest || requests.length) throw new Error('context-log')
       probe.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'retry restored' }] }))
       await probe.whenIdle()
       const messages = (await events()).filter(row => row.type === 'user/message').map(row => JSON.stringify(row.data))
@@ -132,7 +136,7 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
     if (!topology || !sent.includes('Current DSH workspace roots:') || !sent.includes('are candidate additional roots for the file write tool') ||
       !sent.includes('does not establish write access for Bash, PTY, PTC or other tools') ||
       (!catalog && (!sent.includes('bash') || !sent.includes('cannot write additional roots'))) ||
-      !JSON.stringify(topology).includes(extra)) throw new Error('context-log')
+      !JSON.stringify(topology).includes(encodedRoot)) throw new Error('context-log')
     writeSync(2, 'context-loop ' + JSON.stringify({ ordered: true, catalog, replayed: rows.length,
       topology: sent.includes('Current DSH workspace roots:') }) + '\n')
     const run = async () => {
@@ -192,7 +196,7 @@ export async function firstRequest(ctx: Context, primary: string, extra: string,
       await run()
       const log = typeof live.session.readEvents === 'function' ? await live.session.readEvents() : live.session.snapshotEvents()
       const latest = log.filter(row => row.type === 'user/message' && row.data.source.kind === 'runtime-context').at(-1)
-      if (!latest || JSON.stringify(latest).includes(extra) || !log.some(row => row.type === 'user/message' &&
+      if (!latest || JSON.stringify(latest).includes(encodedRoot) || !log.some(row => row.type === 'user/message' &&
         JSON.stringify(row.data).includes('no longer an additional root'))) throw new Error('context-revoke')
       writeSync(2, 'context-loop revoked=true\n')
     }

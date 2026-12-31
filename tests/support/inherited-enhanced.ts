@@ -239,7 +239,7 @@ export async function inheritedEnhancedFixture(base: string) {
     async function start(host: ManagedHost, originOf: (id: string) => ReturnType<typeof rootOriginOf>, files: Files, skills: Skills) {
       try { await exercise(host, originOf, files, skills) }
       catch (error) {
-        const known = ['context-epoch', 'context-abort', 'context-request', 'context-loop', 'context-log', 'context-host', 'context-probe', 'context-missing', 'context-copy', 'context-cancel',
+        const known = ['context-pin-moved', 'context-pin-stale', 'context-pin-sharing', 'context-stale-object', 'context-epoch', 'context-abort', 'context-request', 'context-loop', 'context-log', 'context-host', 'context-probe', 'context-missing', 'context-copy', 'context-cancel',
           'context-review', 'context-content', 'context-duplicate', 'context-touch', 'context-home', 'context-route',
           'context-withdraw', 'context-reapply', 'context-revoke', 'context-old-route', 'context-last',
           'restart effects', 'stale Files delivery', 'execution projection', 'session reuse', 'locked grant', 'restore', 'restored grant', 'Native read', 'revoked grant',

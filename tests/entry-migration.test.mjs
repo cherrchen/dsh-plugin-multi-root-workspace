@@ -475,6 +475,39 @@ test('explicit S6-2 exit fails while S6-2 pending mappings, entries or obligatio
   assert.equal(obligations.runtimeObligations.executed, false)
 })
 
+test('S6-4 selects registered runtime titles and still requires one exact pass per file and title', () => {
+  const rows = stage.stagePlan.stages['S6-4'].runtimeObligations
+  const testResults = rows.map(row => ({
+    name: row.testFile,
+    assertionResults: row.testNames.map(title => ({ title, status: 'passed' })),
+  }))
+  const result = executeRuntimeObligations(process.cwd(), {
+    stage: 'S6-4',
+    runTests({ files, kind, testNamePattern }) {
+      assert.equal(kind, 'runtime-obligation')
+      assert.deepEqual(files, [...new Set(rows.map(row => row.testFile))])
+      const pattern = new RegExp(testNamePattern)
+      for (const title of rows.flatMap(row => row.testNames)) {
+        assert.ok(pattern.test('suite nested ' + title))
+        assert.ok(!pattern.test(title + ' (unregistered)'))
+        assert.ok(!pattern.test('prefix-' + title))
+      }
+      assert.ok(!pattern.test('suite refuses to stop the CLI before durable removal (closing)'))
+      return { testResults }
+    },
+  })
+  assert.deepEqual(result.errors, [])
+  assert.equal(result.passedTests, rows.flatMap(row => row.testNames).length)
+  const assertions = testResults[0].assertionResults
+  testResults[1].assertionResults.push(assertions.pop())
+  assertions.push({ ...assertions[0], status: 'skipped' })
+  assertions[1].status = 'pending'
+  const errors = checkRuntimeObligations(process.cwd(), { stage: 'S6-4', report: { testResults } })
+  for (const reason of ['missing runtime obligation', 'duplicate runtime obligation', 'did not pass']) {
+    assert.ok(errors.some(message => message.includes(reason)), reason)
+  }
+})
+
 test('runtime obligations reject failed tests, missing files/names, shared-logic files and bad requires', () => {
   const base = stageExitFixture()
   const failedReport = structuredClone(base.runtimeReport)

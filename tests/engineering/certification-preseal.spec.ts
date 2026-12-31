@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import hostPath, { join, posix, win32 } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { MANDATORY_CAPABILITIES } from '../../scripts/lib/capability-catalog.mjs'
 import { CERTIFICATION_ARTIFACTS, normalizeDualManifest } from '../../scripts/lib/certification.mjs'
@@ -61,13 +61,35 @@ const plain = ['allow', 'deny'].map(kind => ({
   ...(kind === 'deny' ? { denialCode: 'fixed', zeroSideEffect: true } : {}),
 }))
 
+// The CLI driver rejects scratch roots under HOME, including GitHub's Linux RUNNER_TEMP.
+function scratchBase(home: string, candidates: (string | undefined)[], path = hostPath) {
+  for (const dir of candidates) {
+    if (!dir) continue
+    const rel = path.relative(home, dir)
+    if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return path.resolve(dir)
+  }
+  throw new Error('an isolated scratch directory is required')
+}
+
+it('selects the first scratch directory outside HOME using host path boundaries', () => {
+  expect(scratchBase('C:/Users/Agent', [
+    undefined, '', 'C:/Users/Agent', 'c:/USERS/agent/Temp', 'C:/Users/Agent-old', 'D:/Temp',
+  ], win32)).toBe('C:\\Users\\Agent-old')
+  expect(scratchBase('C:/', ['C:/Temp', 'D:/Temp'], win32)).toBe('D:\\Temp')
+  expect(scratchBase('/home/agent', ['/home/agent/tmp', '/home/Agent'], posix)).toBe('/home/Agent')
+  expect(scratchBase('/home/agent', ['/home/agent/..cache', '/home'], posix)).toBe('/home')
+  expect(() => scratchBase('/', ['/tmp'], posix)).toThrow('an isolated scratch directory is required')
+  expect(() => scratchBase('C:/Users/Agent', ['c:/users/AGENT', 'C:/Users/Agent/tmp'], win32))
+    .toThrow('an isolated scratch directory is required')
+})
+
 async function exercise(host: string, result?: Record<string, unknown>, {
   caseId = 'ACC-HOST-019', treeDrift = false, dirty = false, attempt = '', driverThrows = false,
 } = {}) {
   const probePlatform = caseId === 'ACC-PLAT-001' ? 'linux' : caseId === 'ACC-PLAT-004' ? 'win32' : undefined
   const platform = probePlatform ?? process.platform
   const backend = probePlatform === 'linux' ? 'bwrap' : probePlatform === 'win32' ? 'windows-acl' : 'seatbelt'
-  const scratch = process.env.DSH_TEST_SCRATCH_ROOT || process.env.RUNNER_TEMP || tmpdir()
+  const scratch = scratchBase(homedir(), [process.env.DSH_TEST_SCRATCH_ROOT, tmpdir(), process.env.RUNNER_TEMP])
   const root = mkdtempSync(join(scratch, 'cert-preseal-'))
   try {
     const identity = { testedCommit: '1'.repeat(40), testedTree: '2'.repeat(40), dirty: false }

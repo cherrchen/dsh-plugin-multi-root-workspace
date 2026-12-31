@@ -45,7 +45,7 @@ Windows 九回执旅程用 `DSH_WORKTREE_TRACE=time` 记录分段同步栈采样
 
 `[s6r-timing]` 在 Windows 串行诊断 `native-worktree`、`native-skills` 和 `skills-mode`。九回执旅程用 `DSH_WORKTREE_TRACE=sites` 输出各段前二十项的固定分类、行号和微秒数。原时限不变，八作业仍须独立运行。
 
-Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态，覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
+Linux 的 Authority 作业另核对受管 Worktree 提醒的完整测试路径和通过状态（面板 42 项，并单独核对原 28 项摘要），覆盖[面板与共享记录](../../tests/managed-worktree-reminders.spec.ts)、[提交前重置](../../tests/integration/managed-worktree-reminder-admission.spec.ts)、[会话与回执](../../tests/integration/worktree-reminder-session.spec.ts)和[跨进程分派](../../tests/integration/worktree-reminders.spec.ts)。[持久化测试](../../tests/integration/worktree-reminder-persistence.spec.ts)另用真实消费者核对首次读取无写入、换代后读回和 B 映射保留。监督登记、开关和既存 B 映射使用夹具，双 Host 的真实安装和交互仍需另行验收。
 
 Linux Authority 逐文件检查下表二十一组。低于下限、漏跑、跳过或失败均阻断。调用与派发、受管命令队列、Full 切换、安装 Owner 退役、根变更与客户端回执、Skills 批内撤回、Host 与调度还核对完整套件路径、标题和通过状态，仅覆盖实装版本。
 
@@ -87,7 +87,7 @@ Linux 驱动作业构建后运行[资源策略回归](../../tests/engineering/en
 
 [能力输入](../../tests/engineering/capability-inputs.spec.ts)至少 29 项、[认证覆盖](../../tests/engineering/certification-coverage.spec.ts)至少 17 项，均须全过。构建键冲突、原始拒绝码、跨能力对照和跨运行配对共七项各须恰好通过一次。
 
-同一作业按完整标题摘要核对 `certification-cli-cases` 43 项和 `certification-cli-plan` 28 项，各须恰好通过一次。保留逐项结果。rc.5 上的双版本夹具仅验证所测交错，真实安装、受管 Host、平台执行与独立证明另按[受管观察核验](../architecture/distribution-managed-observation.md)取证。
+同一作业按完整标题摘要核对 `certification-cli-cases` 77 项和 `certification-cli-plan` 30 项，各须恰好通过一次。另核对原 43 项和 28 项的摘要，保留逐项结果。rc.5 上的双版本夹具仅验证所测交错，真实安装、受管 Host、平台执行与独立证明另按[受管观察核验](../architecture/distribution-managed-observation.md)取证。
 
 #### 安装与退役
 

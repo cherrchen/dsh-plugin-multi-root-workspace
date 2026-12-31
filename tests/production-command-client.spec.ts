@@ -195,9 +195,8 @@ describe('root slash command production seam', () => {
     commandSeam.convert.length = 0
     const result = await run('add relative/dir')
     expect(result.kind).toBe('error')
-    expect(result.text).toContain('/workspace-folders: not-absolute:')
-    expect(result.text).toContain('relative/dir')
-    expect(commandSeam.parse).toHaveLength(1)
+    expect(result.text).toBe('/workspace-folders: not-absolute: pass an absolute directory path')
+    expect(commandSeam.parse).toMatchObject([{ subcommand: 'add', args: ['relative/dir'] }])
     expect(commandSeam.convert).toHaveLength(0)
   })
 })

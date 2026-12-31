@@ -1,6 +1,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import { installProfile, openInstalledSupervisor } from '../../src/production/launcher.ts'
 import { mountRegistryStack } from '../support/registry-stack.ts'
+import { checkRootReplacement } from '../support/inherited-replacement.ts'
 import { createFixtureWorkspace } from '../support/temp-workspace.ts'
 import { RegistryAuthorityLease } from '../../src/registry-lease.ts'
 import { installerDirectory, observeInstallationMedium } from '../../src/production/legacy-source.ts'
@@ -13,7 +14,7 @@ import { renameSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, w
 import { authorityFixtureDirectory } from '../support/authority-host.ts'
 import { ensureWindowsUserOwner } from '../support/windows.ts'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { classifyInstallationContinuity, evaluateRollbackCompatibility } from '@dsh-plugin-multi-root-workspace/adapters/dsh'
 import { DatabaseSync } from 'node:sqlite'
 import { authorityStorePaths, createManagedHost, planProfileInstallation, provisionAuthorityStore } from '@dsh-plugin-multi-root-workspace/distribution/bootstrap'
@@ -44,19 +45,20 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...original, fork: vi.fn(original.fork) }
 })
 
-const hosts: LifecycleAuthorityHost[] = []
-const cleanups: Array<() => void> = []
-let base: string
+type Cleanup = () => void | Promise<void>
 
-beforeEach(() => {
-  base = authorityFixtureDirectory('owner')
-  cleanups.push(() => rmSync(base, { recursive: true, force: true }))
-})
-
-afterEach(async () => {
-  for (const host of hosts.splice(0).reverse()) await host.dispose().catch(() => undefined)
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
-})
+// Capture the directory and every resource in this test's closure. A timed-out
+// hook can resume after a later test has already allocated its own fixture.
+function activationFixture() {
+  const base = authorityFixtureDirectory('owner')
+  const cleanups: Cleanup[] = [() => rmSync(base, { recursive: true, force: true })]
+  let draining: Promise<void> | undefined
+  const dispose = () => draining ??= (async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  })()
+  onTestFinished(dispose)
+  return { base, cleanups, dispose }
+}
 
 function must<T>(result: { ok: true; value: T } | { ok: false; error: { code: string; message: string } }): T {
   if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
@@ -110,7 +112,7 @@ function request(id: string, now: number, overrides: Partial<StartupClaimRequest
 
 type ClaimChildOutput = { ok: boolean; value?: { claimId: string; generation: string; bootNonce: string; activation: string }; error?: { code: string } }
 
-function writeClaimScript(): string {
+function writeClaimScript(base: string): string {
   const path = join(base, 'claim-child.mts')
   writeFileSync(path, [
     `import { createActivationCoordinator, createFileActivationStore } from '@dsh-plugin-multi-root-workspace/distribution/launcher'`,
@@ -123,7 +125,7 @@ function writeClaimScript(): string {
   return path
 }
 
-function runClaimChild(script: string, config: unknown): Promise<{ child: ReturnType<typeof spawn>; output: Promise<ClaimChildOutput> }> {
+function runClaimChild(cleanups: Cleanup[], script: string, config: unknown) {
   const child = spawn(process.execPath, [...NODE_SOURCE_ARGS, script, JSON.stringify(config)], {
     cwd: process.cwd(),
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -153,7 +155,38 @@ function runClaimChild(script: string, config: unknown): Promise<{ child: Return
 }
 
 describe('S6-4 real activation and migration', () => {
-  async function provisionCli() {
+  it('detects a different object at the same unlocked root path', async () => {
+    const { base } = activationFixture()
+    const root = join(base, 'additional')
+    mkdirSync(root, { mode: 0o700 })
+    writeFileSync(join(root, 'original'), 'before')
+    await checkRootReplacement(root)
+    expect(readFileSync(join(root, 'original'), 'utf8')).toBe('before')
+  })
+
+  it('isolates a late child drain from the next activation fixture', async () => {
+    const first = activationFixture()
+    const resume = Promise.withResolvers<void>()
+    first.cleanups.push(() => resume.promise)
+    const late = first.dispose()
+    const next = activationFixture()
+    const retireNext = vi.fn()
+    next.cleanups.push(retireNext)
+    const marker = join(next.base, 'next-owner')
+    try {
+      writeFileSync(marker, 'intact')
+      expect(existsSync(first.base)).toBe(true)
+    } finally { resume.resolve() }
+    await late
+    expect(existsSync(first.base)).toBe(false)
+    expect(readFileSync(marker, 'utf8')).toBe('intact')
+    expect(retireNext).not.toHaveBeenCalled()
+    await Promise.all([next.dispose(), next.dispose()])
+    expect(retireNext).toHaveBeenCalledTimes(1)
+    expect(existsSync(next.base)).toBe(false)
+  })
+
+  async function provisionCli(base: string) {
     ensureWindowsUserOwner()
     const primary = join(base, 'primary')
     const endpointDirectory = join(base, 'ipc')
@@ -172,7 +205,7 @@ describe('S6-4 real activation and migration', () => {
     return { plan, root, endpointDirectory, oldLock, legacy }
   }
 
-  async function installCli(interrupt = false) {
+  async function installCli(base: string, interrupt = false) {
     ensureWindowsUserOwner()
     const dir = join(base, 'primary')
     const endpointDirectory = join(base, 'ipc')
@@ -244,7 +277,7 @@ describe('S6-4 real activation and migration', () => {
   }
 
   it('resumes a durable reservation before target creation without authorizing a later rebuild', async () => {
-    const { options, plan, root } = await installCli(true)
+    const { options, plan, root } = await installCli(activationFixture().base, true)
     const ctx = new Context()
     ctx.provide('profileContext', { dir: options.dir } as never)
     try {
@@ -255,7 +288,7 @@ describe('S6-4 real activation and migration', () => {
   }, 60_000)
 
   it('refuses a new reservation, wrong recovery and lost media after the installer exits', async () => {
-    const { options, plan, root } = await installCli()
+    const { options, plan, root } = await installCli(activationFixture().base)
     const ctx = new Context()
     ctx.provide('profileContext', { dir: options.dir } as never)
     try {
@@ -273,6 +306,7 @@ describe('S6-4 real activation and migration', () => {
 
   it.each(['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
     'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner', 'no-staging', 'no-residue', 'no-exclusive', 'no-delete', 'no-patch', 'native-fixture', 'native-files', 'native-files-revocation', 'native-skills', 'native-context', 'native-context-home', 'native-worktree', 'index-fault', 'no-guard', 'changed', 'assembled-change', 'ready-change', 'cleanup-error', 'retire-refused', 'retire-lost', 'retire-version', 'retire-disconnect'])('binds the inspected catalog to the inherited Host (%s)', async variant => {
+    const { base, cleanups } = activationFixture()
     const timingStart = performance.now()
     const markWorktree = (step: string) => {
       if (variant === 'native-worktree') {
@@ -283,8 +317,8 @@ describe('S6-4 real activation and migration', () => {
     }
     markWorktree('setup')
     const installed = ['installed', 'pid-ignored', 'pid-rejected', 'handoff-send', 'handoff-kill', 'handoff-throw', 'opening-stop', 'opening-loss', 'activation-write-loss', 'peer-release-loss', 'journal-loss', 'activation-loss', 'cold-restore', 'reinstall-restore', 'switch-mode', 'continuity-mode', 'files-mode', 'skills-mode', 'context-mode', 'context-home-mode', 'context-joint-mode', 'loss-mode', 'mixed-mode', 'shared-owner-crash', 'shared-owner-first', 'shared-owner-handoff', 'shared-owner-withdrawn',
-      'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli() : undefined
-    const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli()
+      'shared-owner-timeout', 'shared-owner-foreign', 'shared-owner-replaced', 'shared-owner-expired', 'shared-owner'].includes(variant) ? await installCli(base) : undefined
+    const { plan, root, endpointDirectory, legacy } = installed ?? await provisionCli(base)
     // The Windows scratch disk can lack a USN journal. Keep both directories
     // on the same verified fixture volume selected by authorityFixtureDirectory.
     const dedicated = process.platform === 'darwin' ||
@@ -295,6 +329,9 @@ describe('S6-4 real activation and migration', () => {
       : createFixtureWorkspace('supervised-native')
     if (dedicated) mkdirSync(fixture.outside, { mode: 0o700 })
     cleanups.push(fixture.dispose)
+    if (process.platform === 'win32' && (variant.startsWith('context-') || variant.startsWith('native-context'))) {
+      await checkRootReplacement(fixture.outside)
+    }
     const artifact = sha256Hex('cli')
     const dsh = readInstalledVersion('@deepseek-ai/dsh-fs-sandbox')!
     const context = {
@@ -612,6 +649,13 @@ describe('S6-4 real activation and migration', () => {
         expect(() => supervisor.start(intent)).toThrow('intent-not-claimable')
         expect(await child.stop()).toBe(true)
         const successor = supervisor.start(intent)
+        // Vitest can start cleanup while the timed-out body still awaits Ready.
+        // Wait for the child before closing its supervisor and removing its files.
+        // The successful journey independently requires a clean stop below.
+        if (variant === 'context-joint-mode') cleanups.push(async () => {
+          await successor.stop()
+          await supervisor.close()
+        })
         expect(successor.run).not.toBe(child.run)
         expect(() => supervisor.start(intent)).toThrow('intent-not-claimable')
         // The synchronous claim is complete. The parent still checks the
@@ -1115,7 +1159,7 @@ describe('S6-4 real activation and migration', () => {
             'replace-all', 'patch-add', 'patch-multi-preflight', 'patch-multi', 'patch-multi-partial', 'patch-move', 'patch-update',
             'patch-conflict', 'patch-stale-delete', 'patch-delete', 'independent-after-edit', 'committed-refresh-failure',
             'remove-member', 'verify-revocation', 'worktree-add',
-            'context-start', 'context-epoch', 'context-abort', 'context-request', 'context-loop', 'context-log', 'context-host', 'context-probe', 'context-missing', 'context-copy', 'context-cancel',
+            'context-start', 'context-pin-moved', 'context-pin-stale', 'context-pin-sharing', 'context-stale-object', 'context-epoch', 'context-abort', 'context-request', 'context-loop', 'context-log', 'context-host', 'context-probe', 'context-missing', 'context-copy', 'context-cancel',
             'context-review', 'context-content', 'context-duplicate',
             'context-home', 'context-touch', 'context-route', 'context-withdraw', 'context-reapply', 'context-delivery', 'context-revoked']
           throw new Error('Native fixture stopped during ' + (known.includes(phase) ? phase : 'unknown'))
@@ -1141,7 +1185,8 @@ describe('S6-4 real activation and migration', () => {
   }, 60_000)
 
   it('passes the installed Profile only through child IPC and selects SQLite before the Registry opens JSON', async () => {
-    const { plan, root, endpointDirectory, oldLock } = await provisionCli()
+    const { base } = activationFixture()
+    const { plan, root, endpointDirectory, oldLock } = await provisionCli(base)
     const supervisor = await openLaunchSupervisor({
       root: base, profile: plan.profile, host: 'cli',
       entry: fileURLToPath(new URL('../support/lifecycle-child.ts', import.meta.url)),
@@ -1165,7 +1210,8 @@ describe('S6-4 real activation and migration', () => {
   }, 60_000)
 
   async function removalFixture() {
-    const { plan: { profile } } = await provisionCli()
+    const { base } = activationFixture()
+    const { plan: { profile } } = await provisionCli(base)
     const version = asU64('3')
     const confirm = vi.fn<Parameters<typeof openLaunchSupervisor>[0]['confirm']>(async () => true)
     const supervisor = await openLaunchSupervisor({
@@ -1328,7 +1374,7 @@ describe('S6-4 real activation and migration', () => {
   })
 
   it('supervises CLI cold launch, observes exit and persists uninstall before one-shot reinstall', async () => {
-    const { host } = await realAuthority()
+    const { host, base } = await realAuthority()
     mkdirSync(join(base, 'ipc'), { mode: 0o700 })
     let allow = false
     let installed = true
@@ -1426,6 +1472,7 @@ describe('S6-4 real activation and migration', () => {
 
   it('rejects local claim objects outside the inherited launch channel', async () => {
     const now = 1000
+    const { base, cleanups } = activationFixture()
     const directory = join(base, 'boot')
     const coordinator = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
     const id = randomUUID()
@@ -1439,7 +1486,7 @@ describe('S6-4 real activation and migration', () => {
       primaryRoot, profileId, run: claim.run, fakePhysicalPaths: [primaryRoot],
       store: 'store-la-' + randomUUID().slice(0, 8),
     })
-    hosts.push(auth)
+    cleanups.push(() => auth.dispose())
     must(await auth.bindOrigin())
     must(await auth.register())
     const options = {
@@ -1460,6 +1507,7 @@ describe('S6-4 real activation and migration', () => {
   })
 
   it('keeps an abandoned transition closed across cancellation, expiration and claim', () => {
+    const { base } = activationFixture()
     const directory = join(base, 'locked')
     const store = createFileActivationStore(directory)
     const coordinator = createActivationCoordinator({ store, now: () => 1000 })
@@ -1482,6 +1530,7 @@ describe('S6-4 real activation and migration', () => {
   })
 
   it('reconciles a durable claim after the corresponding intent write fails', () => {
+    const { base } = activationFixture()
     const directory = join(base, 'interrupted')
     const store = createFileActivationStore(directory)
     const coordinator = createActivationCoordinator({
@@ -1503,6 +1552,7 @@ describe('S6-4 real activation and migration', () => {
   })
 
   it('never replays a reserved claim after generation exhaustion or a failed startup', () => {
+    const { base } = activationFixture()
     const directory = join(base, 'exhausted')
     const store = createFileActivationStore(directory)
     const coordinator = createActivationCoordinator({ store, now: () => 1000 })
@@ -1521,6 +1571,7 @@ describe('S6-4 real activation and migration', () => {
   })
 
   it('serializes cancellation and expiry against a launch that already read pending', () => {
+    const { base } = activationFixture()
     for (const state of ['cancelled', 'expired'] as const) {
       const directory = join(base, state)
       const now = 1000
@@ -1546,14 +1597,15 @@ describe('S6-4 real activation and migration', () => {
   })
 
   it('allows only one concurrent cold start to consume a matching pending intent', async () => {
+    const { base, cleanups } = activationFixture()
     const directory = join(base, 'activation')
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const now = Date.parse('2026-12-19T00:00:00.000Z')
     const coordinator = createActivationCoordinator({ store: createFileActivationStore(directory), now: () => now })
     const intentId = '00000000-0000-4000-8000-000000000c11'
     must(coordinator.registerIntent(intent(intentId, now)))
-    const script = writeClaimScript()
-    const children = Array.from({ length: 5 }, () => runClaimChild(script, {
+    const script = writeClaimScript(base)
+    const children = Array.from({ length: 5 }, () => runClaimChild(cleanups, script, {
       directory,
       now,
       request: request(intentId, now),
@@ -1595,6 +1647,7 @@ describe('S6-4 real activation and migration', () => {
   }, 30_000)
 
   it('rejects stale or interrupted claims without replay or success markers', async () => {
+    const { base, cleanups } = activationFixture()
     const directory = join(base, 'activation-crash')
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const now = Date.parse('2026-12-19T00:00:00.000Z')
@@ -1606,8 +1659,8 @@ describe('S6-4 real activation and migration', () => {
     if (!stale.ok) expect(stale.error.code).toBe('intent-mismatch')
     expect(must(coordinator.status(asId(intentId))).intents[0]?.state).toBe('pending')
 
-    const script = writeClaimScript()
-    const child = runClaimChild(script, { directory, now, request: request(intentId, now), hangAfterClaim: true })
+    const script = writeClaimScript(base)
+    const child = runClaimChild(cleanups, script, { directory, now, request: request(intentId, now), hangAfterClaim: true })
     const claimed = await child.output
     expect(claimed.ok).toBe(true)
     expect(claimed.value?.claimId).toBeDefined()
@@ -1643,7 +1696,8 @@ describe('S6-4 real activation and migration', () => {
     expect(readFileSync(join(directory, `intent-${intentId}.json`), 'utf8')).toContain('"state":"failed"')
   }, 30_000)
 
-  async function realAuthority(): Promise<{ host: LifecycleAuthorityHost; primary: string; extra: string }> {
+  async function realAuthority(): Promise<{ host: LifecycleAuthorityHost; primary: string; extra: string; base: string }> {
+    const { base, cleanups } = activationFixture()
     const primary = join(base, 'primary')
     const extra = join(base, 'extra')
     mkdirSync(primary, { recursive: true, mode: 0o700 })
@@ -1658,16 +1712,16 @@ describe('S6-4 real activation and migration', () => {
       store: store as never,
       fakePhysicalPaths: [primary, extra],
     })
-    hosts.push(host)
+    cleanups.push(() => host.dispose())
     must(await host.bindOrigin())
     must(await host.register())
     const added = await host.addRoot(extra, 'read-write')
     expect(added.ok).toBe(true)
-    return { host, primary, extra }
+    return { host, primary, extra, base }
   }
 
   it('defaults to Native without preference and preserves existing choices through rollback', async () => {
-    const { host } = await realAuthority()
+    const { host, base } = await realAuthority()
     const before = must(await host.list())
     const dbRoot = join(base, 'authority', 'stores')
     const directory = readdirSync(dbRoot)[0]!
@@ -1721,7 +1775,7 @@ describe('S6-4 real activation and migration', () => {
   }, 30_000)
 
   it('reports migration limits once and keeps them queryable after dismissal', async () => {
-    const { host } = await realAuthority()
+    const { host, base } = await realAuthority()
     const before = must(await host.list())
     const stateFile = join(base, 'migration-state.json')
     const initial = createMigrationState()

@@ -3,6 +3,7 @@ import type { supervisedFiles } from '@dsh-plugin-multi-root-workspace/distribut
 import type { OriginRef } from '@dsh-plugin-multi-root-workspace/application/ports'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { installOpsSetting } from './ops-settings.ts'
 import { installedAuthority } from '../../src/production/installed-authority.ts'
 import Ops from '../../src/ops-compatibility.ts'
@@ -65,22 +66,26 @@ export async function jointContext(ctx: Context, origin: OriginRef, extra: strin
   const { createRequire, registerHooks } = await import('node:module')
   const require = createRequire(import.meta.url)
   const loaderRequire = createRequire(require.resolve('@deepseek-ai/cordis/package.json'))
-  const { default: Loader } = await import(loaderRequire.resolve('@deepseek-ai/cordis-plugin-loader'))
+  const { default: Loader } = await import(pathToFileURL(loaderRequire.resolve('@deepseek-ai/cordis-plugin-loader')).href)
   ctx.baseUrl = import.meta.url
   await ctx.plugin(Loader)
   const moduleName = '@dsh-electron/dsh-plugin-multi-root-workspace/auto-review'
   const entry = await import('../../src/auto-review/entry.ts')
   const url = new URL('../../src/auto-review/auto-review-current.js', import.meta.url).href
-  const hook = registerHooks({ resolve(specifier, context, next) {
-    return next(specifier === url ? new URL('../../src/auto-review/current/fork.ts', import.meta.url).href : specifier, context)
-  } })
   ctx.loader.import = async (name: string) => {
     if (name !== moduleName) throw new Error('joint-loader-name')
     return entry
   }
   const select = async (enabled: boolean) => {
-    await ctx.loader.root.update([{ id: 'multi-root-auto-review', name: moduleName, disabled: !enabled }])
-    await ctx.loader.await()
+    // A synchronous resolve hook also intercepts host package resolution during
+    // live checks. Only the loader transition needs the source redirect.
+    const hook = registerHooks({ resolve(specifier, context, next) {
+      return next(specifier === url ? new URL('../../src/auto-review/current/fork.ts', import.meta.url).href : specifier, context)
+    } })
+    try {
+      await ctx.loader.root.update([{ id: 'multi-root-auto-review', name: moduleName, disabled: !enabled }])
+      await ctx.loader.await()
+    } finally { hook.deregister() }
     if (presets.names.includes('auto') !== enabled || !!ctx.get('multiRootReviewContext') !== enabled) {
       throw new Error('joint-loader-state')
     }
@@ -152,14 +157,27 @@ export async function jointContext(ctx: Context, origin: OriginRef, extra: strin
   const get = (alias: string) => skills.getInvocation(origin, budget(), '/' + alias + ':sample')
   async function matrix(beta: boolean) {
     for (enabled of [true, false, true]) {
-      const catalog = await skills.listCatalog(origin, budget())
+      // The three reads share one stable setting. Finish the whole batch
+      // before rotating it or changing either grant.
+      const results = await Promise.allSettled([
+        skills.listCatalog(origin, budget()), get('alpha'), get('beta'),
+      ])
+      const failures = results.flatMap(row => row.status === 'rejected' ? [row.reason] : [])
+      if (failures.length) throw new AggregateError(failures, 'joint-skills-reads')
+      const value = <T>(row: PromiseSettledResult<T>) => {
+        if (row.status === 'rejected') throw row.reason
+        return row.value
+      }
+      const catalog = value(results[0])
+      const alpha = value(results[1])
+      const second = value(results[2])
       const expected = enabled ? beta ? 'alpha:sample,beta:sample' : 'alpha:sample' : ''
       if (!catalog.ok) throw new Error(enabled ? 'joint-catalog-on' : 'joint-catalog-off')
       if (catalog.value.skills.map(row => row.name).sort().join(',') !== expected) {
         throw new Error(enabled ? beta ? 'joint-list-both' : 'joint-list-single' : 'joint-list-off')
       }
-      if ((await get('alpha')).ok !== enabled) throw new Error('joint-get-alpha')
-      if ((await get('beta')).ok !== (enabled && beta)) throw new Error('joint-get-beta')
+      if (alpha.ok !== enabled || (!alpha.ok && alpha.error.code !== 'unknown-skill')) throw new Error('joint-get-alpha')
+      if (second.ok !== (enabled && beta) || (!second.ok && second.error.code !== 'unknown-skill')) throw new Error('joint-get-beta')
       if ((await ctx.skills.get('primary-skill'))?.content !== 'native') throw new Error('joint-native')
     }
   }
@@ -179,7 +197,10 @@ export async function jointContext(ctx: Context, origin: OriginRef, extra: strin
   if (!before.ok || before.value.text !== 'enhanced' || !initial.ok || initial.value.kind !== 'additional' ||
     initial.value.rootIncarnation !== first.value.rootIncarnation) throw new Error('joint-initial')
   return async () => {
-    if ((await get('alpha')).ok || (await read()).ok || (await route()).ok) throw new Error('joint-revoked')
+    const revoked = await get('alpha')
+    if (revoked.ok || revoked.error.code !== 'unknown-skill' || (await read()).ok || (await route()).ok) {
+      throw new Error('joint-revoked')
+    }
     seed(extra, '.dsh', 'replacement')
     if (!await command('add "' + extra + '" --read-only') || !await command('alias-id 1 alpha') ||
       !await command('skills 1 on')) throw new Error('joint-readd')
@@ -193,7 +214,6 @@ export async function jointContext(ctx: Context, origin: OriginRef, extra: strin
     await select(true)
     await (await import('./inherited-review-ops.ts')).reviewReadOnly(ctx, session.header.cwd!, extra, update)
     await select(false)
-    hook.deregister()
     await fiber.dispose()
     if (ops.captureToken() || ops.isEnabled()) throw new Error('joint-dispose')
     const { revokeAtDelivery } = await import('./inherited-request.ts')

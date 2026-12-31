@@ -212,15 +212,15 @@ export async function ownedDescendants(rootPid, { notBeforeMs = 0, rootIdentity 
 
 /**
  * Terminate only the owned tree. POSIX signals the owned process group and any
- * descendants observed before the root exited. Windows kills the live root tree
+ * descendants proven by the tree or private hook. Windows kills the live root tree
  * with `taskkill /t /f` only when the start-time snapshot still contains the
  * root; an already-exited root's ambiguous WMI rows are left to Job Objects.
  *
  * @param rootPid - owned root process id (process-group id on POSIX).
- * @param options - `{ graceMs, platform, descendants, notBeforeMs }`.
+ * @param options - `{ graceMs, platform, descendants, notBeforeMs, refreshDescendants }`.
  * @returns `{ ok, survivors, reason? }`; zombies are not survivors.
  */
-export async function superviseTermination(rootPid, { graceMs = resolveResourcePolicy().cleanupGraceMs, platform = process.platform, descendants = [], notBeforeMs = 0 } = {}) {
+export async function superviseTermination(rootPid, { graceMs = resolveResourcePolicy().cleanupGraceMs, platform = process.platform, descendants = [], notBeforeMs = 0, refreshDescendants } = {}) {
   if (!Number.isInteger(rootPid) || rootPid <= 0) return { ok: false, reason: 'invalid-pid', survivors: [] }
   if (!Number.isFinite(graceMs) || graceMs < 0) return { ok: false, reason: 'invalid-grace', survivors: [] }
   if (platform !== 'win32') {
@@ -235,6 +235,11 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
       group = []
       survivors = []
       try {
+        // Merge before sampling so new records undergo the same live
+        // identity and ancestry checks as the initial set.
+        if (rootGone && refreshDescendants) {
+          for (const row of refreshDescendants()) rememberOwned(tracked, rootPid, row)
+        }
         // Every sample passes the same integrity gate: a table without this
         // supervisor's own row proves nothing, so no signal or cleanup
         // judgement may be based on it.
@@ -349,14 +354,17 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
         return false
       }
     }
-    const send = signal => {
+    const send = (signal, newlyObservedOnly = false) => {
       const deliver = pid => {
         try { return process.kill(pid, signal) } catch { return false }
       }
       const inGroup = new Set(group.map(row => row.pid))
-      if (group.length && deliver(-rootPid)) for (const pid of inGroup) cleaned.add(pid)
+      const waiting = newlyObservedOnly ? new Set(survivors) : undefined
+      if (!newlyObservedOnly && group.length && deliver(-rootPid)) for (const pid of inGroup) cleaned.add(pid)
       for (const pid of survivors) {
         const identity = pid === rootPid ? rootIdentity : tracked.get(pid)
+        // A TERM handler may still be waiting for its child to initialise.
+        if (newlyObservedOnly && (cleaned.has(pid) || waiting.has(identity?.ppid))) continue
         if (!inGroup.has(pid) && matchesBirth(identity) && deliver(pid)) cleaned.add(pid)
       }
     }
@@ -375,6 +383,10 @@ export async function superviseTermination(rootPid, { graceMs = resolveResourceP
       const deadline = Date.now() + graceMs
       if (!await refresh() || done()) return result()
       while (Date.now() < deadline) {
+        // A detached child sampled during the root's TERM handler missed
+        // the group signal. Once the root exits, start its cleanup now
+        // without signalling earlier recipients again during their grace.
+        if (rootGone && signal === 'SIGTERM') send(signal, true)
         await new Promise(resolve => setTimeout(resolve, 25))
         if (!await refresh() || done()) return result()
       }

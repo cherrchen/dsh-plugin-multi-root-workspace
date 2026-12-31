@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +12,9 @@ import { runBounded, startSupervisedProcess } from '../../scripts/lib/certificat
 it.skipIf(process.platform === 'win32').each([
   ['stop', false], ['overflow', false], ['timeout', false],
   ['stop', true], ['timeout', true],
+  ['overflow-visible', false],
 ] as const)('reaps a TERM-spawned pipe holder on %s (truncated tail: %s)', async (mode, truncated) => {
+  const overflow = mode.startsWith('overflow')
   const cwd = mkdtempSync(join(tmpdir(), 'supervisor-exit-'))
   const options = { cwd, env: { PATH: process.env.PATH, HOME: cwd }, maxBytes: 64 }
   const writer = "setTimeout(() => require('node:fs').writeFileSync('late', '1'), 900)"
@@ -22,10 +26,12 @@ it.skipIf(process.platform === 'win32').each([
       child.unref()
       fs.writeFileSync('pid', String(child.pid))
       if (${truncated}) fs.appendFileSync(process.env.DSH_PROCESS_TRACKING_FILE, '27')
-      process.exit(0)
+      // Keep the parent visible across a supervisor sample after the spawn.
+      if (${mode === 'overflow-visible'}) setTimeout(() => process.exit(0), 200)
+      else process.exit(0)
     })
     console.log('ready')
-    if (${mode === 'overflow'}) console.log('x'.repeat(512))
+    if (${overflow}) console.log('x'.repeat(512))
     setTimeout(() => process.exit(99), 8000)
   `
   try {
@@ -38,11 +44,11 @@ it.skipIf(process.platform === 'win32').each([
     } else {
       const host = startSupervisedProcess(process.execPath, ['-e', source], options)
       try {
-        if (mode === 'overflow') await host.exited
+        if (overflow) await host.exited
         else await vi.waitFor(() => expect(host.stdout()).toContain('ready'), { timeout: 4000 })
         const stop = await host.stop()
         expect(stop).toMatchObject({ ok: !truncated, code: 0, signal: null })
-        expect(host.overflow()).toBe(mode === 'overflow')
+        expect(host.overflow()).toBe(overflow)
         if (truncated) {
           expect(stop.error).toBe('process cleanup unconfirmed')
           expect(await host.stop({ retry: true })).toEqual(stop)
@@ -132,6 +138,74 @@ it.skipIf(process.platform === 'win32').each([
     await delay(1100)
     expect(existsSync(join(cwd, 'late'))).toBe(false)
   } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+// Root -> bridge -> leaf are separate process groups. The slow sibling keeps
+// the original termination pass open longer than the leaf's delayed write.
+it.skipIf(process.platform === 'win32')('reaps new generations during a slow sibling’s grace without signalling a bystander', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'supervisor-branches-'))
+  const env = { PATH: process.env.PATH, HOME: cwd }
+  const file = (name: string) => join(cwd, name)
+  writeFileSync(file('branch.cjs'), `
+    const fs = require('node:fs')
+    const { spawn } = require('node:child_process')
+    const job = process.argv[2]
+    const start = name => spawn(process.execPath, [__filename, name], { detached: true, stdio: 'ignore' }).unref()
+    setTimeout(() => process.exit(99), 8000)
+    if (job === 'root') {
+      process.once('SIGTERM', () => {
+        start('bridge')
+        setTimeout(() => process.exit(0), 200)
+      })
+      start('slow')
+    } else if (job === 'slow') {
+      let started = false
+      process.on('SIGTERM', () => {
+        fs.appendFileSync('signals', Date.now() + '\\n')
+        if (!started) setTimeout(() => process.exit(0), 1500)
+        started = true
+      })
+    } else if (job === 'bridge') {
+      process.once('SIGTERM', () => {
+        start('leaf')
+        setInterval(() => { if (fs.existsSync('leaf')) process.exit(0) }, 5)
+      })
+    } else if (job === 'leaf') {
+      setTimeout(() => { fs.writeFileSync('late', '1'); process.exit(0) }, 900)
+    } else {
+      process.on('SIGTERM', () => fs.writeFileSync('unexpected', '1'))
+    }
+    fs.writeFileSync(job, String(process.pid))
+  `)
+  const outside = spawn(process.execPath, ['branch.cjs', 'outside'], { cwd, env, detached: true, stdio: 'ignore' })
+  const exited = once(outside, 'exit')
+  const host = startSupervisedProcess(process.execPath, ['branch.cjs', 'root'], { cwd, env })
+  try {
+    await vi.waitFor(() => {
+      for (const name of ['outside', 'root', 'slow']) expect(existsSync(file(name))).toBe(true)
+    }, { timeout: 4000 })
+    const start = Date.now()
+    const stop = await host.stop()
+    expect(stop).toMatchObject({ ok: true, code: 0, signal: null,
+      reclamation: { converged: true, residual: 0, survivors: [], pending: 0 } })
+    expect(existsSync(file('late'))).toBe(false)
+    const signals = readFileSync(file('signals'), 'utf8').trim().split('\n').map(Number)
+    expect(signals.filter(time => time - start < 1000)).toHaveLength(1)
+    for (const name of ['root', 'slow', 'bridge', 'leaf']) {
+      const pid = Number(readFileSync(file(name), 'utf8'))
+      expect(stop.reclamation.cleaned).toContain(pid)
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+    }
+    expect(stop.reclamation.observed).not.toContain(outside.pid)
+    expect(stop.reclamation.cleaned).not.toContain(outside.pid)
+    expect(process.kill(outside.pid!, 0)).toBe(true)
+    expect(existsSync(file('unexpected'))).toBe(false)
+  } finally {
+    await host.stop()
+    outside.kill('SIGKILL')
+    await exited
     rmSync(cwd, { recursive: true, force: true })
   }
 })
