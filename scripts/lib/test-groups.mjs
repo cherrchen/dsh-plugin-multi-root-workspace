@@ -139,26 +139,49 @@ export function selectGroups(value) {
 
 const activation = 'tests/integration/lifecycle-activation.integration.spec.ts'
 
-// One logical heavy group, two serial Vitest processes on the NTFS matrix.
+const journeys = ['context-joint-mode', 'context-activity-mode']
+const suffix = 'context-(?:joint|activity)-mode\\)$'
+
+// One logical heavy group, three serial Vitest processes on the NTFS matrix.
 // Coverage always needs one complete Istanbul map per logical group.
 export function groupProcesses(group, platform, coverage, owned) {
   if (platform !== 'win32' || !owned || coverage || group.name !== 'integration') return [group]
   return [
-    { ...group, name: 'integration-activation', selection: group.name, filters: [activation] },
+    { ...group, name: 'integration-activation', selection: group.name, filters: [activation, '-t', '^(?!.*' + suffix + ')'] },
+    { ...group, name: 'integration-journeys', selection: group.name, filters: [activation, '-t', suffix] },
     { ...group, selection: group.name, filters: ['--exclude', activation] },
   ]
 }
 
 export function checkProcessCases(group, cases) {
   if (!group.selection) return
-  const isolated = group.name === 'integration-activation'
+  const isolated = group.name !== 'integration'
   if (!cases.length || cases.some(row => (row.file.replaceAll('\\', '/') === activation) !== isolated)) {
     throw new Error('Unexpected activation partition in ' + group.name)
   }
-  if (isolated) {
-    for (const mode of ['context-joint-mode', 'context-activity-mode']) {
-      const rows = cases.filter(row => row.name.endsWith('binds the inspected catalog to the inherited Host (' + mode + ')'))
-      if (rows.length !== 1 || rows[0].state !== 'passed') throw new Error('Missing or failed activation: ' + mode)
-    }
+}
+
+// Vitest reports non-selected titles as skipped. Preserve both process reports
+// on disk and require identical inventories and one real pass per title.
+export function combineActivationReports(reports) {
+  const base = reports.find(row => row.identity.group === 'integration-activation')
+  const extra = reports.find(row => row.identity.group === 'integration-journeys')
+  if (!base && !extra) return reports
+  if (!base || !extra) throw new Error('Missing activation partition')
+  const byName = new Map(extra.cases.map(row => [row.name, row]))
+  if (byName.size !== extra.cases.length || base.cases.length !== byName.size ||
+    new Set(base.cases.map(row => row.name)).size !== base.cases.length ||
+    journeys.some(mode => !extra.cases.some(row => row.name.endsWith('binds the inspected catalog to the inherited Host (' + mode + ')')))) {
+    throw new Error('Invalid activation inventory')
   }
+  const selected = new RegExp(suffix)
+  for (const row of base.cases) {
+    const other = byName.get(row.name)
+    const journey = selected.test(row.name)
+    if (!other || other.file !== row.file || row.state !== (journey ? 'skipped' : 'passed') ||
+      other.state !== (journey ? 'passed' : 'skipped')) throw new Error('Invalid activation result: ' + row.name)
+  }
+  return reports.map(report => report === base || report === extra
+    ? { ...report, cases: report.cases.filter(row => row.state === 'passed') }
+    : report)
 }

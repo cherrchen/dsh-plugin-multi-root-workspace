@@ -59,7 +59,7 @@ pnpm resources:check       # package/verify/CI 覆盖、重复 ID、依赖、脚
 
 [分组执行器](../../scripts/run-tests.mjs)在包含 unit 组时先按任务依赖调用 ensureBuild，再派生 worker。冷构建不占用制品复用断言的超时预算。
 
-Windows 版本矩阵在不收集覆盖率时，将 integration 内的生命周期激活文件和其余文件分为两个串行进程，分别登记 integration-activation 和 integration。两个报告都必须存在且文件分区互斥，两条联合旅程各须唯一通过。每进程 15 分钟、每版本 42 分钟的上限不变。
+Windows 版本矩阵在不收集覆盖率时，将 integration 分为三个串行进程。integration-journeys 运行两条联合旅程，integration-activation 运行同文件其余用例，integration 运行其余文件。保留三个原始报告。前两份标题清单须相同，每项须在指定进程通过且在另一进程因筛选跳过，才可合并。每进程 15 分钟、每版本 42 分钟的上限不变。
 
 `test:agent` 与 `run-tests` 共享 `runCommand`、worker/heavy/browser 策略和 Reporter。`scripts/lib/test-evidence.mjs` 生成 Run/Group/Platform/Version 身份并原子写入结构化报告；完整日志流式落盘并处理 backpressure，内存仅有界尾部、计数和诊断。每个分组路径独立，CI owner 汇总保持原身份；缺失、未执行、失败或身份不匹配不得通过。Agent-friendly 摘要不输出全部日志。
 

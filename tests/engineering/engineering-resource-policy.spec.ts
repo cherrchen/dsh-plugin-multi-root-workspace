@@ -13,7 +13,7 @@ import {
 import {
   policyEnvironment, RESOURCE_DEFAULTS, resolveResourcePolicy, workersForGroup,
 } from '../../scripts/lib/resource-policy.mjs'
-import { checkProcessCases, classifyTestFile, groupProcesses, TEST_GROUPS } from '../../scripts/lib/test-groups.mjs'
+import { checkProcessCases, classifyTestFile, combineActivationReports, groupProcesses, TEST_GROUPS } from '../../scripts/lib/test-groups.mjs'
 import { runtimeTimeout } from '../../scripts/lib/dsh-runtime.mjs'
 import { aggregateTestReports, atomicWriteJson, readTestReport, testEvidence } from '../../scripts/lib/test-evidence.mjs'
 
@@ -194,11 +194,12 @@ describe('test groups', () => {
     expect(new Set(nodeGroups.flatMap(group => group.include)).size).toBe(nodeGroups.flatMap(group => group.include).length)
   })
 
-  it('requires both disjoint Windows integration reports and unique successful Host journeys', () => {
+  it('requires all Windows integration reports and unique successful Host journeys', () => {
     const group = TEST_GROUPS.find(row => row.name === 'integration')!
-    const [host, rest] = groupProcesses(group, 'win32', false, true)
+    const [host, extra, rest] = groupProcesses(group, 'win32', false, true)
     const file = 'tests/integration/lifecycle-activation.integration.spec.ts'
-    expect(host.filters).toEqual([file])
+    expect(host.filters[0]).toBe(file)
+    expect(extra.filters[0]).toBe(file)
     expect(rest.filters).toEqual(['--exclude', file])
     const cases = ['joint', 'activity'].map(mode => ({
       file, name: `binds the inspected catalog to the inherited Host (context-${mode}-mode)`, state: 'passed',
@@ -206,9 +207,18 @@ describe('test groups', () => {
     checkProcessCases(host, cases)
     checkProcessCases(rest, [{ file: 'tests/other.integration.spec.ts' }])
     expect(() => checkProcessCases(rest, cases)).toThrow()
-    expect(() => checkProcessCases(host, cases.slice(1))).toThrow()
-    expect(() => checkProcessCases(host, [...cases, ...cases])).toThrow()
-    expect(() => checkProcessCases(host, cases.map(row => ({ ...row, state: 'skipped' })))).toThrow()
+    const inventory = [...cases, { file, name: 'other', state: 'passed' }]
+    const parts = [host, extra].map(part => ({
+      identity: { group: part.name },
+      cases: inventory.map(row => ({ ...row, state: new RegExp(part.filters[2]).test(row.name) ? 'passed' : 'skipped' })),
+    }))
+    expect(combineActivationReports(parts).flatMap(row => row.cases)).toEqual([inventory[2], ...cases])
+    expect(() => combineActivationReports(parts.slice(1))).toThrow()
+    const bad = structuredClone(parts)
+    bad[1]!.cases[0]!.state = 'skipped'
+    expect(() => combineActivationReports(bad)).toThrow()
+    bad[1]!.cases.push(cases[0]!)
+    expect(() => combineActivationReports(bad)).toThrow()
     expect(groupProcesses(group, 'linux', false, true)).toEqual([group])
     expect(groupProcesses(group, 'win32', true, true)).toEqual([group])
     expect(groupProcesses(group, 'win32', false, false)).toEqual([group])

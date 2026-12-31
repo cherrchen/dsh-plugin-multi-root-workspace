@@ -149,26 +149,29 @@ describe('packed consumer hardening', () => {
     expect(scopedResult.packageName).toBe(SCOPED_PACKAGE_NAME)
   }, 60_000)
 
-  it('rejects private launchers that are absent, incomplete or start without a supervisor', async () => {
+  it('rejects an absent private launcher', () => {
+    const scoped = fixtureFiles()
+    scoped.delete('package/lib/authority-launcher.js')
+    expect(() => verifyArtifactPairFromMaps(scoped, transformAliasFiles(scoped))).toThrow(/authority-launcher/u)
+  })
+
+  it.each([
+    ['verifyInstalledModes', 'missing', /private launcher lacks verifyInstalledModes/u],
+    ['serveInstalledHost', 'missing', /private launcher lacks serveInstalledHost/u],
+    ['serveInstalledHost() {', 'serveInstalledHost() { return true;', /installed launcher consulted a deployment/u],
+    ["throw new Error('private-launch-required')", 'return true', /without supervised IPC/u],
+  ] as const)('rejects a packed private launcher with a changed %s', async (before, after, reason) => {
     const root = scratchRoot('private-launch')
     const file = 'package/lib/authority-launcher.js'
     const scoped = fixtureFiles()
     const source = scoped.get(file)!.toString()
-    scoped.delete(file)
-    expect(() => verifyArtifactPairFromMaps(scoped, transformAliasFiles(scoped))).toThrow(/authority-launcher/u)
-    for (const [change, reason] of [
-      [source.replace('verifyInstalledModes', 'missing'), /private launcher lacks verifyInstalledModes/u],
-      [source.replace('serveInstalledHost', 'missing'), /private launcher lacks serveInstalledHost/u],
-      [source.replace('serveInstalledHost() {', 'serveInstalledHost() { return true;'), /installed launcher consulted a deployment/u],
-      [source.replace("throw new Error('private-launch-required')", 'return true'), /without supervised IPC/u],
-    ] as const) {
-      scoped.set(file, Buffer.from(change))
-      const a = join(root, 'scoped.tgz')
-      const b = join(root, 'alias.tgz')
-      writeTarFromFiles(a, scoped)
-      writeTarFromFiles(b, transformAliasFiles(scoped))
-      await expect(verifyPackedConsumption(a, b, { root: REPO_ROOT })).rejects.toThrow(reason)
-    }
+    expect(source).toContain(before)
+    scoped.set(file, Buffer.from(source.replace(before, after)))
+    const a = join(root, 'scoped.tgz')
+    const b = join(root, 'alias.tgz')
+    writeTarFromFiles(a, scoped)
+    writeTarFromFiles(b, transformAliasFiles(scoped))
+    await expect(verifyPackedConsumption(a, b, { root: REPO_ROOT })).rejects.toThrow(reason)
   })
 
   it('supports import+default export conditions and rejects missing/hidden targets', async () => {

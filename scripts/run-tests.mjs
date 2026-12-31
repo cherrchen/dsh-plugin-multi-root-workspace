@@ -31,7 +31,7 @@ import { ensureBuild } from './lib/artifact-store.mjs'
 import { recordEngineeringEvent } from './lib/engineering-ledger.mjs'
 import { runCommand, terminateGroup } from './lib/spawn-child.mjs'
 import { policyEnvironment, resolveResourcePolicy } from './lib/resource-policy.mjs'
-import { checkProcessCases, groupProcesses, selectGroups } from './lib/test-groups.mjs'
+import { checkProcessCases, combineActivationReports, groupProcesses, selectGroups } from './lib/test-groups.mjs'
 import {
   aggregateTestReports, atomicWriteJson, readTestReport, reporterIdentity, testEvidence,
 } from './lib/test-evidence.mjs'
@@ -335,7 +335,7 @@ async function main() {
   const failed = results.filter(result => result.code !== 0)
   let aggregationError
   try {
-    const aggregate = aggregateTestReports(reports, required.map(group => group.name))
+    const aggregate = aggregateTestReports(combineActivationReports(reports), required.map(group => group.name))
     saveOwnerReport(aggregate, join(
       process.env.DSH_TEST_LOG_DIR ?? join(REPO_ROOT, '.test-logs'), RUN_ID, 'report.json',
     ))
