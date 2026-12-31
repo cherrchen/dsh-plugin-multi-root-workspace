@@ -4,7 +4,7 @@ id: arch-file-browsing-providers
 type: architecture
 status: current
 lang: zh
-date: 2026-12-31
+date: 2027-01-01
 ---
 
 # 架构：Files 浏览提供方（本地 + SSH 远端）
@@ -53,6 +53,8 @@ Files 页签的根切换器把“当前浏览的目录树”抽象为 `Workspace
 **本地附加根。** 选择 `kind:'additional'` → local 工厂 → 接管 FilesPane → `workspaceFiles.list`；watch 通过 `workspaceFiles.changes` 推送到目录节点。切回主根恢复原生视图。
 
 **受监督 Web 的目录。** 只有安装要求包含 `files` 时才挂载[目录适配器](../../src/production/managed-directory.ts)，包装已安装的 `workspaceFiles.list` 和 `changes`。缺少该要求时保留上游入口。挂载后准入失败即拒绝。管理视图只选择成员，原会话与相对分量再经本组合的 Files 读取及交付准入。每次调用限定到该根和目录对象，上游服务在独立只读上下文中生成列表与监听帧。登记版本变化会终止订阅，空闲时另做定期复核。缺少准入、路径含歧义或对象身份无法核实时拒绝。详情见[本地 Files 边界](../contracts/files-browsing.md)与[隔离回环对照](../../tests/engineering/host-worktree/directory.mjs)。
+
+受管读取器在独立的同级 Context 内构造已安装的 LocalFileSystem，供受限读取方法使用该版本初始化的 files 服务。共享 fs 保持原状，构造失败、挂载失败及正常结束均释放两个私有 Context。
 
 **监听与限额。** 目录链接的拼写与规范目标都要通过边界检查。文件监听在同一会话与登记代次内按原对象身份复核，允许原地写入，替换对象或撤根终止订阅。上游目录展示的截断与私有端口的枚举预算分别生效，枚举超限返回 `workspace-file/too-large`。见[原生与受管对照](../../tests/engineering/host-worktree/watch.mjs)。
 

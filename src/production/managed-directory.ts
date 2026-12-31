@@ -200,71 +200,83 @@ type Target = Parameters<LocalFileSystem['stat']>[0]
 
 type Content = { text?: string; bytes?: Uint8Array; window?: { offset: number; length: number } }
 async function receiver(service: WorkspaceFiles, route: Route, signal: AbortSignal, content?: Content) {
-  const { LocalFileSystem: { prototype: local } } = await import('@deepseek-ai/dsh-fs-local')
+  const { LocalFileSystem } = await import('@deepseek-ai/dsh-fs-local')
+  const { prototype: local } = LocalFileSystem
   const { WorkspaceFiles: Backend } = await import('@deepseek-ai/dsh-api-workspace-files')
   if (!(service instanceof Backend)) throw await denied()
   const isolated = new Context()
+  // Newer fs-local releases delegate instance methods to the `files`
+  // operations object built by the service constructor; a bare prototype
+  // receiver owns none, so the guarded reader borrows an inner service's.
+  // That service registers `fs` on the context it is constructed with, so it
+  // lives on a peer root that `dispose` tears down together with `isolated`.
+  const peer = new Context()
+  const dispose = async () => {
+    try { await isolated.fiber.dispose() } finally { await peer.fiber.dispose() }
+  }
   let initial = true
   async function exact(target: Target) {
     if (signal.aborted || String(target.targetKey) !== route.physical()) throw await denied()
   }
-  const reader = {
-    config: { cwd: route.root },
-    processPath: local.processPath,
-    contains: local.contains,
-    fileUrl: local.fileUrl,
-    async resolve(path: string, options: Parameters<LocalFileSystem['resolve']>[1]) {
-      if (!initial || (path !== route.root && path !== route.target)) throw await denied()
-      const result = await local.resolve.call(this as unknown as LocalFileSystem, path, options)
-      if (String(result.targetKey) !== (path === route.root ? route.root : route.physical())) throw await denied()
-      return result
-    },
-    async lstat(...args: Parameters<LocalFileSystem['lstat']>) {
-      if (!initial || args[0] !== route.target) throw await denied()
-      return local.lstat.call(this as unknown as LocalFileSystem, ...args)
-    },
-    // Use only bytes delivered by the strict installed port. No second file open.
-    async *streamText(target: Target) {
-      await exact(target)
-      if (content?.text === undefined) throw await denied()
-      const text = content.text
-      if (Buffer.from(text.slice(0, 8192)).subarray(0, 8192).includes(0)) {
-        throw new (await import('@deepseek-ai/dsh-typert-protocol')).RemoteError('workspace-file/not-text', 'Binary content', { path: route.target })
-      }
-      yield text.replace(/^\uFEFF/u, '')
-    },
-    async readByteRange(target: Target, range: { offset: number; length: number }) {
-      await exact(target)
-      if (!content?.bytes || !isDeepStrictEqual(range, content.window)) throw await denied()
-      return content.bytes
-    },
-    async readBytes(target: Target, _signal: AbortSignal, limit: number) {
-      await exact(target)
-      if (!content?.bytes || content.window || content.bytes.length > limit) throw await denied()
-      return content.bytes
-    },
-    async listDir(target: Target, cancel: AbortSignal) {
-      await exact(target)
-      if (!initial || route.regular()) throw await denied()
-      return local.listDir.call(this as unknown as LocalFileSystem, target, cancel)
-    },
-    async stat(target: Target, cancel: AbortSignal) {
-      await exact(target)
-      const read = () => local.stat.call(this as unknown as LocalFileSystem, target, cancel)
-      return initial ? read() : route.admitted(read)
-    },
-    async watch(...args: Parameters<LocalFileSystem['watch']>) {
-      await exact(args[0])
-      if (!initial) throw await denied()
-      return local.watch.call(this as unknown as LocalFileSystem, ...args)
-    },
-  }
-  isolated.provide('fs', reader as unknown as LocalFileSystem)
   try {
+    const inner = new LocalFileSystem(peer, LocalFileSystem.Config({ cwd: route.root }))
+    const reader = {
+      config: { cwd: route.root },
+      files: Reflect.get(inner, 'files') as object | undefined,
+      processPath: local.processPath,
+      contains: local.contains,
+      fileUrl: local.fileUrl,
+      async resolve(path: string, options: Parameters<LocalFileSystem['resolve']>[1]) {
+        if (!initial || (path !== route.root && path !== route.target)) throw await denied()
+        const result = await local.resolve.call(this as unknown as LocalFileSystem, path, options)
+        if (String(result.targetKey) !== (path === route.root ? route.root : route.physical())) throw await denied()
+        return result
+      },
+      async lstat(...args: Parameters<LocalFileSystem['lstat']>) {
+        if (!initial || args[0] !== route.target) throw await denied()
+        return local.lstat.call(this as unknown as LocalFileSystem, ...args)
+      },
+      // Use only bytes delivered by the strict installed port. No second file open.
+      async *streamText(target: Target) {
+        await exact(target)
+        if (content?.text === undefined) throw await denied()
+        const text = content.text
+        if (Buffer.from(text.slice(0, 8192)).subarray(0, 8192).includes(0)) {
+          throw new (await import('@deepseek-ai/dsh-typert-protocol')).RemoteError('workspace-file/not-text', 'Binary content', { path: route.target })
+        }
+        yield text.replace(/^\uFEFF/u, '')
+      },
+      async readByteRange(target: Target, range: { offset: number; length: number }) {
+        await exact(target)
+        if (!content?.bytes || !isDeepStrictEqual(range, content.window)) throw await denied()
+        return content.bytes
+      },
+      async readBytes(target: Target, _signal: AbortSignal, limit: number) {
+        await exact(target)
+        if (!content?.bytes || content.window || content.bytes.length > limit) throw await denied()
+        return content.bytes
+      },
+      async listDir(target: Target, cancel: AbortSignal) {
+        await exact(target)
+        if (!initial || route.regular()) throw await denied()
+        return local.listDir.call(this as unknown as LocalFileSystem, target, cancel)
+      },
+      async stat(target: Target, cancel: AbortSignal) {
+        await exact(target)
+        const read = () => local.stat.call(this as unknown as LocalFileSystem, target, cancel)
+        return initial ? read() : route.admitted(read)
+      },
+      async watch(...args: Parameters<LocalFileSystem['watch']>) {
+        await exact(args[0])
+        if (!initial) throw await denied()
+        return local.watch.call(this as unknown as LocalFileSystem, ...args)
+      },
+      }
+    isolated.provide('fs', reader as unknown as LocalFileSystem)
     const backend = new Backend(isolated, Reflect.get(service, 'config') as ConstructorParameters<typeof Backend>[1])
-    return { backend, isolated, live() { initial = false } }
+    return { backend, isolated, dispose, live() { initial = false } }
   } catch (error) {
-    await isolated.fiber.dispose()
+    await dispose()
     throw error
   }
 }
@@ -287,10 +299,10 @@ function previews(ctx: Context, service: WorkspaceFiles, ports: Ports, lifetime:
   // The same route retains the Session, policy, stamp and object across calls.
   async function project<T>(route: Route, signal: AbortSignal, binding: unknown,
     invoke: (backend: WorkspaceFiles) => Promise<T>, content?: Content) {
-    const { backend, isolated } = await receiver(service, route, signal, content)
+    const { backend, dispose } = await receiver(service, route, signal, content)
     try {
       return await route.admitted(() => invoke(backend), ports.stat, binding)
-    } finally { await isolated.fiber.dispose() }
+    } finally { await dispose() }
   }
   function capture<K extends keyof Methods>(key: K, original: Methods[K]) {
     return (backend: WorkspaceFiles) => {
@@ -405,11 +417,11 @@ export function installDirectory(ctx: Context, ports: Ports) {
         // first so the upstream service can issue its own not-directory.
         await route.admitted(async () => true, ports.stat, 'list.inspect')
       }
-      const { backend, isolated } = await receiver(service, route, signal)
+      const { backend, dispose } = await receiver(service, route, signal)
       try {
         if (original !== Object.getPrototypeOf(backend).list) throw await denied()
         return await route.admitted(() => original.call(backend, route.request, route.target, signal), route.regular() ? ports.stat : list)
-      } finally { await isolated.fiber.dispose() }
+      } finally { await dispose() }
     })
     wrap(service, 'changes', original => async function* (wire, path, cancel) {
       if (lifetime.signal.aborted) throw await denied()
@@ -421,7 +433,7 @@ export function installDirectory(ctx: Context, ports: Ports) {
       // every publication uses the same selected origin, target and stamp.
       const route = { ...selected, admitted: <T>(body: () => Promise<T>) =>
         selected.admitted(body, selected.regular() ? ports.stat : list, 'changes') }
-      const { backend, isolated, live } = await receiver(service, route, signal)
+      const { backend, isolated, dispose, live } = await receiver(service, route, signal)
       const invalidate = watchRevision(route.host, route.revision, signal, () => end.abort())
       const unobserve = scope.on('fs/observed', (target, observation, actor) => {
         if (!signal.aborted && target.targetKey === route.physical()) isolated.emit('fs/observed', target, observation, actor)
@@ -430,7 +442,7 @@ export function installDirectory(ctx: Context, ports: Ports) {
         clearInterval(timer)
         invalidate()
         unobserve()
-        const done = isolated.fiber.dispose()
+        const done = dispose()
         running.add(done)
         void done.catch(() => { failed = true }).finally(() => running.delete(done))
       }
