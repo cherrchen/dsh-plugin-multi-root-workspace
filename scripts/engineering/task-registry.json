@@ -1787,6 +1787,26 @@
       ]
     },
     {
+      "id": "acceptance:external",
+      "script": "stage6-external.mjs",
+      "class": "verification",
+      "level": "standard",
+      "dependsOn": [
+        "acceptance:check"
+      ],
+      "outputs": [
+        "external V/Z/M execution plan and runtime inventory"
+      ],
+      "sideEffects": [],
+      "measurement": "docs",
+      "defaultAcceptance": false,
+      "platforms": [
+        "linux",
+        "macos",
+        "windows"
+      ]
+    },
+    {
       "id": "acceptance:migration",
       "command": "acceptance:migration",
       "class": "verification",

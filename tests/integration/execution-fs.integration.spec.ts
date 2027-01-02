@@ -1,6 +1,7 @@
 import { createFileEffectEngine } from '../../packages/execution/src/internal/file-effects.ts'
 import { applyHunks } from 'execution-patch-reference'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -817,5 +819,92 @@ describe('Enhanced primary and stale file guards', () => {
       .toMatchObject({ error: { code: 'FS_STALE_VERSION' } })
     expect(readFileSync(source, 'utf8')).toBe('original')
     expect(existsSync(destination)).toBe(false)
+  })
+
+  it.each([
+    { name: 'binary', bytes: Buffer.from([0, 1, 2, 253, 254, 255]) },
+    { name: 'invalid UTF-8', bytes: Buffer.from([0xff, 0xfe, 0x61]) },
+  ])('rejects $name moves with FS_NOT_TEXT and leaves both endpoints unchanged', async ({ name, bytes }) => {
+    const { provider, extra } = active!
+    const source = join(extra, `${name}-reject-source`)
+    const destination = join(extra, `${name}-reject-destination`)
+    const effectiveMode = (path: string): number => {
+      const bits = statSync(path).mode & 0o777
+      return process.platform === 'win32' ? (bits & 0o200) === 0 ? 0o444 : 0o644 : bits
+    }
+    writeFileSync(source, bytes)
+    chmodSync(source, 0o640)
+    writeFileSync(destination, 'old\n')
+    chmodSync(destination, 0o600)
+    const sourceMode = effectiveMode(source)
+    const destinationMode = effectiveMode(destination)
+    if (process.platform !== 'win32') {
+      expect(sourceMode).toBe(0o640)
+      expect(destinationMode).toBe(0o600)
+    }
+    expect(await provider.moveFile({ source, destination })).toMatchObject({ error: { code: 'FS_NOT_TEXT' } })
+    expect(readFileSync(source)).toEqual(bytes)
+    expect(effectiveMode(source)).toBe(sourceMode)
+    expect(readFileSync(destination, 'utf8')).toBe('old\n')
+    expect(effectiveMode(destination)).toBe(destinationMode)
+  })
+
+  it.each([
+    { name: 'mixed endings', bytes: Buffer.from('one\r\ntwo\n'), stored: Buffer.from('one\ntwo\n'), basis: 'one\ntwo\n' },
+    { name: 'BOM', bytes: Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x0a]), stored: Buffer.from('a\n'), basis: 'a\n' },
+  ])('rewrites $name during move using the native LF text basis', async ({ name, bytes, stored, basis }) => {
+    const { provider, extra } = active!
+    const source = join(extra, `${name}-normalize-source`)
+    const destination = join(extra, `${name}-normalize-destination`)
+    const effectiveMode = (path: string): number => {
+      const bits = statSync(path).mode & 0o777
+      return process.platform === 'win32' ? (bits & 0o200) === 0 ? 0o444 : 0o644 : bits
+    }
+    writeFileSync(source, bytes)
+    chmodSync(source, 0o640)
+    const sourceMode = effectiveMode(source)
+    if (process.platform !== 'win32') expect(sourceMode).toBe(0o640)
+    expect(await provider.moveFile({ source, destination })).toMatchObject({ ok: true, value: {
+      status: 'complete', sourceDeleted: true, operation: 'create', before: null,
+      sourceBefore: basis, after: basis,
+    } })
+    expect(existsSync(source)).toBe(false)
+    expect(readFileSync(destination)).toEqual(stored)
+    expect(effectiveMode(destination)).toBe(sourceMode)
+  })
+
+  it('uses the normalized text length for the move diff limit and always reports normalized after', async () => {
+    const fixture = makeFixture({ maxBasisBytes: 5 })
+    try {
+      const crlfSource = join(fixture.extra, 'crlf-limit-source')
+      const crlfDestination = join(fixture.extra, 'crlf-limit-destination')
+      writeFileSync(crlfSource, 'a\r\nb\r\n')
+      expect(await fixture.provider.moveFile({ source: crlfSource, destination: crlfDestination }))
+        .toMatchObject({ ok: true, value: { status: 'complete', sourceBefore: 'a\nb\n', after: 'a\nb\n' } })
+      expect(readFileSync(crlfDestination, 'utf8')).toBe('a\r\nb\r\n')
+
+      const atSource = join(fixture.extra, 'at-limit-source')
+      const atDestination = join(fixture.extra, 'at-limit-destination')
+      writeFileSync(atSource, '12345')
+      expect(await fixture.provider.moveFile({ source: atSource, destination: atDestination }))
+        .toMatchObject({ ok: true, value: { status: 'complete', sourceBefore: null, after: '12345' } })
+      expect(readFileSync(atDestination, 'utf8')).toBe('12345')
+
+      const destSource = join(fixture.extra, 'dest-limit-source')
+      const destDestination = join(fixture.extra, 'dest-limit-destination')
+      writeFileSync(destSource, 'src\n')
+      writeFileSync(destDestination, '12345')
+      expect(await fixture.provider.moveFile({ source: destSource, destination: destDestination }))
+        .toMatchObject({ ok: true, value: { status: 'complete', before: null, after: 'src\n' } })
+
+      const belowSource = join(fixture.extra, 'dest-below-source')
+      const belowDestination = join(fixture.extra, 'dest-below-destination')
+      writeFileSync(belowSource, 'src\n')
+      writeFileSync(belowDestination, '1234')
+      expect(await fixture.provider.moveFile({ source: belowSource, destination: belowDestination }))
+        .toMatchObject({ ok: true, value: { status: 'complete', before: '1234', after: 'src\n' } })
+    } finally {
+      rmSync(fixture.base, { recursive: true, force: true })
+    }
   })
 })

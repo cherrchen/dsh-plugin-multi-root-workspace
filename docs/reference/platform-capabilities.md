@@ -49,7 +49,7 @@ date: 2026-12-08
 
 ### Full-access 与失权
 
-`danger-full-access` 下上游 shell/PTC/PTY 可能跳过 `ctx.sandbox.confine`，因此 `multi-root-process-fence` 包装 `ctx.subprocess.spawn` / `spawnTerminal`、`ctx.shell.execute`（以及仍暴露的 `run` / `start`）与 `ctx.ptcRuntime.run` 的公开方法。只有带 `DSH_PTY_SESSION_ID` 的 agent PTY 受约束；用户面板终端直通。存在拒写边界或 Registry authority 不可用时，进程被限制为主根可写（无共享临时区）；Landlock 与 Windows ACL 无法表达 ambient-minus-subtree 时在启动前 fail closed。
+`danger-full-access` 下上游 shell/PTC/PTY 可能跳过 `ctx.sandbox.confine`，因此 `multi-root-process-fence` 包装 `ctx.subprocess.spawn` / `spawnTerminal`、`ctx.shell.execute`（以及仍暴露的 `run` / `start`）与 `ctx.ptcRuntime.run` 的公开方法。只有带 `DSH_PTY_SESSION_ID` 的 agent PTY 受约束；用户面板终端直通。DSH 0.2.3-alpha.4 默认关闭的实验性终端组件存在上游限制。其 Agent 面板入口未传递该标记，插件不会补判身份。启用该组件时，不能依赖此围栏保护该入口访问的只读附加根。存在拒写边界或 Registry authority 不可用时，进程被限制为主根可写（无共享临时区）；Landlock 与 Windows ACL 无法表达 ambient-minus-subtree 时在启动前 fail closed。
 
 ### SSH 远端能力
 
