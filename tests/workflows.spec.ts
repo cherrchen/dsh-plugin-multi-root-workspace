@@ -348,8 +348,9 @@ describe('CI workflow gates', () => {
     expect(commands).toContain('trap cleanup_s66_scratch EXIT')
     expect(commands).toContain('sudo rmdir -- "$scratch"')
     expect(commands).not.toContain('export TMPDIR="$RUNNER_TEMP"')
+    const continuation = `!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')`
     const check = steps.find((step: { run?: string }) => step.run?.includes('native-cli-check.json') && step.run?.includes('verdict.covered === verdict.required'))
-    expect(check.if).toBe("github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification'))")
+    expect(check.if).toBe(`${continuation} && github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')) && ((github.ref != 'refs/heads/develop' && github.ref_name != 'feat/refactor-distribution-certification') || (steps.prepare-native.outcome == 'success' && steps.collect-native.outcome == 'success'))`)
     expect(commands).toContain('--windows-guest')
     expect(commands).toContain('args=(--lane lanes --branch-plan)')
     const s66 = parse(read('.github/workflows/ci.yml')).jobs.s66
@@ -364,8 +365,8 @@ describe('CI workflow gates', () => {
     expect(collectStep).toBeGreaterThan(install)
     const dispatch = "github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')"
     expect(s66.steps[observe].if).toBe(dispatch + " && runner.os == 'Windows'")
-    expect(s66.steps[collectStep].if).toBe(dispatch)
-    expect(s66.steps.find((step: { name?: string }) => step.name === 'Prepare refactor native matrix environment').if).toBe(dispatch)
+    expect(s66.steps[collectStep].if).toBe(`${continuation} && ${dispatch} && steps.prepare-native.outcome == 'success'`)
+    expect(s66.steps.find((step: { name?: string }) => step.name === 'Prepare refactor native matrix environment').if).toBe(`${continuation} && ${dispatch}`)
     expect(certificationProfile({ GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop' })).toBe('dsh-0.2.2-rc.5')
     const collect = s66.steps[observe].run
     expect(collect).toContain('await observeMissingBroker')
@@ -376,6 +377,58 @@ describe('CI workflow gates', () => {
     expect(matrixRun).toContain('--windows-guest')
     expect(check.run).toContain("'CT-cli-' + process.platform + '-rc5'")
     expect(check.run).toContain('verdict.covered === verdict.required')
+  })
+
+  it('keeps non-refactor dispatch CLI coverage while gating native preparation only on its lane', () => {
+    const { steps } = parse(read('.github/workflows/ci.yml')).jobs.s66
+    const nativeLane = "(github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')"
+    const prepare = steps.find((step: { id?: string }) => step.id === 'prepare-native')
+    const collect = steps.find((step: { id?: string }) => step.id === 'collect-native')
+    const coverage = steps.find((step: { run?: string }) => step.run?.includes('native-cli-check.json') && step.run?.includes('verdict.covered === verdict.required'))
+    expect(prepare.if).toContain(`github.event_name == 'workflow_dispatch' && ${nativeLane}`)
+    expect(collect.if).toContain(`github.event_name == 'workflow_dispatch' && ${nativeLane}`)
+    expect(coverage.if).toContain(`(matrix.platform != 'win32' || ${nativeLane})`)
+    expect(coverage.if).toContain("((github.ref != 'refs/heads/develop' && github.ref_name != 'feat/refactor-distribution-certification') || (steps.prepare-native.outcome == 'success' && steps.collect-native.outcome == 'success'))")
+    expect(coverage.if).not.toContain('always()')
+  })
+
+  it('continues verified missing-observation probes only when prerequisites succeed and not cancelled', () => {
+    const { steps } = parse(read('.github/workflows/ci.yml')).jobs.s66
+    const continuation = `!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')`
+    const dispatch = "github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')"
+    const probeIndex = steps.findIndex((step: { id?: string }) => step.id === 'cli-probe')
+    expect(probeIndex).toBeGreaterThan(-1)
+    const probe = steps[probeIndex]
+    expect(probe.name).toBe('Exercise both packed names on an isolated rc.5 CLI')
+    expect(probe).not.toHaveProperty('if')
+    expect(probe.run).toContain('CLI_PROBE_MISSING_OBSERVATIONS')
+    expect(probe.run).toContain("import { certificationProfile } from './scripts/ci/plan.mjs'")
+    expect(probe.run).toContain('{ profile: certificationProfile(), activeProbe: true }')
+    expect(probe.run).toContain("if (error?.code === CLI_PROBE_MISSING_OBSERVATIONS)")
+    expect(probe.run).toContain("appendFileSync(process.env.GITHUB_OUTPUT, 'continue=true\\n')")
+    expect(probe.run).toContain('throw error')
+    for (const name of ['Run executable certification lanes honestly', 'Generate honest capability catalog',
+      'Record capability six-gate report honestly', 'Record certification coverage honestly',
+      'Record formal certification gate honestly', 'Run explicit S6-6 stage exit',
+      'Copy sealed dual artifacts into evidence bundle']) {
+      const index = steps.findIndex((step: { name?: string }) => step.name === name)
+      expect(index).toBeGreaterThan(probeIndex)
+      expect(steps[index].if).toBe(continuation)
+      expect(steps[index].if).not.toContain('always()')
+    }
+    const prepare = steps.find((step: { id?: string }) => step.id === 'prepare-native')
+    expect(prepare.name).toBe('Prepare refactor native matrix environment')
+    expect(prepare.if).toBe(`${continuation} && ${dispatch}`)
+    const collect = steps.find((step: { id?: string }) => step.id === 'collect-native')
+    expect(collect.name).toBe('Collect native certification matrix')
+    expect(collect.if).toBe(`${continuation} && ${dispatch} && steps.prepare-native.outcome == 'success'`)
+    const coverage = steps.find((step: { run?: string }) => step.run?.includes('native-cli-check.json') && step.run?.includes('verdict.covered === verdict.required'))
+    expect(coverage.if).toBe(`${continuation} && github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')) && ((github.ref != 'refs/heads/develop' && github.ref_name != 'feat/refactor-distribution-certification') || (steps.prepare-native.outcome == 'success' && steps.collect-native.outcome == 'success'))`)
+    expect(coverage.if).toContain("github.ref != 'refs/heads/develop' && github.ref_name != 'feat/refactor-distribution-certification'")
+    expect(steps.find((step: { name?: string }) => step.name === 'Preserve sealed records even when a later check fails').if).toBe('always()')
+    const upload = steps.find((step: { uses?: string }) => step.uses === 'actions/upload-artifact@v4'
+      && step.with?.name?.startsWith('s66-evidence-'))
+    expect(upload.if).toBe('always()')
   })
 
   it('ends with an always-run gate requiring success of both jobs and every planned combination', () => {
@@ -594,8 +647,14 @@ describe('CI workflow gates', () => {
     const { steps } = parse(read('.github/workflows/ci.yml')).jobs.gate
     const verify = steps.find((step: { id?: string }) => step.id === 's66-aggregate')
     const upload = steps.find((step: { with?: { name?: string } }) => step.with?.name === 's66-coverage' + artifactSuffix)
+    const download = steps.find((step: { with?: { pattern?: string } }) => step.with?.pattern === 's66-evidence-*' + artifactSuffix)
+    expect(download.if).toBe("needs.s66.result == 'success' || needs.s66.result == 'failure'")
     expect(verify).not.toHaveProperty('continue-on-error')
+    expect(verify.run).not.toContain('test "$S66_RESULT" = success')
     expect(verify.run).toContain('set -- --require-certified')
+    expect(verify.run.indexOf('verify-s66-evidence.mjs s66-evidence --aggregate')).toBeLessThan(verify.run.indexOf('if [ "$S66_RESULT" != success ]; then'))
+    expect(verify.run).toContain('if [ "$S66_RESULT" != success ]; then')
+    expect(verify.run).toContain('echo "[ci:s66-evidence] s66 job result: $S66_RESULT" >&2')
     expect(verify.run).toContain('mktemp -d "$RUNNER_TEMP/')
     expect(verify.run).toContain('verify-s66-evidence.mjs s66-evidence --aggregate "$report" "$@" || status=$?')
     expect(verify.run).toContain('if [ -s "$report" ] && command node')
@@ -605,6 +664,32 @@ describe('CI workflow gates', () => {
     expect(upload.if).toBe("always() && steps.s66-aggregate.outputs.report != ''")
     expect(upload.with.path).toBe('${{ steps.s66-aggregate.outputs.report }}')
     expect(upload.with['if-no-files-found']).toBe('error')
+  })
+
+  it('fails the gate explicitly on s66 failure while withholding an incomplete aggregate', () => {
+    const { steps } = parse(read('.github/workflows/ci.yml')).jobs.gate
+    const step = steps.find((item: { id?: string }) => item.id === 's66-aggregate')
+    const dir = mkdtempSync(join(tmpdir(), 's66-gate-fail-'))
+    try {
+      const stub = [
+        'function node() {',
+        '  [ "$5" = "--require-certified" ] || return 47',
+        '  [ -n "$DATA" ] && printf "%s\\n" "$DATA" > "$4"',
+        '  return "$STATUS"',
+        '}',
+      ].join('\n')
+      for (const [status, expected] of [['17', 17], ['0', 1]] as const) {
+        const output = join(dir, 'output-' + status)
+        const run = spawnSync('bash', ['-c', stub + '\n' + step.run], {
+          encoding: 'utf8',
+          env: { ...process.env, GITHUB_OUTPUT: output, RUNNER_TEMP: dir, S66_RESULT: 'failure',
+            DATA: '', STATUS: status, DSH_CERT_MATRIX_PROFILE: 'dsh-0.2.2-rc.5' },
+        })
+        expect(run.status).toBe(expected)
+        expect(run.stderr).toContain('[ci:s66-evidence] s66 job result: failure')
+        expect(existsSync(output)).toBe(false)
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
   it('withholds incomplete aggregates in the actual shell and preserves failure status', () => {
@@ -643,33 +728,46 @@ describe('CI workflow gates', () => {
     expect(steps.indexOf(normalize)).toBeLessThan(steps.findIndex((step: { run?: string }) => step.run?.includes('verify-s66-evidence.mjs')))
     const source = /^node --input-type=module <<'NODE'\n([\s\S]+)\nNODE$/u.exec(normalize.run.trim())?.[1]
     expect(source).toBeTruthy()
-    const root = mkdtempSync(join(tmpdir(), 'ci-attempt-'))
-    try {
-      const sha = 'b'.repeat(40)
-      const suffix = '-' + sha + '-1234-2'
-      const platform = planPlatformLanes({})
-      const matrix = planMatrix(true, true)
-      const env = {
-        GITHUB_SHA: sha, GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2',
-        PLATFORM_MATRIX: JSON.stringify({ include: platform }), CI_MATRIX: JSON.stringify({ include: matrix }),
-      }
-      const run = () => execFileSync(process.execPath, ['--input-type=module'], { input: source, cwd: root, env, stdio: 'pipe' })
-      const logical = [
-        ...platform.map(lane => 'ci-platform-evidence/ci-platform-' + lane.id),
-        ...matrix.map(row => 'ci-results/' + artifactName(row)),
-        ...['darwin', 'linux', 'win32'].map(os => 's66-evidence/s66-evidence-' + os),
-      ]
-      for (const name of logical) mkdirSync(join(root, name + suffix), { recursive: true })
-      const last = join(root, logical.at(-1)!)
-      for (const stale of ['-' + sha + '-1234-1', '-' + sha + '-999-2', '-' + 'a'.repeat(40) + '-1234-2', '']) {
-        renameSync(last + suffix, last + stale)
-        expect(run).toThrow()
+      const root = mkdtempSync(join(tmpdir(), 'ci-attempt-'))
+      try {
+        const sha = 'b'.repeat(40)
+        const suffix = '-' + sha + '-1234-2'
+        const platform = planPlatformLanes({})
+        const matrix = planMatrix(true, true)
+        const env = {
+          GITHUB_SHA: sha, GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2',
+          PLATFORM_MATRIX: JSON.stringify({ include: platform }), CI_MATRIX: JSON.stringify({ include: matrix }),
+        }
+        const run = () => execFileSync(process.execPath, ['--input-type=module'], { input: source, cwd: root, env, stdio: 'pipe' })
+        const logical = [
+          ...platform.map(lane => 'ci-platform-evidence/ci-platform-' + lane.id),
+          ...matrix.map(row => 'ci-results/' + artifactName(row)),
+          ...['darwin', 'linux', 'win32'].map(os => 's66-evidence/s66-evidence-' + os),
+        ]
+        for (const name of logical) mkdirSync(join(root, name + suffix), { recursive: true })
+        const last = join(root, logical.at(-1)!)
+        for (const stale of ['-' + sha + '-1234-1', '-' + sha + '-999-2', '-' + 'a'.repeat(40) + '-1234-2', '']) {
+          renameSync(last + suffix, last + stale)
+          expect(run).toThrow()
+          expect(existsSync(join(root, logical[0]! + suffix))).toBe(true)
+          renameSync(last + stale, last + suffix)
+        }
+        // A missing shard is diagnosed explicitly and leaves every original
+        // downloaded directory unrenamed for later inspection.
+        rmSync(last + suffix, { recursive: true, force: true })
+        expect(run).toThrow(/missing platform artifact for win32/u)
+        for (const name of logical.slice(0, -1)) expect(existsSync(join(root, name + suffix))).toBe(true)
+        for (const name of logical) expect(existsSync(join(root, name))).toBe(false)
+        mkdirSync(last + suffix, { recursive: true })
+        const s66Root = join(root, 's66-evidence')
+        renameSync(s66Root, s66Root + '-saved')
+        expect(run).toThrow(/missing platform artifact for darwin, linux, win32/u)
+        expect(existsSync(s66Root + '-saved')).toBe(true)
         expect(existsSync(join(root, logical[0]! + suffix))).toBe(true)
-        renameSync(last + stale, last + suffix)
-      }
-      run()
-      for (const name of logical) expect(existsSync(join(root, name))).toBe(true)
-    } finally { rmSync(root, { recursive: true, force: true }) }
+        renameSync(s66Root + '-saved', s66Root)
+        run()
+        for (const name of logical) expect(existsSync(join(root, name))).toBe(true)
+      } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
   it('drops stale push branches and keeps main', () => {

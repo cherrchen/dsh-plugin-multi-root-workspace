@@ -13,8 +13,10 @@
 
 import { assessCertificationCoverage } from '../../packages/distribution/src/internal/certification.ts'
 import { bindManagedSource, publicCapabilityGates } from '../check-formal-certification.mjs'
-import { gitIdentity, recordArtifactMatchesManifest, REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
+import { checkCertificationRegistry, gitIdentity, recordArtifactMatchesManifest, REPO_ROOT as CERTIFICATION_REPO_ROOT, normalizeDualManifest, readSealedDirectory } from '../lib/certification.mjs'
 import { buildCertificationRequirements } from '../lib/certification-requirements.mjs'
+import { certificationProfile } from './plan.mjs'
+import { workflowTarget } from './platform-lanes.mjs'
 import { resolveCertificationProfile } from '../lib/certification-profile.mjs'
 import { loadCapabilityInputs, managedObservations, readCapabilitySurfaces } from '../lib/capability-inputs.mjs'
 import { MANDATORY_CAPABILITIES, buildCatalog, matchesTuiBackend, runSixGates } from '../lib/capability-catalog.mjs'
@@ -29,6 +31,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
 
 export const PLATFORMS = Object.freeze(['darwin', 'linux', 'win32'])
+// Only a verified probe that lacks independent managed CLI observations may
+// keep subsequent s66 work running after the explicit probe rejection.
+export const CLI_PROBE_MISSING_OBSERVATIONS = 'missing-managed-cli-observations'
 
 // The releases job produces the one shared pair on ubuntu-latest.
 const BUILD_PLATFORM = 'linux'
@@ -1483,9 +1488,81 @@ function verifyPlatformArtifact(directory, platform, expectedSha, expectedTree, 
   return { platform: meta.platform, ok: errors.length === 0, errors }
 }
 
+const CLI_PROBE_MISSING_OBSERVATION = 'independent managed CLI observations unavailable'
+
+function trustedProbeProfile(settings = {}, env = process.env) {
+  if (settings.profile !== undefined && settings.profile !== null && settings.profile !== '') {
+    return typeof settings.profile === 'string' ? settings.profile : undefined
+  }
+  if (workflowTarget(env) !== undefined) return certificationProfile(env)
+  const selected = env.DSH_CERT_MATRIX_PROFILE
+  if (typeof selected === 'string' && selected.trim() !== '') return selected
+  return certificationProfile(env)
+}
+
+// Only the current active first probe may request continuation after the
+// explicit missing-observation rejection. Recompute coverage against the
+// trusted candidate checkout's active manifest, installed toolchain and
+// lockfile; archived shard evidence and aggregation are rejected elsewhere.
+function isMissingObservationProbe(probe, caseId, backend, version, pair, settings = {}) {
+  if (!probe || probe.status !== 'BLOCKED' || probe.certified !== false ||
+    !Array.isArray(probe.records) || probe.records.length !== 0 ||
+    !Array.isArray(probe.reasons) || probe.reasons.length !== 2 ||
+    !probe.reasons.every(reason => typeof reason === 'string') ||
+    new Set(probe.reasons).size !== 2 ||
+    !Array.isArray(probe.executions) || probe.executions.length !== EXPECTED_PACKAGES.length ||
+    !probe.coverage || typeof probe.coverage !== 'object' || Array.isArray(probe.coverage) ||
+    Object.hasOwn(probe.coverage, 'manifestIssue') || Object.hasOwn(probe.coverage, 'mismatchedBackends')) return false
+  const profile = trustedProbeProfile(settings, settings.env ?? process.env)
+  if (typeof profile !== 'string' || profile.trim() === '') return false
+  let expected
+  try {
+    expected = checkCertificationRegistry(candidateCheckout(settings.root), {
+      profile,
+      identity: {
+        testedCommit: probe.preflight?.details?.testedCommit,
+        testedTree: probe.preflight?.details?.testedTree,
+        dirty: false,
+      },
+      manifest: pair,
+    })
+  } catch {
+    return false
+  }
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected) ||
+    Object.hasOwn(expected, 'manifestIssue') || Object.hasOwn(expected, 'mismatchedBackends')) return false
+  if (expected.artifactManifest?.directory !== `.engineering/artifacts/dual/${expected.artifactManifest?.buildKey}`) return false
+  if (!isDeepStrictEqual(expected, probe.coverage)) return false
+  const targetVerdict = Array.isArray(expected.verdicts)
+    ? expected.verdicts.find(verdict => verdict?.targetId === probe.targetId)
+    : undefined
+  if (!targetVerdict || !Array.isArray(targetVerdict.missing)) return false
+  const blockedReason = `case ${caseId} blocked: ${CLI_PROBE_MISSING_OBSERVATION}`
+  const summary = `missing certification requirements ${targetVerdict.covered}/${targetVerdict.required}; missing=${targetVerdict.missing.slice(0, 8).join(', ')}${targetVerdict.missing.length > 8 ? ` (+${targetVerdict.missing.length - 8})` : ''}`
+  if (!probe.reasons.includes(blockedReason) || !probe.reasons.includes(summary)) return false
+  const seen = new Map()
+  for (const execution of probe.executions) {
+    if (!execution || typeof execution !== 'object' || Array.isArray(execution)) return false
+    if (!EXPECTED_PACKAGES.some(pkg => pkg.name === execution.artifactName) || seen.has(execution.artifactName)) return false
+    if (execution.caseId !== caseId || execution.version !== version || execution.envVersion !== version ||
+      execution.mode !== 'native' || execution.backend !== backend || execution.status !== 'blocked' ||
+      execution.sealed !== false || execution.infrastructureFailure !== undefined ||
+      execution.cleanup !== undefined || execution.diagnostics !== undefined) return false
+    // Production emits only two pure-missing shapes: a driver-blocked execution
+    // carrying the frozen observation, or an executor-blocked pass carrying the
+    // frozen reason and at most the same observation. Any other observation,
+    // infrastructure flag or cleanup record is a different blocked outcome.
+    if (execution.observation !== undefined && execution.observation !== CLI_PROBE_MISSING_OBSERVATION) return false
+    if (execution.reason !== undefined && execution.reason !== CLI_PROBE_MISSING_OBSERVATION) return false
+    if (execution.observation !== CLI_PROBE_MISSING_OBSERVATION && execution.reason !== CLI_PROBE_MISSING_OBSERVATION) return false
+    seen.set(execution.artifactName, execution)
+  }
+  return EXPECTED_PACKAGES.every(({ name }) => seen.has(name))
+}
+
 // A partial target may still have a valid two-package probe. Bind the exact
 // executions to the immutable records instead of trusting the target verdict.
-export function assertCliProbe(platform, probe, shard, pair, runner) {
+export function assertCliProbe(platform, probe, shard, pair, runner, options = {}) {
   const version = '0.2.2-rc.5'
   const details = probe?.preflight?.details
   const source = pair?.provenance?.source
@@ -1495,17 +1572,31 @@ export function assertCliProbe(platform, probe, shard, pair, runner) {
   if (!PLATFORMS.includes(platform) || runner?.platform !== platform || probe?.schema !== 1 || probe.host !== 'cli' ||
     probe.platform !== platform || probe.targetId !== targetId || probe.preflight?.ok !== true ||
     !isDeepStrictEqual(probe.preflight.reasons, []) || details?.dirty !== false ||
-    !source || details.testedCommit !== source.commit || details.testedTree !== source.tree ||
+    !source || source.dirty !== false || source.complete !== true ||
+    details.testedCommit !== source.commit || details.testedTree !== source.tree ||
     ![details.baseRuntime, details.runtime].every(runtime => runtime?.platform === platform &&
       runtime.arch === runner.arch && runtime.nodeVersion === runner.node &&
       runtime.matrix === false && runtime.dshVersion === version && runtime.versions?.[version]?.version === version &&
       Object.keys(runtime.versions).length === 1) ||
-    !Array.isArray(details.artifacts) || details.artifacts.length !== EXPECTED_PACKAGES.length ||
-    !['PASS', 'BLOCKED'].includes(probe.status) || !Array.isArray(probe.records) || !Array.isArray(probe.executions) ||
+    !Array.isArray(details.artifacts) || details.artifacts.length !== EXPECTED_PACKAGES.length) {
+    throw new Error('incomplete rc.5 CLI probe')
+  }
+  for (const { name } of EXPECTED_PACKAGES) {
+    const artifact = details.artifacts.find(item => item?.name === name)
+    const expected = Array.isArray(pair.artifacts) ? pair.artifacts.find(item => item?.name === name) : undefined
+    if (!expected || !artifact || !['version', 'tarballSha256', 'bytes'].every(key => artifact[key] === expected[key])) {
+      throw new Error('incomplete rc.5 CLI probe: dual package identity mismatch')
+    }
+  }
+  if (!['PASS', 'BLOCKED'].includes(probe.status) || !Array.isArray(probe.records) || !Array.isArray(probe.executions) ||
     probe.records.length !== EXPECTED_PACKAGES.length || probe.executions.length !== EXPECTED_PACKAGES.length) {
-    if (probe?.status === 'BLOCKED' && probe.records?.length === 0 && Array.isArray(probe.reasons) &&
-      probe.reasons.includes(`case ${caseId} blocked: independent managed CLI observations unavailable`)) {
-      throw new Error('incomplete rc.5 CLI probe: independent managed CLI observations unavailable')
+    const settings = typeof options === 'string' ? { profile: options } : (options ?? {})
+    // Only the active first probe may authorize continuation; aggregated or
+    // archived missing CLI evidence stays a plain incomplete-probe rejection.
+    if (settings.activeProbe === true && isMissingObservationProbe(probe, caseId, backend, version, pair, settings)) {
+      const error = new Error('incomplete rc.5 CLI probe: independent managed CLI observations unavailable')
+      error.code = CLI_PROBE_MISSING_OBSERVATIONS
+      throw error
     }
     throw new Error('incomplete rc.5 CLI probe')
   }
@@ -1621,7 +1712,7 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
         throw new Error(platform + ': missing sealed Registry lane execution for ' + name)
       }
     }
-    assertCliProbe(platform, probe, shard, pair, meta)
+    assertCliProbe(platform, probe, shard, pair, meta, { profile: plan.profile.id })
     const verdicts = assessCertificationCoverage(shard, plan.targets, { ...plan, artifactManifest: pair })
     for (const v of verdicts) {
       const claimed = report.verdicts.find(row => row.targetId === v.targetId)
@@ -1745,8 +1836,19 @@ export async function aggregateSealedEvidence(directories, sha, tree, options = 
 
 export function originalShards(directory) {
   const names = PLATFORMS.map(os => 's66-evidence-' + os)
-  if (typeof directory !== 'string' || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() ||
-    !isDeepStrictEqual(readdirSync(directory).sort(), names) ||
+  if (typeof directory !== 'string' || !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+    const error = new Error('missing platform artifact for ' + PLATFORMS.join(', '))
+    error.code = 'missing-platform-artifact'
+    throw error
+  }
+  const entries = readdirSync(directory).sort()
+  if (entries.every(name => names.includes(name)) && entries.length < names.length) {
+    const missing = PLATFORMS.filter(platform => !entries.includes('s66-evidence-' + platform))
+    const error = new Error('missing platform artifact for ' + missing.join(', '))
+    error.code = 'missing-platform-artifact'
+    throw error
+  }
+  if (!isDeepStrictEqual(entries, names) ||
     names.some(name => !lstatSync(join(directory, name)).isDirectory())) {
     throw new Error('missing independent three-platform evidence directory')
   }
@@ -1972,6 +2074,16 @@ export async function verifyS66Evidence(directory, options = {}) {
     }
   }
   const directories = output ? PLATFORMS.map(os => join(evidence, 's66-evidence-' + os)) : findArtifactDirs(evidence)
+  if (output) {
+    for (const platform of PLATFORMS) {
+      const meta = join(evidence, 's66-evidence-' + platform, 's66-meta.json')
+      if (!lstatSync(meta, { throwIfNoEntry: false })?.isFile()) {
+        const error = new Error('missing platform artifact for ' + platform)
+        error.code = 'missing-platform-artifact'
+        throw error
+      }
+    }
+  }
   const seen = new Map()
   const errors = []
   for (const directory of directories) {
@@ -2134,7 +2246,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
     process.exitCode = await main(process.argv.slice(2))
   } catch (error) {
-    console.error(error.message?.startsWith('unknown argument:') ? '[ci:s66-evidence] unknown argument' : '[ci:s66-evidence] verification failed')
+    console.error(error?.code === 'missing-platform-artifact'
+      ? '[ci:s66-evidence] ' + error.message
+      : error.message?.startsWith('unknown argument:') ? '[ci:s66-evidence] unknown argument' : '[ci:s66-evidence] verification failed')
     process.exitCode = 1
   }
 }

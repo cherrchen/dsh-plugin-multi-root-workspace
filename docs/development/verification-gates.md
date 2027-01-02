@@ -4,10 +4,12 @@ id: dev-verification-gates
 type: development
 status: current
 lang: zh
-date: 2027-01-01
+date: 2027-01-02
 ---
 
 # 验证门禁：覆盖率、依赖图与 Agent 输出
+
+[中文](./verification-gates.md) ｜ [English](./verification-gates.en.md)
 
 ## 用途与前提
 
@@ -45,7 +47,6 @@ pnpm acceptance:migration # 签认 Git 树历史路径与双向入口迁移映�
 pnpm acceptance:stage-exit --stage "$CANDIDATE_STAGE"  # 候选阶段显式退出：校验到期映射并实际执行 shared-logic 与 runtime 义务
 pnpm acceptance:matrix  # 精确版本/能力/Host/平台/制品/模式/后端适用交集
 DSH_WINDOWS_CI=1 node scripts/ci/plan.mjs   # 查看包含 Windows 的 CI 计划
-pnpm coverage:denominator # 独立复核合并覆盖率分母与静态排除（默认 coverage/coverage-final.json）
 ```
 
 职责边界：`pnpm verify:all` 是单机完整行为链，不含覆盖率阈值、两个浏览器套件、`compat:check` 或逐版本矩阵；`pnpm test:coverage` 只测量完整套件上的覆盖率；CI `gate` 才是合并/发布的完整验收。三者不能互相替代，发布判断以同一提交的 CI `gate` 成功记录为准。
@@ -112,7 +113,7 @@ CI：
 - `certification:certify` 在干净 worktree 上对精确目标执行真实 packed 安装/运行时/Host 探测并逐用例封存记录；dirty 树、提交/tree/制品/tarball SHA-256/字节数/运行时身份不匹配或跨身份记录均拒绝。认证范围由 `scripts/acceptance/certification-profiles.json` 固定：`full` 为冻结 19 目标/559 槽位（main 与历史审计默认），`dsh-0.2.2-rc.5` 为重构分支 11 目标/215 槽位；`--profile` 或 `DSH_CERT_MATRIX_PROFILE` 选择，CI 对重构分支自动设置后者，冻结输入摘要或期望数量不符时 fail-closed。`certification:run --lane artifact|status|lanes` 分别运行双制品检查、状态报告或 `scripts/certification/lanes.json` 的冻结 19 条车道（按 profile 选择目标）；缺少真实前置条件时诚实输出 `BLOCKED`/`NOT_RUN`/`UNVERIFIED`，不得外推为 PASS。`certification:check` 核验当前 profile 的目标与要求槽位覆盖；`--require-certified` 仅在当前 profile 全部目标认证时成功。
 - `capabilities:generate` / `capabilities:check` 只从绑定当前 commit/tree 与当前双制品 manifest 的封存 PASS 记录派生上下文/证据，运行 schema/completeness/evidence/condition/consistency/regression 六关并保持四判定；无真实证据时 `capabilities:generate --allow-not-run` 诚实生成 0 SUPPORTED / UNVERIFIED 目录，`capabilities:check` 预期失败。TUI `SOURCE_MAPPING_UNVERIFIED` 上下文永不生成 `SUPPORTED`/`CONDITIONAL`；只有 CI 通过 `scripts/ci/verify-tui-provenance.mjs` 验证精确 tarball 的 npm provenance 后，TUI 记录才可标记 `verified` 并参与认证。
 - TUI 认证驱动按 PTY 会话连续解码 UTF-8，保留跨帧的未完整字节，退出时收尾一次。回归覆盖提示符和多语言文本的逐字节输入、会话隔离与退出事件。
-- `certification:gate`（`scripts/check-formal-certification.mjs`）是严格只读正式门禁：要求干净提交/树、当前双制品 manifest、当前 profile 全部目标认证、能力六关全部通过且证据链接可回溯到封存记录；dirty 树、缺失 manifest、部分目标认证、伪造来源或已知 `UNSUPPORTED` 被无证据提升均失败。CI `s66` 证据由 `scripts/ci/verify-s66-evidence.mjs` 按同一 profile 校验：要求三平台同提交、必需 artifact 报告通过、认证车道/覆盖/能力/正式门禁报告诚实一致，仅允许带真实封存记录引用的部分认证目标，拒绝伪造 `certification=true`、跨提交/缺失/过期证据或能力门禁失败时的 `SUPPORTED` 声明；`--aggregate` 合并三平台封存记录重算覆盖、能力六关与 aggregate formal certification，重构 profile 的 `gate` 传入 `--require-certified`，未全部认证时失败。在 develop 或 feat/refactor-distribution-certification 上手动触发 CI 时，按 rc.5 profile 在 `s66` 作业内同时执行 `run-native-certification.mjs`（Web/Desktop/TUI 真实 Host、Enhanced、双制品、声明后端与 Windows guest）并把全部封存记录并入同一平台 shard；独立 smoke/artifact 门禁拒绝与当前 clean checkout 身份不一致的保留双制品清单。
+- `certification:gate`（`scripts/check-formal-certification.mjs`）是只读正式门禁：干净提交/树、当前双制品 manifest、profile 全目标认证、能力六关全过且证据链接可回溯封存记录；dirty 树、缺 manifest、部分认证、伪造来源或无证据提升 `UNSUPPORTED` 均失败。`scripts/ci/verify-s66-evidence.mjs` 按同一 profile 校验三平台同提交、必需 artifact 及车道/覆盖/能力/正式报告一致，仅部分目标需真实封存引用，拒绝伪造 `certification=true`、跨提交/缺失/过期或能力失败时的 `SUPPORTED`；`--aggregate` 合并三平台封存记录重算覆盖、六关与 formal，重构 profile 传 `--require-certified`，未全认证即失败。develop 或 feat/refactor-* 手动触发时 rc.5 `s66` 还执行 `run-native-certification.mjs`（真实 Web/Desktop/TUI Host、Enhanced、双制品与 Windows guest）并入同一 shard；smoke/artifact 门禁拒绝与 clean checkout 不一致的清单。首探针 `assertCliProbe` 核验同提交、双包、运行时与运行器；仅已验证输入、前置成功且未取消的缺观察拒绝继续车道、原生矩阵与报告（原生矩阵须准备成功），身份/安装/取消错误停止执行并仍归档；探针、分片与 gate 失败显式保留；gate 缺分片明确诊断并保留原件，完整失败报告可上传。
 
 ## 失败处理
 

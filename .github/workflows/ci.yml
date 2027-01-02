@@ -405,7 +405,8 @@ jobs:
         name: Install the B9 deny-token broker
         shell: pwsh
         run: ./scripts/windows-broker/install.ps1
-      - name: Exercise both packed names on an isolated rc.5 CLI
+      - id: cli-probe
+        name: Exercise both packed names on an isolated rc.5 CLI
         shell: bash
         run: |
           set -euo pipefail
@@ -418,8 +419,9 @@ jobs:
           node scripts/certify-host.mjs --target "CT-cli-${{ matrix.platform }}-rc5" \
             --case "$probe" --backend "$backend" --mode native --json > s66-evidence/cli-rc5.json
           node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs'
-          import { assertCliProbe, currentRunnerEnvironment } from './scripts/ci/verify-s66-evidence.mjs'
+          import { appendFileSync, readFileSync } from 'node:fs'
+          import { assertCliProbe, CLI_PROBE_MISSING_OBSERVATIONS, currentRunnerEnvironment } from './scripts/ci/verify-s66-evidence.mjs'
+          import { certificationProfile } from './scripts/ci/plan.mjs'
           import { activeManifestIssue, gitIdentity, manifestProvenanceIssue, readDualArtifactManifest, readSealedDirectory } from './scripts/lib/certification.mjs'
           const report = JSON.parse(readFileSync('s66-evidence/cli-rc5.json', 'utf8'))
           const root = process.cwd()
@@ -429,9 +431,17 @@ jobs:
             manifestProvenanceIssue(pair, identity) || activeManifestIssue(root, pair)) {
             throw new Error('rc.5 CLI probe requires the active same-commit pair')
           }
-          assertCliProbe(process.platform, report, report.records?.length ? readSealedDirectory('.engineering/certification') : [], pair, currentRunnerEnvironment())
+          try {
+            assertCliProbe(process.platform, report, report.records?.length ? readSealedDirectory('.engineering/certification') : [], pair, currentRunnerEnvironment(), { profile: certificationProfile(), activeProbe: true })
+          } catch (error) {
+            if (error?.code === CLI_PROBE_MISSING_OBSERVATIONS) {
+              if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'continue=true\n')
+            }
+            throw error
+          }
           JS
       - name: Run executable certification lanes honestly
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')"
         env:
           S66_RUNNER: ${{ runner.environment }}
         shell: bash
@@ -451,8 +461,9 @@ jobs:
           fi
           args=(--lane lanes --branch-plan)
           node scripts/run-certification.mjs "${args[@]}" --json > s66-evidence/certification-lanes.json
-      - name: Prepare refactor native matrix environment
-        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')
+      - id: prepare-native
+        name: Prepare refactor native matrix environment
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true') && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')"
         shell: bash
         run: |
           set -euo pipefail
@@ -471,8 +482,9 @@ jobs:
           if [ "$RUNNER_OS" != Linux ]; then
             node scripts/ci/provision-desktop.mjs --dest "$RUNNER_TEMP/desktop" --env-file "$GITHUB_ENV"
           fi
-      - name: Collect native certification matrix
-        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')
+      - id: collect-native
+        name: Collect native certification matrix
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true') && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification') && steps.prepare-native.outcome == 'success'"
         env:
           S66_RUNNER: ${{ runner.environment }}
           DSH_CERT_MISSING_BROKER_EVIDENCE: ${{ runner.temp }}/missing-broker-evidence.json
@@ -493,7 +505,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then args+=(--windows-guest --hosts web,desktop,tui,cli); fi
           node scripts/ci/run-native-certification.mjs "${args[@]}"
       - name: Require native three-platform CLI coverage on the shared pair
-        if: github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification'))
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true') && github.event_name == 'workflow_dispatch' && (matrix.platform != 'win32' || (github.ref == 'refs/heads/develop' || github.ref_name == 'feat/refactor-distribution-certification')) && ((github.ref != 'refs/heads/develop' && github.ref_name != 'feat/refactor-distribution-certification') || (steps.prepare-native.outcome == 'success' && steps.collect-native.outcome == 'success'))"
         shell: bash
         run: |
           set -euo pipefail
@@ -514,22 +526,28 @@ jobs:
           }
           JS
       - name: Generate honest capability catalog
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')"
         shell: bash
         run: node scripts/check-capabilities.mjs generate --allow-not-run --json > s66-evidence/capability-generate.json
       - name: Record capability six-gate report honestly
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')"
         shell: bash
         continue-on-error: true
         run: node scripts/check-capabilities.mjs --json > s66-evidence/capability-check.json
       - name: Record certification coverage honestly
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')"
         shell: bash
         run: node scripts/check-certification.mjs --json > s66-evidence/certification-check.json || true
       - name: Record formal certification gate honestly
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')"
         shell: bash
         run: node scripts/check-formal-certification.mjs --json > s66-evidence/formal-certification.json || true
       - name: Run explicit S6-6 stage exit
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')"
         shell: bash
         run: node scripts/check-stage-exit.mjs --stage S6-6 --json > s66-evidence/stage-exit.json
       - name: Copy sealed dual artifacts into evidence bundle
+        if: "!cancelled() && (steps.cli-probe.outcome == 'success' || steps.cli-probe.outputs.continue == 'true')"
         shell: bash
         run: |
           set -euo pipefail
@@ -612,7 +630,7 @@ jobs:
           path: ci-results
           merge-multiple: false
       - uses: actions/download-artifact@v4
-        if: needs.s66.result == 'success'
+        if: needs.s66.result == 'success' || needs.s66.result == 'failure'
         with:
           pattern: s66-evidence-*-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: s66-evidence
@@ -625,7 +643,7 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict'
-          import { readdirSync, renameSync } from 'node:fs'
+          import { existsSync, readdirSync, renameSync } from 'node:fs'
           import { join } from 'node:path'
           const { GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, PLATFORM_MATRIX, CI_MATRIX } = process.env
           assert.match(GITHUB_SHA, /^[0-9a-f]{40}$/)
@@ -635,9 +653,22 @@ jobs:
           function check(dir, expected) {
             assert.ok(expected.length > 0 && new Set(expected).size === expected.length)
             for (const name of expected) assert.match(name, /^[A-Za-z0-9][A-Za-z0-9.-]+$/)
+            if (!existsSync(dir)) {
+              throw new Error(dir === 's66-evidence'
+                ? 'missing platform artifact for darwin, linux, win32'
+                : 'missing artifact directory: ' + dir)
+            }
             const entries = readdirSync(dir, { withFileTypes: true })
             assert.ok(entries.every(item => item.isDirectory()))
-            assert.deepEqual(entries.map(item => item.name).sort(), expected.map(name => name + suffix).sort())
+            const names = entries.map(item => item.name).sort()
+            const wanted = expected.map(name => name + suffix).sort()
+            const missing = wanted.filter(name => !names.includes(name))
+            const extra = names.filter(name => !wanted.includes(name))
+            if (dir === 's66-evidence' && extra.length === 0 && missing.length > 0) {
+              const platforms = missing.map(name => name.slice('s66-evidence-'.length, name.length - suffix.length))
+              throw new Error('missing platform artifact for ' + platforms.join(', '))
+            }
+            assert.deepEqual(names, wanted)
             for (const name of expected) moves.push([join(dir, name + suffix), join(dir, name)])
           }
           check('ci-platform-evidence', JSON.parse(PLATFORM_MATRIX).include.map(lane => 'ci-platform-' + lane.id))
@@ -655,7 +686,6 @@ jobs:
           S66_RESULT: ${{ needs.s66.result }}
         run: |
           set -euo pipefail
-          test "$S66_RESULT" = success
           set --
           if [ "${DSH_CERT_MATRIX_PROFILE:-}" = "dsh-0.2.2-rc.5" ]; then set -- --require-certified; fi
           report="$(mktemp -d "$RUNNER_TEMP/s66.XXXXXXXX")/s66-coverage.json"
@@ -667,7 +697,13 @@ jobs:
           ' "$report"; then
             echo "report=$report" >> "$GITHUB_OUTPUT"
           elif [ "$status" = 0 ]; then
-            exit 1
+            status=1
+          fi
+          if [ "$S66_RESULT" != success ]; then
+            echo "[ci:s66-evidence] s66 job result: $S66_RESULT" >&2
+            if [ "$status" = 0 ]; then
+              status=1
+            fi
           fi
           exit "$status"
       - uses: actions/upload-artifact@v4
