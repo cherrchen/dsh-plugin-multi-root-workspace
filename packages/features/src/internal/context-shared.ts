@@ -486,6 +486,32 @@ export function sameScopeIdentity(left: FeatureScope, right: FeatureScope): bool
     })
 }
 
+/**
+ * Full projection equality for context delivery revalidation. Identity alone
+ * misses an authority loss, a withheld member, a mode or revision change, or
+ * a moved cwd that can all be published without changing the scope incarnation.
+ */
+export function sameContextScope(left: FeatureScope, right: FeatureScope): boolean {
+  if (!sameScopeIdentity(left, right)) return false
+  if (left.origin.session !== right.origin.session || left.origin.epoch !== right.origin.epoch ||
+    left.origin.hostRun !== right.origin.hostRun) return false
+  if (left.key.store !== right.key.store || left.key.primarySpelling !== right.key.primarySpelling) return false
+  if (left.platform !== right.platform || left.authority !== right.authority ||
+    left.revision !== right.revision || left.mode !== right.mode ||
+    left.sessionMode !== right.sessionMode || left.effectiveCwd !== right.effectiveCwd) return false
+  if (!left.roots.every((root, index) => {
+    const other = right.roots[index]
+    return other !== undefined && root.effective === other.effective && root.alias === other.alias &&
+      root.aliasId === other.aliasId && root.skillsEnabled === other.skillsEnabled
+  })) return false
+  if (left.registered.length !== right.registered.length) return false
+  return left.registered.every((row, index) => {
+    const other = right.registered[index]
+    return other !== undefined && row.id === other.id && row.path === other.path && row.state === other.state &&
+      row.access === other.access && row.incarnation === other.incarnation
+  })
+}
+
 export function sameRootIdentity(
   left: Readonly<{ id: Id; path: string; incarnation?: Id }>,
   right: Readonly<{ id: Id; path: string; incarnation?: Id }>,

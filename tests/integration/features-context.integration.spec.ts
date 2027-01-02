@@ -16,6 +16,7 @@ import {
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { performance } from 'node:perf_hooks'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   CONTEXT_PLUGIN_SOURCE,
@@ -27,10 +28,13 @@ import {
   OPS_ACTIVITY_INCOMPLETE_CODE,
   parseSkillInvocation,
   renderTopologyContext,
+  type ContextFeature,
   type ContextFsPort,
   type LspRoutedRequest,
+  type PreparedStep,
+  type TopologyContextContribution,
 } from '../../packages/features/src/context.ts'
-import { createTestFeatureGate, denialCode, featureOrigin, featureScope, must, type FeatureScope, type FeatureScopeOverrides, type FeatureRootSpec } from '../support/feature-fixtures.ts'
+import { createTestFeatureGate, denialCode, featureBudget, featureOrigin, featureScope, must, type FeatureScope, type FeatureScopeOverrides, type FeatureRootSpec } from '../support/feature-fixtures.ts'
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } }
 const ok = <T>(value: T): Result<T> => ({ ok: true, value })
@@ -415,6 +419,262 @@ describe('ACC-CTX-006 and ACC-CTX-012 explicit revocation and withdrawal', () =>
     expect(prepared.messages.some(message => message.content.includes('# redirected secret'))).toBe(false)
   })
 
+  it('ACC-CTX-006 retires the old grant and names a vanished delivered file when the same path is re-granted', async () => {
+    const w = fixture()
+    const file = writeFile(w.a, 'AGENTS.md', '# first rules')
+    const port = createTestPort()
+    const firstScope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const gate = createTestFeatureGate(firstScope)
+    const feature = createContextFeature({ gate, fs: port.port, origin: firstScope.origin })
+    const initial = must(await feature.prepareStep())
+    expect(initial.deliveries).toHaveLength(1)
+
+    rmSync(file)
+    const secondScope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-2' })], {
+      origin: firstScope.origin, key: firstScope.key, revision: '2', incarnation: 'scope-2',
+    })
+    gate.setScope(secondScope)
+    const retired = must(await feature.prepareStep())
+    expect(retired.revocations).toEqual([expect.objectContaining({
+      root: w.a, rootId: 'a', rootIncarnation: 'inc-1',
+    })])
+    expect(retired.withdrawals).toEqual([expect.objectContaining({ root: w.a, path: file })])
+    expect(retired.messages).toHaveLength(1)
+    expect(retired.messages[0]).toMatchObject({ role: 'user', kind: 'revocation', source: { path: w.a } })
+    expect(retired.messages[0]?.content).toContain(w.a)
+    expect(retired.messages[0]?.content).toContain(file)
+    expect(retired.messages[0]?.content).not.toContain('no longer writable')
+    expect(must(await feature.prepareStep()).messages).toEqual([])
+  })
+
+  it('ACC-CTX-006 does not invent a revocation when the earlier grant delivered no instructions', async () => {
+    const w = fixture()
+    const port = createTestPort()
+    const firstScope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const gate = createTestFeatureGate(firstScope)
+    const feature = createContextFeature({ gate, fs: port.port, origin: firstScope.origin })
+    expect(must(await feature.prepareStep()).messages).toEqual([])
+
+    writeFile(w.a, 'AGENTS.md', '# first instructions')
+    const secondScope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-2' })], {
+      origin: firstScope.origin, key: firstScope.key, revision: '2', incarnation: 'scope-2',
+    })
+    gate.setScope(secondScope)
+    const next = must(await feature.prepareStep())
+    expect(next.revocations).toEqual([])
+    expect(next.withdrawals).toEqual([])
+    expect(next.messages).toMatchObject([{
+      role: 'user', kind: 'instruction', content: expect.stringContaining('# first instructions'),
+    }])
+  })
+
+  it('ACC-CTX-006 revokes lost authority from the ledger without probing withdrawn paths', async () => {
+    const w = fixture()
+    const file = writeFile(w.a, 'AGENTS.md', '# rules')
+    const basePort = createTestPort()
+    const probes: string[] = []
+    const fs: ContextFsPort = {
+      ...basePort.port,
+      async canonicalize(path) {
+        probes.push(`canonicalize ${path}`)
+        return basePort.port.canonicalize(path)
+      },
+      async stat(path) {
+        probes.push(`stat ${path}`)
+        return basePort.port.stat(path)
+      },
+      async readDir(path) {
+        probes.push(`readDir ${path}`)
+        return basePort.port.readDir(path)
+      },
+      async readText(path, options) {
+        probes.push(`readText ${path}`)
+        return basePort.port.readText(path, options)
+      },
+      async readHead(path, maxBytes) {
+        probes.push(`readHead ${path}`)
+        return basePort.port.readHead!(path, maxBytes)
+      },
+    }
+    const available = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const unavailable = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })], {
+      origin: available.origin, key: available.key, authority: 'unavailable',
+    })
+    const gate = createTestFeatureGate(available)
+    const feature = createContextFeature({ gate, fs, origin: available.origin })
+    expect(must(await feature.prepareStep()).deliveries).toHaveLength(1)
+
+    probes.length = 0
+    gate.setScope(unavailable)
+    const lostAuthority = must(await feature.prepareStep())
+    expect(probes).toEqual([])
+    expect(lostAuthority.withdrawals).toEqual([])
+    expect(lostAuthority.revocations).toEqual([expect.objectContaining({
+      root: w.a, rootId: 'a', rootIncarnation: 'inc-1',
+    })])
+    expect(lostAuthority.messages).toHaveLength(1)
+    expect(lostAuthority.messages[0]?.content).toContain(w.a)
+    expect(lostAuthority.messages[0]?.content).not.toContain(file)
+    expect(lostAuthority.messages[0]?.content).not.toContain('no longer present')
+    expect(must(await feature.prepareStep()).messages).toEqual([])
+    expect(probes).toEqual([])
+
+    gate.setScope(available)
+    expect(must(await feature.prepareStep()).deliveries).toHaveLength(1)
+    probes.length = 0
+    gate.setScope(makeScope(w, [], {
+      origin: available.origin, key: available.key, revision: '2', incarnation: 'scope-removed',
+    }))
+    const removed = must(await feature.prepareStep())
+    expect(probes).toEqual([])
+    expect(removed.withdrawals).toEqual([])
+    expect(removed.revocations).toEqual([expect.objectContaining({
+      root: w.a, rootId: 'a', rootIncarnation: 'inc-1',
+    })])
+    expect(removed.messages).toHaveLength(1)
+    expect(removed.messages[0]?.content).toContain(w.a)
+    expect(removed.messages[0]?.content).not.toContain(file)
+    expect(removed.messages[0]?.content).not.toContain('no longer present')
+
+    gate.setScope(available)
+    expect(must(await feature.prepareStep()).deliveries).toHaveLength(1)
+    const redirectedTarget = join(w.base, 'redirected-target')
+    mkdirSync(redirectedTarget, { recursive: true })
+    writeFile(redirectedTarget, 'AGENTS.md', '# redirected secret')
+    renameSync(w.a, join(w.base, 'saved-a'))
+    let symlinkOk = true
+    try {
+      symlinkSync(redirectedTarget, w.a, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      symlinkOk = false
+    }
+    if (symlinkOk) {
+      probes.length = 0
+      const redirected = must(await feature.prepareStep())
+      expect(probes.some(entry => entry.endsWith(` ${file}`))).toBe(false)
+      expect(redirected.deliveries).toEqual([])
+      expect(redirected.withdrawals).toEqual([])
+      expect(redirected.revocations).toEqual([expect.objectContaining({
+        root: w.a, rootId: 'a', rootIncarnation: 'inc-1',
+      })])
+      expect(redirected.messages).toHaveLength(1)
+      expect(redirected.messages[0]?.content).toContain(w.a)
+      expect(redirected.messages[0]?.content).not.toContain(file)
+      expect(redirected.messages[0]?.content).not.toContain('no longer present')
+      expect(redirected.messages[0]?.content).not.toContain('# redirected secret')
+    }
+  })
+
+  it('ACC-CTX-006 and ACC-CTX-015 drop instruction and review results when authority is lost during a read', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# initial rules')
+    const basePort = createTestPort()
+    let afterRead: (() => void) | undefined
+    const fs: ContextFsPort = {
+      ...basePort.port,
+      async readText(path, options) {
+        const result = await basePort.port.readText(path, options)
+        afterRead?.()
+        return result
+      },
+    }
+    const available = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const unavailable = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })], {
+      origin: available.origin, key: available.key, authority: 'unavailable',
+    })
+    const gate = createTestFeatureGate(unavailable)
+    const feature = createContextFeature({ gate, fs, origin: available.origin })
+
+    // A stale root list does not authorize discovery while authority is lost.
+    const empty = must(await feature.prepareStep())
+    expect(empty.messages).toEqual([])
+    expect(empty.deliveries).toEqual([])
+
+    gate.setScope(available)
+    expect(must(await feature.prepareStep()).deliveries).toHaveLength(1)
+    writeFile(w.a, 'AGENTS.md', '# late rules')
+    afterRead = () => { gate.setScope(unavailable) }
+    const revoked = must(await feature.prepareStep())
+    expect(revoked.deliveries).toEqual([])
+    expect(revoked.messages.some(message => message.kind === 'instruction')).toBe(false)
+    expect(JSON.stringify(revoked)).not.toContain('# late rules')
+    expect(revoked.revocations).toEqual([expect.objectContaining({
+      root: w.a, rootId: 'a', rootIncarnation: 'inc-1',
+    })])
+    expect(must(await feature.prepareStep()).messages).toEqual([])
+
+    afterRead = undefined
+    gate.setScope(available)
+    expect(must(await feature.prepareStep()).deliveries).toHaveLength(1)
+    afterRead = () => { gate.setScope(unavailable) }
+    const staleReview = await feature.reviewSnapshot({ origin: available.origin, strict: true })
+    expect(staleReview.ok).toBe(false)
+    expect(denialCode(staleReview)).toBe('context-stale')
+    expect(JSON.stringify(staleReview)).not.toContain('# late rules')
+  })
+
+  it('ACC-CTX-015 drops cancelled topology and rolls back a cancelled instruction commit', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules to retry')
+    const port = createTestPort()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const gate = createTestFeatureGate(scope)
+    const controller = new AbortController()
+    const topologyFeature = createContextFeature({
+      gate: {
+        probe: gate.probe,
+        async run(request, budget, body) {
+          const result = await gate.run(request, budget, body)
+          controller.abort()
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scope.origin,
+    })
+    const cancelledTopology = await topologyFeature.systemPromptContext({
+      origin: scope.origin, signal: controller.signal,
+    })
+    expect(cancelledTopology.ok).toBe(false)
+    expect(denialCode(cancelledTopology)).toBe('cancelled')
+    expect(topologyFeature.publishedSystemPromptContext(scope.session)).toBeUndefined()
+
+    const disposeGate = createTestFeatureGate(scope)
+    const disposeFeature = createContextFeature({ gate: disposeGate, fs: port.port, origin: scope.origin })
+    disposeGate.state.onAdmit = () => disposeFeature.dispose()
+    const disposedTopology = await disposeFeature.systemPromptContext({ origin: scope.origin })
+    expect(disposedTopology.ok).toBe(false)
+    expect(denialCode(disposedTopology)).toBe('cancelled')
+    expect(disposeFeature.publishedSystemPromptContext(scope.session)).toBeUndefined()
+
+    const prepareGate = createTestFeatureGate(scope)
+    const prepareController = new AbortController()
+    let abortOnDeliver = false
+    const prepareFeature = createContextFeature({
+      gate: {
+        probe: prepareGate.probe,
+        async run(request, budget, body) {
+          const result = await prepareGate.run(request, budget, body)
+          if (abortOnDeliver && request.operation === 'context.instructions.deliver') prepareController.abort()
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scope.origin,
+    })
+    abortOnDeliver = true
+    const cancelledPrepare = await prepareFeature.prepareStep({
+      origin: scope.origin, signal: prepareController.signal,
+    })
+    expect(cancelledPrepare.ok).toBe(false)
+    expect(denialCode(cancelledPrepare)).toBe('cancelled')
+    abortOnDeliver = false
+    const retried = must(await prepareFeature.prepareStep({ origin: scope.origin }))
+    expect(retried.messages.filter(message => message.kind === 'instruction')).toMatchObject([{
+      content: expect.stringContaining('# rules to retry'),
+    }])
+  })
+
   it('ACC-CTX-012 keeps zero additional roots and failed touches as a passthrough while primary instructions remain upstream', async () => {
     const w = fixture()
     writeFile(w.primary, 'AGENTS.md', '# primary upstream rules')
@@ -428,6 +688,643 @@ describe('ACC-CTX-006 and ACC-CTX-012 explicit revocation and withdrawal', () =>
     must(feature.recordToolResult({ callId: 'primary-failed', isError: true, sessionId: scope.session }))
     expect(must(await feature.prepareStep()).messages).toEqual([])
     expect(renderTopologyContext({ scope })).toBe('')
+  })
+})
+
+describe('ACC-CTX-015 late publication and unconfirmed ledger timing', () => {
+  it('ACC-CTX-011 late topology cannot replace a newer epoch ledger or its pending activity', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    const port = createTestPort()
+    const scopeA = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const baseGate = createTestFeatureGate(scopeA)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let pause = true
+    const feature = createContextFeature({
+      gate: {
+        probe: baseGate.probe,
+        async run(request, budget, body) {
+          const result = await baseGate.run(request, budget, body)
+          if (pause && request.operation === 'context.systemPrompt.context') {
+            pause = false
+            entered.resolve()
+            await release.promise
+          }
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scopeA.origin,
+    })
+    const delayed = feature.systemPromptContext({ origin: scopeA.origin })
+    await entered.promise
+    const originB = featureOrigin({
+      session: scopeA.origin.session, epoch: 'epoch-b', hostRun: scopeA.origin.hostRun,
+    })
+    const scopeB = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })], {
+      origin: originB, key: scopeA.key, revision: '2', incarnation: 'scope-b',
+    })
+    baseGate.setScope(scopeB)
+    const tokenB = {}
+    expect(must(await feature.prepareStep({ origin: originB, session: tokenB })).messages).toMatchObject([{
+      kind: 'instruction',
+    }])
+    must(feature.recordToolCall({
+      origin: originB, session: tokenB, callId: 'pending-read',
+      tool: 'read', path: join(w.a, 'pending.ts'), cwd: w.a,
+    }))
+    release.resolve()
+    const late = await delayed
+    expect(late.ok).toBe(false)
+    expect(denialCode(late)).toBe('context-stale')
+    expect(must(feature.recordToolResult({
+      origin: originB, session: tokenB, callId: 'pending-read', success: true,
+    })).touched).toBe(true)
+    expect(must(await feature.prepareStep({ origin: originB, session: tokenB })).messages).toEqual([])
+    baseGate.setScope(makeScope(w, [], {
+      origin: originB, key: scopeB.key, revision: '3', incarnation: 'scope-c',
+    }))
+    const removed = must(await feature.prepareStep({ origin: originB, session: tokenB }))
+    expect(removed.revocations).toHaveLength(1)
+    expect(removed.messages.filter(message => message.kind === 'revocation')).toHaveLength(1)
+  })
+
+  it('ACC-CTX-011 late topology cannot overwrite a token, resume or newer same-generation ledger', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    const port = createTestPort()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+
+    // Token takeover in one generation.
+    const tokenGate = createTestFeatureGate(scope)
+    const tokenEntered = Promise.withResolvers<void>()
+    const tokenRelease = Promise.withResolvers<void>()
+    let tokenPause = true
+    const tokenFeature = createContextFeature({
+      gate: {
+        probe: tokenGate.probe,
+        async run(request, budget, body) {
+          const result = await tokenGate.run(request, budget, body)
+          if (tokenPause && request.operation === 'context.systemPrompt.context') {
+            tokenPause = false
+            tokenEntered.resolve()
+            await tokenRelease.promise
+          }
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scope.origin,
+    })
+    const tokenA = {}
+    const tokenB = {}
+    expect(must(await tokenFeature.prepareStep({ origin: scope.origin, session: tokenA })).deliveries).toHaveLength(1)
+    const tokenDelayed = tokenFeature.systemPromptContext({ origin: scope.origin, session: tokenA })
+    await tokenEntered.promise
+    expect(must(await tokenFeature.prepareStep({ origin: scope.origin, session: tokenB })).deliveries).toHaveLength(1)
+    tokenRelease.resolve()
+    const tokenLate = await tokenDelayed
+    expect(tokenLate.ok).toBe(false)
+    expect(denialCode(tokenLate)).toBe('context-stale')
+    expect(must(await tokenFeature.prepareStep({ origin: scope.origin, session: tokenB })).messages).toEqual([])
+
+    // Resume deletes the ledger and must prevent old topology from recreating it.
+    const resumeGate = createTestFeatureGate(scope)
+    const resumeEntered = Promise.withResolvers<void>()
+    const resumeRelease = Promise.withResolvers<void>()
+    let resumePause = true
+    const resumeFeature = createContextFeature({
+      gate: {
+        probe: resumeGate.probe,
+        async run(request, budget, body) {
+          const result = await resumeGate.run(request, budget, body)
+          if (resumePause && request.operation === 'context.systemPrompt.context') {
+            resumePause = false
+            resumeEntered.resolve()
+            await resumeRelease.promise
+          }
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scope.origin,
+    })
+    must(await resumeFeature.prepareStep({ origin: scope.origin }))
+    const resumeDelayed = resumeFeature.systemPromptContext({ origin: scope.origin })
+    await resumeEntered.promise
+    must(resumeFeature.resumeSession({ origin: scope.origin }))
+    resumeRelease.resolve()
+    const resumeLate = await resumeDelayed
+    expect(resumeLate.ok).toBe(false)
+    expect(denialCode(resumeLate)).toBe('context-stale')
+    expect(resumeFeature.publishedSystemPromptContext(scope.session)).toBeUndefined()
+
+    // Same-generation out-of-order topology completion keeps the newer request.
+    const orderGate = createTestFeatureGate(scope)
+    const orderEntered = Promise.withResolvers<void>()
+    const orderRelease = Promise.withResolvers<void>()
+    let orderPause = true
+    const orderFeature = createContextFeature({
+      gate: {
+        probe: orderGate.probe,
+        async run(request, budget, body) {
+          const result = await orderGate.run(request, budget, body)
+          if (orderPause && request.operation === 'context.systemPrompt.context') {
+            orderPause = false
+            orderEntered.resolve()
+            await orderRelease.promise
+          }
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scope.origin,
+    })
+    const orderDelayed = orderFeature.systemPromptContext({ origin: scope.origin })
+    await orderEntered.promise
+    orderGate.setScope(makeScope(w, [], {
+      origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-2',
+    }))
+    const newer = must(await orderFeature.systemPromptContext({ origin: scope.origin }))
+    orderRelease.resolve()
+    const orderLate = await orderDelayed
+    expect(orderLate.ok).toBe(false)
+    expect(denialCode(orderLate)).toBe('context-stale')
+    expect(orderFeature.publishedSystemPromptContext(scope.session)).toEqual(newer)
+  })
+
+  it.each(['first', 'revocation', 'withdrawal'] as const)(
+    'ACC-CTX-006 concurrent step cannot consume an unconfirmed delivery (%s)',
+    async scenario => {
+      const w = fixture()
+      const file = writeFile(w.a, 'AGENTS.md', '# rules')
+      const port = createTestPort()
+      const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+      const baseGate = createTestFeatureGate(scope)
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      let delayDeliver = false
+      const feature = createContextFeature({
+        gate: {
+          probe: baseGate.probe,
+          async run(request, budget, body) {
+            const result = await baseGate.run(request, budget, body)
+            if (delayDeliver && request.operation === 'context.instructions.deliver') {
+              delayDeliver = false
+              entered.resolve()
+              await release.promise
+            }
+            return result
+          },
+        },
+        fs: port.port,
+        origin: scope.origin,
+      })
+      if (scenario !== 'first') expect(must(await feature.prepareStep()).deliveries).toHaveLength(1)
+      if (scenario === 'revocation') {
+        baseGate.setScope(makeScope(w, [], {
+          origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-2',
+        }))
+      }
+      if (scenario === 'withdrawal') rmSync(file)
+
+      const controller = new AbortController()
+      delayDeliver = true
+      const pending = feature.prepareStep({ origin: scope.origin, signal: controller.signal })
+      await entered.promise
+      const concurrent = must(await feature.prepareStep({ origin: scope.origin }))
+      if (scenario === 'first') {
+        expect(concurrent.messages.filter(message => message.kind === 'instruction')).toHaveLength(1)
+      } else if (scenario === 'revocation') {
+        expect(concurrent.revocations).toHaveLength(1)
+      } else {
+        expect(concurrent.withdrawals).toHaveLength(1)
+      }
+      controller.abort()
+      release.resolve()
+      const late = await pending
+      expect(late.ok).toBe(false)
+      expect(denialCode(late)).toBe('cancelled')
+      expect(must(await feature.prepareStep({ origin: scope.origin })).messages).toEqual([])
+    },
+  )
+
+  it('ACC-CTX-015 preserves inserted tool activity across a delayed prepare confirmation', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# root rules')
+    writeFile(w.a, 'sub/AGENTS.md', '# nested rules')
+    const port = createTestPort()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const baseGate = createTestFeatureGate(scope)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let pauseDeliver = true
+    const feature = createContextFeature({
+      gate: {
+        probe: baseGate.probe,
+        async run(request, budget, body) {
+          const result = await baseGate.run(request, budget, body)
+          if (pauseDeliver && request.operation === 'context.instructions.deliver') {
+            pauseDeliver = false
+            entered.resolve()
+            await release.promise
+          }
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scope.origin,
+    })
+    const pending = feature.prepareStep({ origin: scope.origin })
+    await entered.promise
+    must(feature.recordToolCall({
+      origin: scope.origin, sessionId: scope.session, callId: 'late-touch',
+      tool: 'read', path: join(w.a, 'sub/file.ts'),
+    }))
+    must(feature.recordToolResult({
+      origin: scope.origin, sessionId: scope.session, callId: 'late-touch', success: true,
+    }))
+    release.resolve()
+    const committed = must(await pending)
+    expect(committed.messages.filter(message => message.kind === 'instruction')).toHaveLength(1)
+    const next = must(await feature.prepareStep({ origin: scope.origin }))
+    expect(next.messages.filter(message => message.kind === 'instruction').map(message => message.source.path))
+      .toEqual([join(w.a, 'sub/AGENTS.md')])
+  })
+
+  it('ACC-CTX-015 stale retry cannot replace a newer token ledger and preserves its pending activity', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    const port = createTestPort()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const baseGate = createTestFeatureGate(scope)
+    const tokenA = {}
+    const tokenB = {}
+    let firstDeliver = true
+    const gate = {
+      probe: baseGate.probe,
+      async run(request: Parameters<typeof baseGate.run>[0], budget: Parameters<typeof baseGate.run>[1], body: Parameters<typeof baseGate.run>[2]) {
+        if (firstDeliver && request.operation === 'context.instructions.deliver') {
+          firstDeliver = false
+          baseGate.setScope({ ...baseGate.state.scope, revision: '2' })
+          const stale = await baseGate.run(request, budget, body)
+          const bStep = must(await feature.prepareStep({ origin: scope.origin, session: tokenB }))
+          expect(bStep.deliveries).toHaveLength(1)
+          must(feature.recordToolCall({
+            origin: scope.origin, session: tokenB, callId: 'b-pending',
+            tool: 'read', path: join(w.a, 'pending.ts'), cwd: w.a,
+          }))
+          return stale
+        }
+        return baseGate.run(request, budget, body)
+      },
+    }
+    const feature: ContextFeature = createContextFeature({ gate, fs: port.port, origin: scope.origin })
+    const aResult = await feature.prepareStep({ origin: scope.origin, session: tokenA })
+    expect(aResult.ok).toBe(false)
+    expect(denialCode(aResult)).toBe('context-stale')
+    expect(must(feature.recordToolResult({
+      origin: scope.origin, session: tokenB, callId: 'b-pending', success: true,
+    })).touched).toBe(true)
+    expect(must(await feature.prepareStep({ origin: scope.origin, session: tokenB })).messages).toEqual([])
+    baseGate.setScope(makeScope(w, [], {
+      origin: scope.origin, key: scope.key, revision: '3', incarnation: 'scope-removed',
+    }))
+    const removed = must(await feature.prepareStep({ origin: scope.origin, session: tokenB }))
+    expect(removed.revocations).toHaveLength(1)
+    expect(removed.messages.filter(message => message.kind === 'revocation')).toHaveLength(1)
+  })
+
+  it.each(['topology-first', 'prepare-first'] as const)(
+    'ACC-CTX-015 same-lifecycle topology may create the empty ledger before first prepare (%s)',
+    async direction => {
+      const w = fixture()
+      writeFile(w.a, 'AGENTS.md', '# first-step rules')
+      const port = createTestPort()
+      const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+      const baseGate = createTestFeatureGate(scope)
+      const prepareWaiting = Promise.withResolvers<void>()
+      const allowPrepare = Promise.withResolvers<void>()
+      const topologyDone = Promise.withResolvers<void>()
+      let topologyPublished = false
+      let prepareSeen = false
+      const gate = {
+        probe: baseGate.probe,
+        async run(request: Parameters<typeof baseGate.run>[0], budget: Parameters<typeof baseGate.run>[1], body: Parameters<typeof baseGate.run>[2]) {
+          if (request.operation === 'context.instructions.prepare') {
+            if (direction === 'prepare-first' && !prepareSeen) {
+              prepareSeen = true
+              prepareWaiting.resolve()
+              await allowPrepare.promise
+            } else if (direction === 'topology-first' && !topologyPublished) {
+              await topologyDone.promise
+            }
+          }
+          return baseGate.run(request, budget, body)
+        },
+      }
+      const feature = createContextFeature({ gate, fs: port.port, origin: scope.origin })
+      const token = {}
+      let topologyResult: Result<TopologyContextContribution>
+      let prepareResult: Result<PreparedStep>
+      if (direction === 'topology-first') {
+        const topology = feature.systemPromptContext({ origin: scope.origin, budget: featureBudget() })
+        void topology.then(() => {
+          topologyPublished = true
+          topologyDone.resolve()
+        })
+        const prepare = feature.prepareStep({ origin: scope.origin, session: token, budget: featureBudget() })
+        topologyResult = await topology
+        prepareResult = await prepare
+      } else {
+        const prepare = feature.prepareStep({ origin: scope.origin, session: token, budget: featureBudget() })
+        await prepareWaiting.promise
+        topologyResult = await feature.systemPromptContext({ origin: scope.origin, budget: featureBudget() })
+        allowPrepare.resolve()
+        prepareResult = await prepare
+      }
+      expect(topologyResult.ok).toBe(true)
+      const first = must(prepareResult)
+      expect(first.deliveries).toHaveLength(1)
+      expect(first.messages.filter(message => message.kind === 'instruction')).toHaveLength(1)
+      expect(must(await feature.prepareStep({ origin: scope.origin, session: token })).messages).toEqual([])
+      baseGate.setScope(makeScope(w, [], {
+        origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-removed',
+      }))
+      const removed = must(await feature.prepareStep({ origin: scope.origin, session: token }))
+      expect(removed.revocations).toHaveLength(1)
+      expect(removed.messages.filter(message => message.kind === 'revocation')).toHaveLength(1)
+      expect(must(await feature.prepareStep({ origin: scope.origin, session: token })).messages).toEqual([])
+    },
+  )
+
+  it('ACC-CTX-015 stale retry does not recreate a resumed ledger while a same-generation retry still succeeds', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    const port = createTestPort()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const tokenA = {}
+
+    const resumeGate = createTestFeatureGate(scope)
+    let resumeFirst = true
+    const resumeWrapped = {
+      probe: resumeGate.probe,
+      async run(request: Parameters<typeof resumeGate.run>[0], budget: Parameters<typeof resumeGate.run>[1], body: Parameters<typeof resumeGate.run>[2]) {
+        if (resumeFirst && request.operation === 'context.instructions.deliver') {
+          resumeFirst = false
+          resumeGate.setScope({ ...resumeGate.state.scope, revision: '2' })
+          const stale = await resumeGate.run(request, budget, body)
+          must(resumeFeature.resumeSession({ origin: scope.origin }))
+          return stale
+        }
+        return resumeGate.run(request, budget, body)
+      },
+    }
+    const resumeFeature: ContextFeature = createContextFeature({ gate: resumeWrapped, fs: port.port, origin: scope.origin })
+    const resumed = await resumeFeature.prepareStep({ origin: scope.origin, session: tokenA })
+    expect(resumed.ok).toBe(false)
+    expect(denialCode(resumed)).toBe('context-stale')
+    expect(must(await resumeFeature.prepareStep({ origin: scope.origin, session: tokenA })).deliveries).toHaveLength(1)
+
+    const retryGate = createTestFeatureGate(scope)
+    let retryFirst = true
+    const retryWrapped = {
+      probe: retryGate.probe,
+      async run(request: Parameters<typeof retryGate.run>[0], budget: Parameters<typeof retryGate.run>[1], body: Parameters<typeof retryGate.run>[2]) {
+        if (retryFirst && request.operation === 'context.instructions.deliver') {
+          retryFirst = false
+          retryGate.setScope({ ...retryGate.state.scope, revision: '2' })
+        }
+        return retryGate.run(request, budget, body)
+      },
+    }
+    const retryFeature = createContextFeature({ gate: retryWrapped, fs: port.port, origin: scope.origin })
+    const retried = must(await retryFeature.prepareStep({ origin: scope.origin, session: tokenA }))
+    expect(retried.deliveries).toHaveLength(1)
+    expect(must(await retryFeature.prepareStep({ origin: scope.origin, session: tokenA })).messages).toEqual([])
+  })
+
+  it('ACC-CTX-011 a new epoch may publish topology first while a delayed old epoch cannot replace it', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    const port = createTestPort()
+    const scopeA = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const baseGate = createTestFeatureGate(scopeA)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let pauseOld = true
+    const gate = {
+      probe: baseGate.probe,
+      async run(request: Parameters<typeof baseGate.run>[0], budget: Parameters<typeof baseGate.run>[1], body: Parameters<typeof baseGate.run>[2]) {
+        const result = await baseGate.run(request, budget, body)
+        if (pauseOld && request.operation === 'context.systemPrompt.context') {
+          pauseOld = false
+          entered.resolve()
+          await release.promise
+        }
+        return result
+      },
+    }
+    const feature = createContextFeature({ gate, fs: port.port, origin: scopeA.origin })
+    expect(must(await feature.prepareStep({ origin: scopeA.origin })).deliveries).toHaveLength(1)
+    const delayedOld = feature.systemPromptContext({ origin: scopeA.origin })
+    await entered.promise
+    const originB = featureOrigin({
+      session: scopeA.origin.session, epoch: 'epoch-b', hostRun: scopeA.origin.hostRun,
+    })
+    const scopeB = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })], {
+      origin: originB, key: scopeA.key, revision: '2', incarnation: 'scope-b',
+    })
+    baseGate.setScope(scopeB)
+    const firstNew = must(await feature.systemPromptContext({ origin: originB }))
+    expect(feature.publishedSystemPromptContext(originB.session)).toEqual(firstNew)
+    release.resolve()
+    const lateOld = await delayedOld
+    expect(lateOld.ok).toBe(false)
+    expect(denialCode(lateOld)).toBe('context-stale')
+    expect(feature.publishedSystemPromptContext(originB.session)).toEqual(firstNew)
+    expect(must(await feature.prepareStep({ origin: originB })).deliveries).toHaveLength(1)
+    baseGate.setScope(makeScope(w, [], {
+      origin: originB, key: scopeB.key, revision: '3', incarnation: 'scope-c',
+    }))
+    expect(must(await feature.prepareStep({ origin: originB })).revocations).toHaveLength(1)
+  })
+
+  it('ACC-CTX-015 delayed prepare cannot overwrite a newer session ledger or replay its delivery', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    const port = createTestPort()
+    const scopeA = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const baseGate = createTestFeatureGate(scopeA)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let pauseDeliver = true
+    const feature = createContextFeature({
+      gate: {
+        probe: baseGate.probe,
+        async run(request, budget, body) {
+          const result = await baseGate.run(request, budget, body)
+          if (pauseDeliver && request.operation === 'context.instructions.deliver') {
+            pauseDeliver = false
+            entered.resolve()
+            await release.promise
+          }
+          return result
+        },
+      },
+      fs: port.port,
+      origin: scopeA.origin,
+    })
+    const pending = feature.prepareStep({ origin: scopeA.origin })
+    await entered.promise
+    const originB = featureOrigin({
+      session: scopeA.origin.session, epoch: 'epoch-b', hostRun: scopeA.origin.hostRun,
+    })
+    const scopeB = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })], {
+      origin: originB, key: scopeA.key, revision: '2', incarnation: 'scope-b',
+    })
+    baseGate.setScope(scopeB)
+    const tokenB = {}
+    expect(must(await feature.prepareStep({ origin: originB, session: tokenB })).deliveries).toHaveLength(1)
+    release.resolve()
+    const late = await pending
+    expect(late.ok).toBe(false)
+    expect(denialCode(late)).toBe('context-stale')
+    expect(must(await feature.prepareStep({ origin: originB, session: tokenB })).messages).toEqual([])
+    baseGate.setScope(makeScope(w, [], {
+      origin: originB, key: scopeB.key, revision: '3', incarnation: 'scope-c',
+    }))
+    expect(must(await feature.prepareStep({ origin: originB, session: tokenB })).revocations).toHaveLength(1)
+  })
+
+  it('ACC-CTX-006 final handoff rejects budget cancellation across topology, prepare, review and catalog', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    writeSkill(w.a, 'review', 'BODY')
+    const port = createTestPort()
+    const skillRoot = rootSpec('a', w.a, { aliasId: 'repo-a', incarnation: 'inc-1', skillsEnabled: true })
+    const scope = makeScope(w, [skillRoot])
+    const baseGate = createTestFeatureGate(scope)
+    let abortOperation: string | undefined
+    let abortController: AbortController | undefined
+    const gate = {
+      probe: baseGate.probe,
+      async run(request, budget, body) {
+        const result = await baseGate.run(request, budget, body)
+        if (abortOperation === request.operation) {
+          abortOperation = undefined
+          abortController?.abort()
+        }
+        return result
+      },
+    }
+    const feature = createContextFeature({ gate, fs: port.port, origin: scope.origin })
+    const skills = createSkillsFeature({ gate, fs: port.port, origin: scope.origin })
+
+    abortController = new AbortController()
+    abortOperation = 'context.systemPrompt.context'
+    const topology = await feature.systemPromptContext({
+      origin: scope.origin,
+      budget: { ...featureBudget(), signal: abortController.signal },
+    })
+    expect(topology.ok).toBe(false)
+    expect(denialCode(topology)).toBe('cancelled')
+    expect(feature.publishedSystemPromptContext(scope.session)).toBeUndefined()
+
+    expect(must(await feature.prepareStep({ origin: scope.origin })).deliveries).toHaveLength(1)
+    baseGate.setScope(makeScope(w, [], {
+      origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-2',
+    }))
+    abortController = new AbortController()
+    abortOperation = 'context.instructions.deliver'
+    const prepare = await feature.prepareStep({
+      origin: scope.origin,
+      budget: { ...featureBudget(), signal: abortController.signal },
+    })
+    expect(prepare.ok).toBe(false)
+    expect(denialCode(prepare)).toBe('cancelled')
+    const retried = must(await feature.prepareStep({ origin: scope.origin }))
+    expect(retried.revocations).toHaveLength(1)
+    expect(retried.messages.filter(message => message.kind === 'revocation')).toHaveLength(1)
+
+    baseGate.setScope(makeScope(w, [skillRoot], {
+      origin: scope.origin, key: scope.key, revision: '3', incarnation: 'scope-3',
+    }))
+    abortController = new AbortController()
+    abortOperation = 'context.reviewSnapshot.deliver'
+    const review = await feature.reviewSnapshot({
+      origin: scope.origin, strict: true,
+      budget: { ...featureBudget(), signal: abortController.signal },
+    })
+    expect(review.ok).toBe(false)
+    expect(denialCode(review)).toBe('cancelled')
+
+    abortController = new AbortController()
+    abortOperation = 'skills.listCatalog.deliver'
+    const catalog = await skills.listCatalog({
+      origin: scope.origin,
+      budget: { ...featureBudget(), signal: abortController.signal },
+    })
+    expect(catalog.ok).toBe(false)
+    expect(denialCode(catalog)).toBe('cancelled')
+  })
+
+  it('ACC-CTX-006 final handoff rejects an expired deadline without consuming the ledger', async () => {
+    const w = fixture()
+    writeFile(w.a, 'AGENTS.md', '# rules')
+    const port = createTestPort()
+    const scope = makeScope(w, [rootSpec('a', w.a, { incarnation: 'inc-1' })])
+    const baseGate = createTestFeatureGate(scope)
+    const deadline = performance.now() + 10_000
+    let now = 0
+    let expireOperation: string | undefined
+    const expireAt = deadline + 1
+    const gate = {
+      probe: baseGate.probe,
+      async run(request, budget, body) {
+        const result = await baseGate.run(request, budget, body)
+        if (expireOperation === request.operation) {
+          expireOperation = undefined
+          now = expireAt
+        }
+        return result
+      },
+    }
+    const feature = createContextFeature({
+      gate, fs: port.port, origin: scope.origin, nowMonoMs: () => now,
+    })
+    expireOperation = 'context.systemPrompt.context'
+    const topology = await feature.systemPromptContext({
+      origin: scope.origin,
+      budget: { signal: new AbortController().signal, deadlineMonoMs: deadline },
+    })
+    expect(topology.ok).toBe(false)
+    expect(denialCode(topology)).toBe('timeout')
+    expect(feature.publishedSystemPromptContext(scope.session)).toBeUndefined()
+
+    now = 0
+    expect(must(await feature.prepareStep({
+      origin: scope.origin,
+      budget: { signal: new AbortController().signal, deadlineMonoMs: deadline },
+    })).deliveries).toHaveLength(1)
+    baseGate.setScope(makeScope(w, [], {
+      origin: scope.origin, key: scope.key, revision: '2', incarnation: 'scope-2',
+    }))
+    now = 0
+    expireOperation = 'context.instructions.deliver'
+    const prepare = await feature.prepareStep({
+      origin: scope.origin,
+      budget: { signal: new AbortController().signal, deadlineMonoMs: deadline },
+    })
+    expect(prepare.ok).toBe(false)
+    expect(denialCode(prepare)).toBe('timeout')
+    now = 0
+    const retried = must(await feature.prepareStep({
+      origin: scope.origin,
+      budget: { signal: new AbortController().signal, deadlineMonoMs: deadline },
+    }))
+    expect(retried.revocations).toHaveLength(1)
   })
 })
 
@@ -1098,6 +1995,130 @@ describe('ACC-CTX-008 and ACC-CTX-013 Skills discovery, matrix and invocation', 
     expect(skillPath).toContain('review')
     gate.state.onAdmit = undefined
     gate.setScope(scope)
+  })
+
+  it('ACC-CTX-013 rejects a skill body when the global switch turns off during delivery and recovers when reopened', async () => {
+    const w = fixture()
+    writeSkill(w.a, 'review', 'REVIEW BODY')
+    const port = createTestPort()
+    let global = true
+    const scope = makeScope(w, [rootSpec('a', w.a, { aliasId: 'repo-a', incarnation: 'inc-1' })])
+    const baseGate = createTestFeatureGate(scope)
+    let flipAfterDeliver = true
+    const gate = {
+      probe: baseGate.probe,
+      async run(request: Parameters<typeof baseGate.run>[0], budget: Parameters<typeof baseGate.run>[1], body: Parameters<typeof baseGate.run>[2]) {
+        const result = await baseGate.run(request, budget, body)
+        if (flipAfterDeliver && request.operation === 'skills.getInvocation.deliver') {
+          flipAfterDeliver = false
+          global = false
+        }
+        return result
+      },
+    }
+    const skills = createSkillsFeature({ gate, fs: port.port, origin: scope.origin, globalEnabled: () => global })
+    const closed = await skills.getInvocation({ origin: scope.origin, name: '/repo-a:review' })
+    expect(closed.ok).toBe(false)
+    expect(denialCode(closed)).toBe('unknown-skill')
+    expect(JSON.stringify(closed)).not.toContain('REVIEW BODY')
+
+    global = true
+    const reopened = must(await skills.getInvocation({ origin: scope.origin, name: '/repo-a:review' }))
+    expect(reopened.content).toContain('REVIEW BODY')
+  })
+
+  it('ACC-CTX-013 withholds Skills discovery and body delivery when authority is lost mid-read', async () => {
+    const w = fixture()
+    writeSkill(w.a, 'review', 'SECRET BODY')
+    const basePort = createTestPort()
+    let afterHead: (() => void) | undefined
+    let afterText: (() => void) | undefined
+    const fs: ContextFsPort = {
+      ...basePort.port,
+      async readHead(path, maxBytes) {
+        const result = await basePort.port.readHead!(path, maxBytes)
+        afterHead?.()
+        return result
+      },
+      async readText(path, options) {
+        const result = await basePort.port.readText(path, options)
+        afterText?.()
+        return result
+      },
+    }
+    const available = makeScope(w, [rootSpec('a', w.a, {
+      aliasId: 'repo-a', incarnation: 'inc-1', skillsEnabled: true,
+    })])
+    const unavailable = makeScope(w, [rootSpec('a', w.a, {
+      aliasId: 'repo-a', incarnation: 'inc-1', skillsEnabled: true,
+    })], { origin: available.origin, key: available.key, authority: 'unavailable' })
+    const gate = createTestFeatureGate(unavailable)
+    const skills = createSkillsFeature({ gate, fs, origin: available.origin })
+
+    expect(must(await skills.listCatalog({ origin: available.origin })).skills).toEqual([])
+    gate.setScope(available)
+    afterHead = () => { gate.setScope(unavailable) }
+    const staleCatalog = must(await skills.listCatalog({ origin: available.origin }))
+    expect(staleCatalog.skills).toEqual([])
+    expect(staleCatalog.diagnostics).toEqual([])
+
+    afterHead = undefined
+    gate.setScope(available)
+    expect(must(await skills.listCatalog({ origin: available.origin })).skills).toHaveLength(1)
+    afterText = () => { gate.setScope(unavailable) }
+    const staleInvocation = await skills.getInvocation({ name: '/repo-a:review', origin: available.origin })
+    expect(staleInvocation.ok).toBe(false)
+    expect(denialCode(staleInvocation)).toBe('unknown-skill')
+    expect(JSON.stringify(staleInvocation)).not.toContain('SECRET BODY')
+
+    afterText = undefined
+    gate.setScope(available)
+    expect(must(await skills.getInvocation({ name: '/repo-a:review', origin: available.origin })).content)
+      .toContain('SECRET BODY')
+  })
+
+  it('ACC-CTX-013 withholds the catalog when the global switch turns off between discovery and delivery', async () => {
+    const w = fixture()
+    writeSkill(w.a, 'review', 'REVIEW BODY', { description: 'STALE DESCRIPTION' })
+    writeFile(w.a, '.dsh/skills/bad/SKILL.md', '---\nname: bad\n---\nBAD BODY')
+    const port = createTestPort()
+    const scope = makeScope(w, [rootSpec('a', w.a, {
+      aliasId: 'repo-a', incarnation: 'inc-1', skillsEnabled: true,
+    })])
+    const baseGate = createTestFeatureGate(scope)
+    let global = true
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let pauseOperation: string | undefined = 'skills.listCatalog'
+    const gate = {
+      probe: baseGate.probe,
+      async run(request, budget, body) {
+        const result = await baseGate.run(request, budget, body)
+        if (pauseOperation === request.operation) {
+          pauseOperation = undefined
+          entered.resolve()
+          await release.promise
+        }
+        return result
+      },
+    }
+    const skills = createSkillsFeature({
+      gate, fs: port.port, origin: scope.origin, globalEnabled: () => global,
+    })
+    const pending = skills.listCatalog({ origin: scope.origin })
+    await entered.promise
+    global = false
+    release.resolve()
+    const disabled = must(await pending)
+    expect(disabled).toMatchObject({
+      enabled: false, globalEnabled: false, skills: [], diagnostics: [],
+    })
+    expect(JSON.stringify(disabled)).not.toMatch(/review|STALE DESCRIPTION|invalid-skill-metadata/u)
+
+    global = true
+    const enabled = must(await skills.listCatalog({ origin: scope.origin }))
+    expect(enabled.globalEnabled).toBe(true)
+    expect(enabled.skills.map(entry => entry.name)).toEqual(['repo-a:review'])
   })
 })
 

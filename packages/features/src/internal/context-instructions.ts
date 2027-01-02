@@ -43,8 +43,8 @@ import {
   resolveBudget,
   resolvePath,
   safeParentDirectory,
+  sameContextScope,
   samePath,
-  sameScopeIdentity,
   selectSessionInput,
   touchedPathOfToolCall,
   toolTouchesFile,
@@ -342,6 +342,7 @@ type InstructionSessionState = {
   emittedWarnings: Set<string>
   opsStatusIncomplete: boolean
   lastTopology?: TopologyContextContribution
+  lastTopologyOrder?: number
   sequence: number
 }
 
@@ -439,6 +440,11 @@ async function probeAvailableRoots(
 ): Promise<Result<readonly Readonly<{ root: FeatureScopeRoot; canonicalRoot: string; usable: boolean; reason: string }>[]>> {
   const checked = checkBudgetNow(budget, nowMonoMs)
   if (!checked.ok) return checked
+  if (scope.authority !== 'available') {
+    return ok(scope.roots.map(root => ({
+      root, canonicalRoot: root.path, usable: false, reason: 'root-authority-unavailable',
+    })))
+  }
   const registeredById = new Map<string, string>()
   for (const row of scope.registered) registeredById.set(String(row.id), row.state)
   const result: Array<Readonly<{ root: FeatureScopeRoot; canonicalRoot: string; usable: boolean; reason: string }>> = []
@@ -465,6 +471,32 @@ async function probeAvailableRoots(
     result.push({ root, canonicalRoot: canonical.value, usable: true, reason: 'available' })
   }
   return ok(result)
+}
+
+async function deliveredFileGone(input: Readonly<{
+  fs: ContextFsPort
+  entry: DeliveredRecord
+  canonicalRoot: string
+  platform: Platform
+  exclusions: InstructionPathExclusions
+  budget: Budget
+  nowMonoMs: () => number
+}>): Promise<Result<boolean>> {
+  const checked = checkBudgetNow(input.budget, input.nowMonoMs)
+  if (!checked.ok) return checked
+  const canonical = await input.fs.canonicalize(input.entry.path)
+  if (!canonical.ok) {
+    const code = canonical.error.code
+    return ok(code === 'not-found' || code === 'ENOENT' || code === 'ENOTDIR')
+  }
+  if (!withinRoot(input.canonicalRoot, canonical.value, input.platform) ||
+    isExcludedInstructionPath(canonical.value, input.exclusions)) return ok(true)
+  const stat = await input.fs.stat(canonical.value)
+  if (!stat.ok) {
+    const code = stat.error.code
+    return ok(code === 'not-found' || code === 'ENOENT' || code === 'ENOTDIR')
+  }
+  return ok(stat.value.kind !== 'file')
 }
 
 interface DirectoryCandidateScan {
@@ -632,6 +664,8 @@ function knownRootProvenance(root: string, rootId: Id, rootIncarnation: Id | und
 
 export function createContextFeature(options: ContextFeatureOptions): ContextFeature {
   const states = new Map<string, InstructionSessionState>()
+  const resetGenerations = new Map<string, number>()
+  let nextTopologyOrder = 0
   const nowMono = options.nowMonoMs ?? defaultNowMono
   const configuredMaxBytes = options.maxInstructionBytes ?? options.instructionMaxBytes ?? options.maxBytes ?? DEFAULT_INSTRUCTION_MAX_BYTES
   const currentMaxBytes = (): number => {
@@ -655,6 +689,10 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
   const matchesState = (selection: StateKey, state: InstructionSessionState) =>
     (selection.token === undefined || state.token === undefined || selection.token === state.token) &&
     (selection.lifetime === undefined || state.lifetime === undefined || selection.lifetime === state.lifetime)
+  const resetGenerationOf = (sessionId: string): number => resetGenerations.get(sessionId) ?? 0
+  const bumpResetGeneration = (sessionId: string): void => {
+    resetGenerations.set(sessionId, resetGenerationOf(sessionId) + 1)
+  }
   function releasePending(state: InstructionSessionState) {
     for (const pending of state.pendingCalls.values()) pending.single?.observation?.take?.()
     state.pendingCalls.clear()
@@ -663,6 +701,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     let state = states.get(selection.sessionId)
     if (state !== undefined && !matchesState(selection, state)) {
       releasePending(state)
+      bumpResetGeneration(selection.sessionId)
       state = undefined
     }
     if (state === undefined) {
@@ -681,26 +720,87 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     platform: scope.platform,
   })
 
+  function publishTopology(
+    stateSelection: StateKey | undefined,
+    initialState: InstructionSessionState | undefined,
+    initialReset: number | undefined,
+    order: number,
+    contribution: TopologyContextContribution,
+  ): Result<TopologyContextContribution> {
+    if (stateSelection === undefined) return ok(contribution)
+    const sessionId = stateSelection.sessionId
+    if (initialReset !== undefined && resetGenerationOf(sessionId) !== initialReset) {
+      return fail('context-stale', 'the session ledger was reset before the topology could be published')
+    }
+    const existing = states.get(sessionId)
+    if (existing === undefined) {
+      if (initialState !== undefined) {
+        return fail('context-stale', 'the session ledger changed before the topology could be published')
+      }
+      const created = newState(sessionId)
+      if (stateSelection.lifetime !== undefined) created.lifetime = stateSelection.lifetime
+      if (stateSelection.token !== undefined) created.token = stateSelection.token
+      created.lastTopologyOrder = order
+      created.lastTopology = contribution
+      states.set(sessionId, created)
+      return ok(contribution)
+    }
+    if (initialState !== undefined && existing !== initialState) {
+      return fail('context-stale', 'the session ledger was replaced before the topology could be published')
+    }
+    if (!matchesState(stateSelection, existing)) {
+      // A trusted new lifecycle that observed the old ledger at request start
+      // may replace it. A request that started before that ledger existed, or
+      // observed a different ledger, is stale and must not replace it.
+      if (initialState === undefined) {
+        return fail('context-stale', 'the topology request no longer owns the session ledger')
+      }
+      releasePending(existing)
+      bumpResetGeneration(sessionId)
+      const created = newState(sessionId)
+      if (stateSelection.lifetime !== undefined) created.lifetime = stateSelection.lifetime
+      if (stateSelection.token !== undefined) created.token = stateSelection.token
+      created.lastTopologyOrder = order
+      created.lastTopology = contribution
+      states.set(sessionId, created)
+      return ok(contribution)
+    }
+    if (existing.lastTopologyOrder !== undefined && order < existing.lastTopologyOrder) {
+      return fail('context-stale', 'a newer topology request already published for this session')
+    }
+    if (stateSelection.lifetime !== undefined) existing.lifetime = stateSelection.lifetime
+    if (existing.token === undefined && stateSelection.token !== undefined) existing.token = stateSelection.token
+    existing.lastTopologyOrder = order
+    existing.lastTopology = contribution
+    return ok(contribution)
+  }
+
   async function systemPromptContext(input: ContextSessionSelector & TopologyContextInput = {}): Promise<Result<TopologyContextContribution>> {
     if (disposed) return fail('cancelled', 'the context feature is disposed')
+    if (isSignalAborted(input.signal)) return fail('cancelled', 'the topology request was cancelled')
     const selection = sessionSelectorFromInput(input, options)
     const origin = input.origin ?? selection?.origin ?? options.origin
     if (origin === undefined) return fail('origin-required', 'systemPromptContext requires a Session origin')
     const budget = budgetFor(input)
+    const selectionKey = selectSessionInput(input, { origin, ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }) })
+    const stateSelection = selectionKey === undefined ? undefined : (stateInputKey(input, options) ?? { sessionId: selectionKey.sessionId })
+    const initialState = stateSelection === undefined ? undefined : states.get(stateSelection.sessionId)
+    const initialReset = stateSelection === undefined ? undefined : resetGenerationOf(stateSelection.sessionId)
+    const topologyOrder = ++nextTopologyOrder
     const result = await options.gate.run(providerRequest(origin, 'context.systemPrompt.context'), budget, async (context: FeatureGateContext) => {
+      if (disposed) return fail('cancelled', 'the context feature is disposed')
+      if (isSignalAborted(input.signal)) return fail('cancelled', 'the topology request was cancelled')
       const contribution = buildTopologyContribution({ ...input, scope: context.scope })
       const checked = checkBudgetNow(budget, nowMono)
       if (!checked.ok) return checked
-      const selectionKey = selectSessionInput(input, { origin, ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }) })
-      if (selectionKey !== undefined) {
-        const state = stateForKey(stateInputKey(input, options) ?? selectionKey)
-        state.lastTopology = contribution
-      }
       return ok(contribution)
     })
     if (!result.ok) return result
+    if (disposed) return fail('cancelled', 'the context feature is disposed')
     if (isSignalAborted(input.signal)) return fail('cancelled', 'the topology request was cancelled')
-    return result
+    const finalBudget = checkBudgetNow(budget, nowMono)
+    if (!finalBudget.ok) return finalBudget
+    return publishTopology(stateSelection, initialState, initialReset, topologyOrder, result.value)
   }
 
   function publishedSystemPromptContext(input?: string | Readonly<{ sessionId?: string; origin?: OriginRef }>): TopologyContextContribution | undefined {
@@ -787,16 +887,41 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     }
     for (const [k, known] of knownRootsBeingWithdrawn) {
       const identityKey = rootIdentityKey(known.root, known.rootId, known.rootIncarnation, platform)
-      let alreadyWithdrawn = state.withdrawn.has(identityKey)
-      for (const deliveryKey of currentDeliveredByRoot.get(k) ?? []) removedDeliveryKeys.add(deliveryKey.key)
-      if (!alreadyWithdrawn) {
-        const replaced = usableByKey.has(k)
+      const oldDeliveries = currentDeliveredByRoot.get(k) ?? []
+      for (const deliveryKey of oldDeliveries) removedDeliveryKeys.add(deliveryKey.key)
+      const alreadyWithdrawn = state.withdrawn.has(identityKey)
+      // Only real delivered content is revoked. A root that never supplied an
+      // instruction file has nothing to retract, even when its grant turns over.
+      if (!alreadyWithdrawn && oldDeliveries.length > 0) {
+        const currentRoot = usableByKey.get(k)
+        const replaced = currentRoot !== undefined
         const reason = replaced ? 'replaced' : unavailableReasons.get(k) ?? 'removed'
+        const gonePaths: string[] = []
+        // Probe old delivered files only under a current valid authorization for
+        // this path. A lost, removed or redirected root is revoked from the
+        // delivery ledger without touching the withdrawn path or claiming that
+        // its files disappeared from disk.
+        if (currentRoot !== undefined) {
+          for (const entry of oldDeliveries) {
+            const gone = await deliveredFileGone({
+              fs: options.fs, entry, canonicalRoot: currentRoot.canonicalRoot, platform, exclusions, budget, nowMonoMs: nowMono,
+            })
+            if (!gone.ok) return gone
+            if (!gone.value) continue
+            gonePaths.push(entry.path)
+            withdrawals.push({ root: entry.root, path: entry.path, digest: entry.digest })
+          }
+        }
+        const goneText = gonePaths.length === 0
+          ? ''
+          : gonePaths.length === 1
+            ? ` The instruction file ${gonePaths[0]} is no longer present, so the instructions it supplied earlier no longer apply.`
+            : ` The instruction files ${gonePaths.join(', ')} are no longer present, so the instructions they supplied earlier no longer apply.`
         revocations.push({ root: known.root, rootId: known.rootId, ...(known.rootIncarnation === undefined ? {} : { rootIncarnation: known.rootIncarnation }), reason })
         messages.push(createInstructionMessage({
           content: replaced
-            ? `The previous authorization for ${known.root} has ended. Disregard instructions supplied under that authorization.`
-            : `The directory ${known.root} is no longer an additional root of this session's workspace. Any instructions previously supplied for it in this conversation no longer apply, and it is no longer writable here.`,
+            ? `The previous authorization for ${known.root} has ended. Disregard instructions supplied under that authorization.${goneText}`
+            : `The directory ${known.root} is no longer an additional root of this session's workspace. Any instructions previously supplied for it in this conversation no longer apply, and it is no longer writable here.${goneText}`,
           plugin: CONTEXT_PLUGIN_SOURCE,
           path: known.root,
           kind: 'revocation',
@@ -806,9 +931,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
           key: identityKey,
           value: { root: known.root, rootId: known.rootId, ...(known.rootIncarnation === undefined ? {} : { rootIncarnation: known.rootIncarnation }) },
         })
-        alreadyWithdrawn = true
       }
-      void alreadyWithdrawn
       removedActiveRoots.add(k)
       const previous = provenanceMap.get(k)
       if (previous !== undefined) provenanceMap.set(k, { ...previous, active: false })
@@ -972,23 +1095,11 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
       // its directory. Probe errors do not withdraw; disappearance does.
       const deliveredForRoot = currentDelivered
       for (const entry of deliveredForRoot) {
-        const checked = checkBudgetNow(budget, nowMono)
-        if (!checked.ok) return checked
-        const canonical = await options.fs.canonicalize(entry.path)
-        let gone = false
-        if (!canonical.ok) {
-          if (canonical.error.code === 'not-found' || canonical.error.code === 'ENOENT' || canonical.error.code === 'ENOTDIR') gone = true
-        } else if (!withinRoot(canonicalRoot, canonical.value, platform) || isExcludedInstructionPath(canonical.value, exclusions)) {
-          gone = true
-        } else {
-          const stat = await options.fs.stat(canonical.value)
-          if (!stat.ok) {
-            if (stat.error.code === 'not-found' || stat.error.code === 'ENOENT' || stat.error.code === 'ENOTDIR') gone = true
-          } else if (stat.value.kind !== 'file') {
-            gone = true
-          }
-        }
-        if (!gone) continue
+        const gone = await deliveredFileGone({
+          fs: options.fs, entry, canonicalRoot, platform, exclusions, budget, nowMonoMs: nowMono,
+        })
+        if (!gone.ok) return gone
+        if (!gone.value) continue
         const replaced = newRecords.some(record => record.key === entry.key)
         if (replaced) continue
         removedDeliveryKeys.add(entry.key)
@@ -1067,86 +1178,146 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     const sessionId = input.sessionId ?? selection?.sessionId ?? options.sessionId ?? origin.session
     const stateSelection = stateInputKey(input, options) ?? { sessionId }
     const budget = budgetFor(input)
+    const initialReset = resetGenerationOf(sessionId)
+    const initialObserved = states.get(sessionId)
+    let carriedState: InstructionSessionState | undefined
+    let carriedReset: number | undefined
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (disposed) return fail('cancelled', 'the context feature is disposed')
       if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
+      if (carriedState !== undefined && (
+        states.get(sessionId) !== carriedState
+        || resetGenerationOf(sessionId) !== carriedReset
+        || !matchesState(stateSelection, carriedState)
+      )) {
+        return fail('context-stale', 'the instruction ledger changed during preparation')
+      }
       const planned = await options.gate.run(providerRequest(origin, 'context.instructions.prepare'), budget, async (context: FeatureGateContext) => {
         // An unadmitted selector must never replace another Session's ledger.
-        const state = stateForKey(stateSelection)
+        if (disposed) return fail('cancelled', 'the context feature is disposed')
+        if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
+        let state: InstructionSessionState
+        if (carriedState !== undefined) {
+          if (states.get(sessionId) !== carriedState || resetGenerationOf(sessionId) !== carriedReset
+            || !matchesState(stateSelection, carriedState)) {
+            return fail('context-stale', 'the instruction ledger changed during preparation')
+          }
+          state = carriedState
+        } else {
+          const current = states.get(sessionId)
+          const resetChanged = resetGenerationOf(sessionId) !== initialReset
+          // A same-lifecycle topology may create the empty ledger while the
+          // first prepare waits for admission. Adopt only that fresh,
+          // undelivered ledger; replacements, resets and lifecycle changes stay stale.
+          const emptyTopologyLedger = initialObserved === undefined && current !== undefined
+            && !resetChanged && matchesState(stateSelection, current)
+            && current.lastTopologyOrder !== undefined && current.sequence === 0
+            && current.delivered.size === 0 && current.withdrawn.size === 0
+            && current.activeRoots.size === 0 && current.provenance.size === 0
+          if ((current !== initialObserved || resetChanged) && !emptyTopologyLedger) {
+            return fail('context-stale', 'the instruction ledger changed during preparation')
+          }
+          state = stateForKey(stateSelection)
+          carriedState = state
+          carriedReset = resetGenerationOf(sessionId)
+        }
         const sequence = state.sequence
         const plan = await planPreparation(state, context.scope, budget)
-        return plan.ok ? ok({ plan: plan.value, state, sequence }) : plan
+        if (!plan.ok) return plan
+        if (disposed) return fail('cancelled', 'the context feature is disposed')
+        if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
+        return ok({ plan: plan.value, state, sequence })
       })
       if (!planned.ok) return planned
       const { plan, state, sequence } = planned.value
+      if (disposed) return fail('cancelled', 'the context feature is disposed')
       if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
-      type PrepareCommit = Readonly<{ committed: false; stale: true; scope: FeatureScope }> | PreparedStep
+      const plannedBudget = checkBudgetNow(budget, nowMono)
+      if (!plannedBudget.ok) return plannedBudget
+      type PrepareCommit = Readonly<{ committed: false; stale: true }> | Readonly<{ committed: true; scope: FeatureScope }>
       const delivered = await options.gate.run<PrepareCommit>(providerRequest(origin, 'context.instructions.deliver'), budget, async (context: FeatureGateContext): Promise<Result<PrepareCommit>> => {
         const checked = checkBudgetNow(budget, nowMono)
         if (!checked.ok) return checked
+        if (disposed) return fail('cancelled', 'the context feature is disposed')
+        if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
         if (states.get(sessionId) !== state || state.sequence !== sequence) {
           return fail('context-stale', 'the instruction ledger changed during preparation')
         }
-        if (!sameScopeIdentity(plan.scope, context.scope)) {
-          return ok({ committed: false as const, stale: true as const, scope: context.scope })
+        if (!sameContextScope(plan.scope, context.scope)) {
+          return ok({ committed: false as const, stale: true as const })
         }
-        if (disposed || isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
-        // A supervised listener owns a separate handoff signal. If it drops
-        // the decision after this commit, restore only this sequence's effects.
-        // Never rewind another Session, a later step or intervening tool events.
-        const handoff = input.signal
-        if (handoff && handoff !== budget.signal && plan.messages.length) {
-          const previous = { delivered: new Map(state.delivered), withdrawn: new Map(state.withdrawn),
-            activeRoots: new Map(state.activeRoots), provenance: new Map(state.provenance),
-            emittedWarnings: new Set(state.emittedWarnings) }
-          const touched = new Map(state.touched)
-          handoff.addEventListener('abort', () => {
-            if (states.get(sessionId) !== state || state.sequence !== sequence + 1) return
-            Object.assign(state, previous)
-            for (const [key, value] of touched) if (!state.touched.has(key)) state.touched.set(key, value)
-            state.sequence++
-          }, { once: true })
-        }
-        // Commit is the single point that mutates process-local delivery state.
-        for (const key of plan.removedDeliveryKeys) state.delivered.delete(key)
-        for (const record of plan.newRecords) state.delivered.set(record.key, record)
-        for (const entry of plan.withdrawnSet) state.withdrawn.set(entry.key, entry.value)
-        for (const identityKey of plan.withdrawnDelete) state.withdrawn.delete(identityKey)
-        for (const key of plan.removedActiveRoots) state.activeRoots.delete(key)
-        for (const active of plan.activeRoots) state.activeRoots.set(pathKey(active.root, context.scope.platform), active)
-        state.provenance.clear()
-        for (const provenance of plan.provenanceUpdates) state.provenance.set(pathKey(provenance.root, context.scope.platform), provenance)
-        for (const warningId of plan.emittedWarningIds) state.emittedWarnings.add(warningId)
-        if (plan.clearTouches) {
-          for (const key of plan.evaluatedTouches) state.touched.delete(key)
-        }
-        state.sequence += 1
-        const known = provenanceFromState(state)
-        const result: PreparedStep = {
-          sessionId,
-          messages: plan.messages,
-          outcomes: plan.outcomes,
-          deliveries: plan.deliveries,
-          revocations: plan.revocations,
-          withdrawals: plan.withdrawals,
-          warnings: plan.warnings,
-          knownRoots: known,
-          scopeIncarnation: context.scope.incarnation,
-          revision: context.scope.revision,
-          staleDropped: false,
-        }
-        return ok(result)
+        return ok({ committed: true as const, scope: context.scope })
       })
       if (!delivered.ok) return delivered
-      if ('committed' in delivered.value && delivered.value.committed === false) continue
-      return ok(delivered.value as PreparedStep)
+      if (!delivered.value.committed) {
+        if (states.get(sessionId) !== carriedState || resetGenerationOf(sessionId) !== carriedReset
+          || carriedState === undefined || !matchesState(stateSelection, carriedState)) {
+          return fail('context-stale', 'the instruction ledger changed during preparation')
+        }
+        continue
+      }
+      if (disposed) return fail('cancelled', 'the context feature is disposed')
+      if (isSignalAborted(input.signal)) return fail('cancelled', 'the context prepare was cancelled')
+      const finalBudget = checkBudgetNow(budget, nowMono)
+      if (!finalBudget.ok) return finalBudget
+      if (states.get(sessionId) !== state || state.sequence !== sequence) {
+        return fail('context-stale', 'the instruction ledger changed during preparation')
+      }
+      // Commit only after the delivery admission returned success and every
+      // final cancellation check passed. Unconfirmed effects stay invisible to
+      // concurrent steps; a supervised handoff signal can still restore the
+      // committed batch after return without rewinding later commits.
+      const scope = delivered.value.scope
+      const previous = { delivered: new Map(state.delivered), withdrawn: new Map(state.withdrawn),
+        activeRoots: new Map(state.activeRoots), provenance: new Map(state.provenance),
+        emittedWarnings: new Set(state.emittedWarnings) }
+      const touched = new Map(state.touched)
+      const committedSequence = state.sequence + 1
+      const restore = () => {
+        if (states.get(sessionId) !== state || state.sequence !== committedSequence) return
+        Object.assign(state, previous)
+        for (const [key, value] of touched) if (!state.touched.has(key)) state.touched.set(key, value)
+        state.sequence++
+      }
+      for (const key of plan.removedDeliveryKeys) state.delivered.delete(key)
+      for (const record of plan.newRecords) state.delivered.set(record.key, record)
+      for (const entry of plan.withdrawnSet) state.withdrawn.set(entry.key, entry.value)
+      for (const identityKey of plan.withdrawnDelete) state.withdrawn.delete(identityKey)
+      for (const key of plan.removedActiveRoots) state.activeRoots.delete(key)
+      for (const active of plan.activeRoots) state.activeRoots.set(pathKey(active.root, scope.platform), active)
+      state.provenance.clear()
+      for (const provenance of plan.provenanceUpdates) state.provenance.set(pathKey(provenance.root, scope.platform), provenance)
+      for (const warningId of plan.emittedWarningIds) state.emittedWarnings.add(warningId)
+      if (plan.clearTouches) {
+        for (const key of plan.evaluatedTouches) state.touched.delete(key)
+      }
+      state.sequence += 1
+      const handoff = input.signal
+      if (handoff && handoff !== budget.signal && plan.messages.length) {
+        handoff.addEventListener('abort', restore, { once: true })
+      }
+      const known = provenanceFromState(state)
+      return ok({
+        sessionId,
+        messages: plan.messages,
+        outcomes: plan.outcomes,
+        deliveries: plan.deliveries,
+        revocations: plan.revocations,
+        withdrawals: plan.withdrawals,
+        warnings: plan.warnings,
+        knownRoots: known,
+        scopeIncarnation: scope.incarnation,
+        revision: scope.revision,
+        staleDropped: false,
+      } satisfies PreparedStep)
     }
     return fail('context-stale', 'the workspace scope changed while preparing the instruction step')
   }
 
   async function reviewSnapshot(input: ReviewSnapshotInput): Promise<Result<ReviewInstructionSnapshot>> {
     if (disposed) return fail('cancelled', 'the context feature is disposed')
+    if (isSignalAborted(input.signal)) return fail('cancelled', 'the review snapshot request was cancelled')
     const selection = sessionSelectorFromInput(input, options)
     const origin = input.origin ?? selection?.origin ?? options.origin
     if (origin === undefined) return fail('origin-required', 'reviewSnapshot requires a Session origin')
@@ -1155,6 +1326,8 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     const maxBytes = currentMaxBytes()
     let admittedScope: FeatureScope | undefined
     const planned = await options.gate.run(providerRequest(origin, 'context.reviewSnapshot'), budget, async (context: FeatureGateContext) => {
+      if (disposed) return fail('cancelled', 'the context feature is disposed')
+      if (isSignalAborted(input.signal)) return fail('cancelled', 'the review snapshot request was cancelled')
       const scope = context.scope
       admittedScope = scope
       const platform = scope.platform
@@ -1293,13 +1466,25 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     const initialScope = admittedScope
     if (initialScope === undefined) return fail('context-stale', 'the workspace scope changed while scanning review instructions')
     if (disposed) return fail('cancelled', 'the context feature is disposed')
-    return await options.gate.run(providerRequest(origin, 'context.reviewSnapshot.deliver'), budget, async (context: FeatureGateContext) => {
+    if (isSignalAborted(input.signal)) return fail('cancelled', 'the review snapshot request was cancelled')
+    const plannedBudget = checkBudgetNow(budget, nowMono)
+    if (!plannedBudget.ok) return plannedBudget
+    const delivered = await options.gate.run(providerRequest(origin, 'context.reviewSnapshot.deliver'), budget, async (context: FeatureGateContext) => {
+      const checked = checkBudgetNow(budget, nowMono)
+      if (!checked.ok) return checked
       if (disposed) return fail('cancelled', 'the context feature is disposed')
-      if (!sameScopeIdentity(initialScope, context.scope)) {
+      if (isSignalAborted(input.signal)) return fail('cancelled', 'the review snapshot request was cancelled')
+      if (!sameContextScope(initialScope, context.scope)) {
         return fail('context-stale', 'the workspace scope changed while scanning review instructions')
       }
       return ok(planned.value)
     })
+    if (!delivered.ok) return delivered
+    if (disposed) return fail('cancelled', 'the context feature is disposed')
+    if (isSignalAborted(input.signal)) return fail('cancelled', 'the review snapshot request was cancelled')
+    const finalBudget = checkBudgetNow(budget, nowMono)
+    if (!finalBudget.ok) return finalBudget
+    return delivered
   }
 
   function resolveStateForActivity(input: Readonly<{ sessionId?: string; origin?: OriginRef; session?: object }> | undefined): InstructionSessionState | undefined {
@@ -1657,6 +1842,9 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     if (existing && matchesState(selection, existing)) {
       releasePending(existing)
       states.delete(selection.sessionId)
+      bumpResetGeneration(selection.sessionId)
+    } else if (existing === undefined) {
+      bumpResetGeneration(selection.sessionId)
     }
     return ok({ reset: true, sessionId: selection.sessionId })
   }
@@ -1665,6 +1853,7 @@ export function createContextFeature(options: ContextFeatureOptions): ContextFea
     disposed = true
     for (const state of states.values()) releasePending(state)
     states.clear()
+    resetGenerations.clear()
   }
 
   return {

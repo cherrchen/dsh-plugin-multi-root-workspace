@@ -22,8 +22,8 @@ import {
   parseSkillMetadata,
   pathKey,
   resolveBudget,
+  sameContextScope,
   samePath,
-  sameScopeIdentity,
   selectSessionInput,
   skillInvocationName,
   withinRoot,
@@ -212,6 +212,9 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
     fs: ContextFsPort,
     budget: Budget,
   ): Promise<Result<readonly QualifiedRoot[]>> {
+    const checkedStart = checkBudgetNow(budget, nowMono)
+    if (!checkedStart.ok) return checkedStart
+    if (scope.authority !== 'available') return ok([])
     const registeredState = new Map<string, string>()
     for (const row of scope.registered) registeredState.set(String(row.id), row.state)
     const result: QualifiedRoot[] = []
@@ -455,24 +458,61 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
     const sessionId = input.sessionId ?? selection?.sessionId ?? options.sessionId ?? origin.session
     const budget = budgetFor(input)
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (disposed) return fail('cancelled', 'the skills feature is disposed')
       if (isSignalAborted(input.signal)) return fail('cancelled', 'the skills catalog request was cancelled')
+      const checkedLoop = checkBudgetNow(budget, nowMono)
+      if (!checkedLoop.ok) return checkedLoop
       const discovered = await options.gate.run(requestOf(origin, 'skills.listCatalog'), budget, async (context: FeatureGateContext) => {
+        if (disposed) return fail('cancelled', 'the skills feature is disposed')
+        if (isSignalAborted(input.signal)) return fail('cancelled', 'the skills catalog request was cancelled')
         return await buildDiscovery(context.scope, input, sessionId, budget)
       })
       if (!discovered.ok) return discovered
-      type SkillsCommit = Readonly<{ stale: true }> | Readonly<{ stale: false; scope: FeatureScope }>
+      type SkillsCommit = Readonly<{ stale: true }> | Readonly<{
+        stale: false; scope: FeatureScope; enabled: boolean; globalEnabled: boolean
+      }>
       const commit = await options.gate.run<SkillsCommit>(requestOf(origin, 'skills.listCatalog.deliver'), budget, async (context: FeatureGateContext): Promise<Result<SkillsCommit>> => {
         const checked = checkBudgetNow(budget, nowMono)
         if (!checked.ok) return checked
         if (disposed || isSignalAborted(input.signal)) return fail('cancelled', 'the skills catalog request was cancelled')
-        if (!sameScopeIdentity(discovered.value.scope, context.scope)) {
+        if (!sameContextScope(discovered.value.scope, context.scope)) {
           return ok({ stale: true as const })
         }
-        return ok({ stale: false as const, scope: context.scope })
+        const globalEnabled = globalEnabledValue(options.globalEnabled, options.enabled)
+        if (globalEnabled !== discovered.value.globalEnabled) {
+          return ok({ stale: true as const })
+        }
+        return ok({
+          stale: false as const,
+          scope: context.scope,
+          enabled: discovered.value.enabled && globalEnabled,
+          globalEnabled,
+        })
       })
       if (!commit.ok) return commit
       if (commit.value.stale) continue
+      if (disposed) return fail('cancelled', 'the skills feature is disposed')
+      if (isSignalAborted(input.signal)) return fail('cancelled', 'the skills catalog request was cancelled')
+      const finalBudget = checkBudgetNow(budget, nowMono)
+      if (!finalBudget.ok) return finalBudget
       const scope = commit.value.scope
+      const globalEnabledNow = globalEnabledValue(options.globalEnabled, options.enabled)
+      if (globalEnabledNow !== commit.value.globalEnabled) {
+        if (!globalEnabledNow) {
+          return ok({
+            provider: SKILLS_PROVIDER, sessionId, enabled: false, globalEnabled: false,
+            skills: [], diagnostics: [], scopeIncarnation: scope.incarnation,
+          })
+        }
+        if (attempt === 0) continue
+        return fail('skills-stale', 'the skills settings changed while listing skills')
+      }
+      if (!commit.value.globalEnabled) {
+        return ok({
+          provider: SKILLS_PROVIDER, sessionId, enabled: false, globalEnabled: false,
+          skills: [], diagnostics: [], scopeIncarnation: scope.incarnation,
+        })
+      }
       const entries: SkillCatalogEntry[] = []
       const diagnostics = [...discovered.value.diagnostics]
       for (const skill of discovered.value.entries) {
@@ -494,8 +534,8 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
       return ok({
         provider: SKILLS_PROVIDER,
         sessionId,
-        enabled: discovered.value.enabled,
-        globalEnabled: discovered.value.globalEnabled,
+        enabled: commit.value.enabled,
+        globalEnabled: commit.value.globalEnabled,
         skills: entries,
         diagnostics,
         scopeIncarnation: scope.incarnation,
@@ -521,6 +561,8 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
     const prepared = await options.gate.run(requestOf(origin, 'skills.getInvocation'), budget, async (context: FeatureGateContext) => {
       const checked = checkBudgetNow(budget, nowMono)
       if (!checked.ok) return checked
+      if (disposed) return fail('cancelled', 'the skills feature is disposed')
+      if (isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
       const discovered = await buildDiscovery(context.scope, requestInput, requestInput.sessionId ?? origin.session, budget)
       if (!discovered.ok) return discovered
       if (!discovered.value.globalEnabled) return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
@@ -578,12 +620,14 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
     })
     if (!prepared.ok) return prepared
     if (disposed || isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
+    const preparedBudget = checkBudgetNow(budget, nowMono)
+    if (!preparedBudget.ok) return preparedBudget
     const { scope, skill, parsedBody } = prepared.value
     const delivered = await options.gate.run(requestOf(origin, 'skills.getInvocation.deliver'), budget, async (context: FeatureGateContext) => {
       const checked = checkBudgetNow(budget, nowMono)
       if (!checked.ok) return checked
       if (disposed || isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
-      if (!sameScopeIdentity(scope, context.scope)) {
+      if (!sameContextScope(scope, context.scope)) {
         return fail(SKILLS_ERROR_CODES.unknown, `skill ${skill.aliasId}:${skill.skillName} is no longer available`)
       }
       const globalEnabled = globalEnabledValue(options.globalEnabled, options.enabled)
@@ -597,6 +641,13 @@ export function createSkillsFeature(options: SkillsFeatureOptions): SkillsFeatur
       return ok({ scope: context.scope })
     })
     if (!delivered.ok) return delivered
+    if (disposed) return fail('cancelled', 'the skills feature is disposed')
+    if (isSignalAborted(requestInput.signal)) return fail('cancelled', 'the skill invocation was cancelled')
+    const finalBudget = checkBudgetNow(budget, nowMono)
+    if (!finalBudget.ok) return finalBudget
+    if (!globalEnabledValue(options.globalEnabled, options.enabled)) {
+      return fail(SKILLS_ERROR_CODES.unknown, `unknown skill: ${requestInput.name}`)
+    }
     const content = parsedBody.body
     const resolvedInternalId = internalSkillId(delivered.value.scope.primaryRoot, skill.rootId, skill.skillName)
     return ok({
