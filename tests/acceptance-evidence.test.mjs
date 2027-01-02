@@ -2084,13 +2084,34 @@ test('an archived managed index cannot supply independent approval or three-plat
   const directory = join(root, 'downloaded')
   mkdirSync(directory)
   const check = () => verify(source, candidate, checked, directory)
+  const platforms = ['darwin', 'linux', 'win32']
+  const created = new Set()
   for (const { platform } of coverage.shards) {
-    await assert.rejects(check(), /three-platform evidence directory/)
+    const missing = platforms.filter(name => !created.has(name))
+    await assert.rejects(check(), error => {
+      assert.equal(error.code, 'missing-platform-artifact')
+      assert.equal(error.message, 'missing platform artifact for ' + missing.join(', '))
+      return true
+    })
     const dir = join(directory, 's66-evidence-' + platform)
     mkdirSync(dir)
     writeFileSync(join(dir, 's66-meta.json'), JSON.stringify({ platform, attempt: 1 }))
+    created.add(platform)
+    if (created.size === 1) {
+      writeFileSync(join(directory, 'unexpected.txt'), 'invalid')
+      await assert.rejects(check(), error => {
+        assert.equal(error.code, undefined)
+        assert.equal(error.message, 'missing independent three-platform evidence directory')
+        return true
+      })
+      rmSync(join(directory, 'unexpected.txt'))
+    }
   }
-  await assert.rejects(check(), /platform shard mismatch/)
+  await assert.rejects(check(), error => {
+    assert.equal(error.code, undefined)
+    assert.equal(error.message, 'independent platform shard mismatch')
+    return true
+  })
   for (const { platform, metaSha256 } of coverage.shards) {
     writeFileSync(join(directory, 's66-evidence-' + platform, 's66-meta.json'), readFileSync(join(root, 'blobs', metaSha256)))
   }
